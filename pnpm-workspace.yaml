@@ -12,4 +12,4 @@ overrides:
   "@codemirror/commands": "6.11.2"
   "@codemirror/language": "6.13.1"
   "@codemirror/state": "6.7.6"
-  "@codemirror/view": "6.44.0"
+  "@codemirror/view": "6.44.1"
