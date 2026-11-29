@@ -7,7 +7,7 @@ export type OctaviaTagsValidationResult =
 export function formatOctaviaTag(tag: string) {
   return tag.length > 0 &&
     tag === tag.trim() &&
-    !/[\u0000-\u001f\u007f]/.test(tag)
+    !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(tag)
     ? tag
     : JSON.stringify(tag);
 }

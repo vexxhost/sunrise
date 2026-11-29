@@ -200,7 +200,11 @@ export function LoadBalancersClient({
                 (loadBalancer.tags ?? []).join("\n"),
               header: "Tags",
               cell: ({ row }: { row: { original: OctaviaLoadBalancer } }) => (
-                <OctaviaTagList tags={row.original.tags} />
+                <OctaviaTagList
+                  compact
+                  filteringUnavailable={tagFilteringUnavailable}
+                  tags={row.original.tags}
+                />
               ),
               meta: { fieldType: "string" as const, visible: false },
             },
@@ -235,7 +239,7 @@ export function LoadBalancersClient({
         meta: { fieldType: "string", visible: true },
       },
     ],
-    [openAction, tagSupport.status],
+    [openAction, tagFilteringUnavailable, tagSupport.status],
   );
   const rowActions = useMemo(
     () => [
