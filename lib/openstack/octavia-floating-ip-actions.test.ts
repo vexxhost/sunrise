@@ -32,7 +32,10 @@ vi.mock("@/lib/openstack/neutron-floating-ip-server", () => ({
   listUnassociatedFloatingIps: vi.fn(),
 }));
 
-import { changeOctaviaFloatingIpAssociationAction } from "./octavia-floating-ip-actions";
+import {
+  allocateOctaviaFloatingIpAction,
+  changeOctaviaFloatingIpAssociationAction,
+} from "./octavia-floating-ip-actions";
 
 const scope = {
   projectId: "297c1aa4ef4f42bf9fdb6a7c6ced78b2",
@@ -42,6 +45,8 @@ const loadBalancerId = "4ed3f70c-5126-470d-be60-3710d8682220";
 const vipPortId = "620630da-7cc9-45a3-97bc-f519aaa46066";
 const floatingIpId = "283d1064-329f-4709-a0ae-764fc80cb23e";
 const otherId = "564c3265-5933-44c7-a8da-3101e2e66a29";
+const networkId = "2a522edf-4b0e-4bc2-87c3-222bca4af28c";
+const subnetId = "9ce04f13-4868-440e-b8af-bde9bc62c85a";
 const vipAddress = "10.0.0.17";
 const base = { floatingIpId, vipAddress, vipPortId };
 const fip = {
@@ -77,6 +82,172 @@ const disassociate = () =>
     ...base,
     action: "disassociate",
   });
+
+describe("Octavia floating IP allocation", () => {
+  const network = { id: networkId, "router:external": true };
+  const subnet = {
+    id: subnetId,
+    network_id: networkId,
+    ip_version: 4,
+    cidr: "203.0.113.0/24",
+  };
+  const allocate = (requestedSubnet = subnetId) =>
+    allocateOctaviaFloatingIpAction(scope, loadBalancerId, {
+      floatingNetworkId: networkId,
+      ...(requestedSubnet ? { subnetId: requestedSubnet } : {}),
+      vipPortId,
+      vipAddress,
+    });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.guardMutationContext.mockResolvedValue({
+      ok: true,
+      context: { scope },
+    });
+    mocks.getLoadBalancer.mockResolvedValue(loadBalancer);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ network })
+      .mockResolvedValueOnce({ subnet });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("allocates from the selected network and pool and attaches the exact primary VIP in one request", async () => {
+    await expect(allocate()).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        regionId: scope.regionId,
+        path: `/v2.0/networks/${networkId}`,
+      }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        path: `/v2.0/subnets/${subnetId}`,
+      }),
+    );
+    expect(mocks.getLoadBalancer).toHaveBeenCalledWith(
+      loadBalancerId,
+      scope.regionId,
+      scope.projectId,
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        scope,
+        serviceName: "neutron",
+        path: "/v2.0/floatingips",
+        method: "POST",
+        body: {
+          floatingip: {
+            project_id: scope.projectId,
+            floating_network_id: networkId,
+            subnet_id: subnetId,
+            port_id: vipPortId,
+            fixed_ip_address: vipAddress,
+          },
+        },
+        invalidates: expect.arrayContaining([
+          `/networking/load-balancers/${loadBalancerId}`,
+          "/networking/floating-ips",
+        ]),
+      }),
+    );
+    expect(mocks.discoverNetworkCapabilities).not.toHaveBeenCalled();
+    const result = { ...occupied, floating_network_id: networkId };
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ floatingip: result })).toEqual({
+      id: floatingIpId,
+      address: fip.floating_ip_address,
+    });
+    for (const change of [
+      { project_id: "wrong-project" },
+      { floating_network_id: otherId },
+      { port_id: null },
+      { fixed_ip_address: "10.0.0.18" },
+      { floating_ip_address: "2001:db8::1" },
+      { floating_ip_address: "192.0.2.10" },
+    ]) {
+      expect(() =>
+        transform({ floatingip: { ...result, ...change } }),
+      ).toThrow();
+    }
+  });
+
+  it("allows Neutron to choose the IPv4 pool when no subnet was selected", async () => {
+    await expect(allocate("")).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.executeOpenStackMutation.mock.calls[0][0].body.floatingip,
+    ).not.toHaveProperty("subnet_id");
+  });
+
+  it("does not read or allocate in a different project", async () => {
+    mocks.guardMutationContext.mockResolvedValue({
+      ok: false,
+      result: mutationFailure(
+        {
+          code: "context-changed",
+          message: "Project changed",
+          retryable: true,
+        },
+        scope,
+      ),
+    });
+    await expect(allocate()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "context-changed" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ ...network, "router:external": false }, subnet],
+    [{ ...network, id: otherId }, subnet],
+    [network, { ...subnet, network_id: otherId }],
+    [network, { ...subnet, ip_version: 6 }],
+  ])(
+    "rejects an invalid public network or IPv4 pool",
+    async (networkResponse, subnetResponse) => {
+      mocks.openstackRequest
+        .mockReset()
+        .mockResolvedValueOnce({ network: networkResponse })
+        .mockResolvedValueOnce({ subnet: subnetResponse });
+      await expect(allocate()).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { vip_port_id: otherId },
+    { vip_address: "10.0.0.18" },
+    { provider: "ovn" },
+    { provisioning_status: "PENDING_UPDATE" },
+    { id: otherId },
+  ])("does not allocate when the target changed: %j", async (changes) => {
+    mocks.getLoadBalancer.mockResolvedValue({ ...loadBalancer, ...changes });
+    await expect(allocate()).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to allocating without a port if Neutron rejects the association", async () => {
+    mocks.executeOpenStackMutation.mockResolvedValue(
+      mutationFailure(
+        mutationErrorForStatus(409, "allocate a floating IP"),
+        scope,
+      ),
+    );
+    await expect(allocate()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "conflict" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("Octavia floating IP association", () => {
   beforeEach(() => {
