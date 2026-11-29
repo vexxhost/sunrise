@@ -196,4 +196,21 @@ describe("Octavia L7 error recovery controls", () => {
       expect(markup).not.toContain("Add rule");
     },
   );
+
+  it("displays the header name and value and offers editing for a disabled policy", () => {
+    const markup = renderPanel(
+      { ...policy, admin_state_up: false },
+      {
+        ...rule,
+        type: "HEADER",
+        key: "X-Release-Channel",
+        value: "Preview-v2",
+      },
+    );
+    expect(markup).toContain("HTTP header Equal To");
+    expect(markup).toContain("X-Release-Channel:");
+    expect(markup).toContain("Preview-v2");
+    expect(markup).toContain("Edit rule");
+    expect(markup).not.toContain("Add rule");
+  });
 });

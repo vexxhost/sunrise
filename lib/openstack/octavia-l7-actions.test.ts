@@ -58,6 +58,12 @@ const hostnameSettings = {
   compare_type: "EQUAL_TO",
   value: "App.example.test",
 } as const;
+const headerSettings = {
+  type: "HEADER",
+  compare_type: "EQUAL_TO",
+  key: "X-Release-Channel",
+  value: "Preview-v2",
+} as const;
 const policy = {
   ...policySettings,
   id: policyId,
@@ -371,6 +377,114 @@ describe("Octavia L7 pool routing", () => {
     });
     expect(mocks.getLoadBalancer).not.toHaveBeenCalled();
   });
+
+  it("adds the exact header to a disabled, empty policy and checks the saved response", async () => {
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: [],
+    });
+    await mutate({ action: "add-rule", policyId, settings: headerSettings });
+
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: `${policyPath}/rules`,
+        body: {
+          rule: { ...headerSettings, invert: false, admin_state_up: true },
+        },
+      }),
+    );
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    const saved = { ...rule, ...headerSettings, l7policy_id: policyId };
+    expect(transform({ rule: saved })).toBeNull();
+    for (const overrides of [
+      { key: undefined },
+      { key: "X-Other" },
+      { value: "preview-v2" },
+      { invert: true },
+      { admin_state_up: false },
+    ]) {
+      expect(() => transform({ rule: { ...saved, ...overrides } })).toThrow(
+        "requested header rule",
+      );
+    }
+  });
+
+  it("updates the header name and value without changing the rule type or state", async () => {
+    mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...headerSettings });
+    await mutate({
+      action: "edit-rule",
+      policyId,
+      sourceRule: { id: ruleId, settings: headerSettings },
+      settings: {
+        ...headerSettings,
+        key: "X-App-Version",
+        value: "release/v2",
+      },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "PUT",
+        path: `${policyPath}/rules/${ruleId}`,
+        body: {
+          rule: {
+            compare_type: "EQUAL_TO",
+            key: "X-App-Version",
+            value: "release/v2",
+          },
+        },
+      }),
+    );
+  });
+
+  it("rejects edit and deletion when the header name changes but the value does not", async () => {
+    mocks.getOctaviaL7Rule.mockResolvedValue({
+      ...rule,
+      ...headerSettings,
+      key: "X-Other",
+    });
+    const sourceRule = { id: ruleId, settings: headerSettings };
+    await expect(
+      mutate({
+        action: "edit-rule",
+        policyId,
+        sourceRule,
+        settings: { ...headerSettings, value: "stable" },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    await expect(
+      mutate({ action: "delete-rule", policyId, sourceRule }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { key: undefined },
+    { key: "X-Test:" },
+    { key: "X-Test\n" },
+    { key: "x".repeat(256) },
+    { value: "" },
+    { value: "preview\r\n" },
+    { value: "Preview Stage" },
+    { value: "x".repeat(256) },
+    { compare_type: "REGEX" },
+  ])(
+    "rejects unsupported header matches before making requests: %j",
+    async (override) => {
+      const settings = {
+        ...headerSettings,
+        ...override,
+      } as typeof headerSettings;
+      await expect(
+        mutate({ action: "add-rule", policyId, settings }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.getLoadBalancer).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   it("updates an exact hostname without sending the rule type or allowing it to change", async () => {
     mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...hostnameSettings });

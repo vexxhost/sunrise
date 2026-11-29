@@ -388,6 +388,9 @@ export async function mutateOctaviaL7Action(
             rule: {
               compare_type: value.settings.compare_type,
               value: value.settings.value,
+              ...(value.settings.type === "HEADER"
+                ? { key: value.settings.key }
+                : {}),
             },
           };
           break;
@@ -473,6 +476,28 @@ export async function mutateOctaviaL7Action(
           : resource.listener_id !== targetListener)
       )
         throw new Error("Octavia returned an invalid routing resource");
+      if (
+        (value.action === "add-rule" || value.action === "edit-rule") &&
+        value.settings.type === "HEADER"
+      ) {
+        const saved = z
+          .object({
+            rule: z.object({
+              type: z.literal("HEADER"),
+              compare_type: z.literal("EQUAL_TO"),
+              key: z.string(),
+              value: z.string(),
+              invert: z.literal(false),
+              admin_state_up: z.literal(true),
+            }),
+          })
+          .safeParse(payload);
+        if (
+          !saved.success ||
+          !sameL7RuleSettings(saved.data.rule, value.settings)
+        )
+          throw new Error("Octavia did not return the requested header rule");
+      }
       return null;
     },
   });
