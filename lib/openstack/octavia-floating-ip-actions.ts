@@ -16,6 +16,11 @@ import {
   NEUTRON_REVISION_IF_MATCH_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
+import {
+  allocateFloatingIpForPort,
+  floatingIpPoolSelectionSchema,
+  verifyFloatingIpPool,
+} from "@/lib/openstack/neutron-floating-ip-allocation.server";
 import { listUnassociatedFloatingIps } from "@/lib/openstack/neutron-floating-ip-server";
 import {
   canChangeOctaviaListener,
@@ -28,12 +33,15 @@ import { openstackRequest } from "@/lib/openstack/request-server";
 
 const neutron = { serviceType: "network", serviceName: "neutron" } as const;
 const uuid = z.uuid().toLowerCase();
-const inputSchema = z.object({
-  action: z.enum(["associate", "disassociate"]),
-  floatingIpId: uuid,
+const vipSchema = z.object({
   vipPortId: uuid,
   vipAddress: z.ipv4(),
 });
+const inputSchema = vipSchema.extend({
+  action: z.enum(["associate", "disassociate"]),
+  floatingIpId: uuid,
+});
+const allocationSchema = vipSchema.extend(floatingIpPoolSelectionSchema.shape);
 const floatingIpResponse = z.object({
   floatingip: z.object({
     id: uuid,
@@ -49,6 +57,7 @@ const floatingIpResponse = z.object({
 });
 
 export type OctaviaFloatingIpAssociation = z.input<typeof inputSchema>;
+export type OctaviaFloatingIpAllocation = z.input<typeof allocationSchema>;
 
 export async function listOctaviaFloatingIpChoicesAction(
   regionId: string,
@@ -59,6 +68,105 @@ export async function listOctaviaFloatingIpChoicesAction(
 
 function conflict(scope: MutationScope, message: string) {
   return mutationFailure({ code: "conflict", message, retryable: true }, scope);
+}
+
+async function verifyPrimaryVip(
+  scope: MutationScope,
+  loadBalancerId: string,
+  { vipPortId, vipAddress }: z.infer<typeof vipSchema>,
+  allowErrorState = false,
+) {
+  const loadBalancer = await getLoadBalancer(
+    loadBalancerId,
+    scope.regionId,
+    scope.projectId,
+  );
+  if (loadBalancer.id !== loadBalancerId) {
+    return mutationFailure(
+      mutationErrorForStatus(404, "read this load balancer"),
+      scope,
+    );
+  }
+  if (!isOctaviaAmphoraProvider(loadBalancer.provider)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message:
+          "Changing floating IPs is not supported for this load balancer provider.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+  if (
+    loadBalancer.vip_port_id !== vipPortId ||
+    loadBalancer.vip_address !== vipAddress
+  ) {
+    return conflict(
+      scope,
+      "The load balancer VIP changed. Refresh before changing its floating IPs.",
+    );
+  }
+  if (
+    !(allowErrorState
+      ? canChangeOctaviaListener(loadBalancer)
+      : canChangeOctaviaListeners(loadBalancer))
+  ) {
+    return conflict(scope, "Wait for the load balancer operation to finish.");
+  }
+  return null;
+}
+
+export async function allocateOctaviaFloatingIpAction(
+  scope: MutationScope,
+  loadBalancerId: string,
+  input: OctaviaFloatingIpAllocation,
+) {
+  const parent = uuid.safeParse(loadBalancerId);
+  const parsed = allocationSchema.safeParse(input);
+  if (!parent.success || !parsed.success) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message:
+          "Select a public network and a load balancer with a primary IPv4 VIP.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const pool = await verifyFloatingIpPool(active, parsed.data);
+  if (!pool.ok) return pool;
+
+  try {
+    const vipFailure = await verifyPrimaryVip(active, parent.data, parsed.data);
+    if (vipFailure) return vipFailure;
+  } catch (error) {
+    unstable_rethrow(error);
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read this load balancer")
+        : {
+            code: "service-error",
+            message:
+              "The load balancer VIP could not be verified. No request was sent.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+
+  return allocateFloatingIpForPort({
+    scope: active,
+    pool: parsed.data,
+    subnetCidr: pool.subnetCidr,
+    portId: parsed.data.vipPortId,
+    fixedIpAddress: parsed.data.vipAddress,
+    invalidates: [`/networking/load-balancers/${parent.data}`, "/kubernetes"],
+  });
 }
 
 function matchesScope(
@@ -105,47 +213,13 @@ export async function changeOctaviaFloatingIpAssociationAction(
   let revision: number;
   let address: string;
   try {
-    const loadBalancer = await getLoadBalancer(
+    const vipFailure = await verifyPrimaryVip(
+      active,
       parent.data,
-      regionId,
-      projectId,
+      parsed.data,
+      !associating,
     );
-    if (loadBalancer.id !== parent.data) {
-      return mutationFailure(
-        mutationErrorForStatus(404, "read this load balancer"),
-        active,
-      );
-    }
-    if (!isOctaviaAmphoraProvider(loadBalancer.provider)) {
-      return mutationFailure(
-        {
-          code: "service-unavailable",
-          message:
-            "Changing floating IPs is not supported for this load balancer provider.",
-          retryable: false,
-        },
-        active,
-      );
-    }
-    if (
-      loadBalancer.vip_port_id !== vipPortId ||
-      loadBalancer.vip_address !== vipAddress
-    ) {
-      return conflict(
-        active,
-        "The load balancer VIP changed. Refresh before changing its floating IPs.",
-      );
-    }
-    if (
-      !(associating
-        ? canChangeOctaviaListeners(loadBalancer)
-        : canChangeOctaviaListener(loadBalancer))
-    ) {
-      return conflict(
-        active,
-        "Wait for the load balancer operation to finish.",
-      );
-    }
+    if (vipFailure) return vipFailure;
 
     const capabilities = await discoverNetworkCapabilities(regionId!);
     const extensions =

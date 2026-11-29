@@ -1,0 +1,344 @@
+"use client";
+
+import { useId, useRef, useState, useTransition } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link2, Plus } from "lucide-react";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  externalNetworksQueryOptions,
+  networkSubnetsQueryOptions,
+} from "@/hooks/queries/useNetworks";
+import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import type { MutationError, MutationResult } from "@/lib/mutations";
+import type { NeutronFloatingIpReference } from "@/lib/openstack/neutron-floating-ip-server";
+
+const AUTOMATIC = "automatic";
+
+type PoolSelection = { floatingNetworkId: string; subnetId?: string };
+
+function associationUncertain(error: MutationError) {
+  return (
+    ["invalid-response", "network-error", "unknown"].includes(error.code) ||
+    error.status === 408 ||
+    (error.status ?? 0) >= 500
+  );
+}
+
+export function AssociateFloatingIpDialog({
+  projectId,
+  regionId,
+  fixedIpAddress,
+  existing,
+  onAllocate,
+  onClose,
+  onSuccess,
+}: {
+  projectId: string;
+  regionId: string;
+  fixedIpAddress: string;
+  existing?: {
+    list: () => Promise<NeutronFloatingIpReference[]>;
+    associate: (floatingIpId: string) => Promise<MutationResult<null>>;
+  };
+  onAllocate: (
+    pool: PoolSelection,
+  ) => Promise<MutationResult<{ address: string }>>;
+  onClose: () => void;
+  onSuccess: (message: string) => void;
+}) {
+  const id = useId();
+  const [selection, setSelection] = useState("");
+  const [poolId, setPoolId] = useState(AUTOMATIC);
+  const [error, setError] = useState("");
+  const [locked, setLocked] = useState(false);
+  const [pending, startTransition] = useTransition();
+  const inFlight = useRef(false);
+  const queryClient = useQueryClient();
+  const addresses = useQuery({
+    queryKey: [regionId, projectId, "unassociated-floating-ips"],
+    queryFn: existing?.list ?? skipToken,
+    retry: false,
+  });
+  const networks = useQuery(externalNetworksQueryOptions(regionId, projectId));
+  const availableAddresses =
+    existing && !addresses.isError ? (addresses.data ?? []) : [];
+  const publicNetworks = !networks.isError
+    ? (networks.data?.filter(
+        (network) => network["router:external"] === true,
+      ) ?? [])
+    : [];
+  const address = availableAddresses.find(
+    ({ id }) => `address:${id}` === selection,
+  );
+  const network = publicNetworks.find(
+    ({ id }) => `network:${id}` === selection,
+  );
+  const networkId = network?.id ?? "";
+  const subnets = useQuery(
+    networkSubnetsQueryOptions(regionId, projectId, networkId),
+  );
+  const pools = !subnets.isError
+    ? (subnets.data?.filter(
+        (subnet) =>
+          subnet.network_id === networkId &&
+          subnet.ip_version === 4 &&
+          subnet.allocation_pools?.length !== 0 &&
+          (!subnet.service_types?.length ||
+            subnet.service_types.includes("network:floatingip")),
+      ) ?? [])
+    : [];
+  const quota = useProjectQuotaImpact({
+    enabled: Boolean(network),
+    projectId,
+    regionId,
+    requests: [{ metricId: "floatingip", requested: 1 }],
+    serviceId: "network",
+  });
+
+  const choice =
+    address && existing && !addresses.isFetching
+      ? {
+          kind: "existing" as const,
+          floatingIpId: address.id,
+          associate: existing.associate,
+        }
+      : network &&
+          !networks.isFetching &&
+          quota.issues.length === 0 &&
+          (poolId === AUTOMATIC ||
+            (!subnets.isFetching && pools.some(({ id }) => id === poolId)))
+        ? {
+            kind: "allocate" as const,
+            pool: {
+              floatingNetworkId: network.id,
+              ...(poolId === AUTOMATIC ? {} : { subnetId: poolId }),
+            },
+          }
+        : null;
+  const close = () => {
+    if (!inFlight.current) onClose();
+  };
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
+  const uncertain = () => {
+    setLocked(true);
+    setError(
+      "The association could not be confirmed. Close this dialog and check the resource and Floating IPs list before trying again.",
+    );
+    void refresh();
+  };
+  const submit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!choice || pending || locked || inFlight.current) return;
+    inFlight.current = true;
+    setError("");
+    startTransition(async () => {
+      try {
+        const result =
+          choice.kind === "allocate"
+            ? await onAllocate(choice.pool)
+            : await choice.associate(choice.floatingIpId);
+        if (!result.ok) {
+          if (associationUncertain(result.error)) uncertain();
+          else {
+            setError(result.error.message);
+            if (
+              result.error.code === "conflict" ||
+              result.error.code === "not-found"
+            ) {
+              if (choice.kind === "allocate") setLocked(true);
+              else setSelection("");
+              void refresh();
+            }
+          }
+          return;
+        }
+        await refresh();
+        onSuccess(
+          result.data
+            ? `Floating IP ${result.data.address} allocated and associated.`
+            : result.message,
+        );
+      } catch {
+        uncertain();
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        showCloseButton={!pending}
+      >
+        <DialogHeader>
+          <DialogTitle>Associate Floating IP</DialogTitle>
+          <DialogDescription>
+            {existing
+              ? "Associate an existing address or allocate a new one for "
+              : "Allocate an address to associate with "}
+            <span className="font-mono">{fixedIpAddress}</span>. Enabled
+            services may become reachable from the public network.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" onSubmit={submit}>
+          <div className="space-y-2">
+            <Label htmlFor={`${id}-source`}>Floating IP address or pool</Label>
+            <Select
+              value={address || network ? selection : ""}
+              onValueChange={(value) => {
+                setSelection(value);
+                setPoolId(AUTOMATIC);
+                setError("");
+              }}
+              disabled={
+                pending ||
+                locked ||
+                (!availableAddresses.length && !publicNetworks.length)
+              }
+            >
+              <SelectTrigger id={`${id}-source`}>
+                <SelectValue placeholder="Select an address or pool" />
+              </SelectTrigger>
+              <SelectContent>
+                {availableAddresses.length > 0 ? (
+                  <SelectGroup>
+                    <SelectLabel>Floating IP addresses</SelectLabel>
+                    {availableAddresses.map(({ id, floating_ip_address }) => (
+                      <SelectItem key={id} value={`address:${id}`}>
+                        {floating_ip_address}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ) : null}
+                {publicNetworks.length > 0 ? (
+                  <SelectGroup>
+                    <SelectLabel>Floating IP pools</SelectLabel>
+                    {publicNetworks.map(({ id, name }) => (
+                      <SelectItem key={id} value={`network:${id}`}>
+                        {name || id}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ) : null}
+              </SelectContent>
+            </Select>
+            {existing && addresses.isError ? (
+              <MutationAlert variant="error">
+                Existing addresses could not be loaded.
+              </MutationAlert>
+            ) : null}
+            {networks.isError ? (
+              <MutationAlert variant="error">
+                Public pools could not be loaded.
+              </MutationAlert>
+            ) : null}
+            {!availableAddresses.length &&
+            !publicNetworks.length &&
+            !addresses.isError &&
+            !networks.isError ? (
+              <p className="text-sm text-muted-foreground">
+                {addresses.isFetching || networks.isFetching
+                  ? "Loading addresses and pools..."
+                  : "No addresses or pools are available."}
+              </p>
+            ) : null}
+          </div>
+          {network ? (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor={`${id}-pool`}>IPv4 address pool</Label>
+                <Select
+                  value={poolId}
+                  onValueChange={(value) => {
+                    setPoolId(value);
+                    setError("");
+                  }}
+                  disabled={pending || locked || subnets.isFetching}
+                >
+                  <SelectTrigger id={`${id}-pool`}>
+                    <SelectValue placeholder="Select an IPv4 pool" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={AUTOMATIC}>Automatic</SelectItem>
+                    {pools.map(({ id, name, cidr }) => (
+                      <SelectItem key={id} value={id}>
+                        {name ? `${name} (${cidr})` : cidr}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {subnets.isError ? (
+                  <p className="text-sm text-muted-foreground">
+                    Specific pools could not be loaded. Automatic allocation is
+                    still available.
+                  </p>
+                ) : null}
+              </div>
+              <QuotaImpactPreview
+                impacts={quota.impacts}
+                loading={quota.loading}
+                unavailableMessage={quota.unavailableMessage}
+              />
+              {quota.issues.length ? (
+                <MutationAlert variant="error">
+                  {quota.issues.join(" ")}
+                </MutationAlert>
+              ) : null}
+            </>
+          ) : null}
+          {error ? (
+            <MutationAlert variant="error">{error}</MutationAlert>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={pending}
+              onClick={close}
+            >
+              {locked ? "Close" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              loading={pending}
+              disabled={locked || !choice}
+            >
+              {network ? (
+                <>
+                  <Plus className="size-4" /> Allocate and associate
+                </>
+              ) : (
+                <>
+                  <Link2 className="size-4" /> Associate
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
