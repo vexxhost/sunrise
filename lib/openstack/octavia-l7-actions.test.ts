@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   getLoadBalancer: vi.fn(),
   getLoadBalancerListener: vi.fn(),
   getLoadBalancerPool: vi.fn(),
-  getOctaviaL7Rule: vi.fn(),
+  listOctaviaL7PolicyRules: vi.fn(),
   getOctaviaListenerL7Policy: vi.fn(),
   listOctaviaListenerL7PolicyOrder: vi.fn(),
 }));
@@ -24,7 +24,7 @@ vi.mock("@/lib/openstack/octavia-server", () => ({
   getLoadBalancer: mocks.getLoadBalancer,
   getLoadBalancerListener: mocks.getLoadBalancerListener,
   getLoadBalancerPool: mocks.getLoadBalancerPool,
-  getOctaviaL7Rule: mocks.getOctaviaL7Rule,
+  listOctaviaL7PolicyRules: mocks.listOctaviaL7PolicyRules,
   getOctaviaListenerL7Policy: mocks.getOctaviaListenerL7Policy,
   listOctaviaListenerL7PolicyOrder: mocks.listOctaviaListenerL7PolicyOrder,
 }));
@@ -83,6 +83,7 @@ const rule = {
   admin_state_up: true,
   invert: false,
   key: null,
+  l7policy_id: policyId,
 };
 const policyPath = `/v2/lbaas/l7policies/${policyId}`;
 const sourceRule = { id: ruleId, settings: pathSettings };
@@ -119,7 +120,7 @@ describe("Octavia L7 pool routing", () => {
       provisioning_status: "ACTIVE",
     });
     mocks.getOctaviaListenerL7Policy.mockResolvedValue(policy);
-    mocks.getOctaviaL7Rule.mockResolvedValue(rule);
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([rule]);
     mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
   });
 
@@ -259,22 +260,34 @@ describe("Octavia L7 pool routing", () => {
       mutate({
         action: "add-rule",
         policyId,
+        sourceRules: [],
         settings: { ...pathSettings, value },
       }),
     ).resolves.toMatchObject({ ok: false });
     expect(mocks.getLoadBalancer).not.toHaveBeenCalled();
   });
 
-  it("adds only one non-inverted, enabled PATH rule to a disabled policy", async () => {
+  it("adds an enabled, non-inverted path rule and rejects a stale empty snapshot", async () => {
     await expect(
-      mutate({ action: "add-rule", policyId, settings: pathSettings }),
+      mutate({
+        action: "add-rule",
+        policyId,
+        settings: pathSettings,
+        sourceRules: [],
+      }),
     ).resolves.toMatchObject({ ok: false });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     mocks.getOctaviaListenerL7Policy.mockResolvedValueOnce({
       ...policy,
       rules: [],
     });
-    await mutate({ action: "add-rule", policyId, settings: pathSettings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
+    await mutate({
+      action: "add-rule",
+      policyId,
+      settings: pathSettings,
+      sourceRules: [],
+    });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "POST",
@@ -329,6 +342,7 @@ describe("Octavia L7 pool routing", () => {
       mutate({
         action: "add-rule",
         policyId,
+        sourceRules: [],
         settings: { ...hostnameSettings, value },
       }),
     ).resolves.toMatchObject({
@@ -352,7 +366,8 @@ describe("Octavia L7 pool routing", () => {
       rules: [],
     });
     const settings = { ...hostnameSettings, value };
-    await mutate({ action: "add-rule", policyId, settings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
+    await mutate({ action: "add-rule", policyId, settings, sourceRules: [] });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "POST",
@@ -369,6 +384,7 @@ describe("Octavia L7 pool routing", () => {
       mutate({
         action: "add-rule",
         policyId,
+        sourceRules: [],
         settings: { ...hostnameSettings, compare_type: "STARTS_WITH" },
       } as unknown as OctaviaL7Mutation),
     ).resolves.toMatchObject({
@@ -383,7 +399,13 @@ describe("Octavia L7 pool routing", () => {
       ...policy,
       rules: [],
     });
-    await mutate({ action: "add-rule", policyId, settings: headerSettings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
+    await mutate({
+      action: "add-rule",
+      policyId,
+      settings: headerSettings,
+      sourceRules: [],
+    });
 
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -411,7 +433,9 @@ describe("Octavia L7 pool routing", () => {
   });
 
   it("updates the header name and value without changing the rule type or state", async () => {
-    mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...headerSettings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      { ...rule, ...headerSettings },
+    ]);
     await mutate({
       action: "edit-rule",
       policyId,
@@ -438,11 +462,13 @@ describe("Octavia L7 pool routing", () => {
   });
 
   it("rejects edit and deletion when the header name changes but the value does not", async () => {
-    mocks.getOctaviaL7Rule.mockResolvedValue({
-      ...rule,
-      ...headerSettings,
-      key: "X-Other",
-    });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      {
+        ...rule,
+        ...headerSettings,
+        key: "X-Other",
+      },
+    ]);
     const sourceRule = { id: ruleId, settings: headerSettings };
     await expect(
       mutate({
@@ -476,7 +502,7 @@ describe("Octavia L7 pool routing", () => {
         ...override,
       } as typeof headerSettings;
       await expect(
-        mutate({ action: "add-rule", policyId, settings }),
+        mutate({ action: "add-rule", policyId, settings, sourceRules: [] }),
       ).resolves.toMatchObject({
         ok: false,
         error: { code: "validation-failed" },
@@ -487,7 +513,9 @@ describe("Octavia L7 pool routing", () => {
   );
 
   it("updates an exact hostname without sending the rule type or allowing it to change", async () => {
-    mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...hostnameSettings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      { ...rule, ...hostnameSettings },
+    ]);
     const edit = {
       action: "edit-rule",
       policyId,
@@ -518,13 +546,15 @@ describe("Octavia L7 pool routing", () => {
       policyId,
       enabled: true,
       poolId,
-      sourceRule: { id: ruleId, settings: hostnameSettings },
-    } as const;
+      sourceRules: [{ id: ruleId, settings: hostnameSettings }],
+    } satisfies OctaviaL7Mutation;
     await expect(mutate(enable)).resolves.toMatchObject({
       ok: false,
       error: { code: "conflict" },
     });
-    mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...hostnameSettings });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      { ...rule, ...hostnameSettings },
+    ]);
     await mutate(enable);
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -537,7 +567,9 @@ describe("Octavia L7 pool routing", () => {
 
   it("edits an existing bracketed IPv6 Host rule without normalizing it", async () => {
     const existing = { ...hostnameSettings, value: "[2001:db8::10]" };
-    mocks.getOctaviaL7Rule.mockResolvedValue({ ...rule, ...existing });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      { ...rule, ...existing },
+    ]);
     await mutate({
       action: "edit-rule",
       policyId,
@@ -561,14 +593,14 @@ describe("Octavia L7 pool routing", () => {
       policyId,
       enabled: true,
       poolId,
-      sourceRule,
-    } as const;
-    await expect(
-      mutate({ ...enable, sourceRule: null }),
-    ).resolves.toMatchObject({
-      ok: false,
-      error: { code: "validation-failed" },
-    });
+      sourceRules: [sourceRule],
+    } satisfies OctaviaL7Mutation;
+    await expect(mutate({ ...enable, sourceRules: [] })).resolves.toMatchObject(
+      {
+        ok: false,
+        error: { code: "validation-failed" },
+      },
+    );
     expect(mocks.getLoadBalancer).not.toHaveBeenCalled();
     mocks.getOctaviaListenerL7Policy.mockResolvedValueOnce({
       ...policy,
@@ -582,7 +614,9 @@ describe("Octavia L7 pool routing", () => {
       { provisioning_status: "PENDING_CREATE" },
       { provisioning_status: "ERROR" },
     ]) {
-      mocks.getOctaviaL7Rule.mockResolvedValueOnce({ ...rule, ...changed });
+      mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([
+        { ...rule, ...changed },
+      ]);
       await expect(mutate(enable)).resolves.toMatchObject({ ok: false });
     }
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
@@ -635,6 +669,7 @@ describe("Octavia L7 pool routing", () => {
       ...policy,
       rules: [],
     });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
     await mutate({ action: "delete-policy", policyId });
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -655,10 +690,12 @@ describe("Octavia L7 pool routing", () => {
         admin_state_up: enabled,
         provisioning_status: "ERROR",
       });
-      mocks.getOctaviaL7Rule.mockResolvedValue({
-        ...rule,
-        provisioning_status: ruleStatus,
-      });
+      mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+        {
+          ...rule,
+          provisioning_status: ruleStatus,
+        },
+      ]);
       await expect(
         mutate({ action: "delete-rule", policyId, sourceRule }),
       ).resolves.toMatchObject({ ok: false });
@@ -670,12 +707,11 @@ describe("Octavia L7 pool routing", () => {
           action: "delete-failed-policy",
           policyId,
           poolId,
-          sourceRule,
+          sourceRules: [sourceRule],
         }),
       ).resolves.toMatchObject({ ok: true });
-      expect(mocks.getOctaviaL7Rule).toHaveBeenCalledWith(
+      expect(mocks.listOctaviaL7PolicyRules).toHaveBeenCalledWith(
         policyId,
-        ruleId,
         scope.regionId,
         scope.projectId,
       );
@@ -694,15 +730,16 @@ describe("Octavia L7 pool routing", () => {
       rules: [],
       provisioning_status: "ERROR",
     });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
     await expect(
       mutate({
         action: "delete-failed-policy",
         policyId,
         poolId,
-        sourceRule: null,
+        sourceRules: [],
       }),
     ).resolves.toMatchObject({ ok: true });
-    expect(mocks.getOctaviaL7Rule).not.toHaveBeenCalled();
+    expect(mocks.listOctaviaL7PolicyRules).toHaveBeenCalledOnce();
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "DELETE",
@@ -717,8 +754,8 @@ describe("Octavia L7 pool routing", () => {
       action: "delete-failed-policy",
       policyId,
       poolId,
-      sourceRule,
-    } as const;
+      sourceRules: [sourceRule],
+    } satisfies OctaviaL7Mutation;
     for (const overrides of [
       { provisioning_status: "ACTIVE" },
       { provisioning_status: "PENDING_UPDATE" },
@@ -738,7 +775,9 @@ describe("Octavia L7 pool routing", () => {
       { provisioning_status: "PENDING_DELETE" },
       { value: "/another-path/" },
     ]) {
-      mocks.getOctaviaL7Rule.mockResolvedValueOnce({ ...rule, ...overrides });
+      mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([
+        { ...rule, ...overrides },
+      ]);
       await expect(mutate(recovery)).resolves.toMatchObject({ ok: false });
     }
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
@@ -749,17 +788,19 @@ describe("Octavia L7 pool routing", () => {
       ...policy,
       admin_state_up: true,
     });
-    mocks.getOctaviaL7Rule.mockResolvedValue({
-      ...rule,
-      provisioning_status: "ERROR",
-    });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([
+      {
+        ...rule,
+        provisioning_status: "ERROR",
+      },
+    ]);
     await expect(
       mutate({
         action: "set-enabled",
         policyId,
         enabled: false,
         poolId,
-        sourceRule,
+        sourceRules: [sourceRule],
       }),
     ).resolves.toMatchObject({ ok: true });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
@@ -777,16 +818,17 @@ describe("Octavia L7 pool routing", () => {
       admin_state_up: true,
       rules: [],
     });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([]);
     await expect(
       mutate({
         action: "set-enabled",
         policyId,
         enabled: false,
         poolId,
-        sourceRule: null,
+        sourceRules: [],
       }),
     ).resolves.toMatchObject({ ok: true });
-    expect(mocks.getOctaviaL7Rule).not.toHaveBeenCalled();
+    expect(mocks.listOctaviaL7PolicyRules).toHaveBeenCalledOnce();
     expect(mocks.getLoadBalancerPool).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -811,11 +853,143 @@ describe("Octavia L7 pool routing", () => {
           policyId,
           enabled: false,
           poolId,
-          sourceRule: null,
+          sourceRules: [],
         }),
       ).resolves.toMatchObject({ ok: false });
-      expect(mocks.getOctaviaL7Rule).not.toHaveBeenCalled();
+      expect(mocks.listOctaviaL7PolicyRules).not.toHaveBeenCalled();
       expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     },
   );
+
+  it("adds a second rule to a disabled policy with a verified first rule", async () => {
+    await expect(
+      mutate({
+        action: "add-rule",
+        policyId,
+        settings: headerSettings,
+        sourceRules: [sourceRule],
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: `${policyPath}/rules`,
+        body: {
+          rule: { ...headerSettings, invert: false, admin_state_up: true },
+        },
+      }),
+    );
+  });
+
+  it("requires every current rule to be active and match the confirmed enable snapshot", async () => {
+    const header = { ...rule, ...headerSettings, id: otherId };
+    const enable = {
+      action: "set-enabled",
+      policyId,
+      enabled: true,
+      poolId,
+      sourceRules: [sourceRule, { id: otherId, settings: headerSettings }],
+    } satisfies OctaviaL7Mutation;
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: [{ id: otherId }, { id: ruleId }],
+    });
+    for (const returned of [
+      [rule],
+      [rule, rule],
+      [rule, { ...header, key: "X-Changed" }],
+      [rule, { ...header, provisioning_status: "PENDING_UPDATE" }],
+      [rule, { ...header, l7policy_id: thirdId }],
+    ]) {
+      mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce(returned);
+      await expect(mutate(enable)).resolves.toMatchObject({ ok: false });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    mocks.listOctaviaL7PolicyRules.mockResolvedValueOnce([header, rule]);
+    await expect(mutate(enable)).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: policyPath,
+        body: { l7policy: { admin_state_up: true } },
+      }),
+    );
+  });
+
+  it("deletes only the selected rule even if it is not the first reference", async () => {
+    const header = { ...rule, ...headerSettings, id: otherId };
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: [{ id: ruleId }, { id: otherId }],
+    });
+    mocks.listOctaviaL7PolicyRules.mockResolvedValue([header, rule]);
+    await expect(
+      mutate({
+        action: "delete-rule",
+        policyId,
+        sourceRule: { id: otherId, settings: headerSettings },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "DELETE",
+        path: `${policyPath}/rules/${otherId}`,
+      }),
+    );
+  });
+
+  it("refuses to delete when the policy omits a rule reported by the nested list", async () => {
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: [],
+    });
+    await expect(
+      mutate({ action: "delete-policy", policyId }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate references in either the submitted snapshot or Octavia's policy", async () => {
+    const enable = {
+      action: "set-enabled",
+      policyId,
+      enabled: true,
+      poolId,
+      sourceRules: [sourceRule, sourceRule],
+    } satisfies OctaviaL7Mutation;
+    await expect(mutate(enable)).resolves.toMatchObject({ ok: false });
+    expect(mocks.getLoadBalancer).not.toHaveBeenCalled();
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: [{ id: ruleId }, { id: ruleId }],
+    });
+    await expect(
+      mutate({ ...enable, sourceRules: [sourceRule] }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(mocks.listOctaviaL7PolicyRules).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not add a 51st rule", async () => {
+    const sourceRules = Array.from({ length: 50 }, (_, i) => ({
+      ...sourceRule,
+      id: `${String(i).padStart(8, "0")}-6c39-447b-9e95-c06bfb3a7e0c`,
+    }));
+    mocks.getOctaviaListenerL7Policy.mockResolvedValue({
+      ...policy,
+      rules: sourceRules.map(({ id }) => ({ id })),
+    });
+    await expect(
+      mutate({
+        action: "add-rule",
+        policyId,
+        settings: headerSettings,
+        sourceRules,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.listOctaviaL7PolicyRules).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
 });

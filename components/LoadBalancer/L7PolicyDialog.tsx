@@ -30,6 +30,7 @@ import {
   type OctaviaL7Mutation,
 } from "@/lib/openstack/octavia-l7-actions";
 import {
+  formatL7RuleMatch,
   L7_HEADER_FIELD_MAX_LENGTH,
   L7_HOST_VALUE_MAX_LENGTH,
   L7_PATH_MAX_LENGTH,
@@ -39,6 +40,7 @@ import {
   sameL7RuleSettings,
   type L7PoolPolicySettings,
   type L7RuleSettings,
+  type L7RuleSnapshot,
   type L7RoutingPool,
 } from "@/lib/openstack/octavia-l7-settings";
 import type { OctaviaListener } from "@/types/openstack";
@@ -69,6 +71,12 @@ const ruleValueField = {
   },
 };
 
+const ruleMatchField = {
+  PATH: "Path",
+  HOST_NAME: "Hostname",
+  HEADER: "HTTP header",
+};
+
 function emptyRule(type: L7RuleSettings["type"]): L7RuleSettings {
   switch (type) {
     case "PATH":
@@ -89,7 +97,13 @@ export type L7DialogTarget =
       source: L7PoolPolicySettings;
       policyOrder?: string[];
     }
-  | { action: "add-rule"; listenerId: string; policyId: string; label: string }
+  | {
+      action: "add-rule";
+      listenerId: string;
+      policyId: string;
+      label: string;
+      sourceRules: L7RuleSnapshot[];
+    }
   | {
       action: "edit-rule";
       listenerId: string;
@@ -194,12 +208,15 @@ export function L7PolicyDialog({
   };
   if (target.action === "confirm") {
     const { label, input } = target;
-    const settings =
-      "sourceRule" in input ? input.sourceRule?.settings : undefined;
     const match =
-      settings?.type === "HEADER"
-        ? `${settings.key}: ${settings.value}`
-        : settings?.value;
+      input.action === "delete-rule"
+        ? formatL7RuleMatch(input.sourceRule.settings)
+        : undefined;
+    const reviewRules =
+      input.action === "delete-failed-policy" ||
+      (input.action === "set-enabled" && input.enabled)
+        ? input.sourceRules
+        : [];
     const deleting = input.action !== "set-enabled";
     const command =
       input.action === "set-enabled"
@@ -214,7 +231,7 @@ export function L7PolicyDialog({
     const description =
       input.action === "set-enabled" ? (
         input.enabled ? (
-          "Matching requests will be routed to the selected pool when the listener is enabled."
+          "Requests that match every rule will be routed to the selected pool when the listener is enabled."
         ) : (
           "Matching requests will no longer be routed by this policy."
         )
@@ -223,12 +240,11 @@ export function L7PolicyDialog({
       ) : input.action === "delete-failed-policy" ? (
         <>
           The failed policy
-          {match ? (
-            <>
-              {" "}
-              and its rule <code className="wrap-anywhere">{match}</code>
-            </>
-          ) : null}{" "}
+          {reviewRules.length === 1
+            ? " and its rule"
+            : reviewRules.length > 1
+              ? ` and its ${reviewRules.length} rules`
+              : ""}{" "}
           will be permanently removed. Its listener and pool will remain.
         </>
       ) : (
@@ -253,7 +269,21 @@ export function L7PolicyDialog({
         pending={pending}
         error={error}
         onConfirm={() => run(input)}
-      />
+      >
+        {reviewRules.length ? (
+          <ul className="max-h-36 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
+            {reviewRules.map(({ id, settings }) => (
+              <li key={id} className="wrap-anywhere">
+                {ruleMatchField[settings.type]}{" "}
+                {settings.compare_type === "STARTS_WITH"
+                  ? "starts with"
+                  : "equals"}{" "}
+                <code>{formatL7RuleMatch(settings)}</code>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </MutationConfirmationDialog>
     );
   }
   const policyForm =
@@ -331,6 +361,7 @@ export function L7PolicyDialog({
                   action: target.action,
                   policyId: target.policyId,
                   settings: parsedRule.data,
+                  sourceRules: target.sourceRules,
                 });
               if (target.action === "edit-rule")
                 run({

@@ -25,9 +25,16 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 vi.mock("@/components/mutations/MutationConfirmationDialog", () => ({
   MutationConfirmationDialog: ({
     description,
+    children,
   }: {
     description: React.ReactNode;
-  }) => <p>{description}</p>,
+    children?: React.ReactNode;
+  }) => (
+    <>
+      <p>{description}</p>
+      {children}
+    </>
+  ),
 }));
 
 import { L7PolicyDialog } from "./L7PolicyDialog";
@@ -38,6 +45,7 @@ const policyId = "564c3265-5933-44c7-a8da-3101e2e66a29";
 const listenerId = "620630da-7cc9-45a3-97bc-f519aaa46066";
 const poolId = "283d1064-329f-4709-a0ae-764fc80cb23e";
 const ruleId = "9bc17a79-6c39-447b-9e95-c06bfb3a7e0c";
+const headerId = "e31fd12f-0ef2-453c-aa49-86c7d31d99a0";
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const active = {
   project_id: scope.projectId,
@@ -67,7 +75,7 @@ const policy: OctaviaL7Policy = {
 
 function renderPanel(
   nextPolicy: OctaviaL7Policy,
-  nextRule: OctaviaL7Rule | null = rule,
+  nextRule: OctaviaL7Rule | OctaviaL7Rule[] | null = rule,
 ) {
   return renderToStaticMarkup(
     <L7PolicyPanel
@@ -91,7 +99,11 @@ function renderPanel(
           },
         ],
         l7Policies: [nextPolicy],
-        l7Rules: nextRule ? [nextRule] : [],
+        l7Rules: Array.isArray(nextRule)
+          ? nextRule
+          : nextRule
+            ? [nextRule]
+            : [],
       }}
       supportsChanges
       busy={false}
@@ -133,14 +145,16 @@ describe("Octavia L7 error recovery controls", () => {
             action: "delete-failed-policy",
             policyId,
             poolId,
-            sourceRule: {
-              id: ruleId,
-              settings: {
-                type: "PATH",
-                compare_type: "EQUAL_TO",
-                value: "/ready",
+            sourceRules: [
+              {
+                id: ruleId,
+                settings: {
+                  type: "PATH",
+                  compare_type: "EQUAL_TO",
+                  value: "/ready",
+                },
               },
-            },
+            ],
           },
         }}
         scope={scope}
@@ -193,7 +207,7 @@ describe("Octavia L7 error recovery controls", () => {
       expect(markup).toContain(value);
       expect(markup).toContain("Edit rule");
       expect(markup).toContain("Enable policy");
-      expect(markup).not.toContain("Add rule");
+      expect(markup).toContain("Add rule");
     },
   );
 
@@ -211,6 +225,30 @@ describe("Octavia L7 error recovery controls", () => {
     expect(markup).toContain("X-Release-Channel:");
     expect(markup).toContain("Preview-v2");
     expect(markup).toContain("Edit rule");
-    expect(markup).not.toContain("Add rule");
+    expect(markup).toContain("Add rule");
+  });
+
+  it("labels combined matching and targets each rule independently", () => {
+    const header = {
+      ...rule,
+      id: headerId,
+      type: "HEADER",
+      key: "X-Release",
+      value: "preview",
+    };
+    const combined = {
+      ...policy,
+      admin_state_up: false,
+      rules: [{ id: ruleId }, { id: headerId }],
+    };
+    const markup = renderPanel(combined, [rule, header]);
+    expect(markup).toContain("All must match");
+    expect(markup).toContain('aria-label="Edit rule 1: /ready"');
+    expect(markup).toContain('aria-label="Delete rule 2: X-Release: preview"');
+    expect(markup).toContain("Enable policy");
+    expect(markup).toContain("Add rule");
+    const incompleteMarkup = renderPanel(combined, [rule]);
+    expect(incompleteMarkup).not.toContain("Enable policy");
+    expect(incompleteMarkup).not.toContain("Delete rule");
   });
 });

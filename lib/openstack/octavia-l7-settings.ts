@@ -11,6 +11,7 @@ export const L7_PATH_COMPARISONS = ["STARTS_WITH", "EQUAL_TO"] as const;
 export const L7_PATH_MAX_LENGTH = 255;
 export const L7_HOST_VALUE_MAX_LENGTH = 255;
 export const L7_HEADER_FIELD_MAX_LENGTH = 255;
+export const L7_POLICY_MAX_RULES = 50;
 export const L7_POOL_ACTION = "REDIRECT_TO_POOL";
 
 const l7PathRuleSchema = z
@@ -90,6 +91,18 @@ export const l7RuleSettingsSchema = z.discriminatedUnion("type", [
 
 export type L7RuleSettings = z.infer<typeof l7RuleSettingsSchema>;
 
+export const l7RuleSnapshotSchema = z.strictObject({
+  id: z.uuid().toLowerCase(),
+  settings: l7RuleSettingsSchema,
+});
+
+export const l7RuleSetSnapshotSchema = z
+  .array(l7RuleSnapshotSchema)
+  .max(L7_POLICY_MAX_RULES)
+  .refine((rules) => new Set(rules.map(({ id }) => id)).size === rules.length);
+
+export type L7RuleSnapshot = z.infer<typeof l7RuleSnapshotSchema>;
+
 export const l7PoolPolicySchema = z
   .object({
     name: z.string().max(255),
@@ -116,8 +129,13 @@ export function isL7HttpPool(
 }
 
 export function l7PolicyRuleIds(policy: Pick<OctaviaL7Policy, "rules">) {
-  const parsed = z.array(z.object({ id: z.uuid() })).safeParse(policy.rules);
-  return parsed.success ? parsed.data.map(({ id }) => id) : null;
+  const parsed = z
+    .array(z.object({ id: z.uuid().toLowerCase() }))
+    .max(L7_POLICY_MAX_RULES)
+    .safeParse(policy.rules);
+  if (!parsed.success) return null;
+  const ids = parsed.data.map(({ id }) => id);
+  return new Set(ids).size === ids.length ? ids : null;
 }
 
 export function readL7PolicyOrder(
@@ -176,6 +194,46 @@ export function sameL7RuleSettings(a: L7RuleSettings, b: L7RuleSettings) {
     a.value === b.value &&
     (a.type !== "HEADER" || (b.type === "HEADER" && a.key === b.key))
   );
+}
+
+export function readL7RuleSet(
+  policy: Pick<OctaviaL7Policy, "id" | "rules">,
+  rules: readonly OctaviaL7Rule[],
+): L7RuleSnapshot[] | null {
+  const ids = l7PolicyRuleIds(policy);
+  if (!ids || ids.length !== rules.length) return null;
+  const remaining = new Set(ids);
+  const result: L7RuleSnapshot[] = [];
+  for (const rule of rules) {
+    if (typeof rule?.id !== "string" || rule.l7policy_id !== policy.id)
+      return null;
+    const id = rule.id.toLowerCase();
+    if (!remaining.delete(id)) return null;
+    const settings = readL7RuleSettings(rule);
+    if (!settings) return null;
+    result.push({ id, settings });
+  }
+  return result;
+}
+
+export function sameL7RuleSet(
+  current: L7RuleSnapshot[],
+  before: L7RuleSnapshot[],
+) {
+  if (current.length !== before.length) return false;
+  const settingsById = new Map(
+    current.map(({ id, settings }) => [id, settings]),
+  );
+  return before.every(({ id, settings }) => {
+    const latest = settingsById.get(id);
+    return latest !== undefined && sameL7RuleSettings(latest, settings);
+  });
+}
+
+export function formatL7RuleMatch(settings: L7RuleSettings) {
+  return settings.type === "HEADER"
+    ? `${settings.key}: ${settings.value}`
+    : settings.value;
 }
 
 export function sameL7PoolPolicy(
