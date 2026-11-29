@@ -3,7 +3,11 @@
 import { Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import {
+  CompactResourceTagList,
+  ResourceTagBadge,
+  type ResourceTagItem,
+} from "@/components/resources/ResourceTagBadge";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -11,6 +15,11 @@ import {
   OCTAVIA_MAX_RESOURCE_TAG_LENGTH,
   OCTAVIA_MAX_RESOURCE_TAGS,
 } from "@/lib/openstack/octavia-tags";
+import {
+  octaviaTagFilterError,
+  octaviaTagFilterHref,
+  type OctaviaTagFilter,
+} from "@/lib/openstack/octavia-tag-filters";
 import {
   decodeTagFromEditor,
   encodeTagForEditor,
@@ -28,7 +37,39 @@ export function octaviaTagsFromDrafts(drafts: OctaviaTagDraft[]) {
     .filter((tag) => tag.length > 0);
 }
 
-export function OctaviaTagList({ tags }: { tags?: string[] }) {
+function octaviaTagItem(
+  tag: string,
+  filteringUnavailable: boolean,
+): ResourceTagItem {
+  const label = formatOctaviaTag(tag);
+  if (filteringUnavailable)
+    return { label, title: "Load balancer tag filtering is unavailable." };
+  const filter: OctaviaTagFilter = { mode: "all", tags: [tag] };
+  if (octaviaTagFilterError(filter)) {
+    return {
+      label,
+      title:
+        "This tag cannot be represented exactly in a load balancer list filter.",
+    };
+  }
+  return {
+    label,
+    link: {
+      href: octaviaTagFilterHref(filter),
+      label: `Show load balancers tagged ${label}`,
+    },
+  };
+}
+
+export function OctaviaTagList({
+  tags,
+  compact = false,
+  filteringUnavailable = false,
+}: {
+  tags?: string[];
+  compact?: boolean;
+  filteringUnavailable?: boolean;
+}) {
   if (!Array.isArray(tags)) {
     return <span className="text-muted-foreground">Unavailable</span>;
   }
@@ -36,18 +77,13 @@ export function OctaviaTagList({ tags }: { tags?: string[] }) {
     return <span className="text-muted-foreground">None</span>;
   }
 
+  const items = tags.map((tag) => octaviaTagItem(tag, filteringUnavailable));
+  if (compact) return <CompactResourceTagList items={items} />;
+
   return (
     <span className="flex max-w-full flex-wrap gap-1">
-      {tags.map((tag, index) => (
-        <Badge
-          className="max-w-full font-mono text-xs"
-          key={`${index}-${tag}`}
-          variant="secondary"
-        >
-          <span className="truncate" title={formatOctaviaTag(tag)}>
-            {formatOctaviaTag(tag)}
-          </span>
-        </Badge>
+      {items.map((item, index) => (
+        <ResourceTagBadge key={`${index}-${item.label}`} item={item} />
       ))}
     </span>
   );

@@ -77,6 +77,7 @@ describe("Octavia load balancer tag filters", () => {
     { tag: "prod/deploy" },
     { tag: "prod,deploy" },
     { tag: "x".repeat(61) },
+    { tag: "\ud800" },
     { tag: Array.from({ length: 51 }, (_, index) => `env:${index}`) },
   ])("rejects invalid filter parameters: %j", (params) => {
     expect(parseOctaviaTagFilterSearchParams(params)).toEqual({

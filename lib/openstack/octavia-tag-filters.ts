@@ -15,9 +15,11 @@ export function octaviaTagFilterError({ tags }: OctaviaTagFilter) {
   if (!tags.length) return "Add at least one tag.";
   const checked = validateOctaviaTags(tags);
   if (!checked.ok) return checked.error;
-  if (
-    encodeOctaviaTagFilter("", { mode: "any", tags }).toString().length > 4_096
-  ) {
+  const params = encodeOctaviaTagFilter("", { mode: "any", tags });
+  if (params.getAll(TAG_PARAM).some((tag, index) => tag !== tags[index])) {
+    return "Each tag must be representable as Unicode in a filter link.";
+  }
+  if (params.toString().length > 4_096) {
     return "The combined tag filter is too long. Remove some tags.";
   }
   return null;
@@ -67,6 +69,10 @@ export function octaviaTagFilterShareUrl(currentUrl: string) {
   const url = new URL(currentUrl);
   url.searchParams.delete("create");
   return url.toString();
+}
+
+export function octaviaTagFilterHref(filter: OctaviaTagFilter) {
+  return `/networking/load-balancers?${withOctaviaTagFilter("", filter).toString()}`;
 }
 
 export function loadBalancerMatchesTagFilter(
