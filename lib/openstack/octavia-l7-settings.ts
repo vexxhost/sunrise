@@ -10,6 +10,7 @@ import type {
 export const L7_PATH_COMPARISONS = ["STARTS_WITH", "EQUAL_TO"] as const;
 export const L7_PATH_MAX_LENGTH = 255;
 export const L7_HOST_VALUE_MAX_LENGTH = 255;
+export const L7_HEADER_FIELD_MAX_LENGTH = 255;
 export const L7_POOL_ACTION = "REDIRECT_TO_POOL";
 
 const l7PathRuleSchema = z
@@ -60,9 +61,31 @@ const l7HostnameRuleSchema = z.strictObject({
     }, "Enter a hostname, IPv4 address, or bracketed IPv6 address (for example, [2001:db8::10]), with an optional port."),
 });
 
+const l7HeaderRuleSchema = z.strictObject({
+  type: z.literal("HEADER"),
+  compare_type: z.literal("EQUAL_TO"),
+  key: z
+    .string()
+    .min(1, "Enter a header name.")
+    .max(L7_HEADER_FIELD_MAX_LENGTH)
+    .refine(
+      (key) => !/[^a-z0-9_-]/i.test(key),
+      "Use letters, numbers, hyphens, or underscores in the header name.",
+    ),
+  value: z
+    .string()
+    .min(1, "Enter a header value.")
+    .max(L7_HEADER_FIELD_MAX_LENGTH)
+    .refine(
+      (value) => !/[^a-z0-9._~:/@+-]/i.test(value),
+      "Enter a single header value using letters, numbers, or . _ ~ : / @ + -.",
+    ),
+});
+
 export const l7RuleSettingsSchema = z.discriminatedUnion("type", [
   l7PathRuleSchema,
   l7HostnameRuleSchema,
+  l7HeaderRuleSchema,
 ]);
 
 export type L7RuleSettings = z.infer<typeof l7RuleSettingsSchema>;
@@ -131,12 +154,17 @@ export function readL7PoolPolicy(policy: OctaviaL7Policy) {
 }
 
 export function readL7RuleSettings(rule: OctaviaL7Rule) {
-  if (rule.invert !== false || rule.admin_state_up !== true || rule.key != null)
+  if (
+    rule.invert !== false ||
+    rule.admin_state_up !== true ||
+    (rule.type !== "HEADER" && rule.key != null)
+  )
     return null;
   const parsed = l7RuleSettingsSchema.safeParse({
     type: rule.type,
     compare_type: rule.compare_type,
     value: rule.value,
+    ...(rule.type === "HEADER" ? { key: rule.key } : {}),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -145,7 +173,8 @@ export function sameL7RuleSettings(a: L7RuleSettings, b: L7RuleSettings) {
   return (
     a.type === b.type &&
     a.compare_type === b.compare_type &&
-    a.value === b.value
+    a.value === b.value &&
+    (a.type !== "HEADER" || (b.type === "HEADER" && a.key === b.key))
   );
 }
 

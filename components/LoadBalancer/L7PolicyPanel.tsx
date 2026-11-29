@@ -207,7 +207,9 @@ export function L7PolicyPanel({
                             <div key={item.id}>
                               {item.type === "HOST_NAME"
                                 ? "Hostname"
-                                : formatOctaviaStatus(item.type)}{" "}
+                                : item.type === "HEADER"
+                                  ? "HTTP header"
+                                  : formatOctaviaStatus(item.type)}{" "}
                               {item.invert ? "not " : ""}
                               {formatOctaviaStatus(item.compare_type)}{" "}
                               {item.key ? (

@@ -30,6 +30,7 @@ import {
   type OctaviaL7Mutation,
 } from "@/lib/openstack/octavia-l7-actions";
 import {
+  L7_HEADER_FIELD_MAX_LENGTH,
   L7_HOST_VALUE_MAX_LENGTH,
   L7_PATH_MAX_LENGTH,
   l7PoolPolicySchema,
@@ -53,6 +54,31 @@ type RuleSnapshot = Extract<
   OctaviaL7Mutation,
   { action: "edit-rule" }
 >["sourceRule"];
+
+const ruleValueField = {
+  PATH: { label: "Path", placeholder: "/api/", maxLength: L7_PATH_MAX_LENGTH },
+  HOST_NAME: {
+    label: "Host (optional port)",
+    placeholder: "app.example.test",
+    maxLength: L7_HOST_VALUE_MAX_LENGTH,
+  },
+  HEADER: {
+    label: "Header value",
+    placeholder: "preview",
+    maxLength: L7_HEADER_FIELD_MAX_LENGTH,
+  },
+};
+
+function emptyRule(type: L7RuleSettings["type"]): L7RuleSettings {
+  switch (type) {
+    case "PATH":
+      return { type, compare_type: "STARTS_WITH", value: "" };
+    case "HEADER":
+      return { type, compare_type: "EQUAL_TO", key: "", value: "" };
+    case "HOST_NAME":
+      return { type, compare_type: "EQUAL_TO", value: "" };
+  }
+}
 
 export type L7DialogTarget =
   | { action: "create-policy" }
@@ -120,7 +146,7 @@ export function L7PolicyDialog({
   const [rule, setRule] = useState<L7RuleSettings>(() =>
     target.action === "edit-rule"
       ? target.sourceRule.settings
-      : { type: "PATH", compare_type: "STARTS_WITH", value: "" },
+      : emptyRule("PATH"),
   );
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -168,6 +194,12 @@ export function L7PolicyDialog({
   };
   if (target.action === "confirm") {
     const { label, input } = target;
+    const settings =
+      "sourceRule" in input ? input.sourceRule?.settings : undefined;
+    const match =
+      settings?.type === "HEADER"
+        ? `${settings.key}: ${settings.value}`
+        : settings?.value;
     const deleting = input.action !== "set-enabled";
     const command =
       input.action === "set-enabled"
@@ -191,19 +223,19 @@ export function L7PolicyDialog({
       ) : input.action === "delete-failed-policy" ? (
         <>
           The failed policy
-          {input.sourceRule ? (
+          {match ? (
             <>
               {" "}
-              and its rule{" "}
-              <code className="wrap-anywhere">
-                {input.sourceRule.settings.value}
-              </code>
+              and its rule <code className="wrap-anywhere">{match}</code>
             </>
           ) : null}{" "}
           will be permanently removed. Its listener and pool will remain.
         </>
       ) : (
-        "The rule will be removed. The policy will stay disabled."
+        <>
+          The rule <code className="wrap-anywhere">{match}</code> will be
+          removed. The policy will stay disabled.
+        </>
       );
     return (
       <MutationConfirmationDialog
@@ -230,6 +262,7 @@ export function L7PolicyDialog({
   const title = verb + (policyForm ? " routing policy" : " rule");
   const parsedPolicy = l7PoolPolicySchema.safeParse(policy);
   const parsedRule = l7RuleSettingsSchema.safeParse(rule);
+  const valueField = ruleValueField[rule.type];
   const matchingPool = pools.some(({ id }) => id === policy.redirect_pool_id);
   const matchingListener = listeners.some(({ id }) => id === listenerId);
   const nextPosition = Number(position);
@@ -406,11 +439,7 @@ export function L7PolicyDialog({
                   value={rule.type}
                   onValueChange={(type: L7RuleSettings["type"]) => {
                     setAttempted(false);
-                    setRule(
-                      type === "HOST_NAME"
-                        ? { type, compare_type: "EQUAL_TO", value: "" }
-                        : { type, compare_type: "STARTS_WITH", value: "" },
-                    );
+                    setRule(emptyRule(type));
                   }}
                   disabled={pending || target.action === "edit-rule"}
                 >
@@ -420,6 +449,7 @@ export function L7PolicyDialog({
                   <SelectContent>
                     <SelectItem value="PATH">Path</SelectItem>
                     <SelectItem value="HOST_NAME">Hostname</SelectItem>
+                    <SelectItem value="HEADER">HTTP header</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -445,22 +475,31 @@ export function L7PolicyDialog({
                   <Input id="l7-rule-comparison" value="Equals" readOnly />
                 )}
               </div>
+              {rule.type === "HEADER" ? (
+                <div className="space-y-2">
+                  <Label htmlFor="l7-rule-key">Header name</Label>
+                  <Input
+                    id="l7-rule-key"
+                    required
+                    placeholder="X-Release-Channel"
+                    value={rule.key}
+                    maxLength={L7_HEADER_FIELD_MAX_LENGTH}
+                    className="font-mono"
+                    disabled={pending}
+                    onChange={(event) =>
+                      setRule({ ...rule, key: event.target.value })
+                    }
+                  />
+                </div>
+              ) : null}
               <div className="space-y-2">
-                <Label htmlFor="l7-rule-value">
-                  {rule.type === "PATH" ? "Path" : "Host (optional port)"}
-                </Label>
+                <Label htmlFor="l7-rule-value">{valueField.label}</Label>
                 <Input
                   id="l7-rule-value"
                   required
-                  placeholder={
-                    rule.type === "PATH" ? "/api/" : "app.example.test"
-                  }
+                  placeholder={valueField.placeholder}
                   value={rule.value}
-                  maxLength={
-                    rule.type === "PATH"
-                      ? L7_PATH_MAX_LENGTH
-                      : L7_HOST_VALUE_MAX_LENGTH
-                  }
+                  maxLength={valueField.maxLength}
                   className="font-mono"
                   disabled={pending}
                   onChange={(event) =>
