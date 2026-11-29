@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { unstable_rethrow } from "next/navigation";
 
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
@@ -22,26 +23,29 @@ import {
   isL7HttpListener,
   isL7HttpPool,
   L7_POOL_ACTION,
+  L7_POLICY_MAX_RULES,
   l7PolicyRuleIds,
   l7PoolPolicySchema,
   l7RuleSettingsSchema,
+  l7RuleSetSnapshotSchema,
+  l7RuleSnapshotSchema,
   readL7PoolPolicy,
-  readL7RuleSettings,
+  readL7RuleSet,
   sameL7PoolPolicy,
   sameL7RuleSettings,
+  sameL7RuleSet,
 } from "@/lib/openstack/octavia-l7-settings";
 import {
   getLoadBalancer,
   getLoadBalancerListener,
   getLoadBalancerPool,
-  getOctaviaL7Rule,
   getOctaviaListenerL7Policy,
+  listOctaviaL7PolicyRules,
   listOctaviaListenerL7PolicyOrder,
 } from "@/lib/openstack/octavia-server";
 import { OpenStackRequestError } from "@/lib/openstack/request";
 
 const idSchema = z.uuid().toLowerCase();
-const ruleSnapshot = z.object({ id: idSchema, settings: l7RuleSettingsSchema });
 const orderChange = z
   .object({
     before: z.array(idSchema).min(2),
@@ -66,31 +70,32 @@ const mutationSchema = z.discriminatedUnion("action", [
       policyId: idSchema,
       enabled: z.boolean(),
       poolId: idSchema,
-      sourceRule: ruleSnapshot.nullable(),
+      sourceRules: l7RuleSetSnapshotSchema,
     })
-    .refine(({ enabled, sourceRule }) => !enabled || sourceRule !== null),
+    .refine(({ enabled, sourceRules }) => !enabled || sourceRules.length > 0),
   z.object({ action: z.literal("delete-policy"), policyId: idSchema }),
   z.object({
     action: z.literal("delete-failed-policy"),
     policyId: idSchema,
     poolId: idSchema,
-    sourceRule: ruleSnapshot.nullable(),
+    sourceRules: l7RuleSetSnapshotSchema,
   }),
   z.object({
     action: z.literal("add-rule"),
     policyId: idSchema,
+    sourceRules: l7RuleSetSnapshotSchema,
     settings: l7RuleSettingsSchema,
   }),
   z.object({
     action: z.literal("edit-rule"),
     policyId: idSchema,
-    sourceRule: ruleSnapshot,
+    sourceRule: l7RuleSnapshotSchema,
     settings: l7RuleSettingsSchema,
   }),
   z.object({
     action: z.literal("delete-rule"),
     policyId: idSchema,
-    sourceRule: ruleSnapshot,
+    sourceRule: l7RuleSnapshotSchema,
   }),
 ]);
 
@@ -234,16 +239,11 @@ export async function mutateOctaviaL7Action(
         projectId,
       );
       const current = readL7PoolPolicy(policy);
-      const rules = l7PolicyRuleIds(policy);
-      if (
-        !current ||
-        !rules ||
-        rules.length > 1 ||
-        typeof policy.admin_state_up !== "boolean"
-      ) {
+      const ruleIds = l7PolicyRuleIds(policy);
+      if (!current || !ruleIds || typeof policy.admin_state_up !== "boolean") {
         return unavailable(
           active,
-          "Only pool routing policies with one supported rule or no rules can be changed here.",
+          "This pool routing policy or its rule list could not be verified.",
         );
       }
       const deletingFailedPolicy = value.action === "delete-failed-policy";
@@ -271,58 +271,65 @@ export async function mutateOctaviaL7Action(
           "Disable the routing policy before changing or deleting it.",
         );
       }
-      if (value.action === "delete-policy" && rules.length) {
+      if (value.action === "delete-policy" && ruleIds.length) {
         return conflict(
           active,
-          "Remove the routing rule before deleting its policy.",
+          "Remove all routing rules before deleting their policy.",
         );
       }
-      if (value.action === "add-rule" && rules.length) {
-        return conflict(active, "This policy already has a routing rule.");
+      if (
+        value.action === "add-rule" &&
+        ruleIds.length >= L7_POLICY_MAX_RULES
+      ) {
+        return unavailable(
+          active,
+          `A routing policy can have at most ${L7_POLICY_MAX_RULES} rules.`,
+        );
       }
       if (
-        "sourceRule" in value &&
-        (rules[0] ?? null) !== (value.sourceRule?.id ?? null)
+        ("sourceRule" in value && !ruleIds.includes(value.sourceRule.id)) ||
+        ("sourceRules" in value &&
+          (ruleIds.length !== value.sourceRules.length ||
+            value.sourceRules.some(({ id }) => !ruleIds.includes(id))))
       ) {
         return conflict(
           active,
-          "The routing rule changed. Refresh and try again.",
+          "The routing rules changed. Refresh and try again.",
         );
       }
-      let currentRule;
-      if (rules.length) {
-        const rule = await getOctaviaL7Rule(
-          policy.id,
-          rules[0],
-          regionId,
-          projectId,
-        );
-        const allowRuleError =
-          deletingFailedPolicy ||
-          value.action === "delete-rule" ||
-          (value.action === "set-enabled" && !value.enabled);
-        if (
-          !(allowRuleError
-            ? canChangeOctaviaListener(rule)
-            : canChangeOctaviaListeners(rule))
+      const rules = await listOctaviaL7PolicyRules(
+        policy.id,
+        regionId,
+        projectId,
+      );
+      const allowRuleError =
+        deletingFailedPolicy ||
+        value.action === "delete-rule" ||
+        (value.action === "set-enabled" && !value.enabled);
+      const snapshots = readL7RuleSet(policy, rules);
+      if (
+        !snapshots ||
+        !rules.every(
+          allowRuleError ? canChangeOctaviaListener : canChangeOctaviaListeners,
         )
-          return conflict(active);
-        currentRule = readL7RuleSettings(rule);
-        if (!currentRule)
-          return unavailable(
-            active,
-            "This routing rule uses an unsupported type, comparison, or value.",
-          );
+      ) {
+        return conflict(
+          active,
+          "The routing rules changed, are unsupported, or are still being provisioned. Refresh and try again.",
+        );
       }
       if (
-        "sourceRule" in value &&
-        value.sourceRule &&
-        (!currentRule ||
-          !sameL7RuleSettings(currentRule, value.sourceRule.settings))
+        ("sourceRule" in value &&
+          !snapshots.some(
+            ({ id, settings }) =>
+              id === value.sourceRule.id &&
+              sameL7RuleSettings(settings, value.sourceRule.settings),
+          )) ||
+        ("sourceRules" in value && !sameL7RuleSet(snapshots, value.sourceRules))
       )
         return conflict(
           active,
-          "The routing rule changed. Refresh and try again.",
+          "The routing rules changed. Refresh and try again.",
         );
       switch (value.action) {
         case "edit-policy": {
@@ -414,6 +421,7 @@ export async function mutateOctaviaL7Action(
         );
     }
   } catch (error) {
+    unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {
       return mutationFailure(
         mutationErrorForStatus(error.status, "read routing resources"),

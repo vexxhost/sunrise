@@ -1027,6 +1027,16 @@ async function readL7PolicyRules(scope: OctaviaScope, policyId: string) {
     .map((rule) => ({ ...rule, l7policy_id: policyId }));
 }
 
+export async function listOctaviaL7PolicyRules(
+  policyId: string,
+  regionId?: string,
+  projectId?: string,
+) {
+  const id = requireUuid(policyId, "L7 policy ID");
+  const scope = await resolveScope(regionId, projectId);
+  return readL7PolicyRules(scope, id);
+}
+
 export async function getLoadBalancerListenerRouting(
   loadBalancerId: string,
   id: string,

@@ -33,12 +33,14 @@ import {
   octaviaStatusVariant,
 } from "@/lib/openstack/octavia";
 import {
+  formatL7RuleMatch,
   isL7HttpListener,
   isL7HttpPool,
+  L7_POLICY_MAX_RULES,
   l7PolicyRuleIds,
   readL7PolicyOrder,
   readL7PoolPolicy,
-  readL7RuleSettings,
+  readL7RuleSet,
   type L7RoutingPool,
 } from "@/lib/openstack/octavia-l7-settings";
 import type { OctaviaLoadBalancerDetails } from "@/types/openstack";
@@ -145,24 +147,18 @@ export function L7PolicyPanel({
                 const rules = l7Rules.filter(
                   (rule) => rule.l7policy_id === policy.id,
                 );
-                const rule = rules[0];
                 const ruleIds = l7PolicyRuleIds(policy);
                 const current = readL7PoolPolicy(policy);
-                const settings = rule && readL7RuleSettings(rule);
-                const ruleSnapshot =
-                  rule && settings ? { id: rule.id, settings } : undefined;
-                const ruleRefsMatch =
-                  ruleIds?.length === rules.length &&
-                  (!ruleIds.length ||
-                    (ruleIds.length === 1 &&
-                      ruleIds[0] === rule?.id &&
-                      Boolean(ruleSnapshot)));
+                const ruleSnapshots = readL7RuleSet(policy, rules);
+                const snapshotById = new Map(
+                  ruleSnapshots?.map((snapshot) => [snapshot.id, snapshot]),
+                );
                 const manageable =
                   supportsChanges &&
                   listener &&
                   isL7HttpListener(listener) &&
                   current &&
-                  ruleRefsMatch &&
+                  ruleSnapshots !== null &&
                   typeof policy.admin_state_up === "boolean";
                 const ready =
                   !busy &&
@@ -170,12 +166,8 @@ export function L7PolicyPanel({
                 const active = policy.provisioning_status === "ACTIVE";
                 const failed = policy.provisioning_status === "ERROR";
                 const disabledPolicy = policy.admin_state_up === false;
-                const ruleActive = Boolean(
-                  rule && canChangeOctaviaListeners(rule),
-                );
-                const ruleSettled = Boolean(
-                  rule && canChangeOctaviaListener(rule),
-                );
+                const rulesActive = rules.every(canChangeOctaviaListeners);
+                const rulesSettled = rules.every(canChangeOctaviaListener);
                 const label = policy.name || policy.id;
                 const listenerId = policy.listener_id;
                 const policyId = policy.id;
@@ -202,25 +194,102 @@ export function L7PolicyPanel({
                         "-"}
                     </TableCell>
                     <TableCell className="max-w-56 whitespace-normal wrap-anywhere">
+                      {ruleSnapshots && ruleSnapshots.length > 1 ? (
+                        <Badge variant="outline" className="mb-1">
+                          All must match
+                        </Badge>
+                      ) : null}
                       {rules.length
-                        ? rules.map((item) => (
-                            <div key={item.id}>
-                              {item.type === "HOST_NAME"
-                                ? "Hostname"
-                                : item.type === "HEADER"
-                                  ? "HTTP header"
-                                  : formatOctaviaStatus(item.type)}{" "}
-                              {item.invert ? "not " : ""}
-                              {formatOctaviaStatus(item.compare_type)}{" "}
-                              {item.key ? (
-                                <span className="font-mono">{item.key}: </span>
-                              ) : null}
-                              <span className="font-mono">{item.value}</span>
-                              {!item.admin_state_up ? " (disabled)" : ""}
-                              {isOctaviaProvisioning(item) ? " (pending)" : ""}
-                            </div>
-                          ))
-                        : ruleIds?.length
+                        ? rules.map((item, index) => {
+                            const snapshot =
+                              typeof item.id === "string"
+                                ? snapshotById.get(item.id.toLowerCase())
+                                : undefined;
+                            const ruleLabel =
+                              snapshot && formatL7RuleMatch(snapshot.settings);
+                            return (
+                              <div
+                                key={item.id}
+                                className="flex items-start justify-between gap-2"
+                              >
+                                <span className="min-w-0 wrap-anywhere">
+                                  {item.type === "HOST_NAME"
+                                    ? "Hostname"
+                                    : item.type === "HEADER"
+                                      ? "HTTP header"
+                                      : formatOctaviaStatus(item.type)}{" "}
+                                  {item.invert ? "not " : ""}
+                                  {formatOctaviaStatus(item.compare_type)}{" "}
+                                  {item.key ? (
+                                    <span className="font-mono">
+                                      {item.key}:{" "}
+                                    </span>
+                                  ) : null}
+                                  <span className="font-mono">
+                                    {item.value}
+                                  </span>
+                                  {!item.admin_state_up ? " (disabled)" : ""}
+                                  {isOctaviaProvisioning(item)
+                                    ? " (pending)"
+                                    : ""}
+                                </span>
+                                {manageable &&
+                                disabledPolicy &&
+                                !failed &&
+                                snapshot ? (
+                                  <span className="flex shrink-0 items-center gap-1">
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      aria-label={`Edit rule ${index + 1}: ${ruleLabel}`}
+                                      title="Edit rule"
+                                      disabled={
+                                        !ready || !active || !rulesActive
+                                      }
+                                      onClick={() =>
+                                        open({
+                                          action: "edit-rule",
+                                          label,
+                                          listenerId,
+                                          policyId,
+                                          sourceRule: snapshot,
+                                        })
+                                      }
+                                    >
+                                      <Pencil />
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      tone="danger"
+                                      aria-label={`Delete rule ${index + 1}: ${ruleLabel}`}
+                                      title="Delete rule"
+                                      disabled={
+                                        !ready || !active || !rulesSettled
+                                      }
+                                      onClick={() =>
+                                        open({
+                                          action: "confirm",
+                                          label,
+                                          listenerId,
+                                          input: {
+                                            action: "delete-rule",
+                                            policyId,
+                                            sourceRule: snapshot,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      <Trash2 />
+                                    </Button>
+                                  </span>
+                                ) : null}
+                              </div>
+                            );
+                          })
+                        : ruleIds === null || ruleIds.length
                           ? "Unavailable"
                           : "No rules"}
                     </TableCell>
@@ -246,7 +315,7 @@ export function L7PolicyPanel({
                     </TableCell>
                     {supportsChanges ? (
                       <TableCell className="text-right">
-                        {manageable ? (
+                        {manageable && ruleSnapshots ? (
                           <DropdownMenu modal={false}>
                             <DropdownMenuTrigger asChild>
                               <Button
@@ -264,7 +333,7 @@ export function L7PolicyPanel({
                               {failed ? (
                                 <DropdownMenuItem
                                   variant="destructive"
-                                  disabled={Boolean(rule) && !ruleSettled}
+                                  disabled={!rulesSettled}
                                   onSelect={() =>
                                     open({
                                       action: "confirm",
@@ -274,7 +343,7 @@ export function L7PolicyPanel({
                                         action: "delete-failed-policy",
                                         policyId,
                                         poolId: current.redirect_pool_id,
-                                        sourceRule: ruleSnapshot ?? null,
+                                        sourceRules: ruleSnapshots,
                                       },
                                     })
                                   }
@@ -288,7 +357,7 @@ export function L7PolicyPanel({
                                     disabled={
                                       !active ||
                                       !poolChoices.length ||
-                                      (Boolean(rule) && !ruleActive)
+                                      !rulesActive
                                     }
                                     onSelect={() => {
                                       const policyOrder = listener
@@ -315,85 +384,55 @@ export function L7PolicyPanel({
                                   >
                                     <Pencil /> Edit policy
                                   </DropdownMenuItem>
-                                  {ruleSnapshot ? (
-                                    <>
-                                      <DropdownMenuItem
-                                        disabled={!active || !ruleActive}
-                                        onSelect={() =>
-                                          open({
-                                            action: "edit-rule",
-                                            label,
-                                            listenerId,
+                                  <DropdownMenuItem
+                                    disabled={
+                                      !active ||
+                                      !rulesActive ||
+                                      ruleSnapshots.length >=
+                                        L7_POLICY_MAX_RULES
+                                    }
+                                    onSelect={() =>
+                                      open({
+                                        action: "add-rule",
+                                        label,
+                                        listenerId,
+                                        policyId,
+                                        sourceRules: ruleSnapshots,
+                                      })
+                                    }
+                                  >
+                                    <Plus /> Add rule
+                                  </DropdownMenuItem>
+                                  {!ruleSnapshots.length ? (
+                                    <DropdownMenuItem
+                                      variant="destructive"
+                                      onSelect={() =>
+                                        open({
+                                          action: "confirm",
+                                          label,
+                                          listenerId,
+                                          input: {
+                                            action: "delete-policy",
                                             policyId,
-                                            sourceRule: ruleSnapshot,
-                                          })
-                                        }
-                                      >
-                                        <Pencil /> Edit rule
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem
-                                        variant="destructive"
-                                        disabled={!active || !ruleSettled}
-                                        onSelect={() =>
-                                          open({
-                                            action: "confirm",
-                                            label,
-                                            listenerId,
-                                            input: {
-                                              action: "delete-rule",
-                                              policyId,
-                                              sourceRule: ruleSnapshot,
-                                            },
-                                          })
-                                        }
-                                      >
-                                        <Trash2 /> Delete rule
-                                      </DropdownMenuItem>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <DropdownMenuItem
-                                        disabled={!active}
-                                        onSelect={() =>
-                                          open({
-                                            action: "add-rule",
-                                            label,
-                                            listenerId,
-                                            policyId,
-                                          })
-                                        }
-                                      >
-                                        <Plus /> Add rule
-                                      </DropdownMenuItem>
-                                      <DropdownMenuItem
-                                        variant="destructive"
-                                        onSelect={() =>
-                                          open({
-                                            action: "confirm",
-                                            label,
-                                            listenerId,
-                                            input: {
-                                              action: "delete-policy",
-                                              policyId,
-                                            },
-                                          })
-                                        }
-                                      >
-                                        <Trash2 /> Delete policy
-                                      </DropdownMenuItem>
-                                    </>
-                                  )}
+                                          },
+                                        })
+                                      }
+                                    >
+                                      <Trash2 /> Delete policy
+                                    </DropdownMenuItem>
+                                  ) : null}
                                 </>
                               ) : null}
-                              {!failed && (ruleSnapshot || !disabledPolicy) ? (
+                              {!failed &&
+                              (ruleSnapshots.length > 0 || !disabledPolicy) ? (
                                 <DropdownMenuItem
                                   disabled={
                                     !active ||
                                     (disabledPolicy
-                                      ? !ruleActive ||
+                                      ? !rulesActive ||
                                         !pool ||
                                         !isL7HttpPool(pool)
-                                      : Boolean(rule) && !ruleSettled)
+                                      : !rulesSettled)
                                   }
                                   onSelect={() =>
                                     open({
@@ -405,7 +444,7 @@ export function L7PolicyPanel({
                                         policyId,
                                         enabled: disabledPolicy,
                                         poolId: current.redirect_pool_id,
-                                        sourceRule: ruleSnapshot ?? null,
+                                        sourceRules: ruleSnapshots,
                                       },
                                     })
                                   }
