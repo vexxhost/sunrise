@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Unlink2 } from "lucide-react";
 
@@ -10,10 +10,9 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
-import {
-  loadBalancerDetailsQueryOptions,
-  loadBalancerFloatingIpsQueryOptions,
-} from "@/hooks/queries/useLoadBalancers";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { loadBalancerFloatingIpsQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import { detectIpVersion } from "@/lib/network-address";
 import type { NeutronFloatingIpReference } from "@/lib/openstack/neutron-floating-ip-server";
 import {
@@ -218,29 +217,14 @@ function DisassociateFloatingIpDialog({
 }) {
   const { projectId, regionId, loadBalancerId, vipPortId, vipAddress } = target;
   const queryClient = useQueryClient();
+  const releaseId = useId();
+  const [release, setRelease] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
   const [requiresNewTarget, setRequiresNewTarget] = useState(false);
   const inFlight = useRef(false);
-  const choicesKey = [regionId, projectId, "unassociated-floating-ips"];
   const refreshAssociation = () =>
-    Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: loadBalancerFloatingIpsQueryOptions(
-          regionId,
-          projectId,
-          vipPortId,
-        ).queryKey,
-      }),
-      queryClient.invalidateQueries({
-        queryKey: loadBalancerDetailsQueryOptions(
-          regionId,
-          projectId,
-          loadBalancerId,
-        ).queryKey,
-      }),
-      queryClient.invalidateQueries({ queryKey: choicesKey }),
-    ]);
+    queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
   const close = () => {
     if (!pending && !inFlight.current) onClose();
   };
@@ -254,21 +238,33 @@ function DisassociateFloatingIpDialog({
           { projectId, regionId },
           loadBalancerId,
           {
-            action: "disassociate",
+            ...(release
+              ? {
+                  action: "release",
+                  floatingIpAddress: target.floatingIp.floating_ip_address,
+                }
+              : { action: "disassociate" }),
             floatingIpId: target.floatingIp.id,
             vipAddress,
             vipPortId,
           },
         );
         if (!result.ok) {
+          const { code, status, message } = result.error;
+          const uncertain =
+            code === "invalid-response" ||
+            code === "network-error" ||
+            code === "unknown" ||
+            status === 408 ||
+            (status ?? 0) >= 500;
           const needsRefresh =
-            result.error.code === "conflict" ||
-            result.error.code === "not-found" ||
-            result.error.code === "invalid-response";
+            code === "conflict" || code === "not-found" || uncertain;
           setError(
-            needsRefresh
-              ? `${result.error.message} Close this dialog to check the association.`
-              : result.error.message,
+            uncertain
+              ? "The result could not be confirmed. Close this dialog and check the load balancer and Floating IPs before trying again."
+              : needsRefresh
+                ? `${message} Close this dialog to check the association.`
+                : message,
           );
           if (needsRefresh) {
             setRequiresNewTarget(true);
@@ -276,14 +272,12 @@ function DisassociateFloatingIpDialog({
           }
           return;
         }
-        await queryClient.invalidateQueries({
-          queryKey: [regionId, projectId],
-        });
+        await refreshAssociation();
         onSuccess(result.message);
       } catch {
         setRequiresNewTarget(true);
         setError(
-          "The result could not be confirmed. Close this dialog and check the association before trying again.",
+          "The result could not be confirmed. Close this dialog and check the load balancer and Floating IPs before trying again.",
         );
         void refreshAssociation();
       } finally {
@@ -295,20 +289,47 @@ function DisassociateFloatingIpDialog({
     <MutationConfirmationDialog
       open
       onOpenChange={(open) => !open && close()}
-      title="Disassociate floating IP?"
+      title="Disassociate Floating IP?"
       description={
         <>
           The load balancer will stop receiving traffic at{" "}
-          <strong>{target.floatingIp.floating_ip_address}</strong>. The address
-          will remain allocated to this project.
+          <strong>{target.floatingIp.floating_ip_address}</strong>.
+          {!release
+            ? " The address will remain allocated to this project."
+            : null}
         </>
       }
-      confirmLabel="Disassociate"
+      confirmLabel={release ? "Disassociate and release" : "Disassociate"}
       confirmDisabled={requiresNewTarget}
       pending={pending}
+      pendingLabel={release ? "Releasing" : "Disassociating"}
       variant="destructive"
       error={error}
       onConfirm={run}
-    />
+    >
+      <div className="flex items-start gap-3 rounded-md border p-3">
+        <Checkbox
+          id={releaseId}
+          aria-describedby={`${releaseId}-description`}
+          checked={release}
+          disabled={pending || requiresNewTarget}
+          onCheckedChange={(checked) => {
+            if (inFlight.current || requiresNewTarget) return;
+            setRelease(checked === true);
+            setError("");
+          }}
+        />
+        <div className="min-w-0 space-y-0.5">
+          <Label htmlFor={releaseId}>Also release this Floating IP</Label>
+          <p
+            id={`${releaseId}-description`}
+            className="text-sm text-muted-foreground"
+          >
+            Return the address to the external pool. It may be assigned to
+            another project.
+          </p>
+        </div>
+      </div>
+    </MutationConfirmationDialog>
   );
 }
