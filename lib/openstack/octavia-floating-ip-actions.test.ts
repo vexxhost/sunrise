@@ -82,6 +82,12 @@ const disassociate = () =>
     ...base,
     action: "disassociate",
   });
+const release = (floatingIpAddress = fip.floating_ip_address) =>
+  changeOctaviaFloatingIpAssociationAction(scope, loadBalancerId, {
+    ...base,
+    action: "release",
+    floatingIpAddress,
+  });
 
 describe("Octavia floating IP allocation", () => {
   const network = { id: networkId, "router:external": true };
@@ -312,6 +318,117 @@ describe("Octavia floating IP association", () => {
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
     expect(transform({ floatingip: fip })).toBeNull();
     expect(() => transform({ floatingip: occupied })).toThrow();
+  });
+
+  it("releases the attached address in a single revision-matched delete and invalidates affected views", async () => {
+    mocks.openstackRequest.mockResolvedValue({ floatingip: occupied });
+    await expect(release()).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        scope,
+        serviceName: "neutron",
+        method: "DELETE",
+        path: `/v2.0/floatingips/${floatingIpId}`,
+        headers: { "If-Match": '"revision_number=3"' },
+        removedResource: { kind: "floating-ip", id: floatingIpId },
+        invalidates: expect.arrayContaining([
+          `/networking/load-balancers/${loadBalancerId}`,
+          "/networking/floating-ips",
+          `/networking/floating-ips/${floatingIpId}`,
+        ]),
+      }),
+    );
+    const request = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(request).not.toHaveProperty("body");
+    expect(request.transform(null)).toBeNull();
+    expect(() => request.transform({ floatingip: occupied })).toThrow();
+  });
+
+  it.each([
+    { project_id: "another-project" },
+    { id: otherId },
+    { floating_ip_address: "203.0.113.11" },
+    { port_id: null, fixed_ip_address: null },
+    { port_id: otherId },
+    { fixed_ip_address: "10.0.0.18" },
+    { revision_number: undefined },
+    { port_forwardings: [{ id: otherId }] },
+  ])(
+    "does not release a changed, foreign, or in-use address: %j",
+    async (changes) => {
+      mocks.openstackRequest.mockResolvedValue({
+        floatingip: { ...occupied, ...changes },
+      });
+      await expect(release()).resolves.toMatchObject({ ok: false });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects release without a valid confirmed IPv4 address", async () => {
+    await expect(release("2001:db8::1")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not release without advertised revision matching", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({
+      discoveryStatus: "available",
+      extensions: [],
+    });
+    await expect(release()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([{ port_forwardings: [{ id: otherId }] }, {}])(
+    "does not release if the forwarding lookup reports rules or is malformed: %j",
+    async (rules) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce({
+          floatingip: { ...occupied, port_forwardings: undefined },
+        })
+        .mockResolvedValueOnce(rules);
+      await expect(release()).resolves.toMatchObject({ ok: false });
+      expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          path: `/v2.0/floatingips/${floatingIpId}/port_forwardings?limit=1`,
+        }),
+      );
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("can release after a successful empty forwarding lookup", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        floatingip: { ...occupied, port_forwardings: undefined },
+      })
+      .mockResolvedValueOnce({ port_forwardings: [] });
+    await expect(release()).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry or detach if Neutron rejects a stale revision at deletion", async () => {
+    mocks.openstackRequest.mockResolvedValue({ floatingip: occupied });
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(
+      mutationFailure(
+        mutationErrorForStatus(412, "release this floating IP"),
+        scope,
+      ),
+    );
+    await expect(release()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "conflict", status: 412 },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "DELETE" }),
+    );
   });
 
   it.each([

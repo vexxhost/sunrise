@@ -37,10 +37,18 @@ const vipSchema = z.object({
   vipPortId: uuid,
   vipAddress: z.ipv4(),
 });
-const inputSchema = vipSchema.extend({
-  action: z.enum(["associate", "disassociate"]),
+const floatingIpTargetSchema = vipSchema.extend({
   floatingIpId: uuid,
 });
+const inputSchema = z.discriminatedUnion("action", [
+  floatingIpTargetSchema.extend({
+    action: z.enum(["associate", "disassociate"]),
+  }),
+  floatingIpTargetSchema.extend({
+    action: z.literal("release"),
+    floatingIpAddress: z.ipv4(),
+  }),
+]);
 const allocationSchema = vipSchema.extend(floatingIpPoolSelectionSchema.shape);
 const floatingIpResponse = z.object({
   floatingip: z.object({
@@ -206,9 +214,7 @@ export async function changeOctaviaFloatingIpAssociationAction(
   const { projectId, regionId } = active;
   const { action, floatingIpId, vipPortId, vipAddress } = parsed.data;
   const associating = action === "associate";
-  const actionLabel = associating
-    ? "associate this floating IP"
-    : "disassociate this floating IP";
+  const actionLabel = `${action} this floating IP`;
   const path = `/v2.0/floatingips/${floatingIpId}`;
   let revision: number;
   let address: string;
@@ -270,6 +276,25 @@ export async function changeOctaviaFloatingIpAssociationAction(
           "This floating IP is no longer unassociated. Select a different address.",
         );
       }
+    } else if (
+      current.port_id !== vipPortId ||
+      current.fixed_ip_address !== vipAddress
+    ) {
+      return conflict(
+        active,
+        "This floating IP is no longer associated with the primary VIP.",
+      );
+    }
+    if (
+      parsed.data.action === "release" &&
+      current.floating_ip_address !== parsed.data.floatingIpAddress
+    ) {
+      return conflict(
+        active,
+        "The floating IP address changed. Refresh before releasing it.",
+      );
+    }
+    if (associating || action === "release") {
       let forwardings = current.port_forwardings;
       if (
         forwardings === undefined &&
@@ -285,17 +310,11 @@ export async function changeOctaviaFloatingIpAssociationAction(
       if (forwardings?.length) {
         return conflict(
           active,
-          "This floating IP has port forwarding rules. Select a different address.",
+          associating
+            ? "This floating IP has port forwarding rules. Select a different address."
+            : "Remove this floating IP's port forwarding rules before releasing it.",
         );
       }
-    } else if (
-      current.port_id !== vipPortId ||
-      current.fixed_ip_address !== vipAddress
-    ) {
-      return conflict(
-        active,
-        "This floating IP is no longer associated with the primary VIP.",
-      );
     }
     revision = current.revision_number;
     address = current.floating_ip_address;
@@ -317,20 +336,12 @@ export async function changeOctaviaFloatingIpAssociationAction(
       active,
     );
   }
-  const association = associating
-    ? { port_id: vipPortId, fixed_ip_address: vipAddress }
-    : { port_id: null };
-  const result = await executeOpenStackMutation<null>({
+  const request = {
     ...neutron,
     scope: active,
-    method: "PUT",
     path,
     headers: { "If-Match": `"revision_number=${revision}"` },
-    body: { floatingip: association },
     actionLabel,
-    successMessage: associating
-      ? "Floating IP associated."
-      : "Floating IP disassociated.",
     invalidates: [
       `/networking/load-balancers/${parent.data}`,
       "/networking/floating-ips",
@@ -338,6 +349,32 @@ export async function changeOctaviaFloatingIpAssociationAction(
       "/networking/topology",
       "/kubernetes",
     ],
+  };
+  if (action === "release") {
+    const result = await executeOpenStackMutation<null>({
+      ...request,
+      method: "DELETE",
+      successMessage: "Floating IP disassociated and released.",
+      removedResource: { kind: "floating-ip", id: floatingIpId },
+      transform: (payload) => {
+        if (payload !== null)
+          throw new Error("Unexpected floating IP release response");
+        return null;
+      },
+    });
+    if (!result.ok && result.error.status === 401) redirect("/auth/refresh");
+    return result;
+  }
+  const association = associating
+    ? { port_id: vipPortId, fixed_ip_address: vipAddress }
+    : { port_id: null };
+  const result = await executeOpenStackMutation<null>({
+    ...request,
+    method: "PUT",
+    body: { floatingip: association },
+    successMessage: associating
+      ? "Floating IP associated."
+      : "Floating IP disassociated.",
     transform: (payload) => {
       const result = floatingIpResponse.safeParse(payload);
       if (
