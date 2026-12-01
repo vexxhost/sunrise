@@ -149,7 +149,7 @@ const recordsetsPageSchema = z.object({
   links: linksSchema,
 });
 
-async function readCollection<T extends { id: string }>(
+export async function readDesignateCollection<T extends { id: string }>(
   read: DesignateRead,
   path: string,
   parsePage: (payload: unknown) => { items: T[]; next?: string | null },
@@ -232,7 +232,7 @@ export async function readOwnedZone(
 
 export async function listDesignateZones(scope: Scope) {
   const { read } = await resolveDesignate(scope);
-  return readCollection(read, "/v2/zones", (payload) => {
+  return readDesignateCollection(read, "/v2/zones", (payload) => {
     const page = zonesPageSchema.parse(payload);
     return {
       items: page.zones.filter((zone) => ownsZone(zone, scope)),
@@ -265,15 +265,19 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
   const id = parseZoneId(zoneId);
   const { read } = await resolveDesignate(scope);
   await readOwnedZone(read, scope, id);
-  return readCollection(read, `/v2/zones/${id}/recordsets`, (payload) => {
-    const page = recordsetsPageSchema.parse(payload);
-    if (page.recordsets.some(({ zone_id }) => zone_id !== id)) {
-      throw new OpenStackPayloadError(
-        "Designate returned a recordset from another zone",
-      );
-    }
-    return { items: page.recordsets, next: page.links?.next };
-  });
+  return readDesignateCollection(
+    read,
+    `/v2/zones/${id}/recordsets`,
+    (payload) => {
+      const page = recordsetsPageSchema.parse(payload);
+      if (page.recordsets.some(({ zone_id }) => zone_id !== id)) {
+        throw new OpenStackPayloadError(
+          "Designate returned a recordset from another zone",
+        );
+      }
+      return { items: page.recordsets, next: page.links?.next };
+    },
+  );
 }
 
 const zoneOperations = {

@@ -148,6 +148,35 @@ describe("OpenStack mutation executor", () => {
     );
   });
 
+  it("sends a raw body unmodified with its media type and refuses redirects", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ id: "import-task" }, { status: 202 }));
+    const text = '$ORIGIN example.test.\n@ IN TXT "testing"\n';
+    await expect(
+      executeOpenStackMutation({
+        actionLabel: "import a DNS zone",
+        endpointOverride: "https://designate.example/v2/",
+        path: "/zones/tasks/imports",
+        rawBody: { contentType: "text/dns", text },
+        method: "POST",
+        scope,
+        serviceName: "designate",
+        serviceType: "dns",
+        successMessage: "Zone import requested.",
+      }),
+    ).resolves.toMatchObject({ ok: true, data: { id: "import-task" } });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://designate.example/v2/zones/tasks/imports",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "text/dns", "X-Auth-Token": "token" },
+        body: text,
+        redirect: "error",
+      }),
+    );
+  });
+
   it("rejects mutations above the configured regional microversion ceiling", async () => {
     vi.stubEnv("SUNRISE_API_MICROVERSION_COMPUTE", "2.95");
     vi.stubEnv("SUNRISE_API_MICROVERSION_COMPUTE_REGIONONE", "2.90");

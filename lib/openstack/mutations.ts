@@ -35,7 +35,6 @@ type OpenStackMutationOptions<T> = {
   actionLabel: string;
   apiVersion?: string;
   apiVersionHeader?: string;
-  body?: unknown;
   headers?: Record<string, string>;
   invalidates?: string[];
   method: "POST" | "PUT" | "PATCH" | "DELETE";
@@ -48,7 +47,10 @@ type OpenStackMutationOptions<T> = {
   transform?: (payload: unknown) => T;
   endpointOverride?: string;
   requireRegion?: boolean;
-};
+} & (
+  | { body?: unknown; rawBody?: never }
+  | { body?: never; rawBody: { contentType: string; text: string } }
+);
 
 async function responsePayload(response: Response): Promise<unknown> {
   const text = await response.text();
@@ -92,6 +94,7 @@ export async function executeOpenStackMutation<T = null>({
   apiVersion,
   apiVersionHeader = "OpenStack-API-Version",
   body,
+  rawBody,
   headers: customHeaders,
   invalidates = [],
   method,
@@ -168,7 +171,9 @@ export async function executeOpenStackMutation<T = null>({
     ...customHeaders,
   };
   if (apiVersion) headers[apiVersionHeader] = apiVersion;
-  if (body !== undefined && !headers["Content-Type"]) {
+  if (rawBody) {
+    headers["Content-Type"] = rawBody.contentType;
+  } else if (body !== undefined && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
 
@@ -178,7 +183,10 @@ export async function executeOpenStackMutation<T = null>({
     response = await fetch(url, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body:
+        rawBody?.text ??
+        (body === undefined ? undefined : JSON.stringify(body)),
+      ...(rawBody ? { redirect: "error" as const } : {}),
       cache: "no-store",
     });
   } catch (error) {

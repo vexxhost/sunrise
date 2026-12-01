@@ -1,6 +1,9 @@
+import { Upload } from "lucide-react";
+import Link from "next/link";
 import { DesignateZonesTable } from "@/components/Dns/DesignateTables";
 import { DesignateZoneEditor } from "@/components/Dns/DesignateZoneActions";
 import { ServiceAvailabilityPage } from "@/components/service-landing/ServiceLanding";
+import { buttonVariants } from "@/components/ui/button";
 import { loadCloudContext } from "@/lib/cloud-context";
 
 export default async function DesignateZonesPage() {
@@ -23,7 +26,15 @@ export default async function DesignateZonesPage() {
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">DNS Zones</h1>
-        <DesignateZoneEditor scope={{ regionId, projectId }} />
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/dns/imports"
+            className={buttonVariants({ variant: "outline" })}
+          >
+            <Upload /> Zone imports
+          </Link>
+          <DesignateZoneEditor scope={{ regionId, projectId }} />
+        </div>
       </header>
       <DesignateZonesTable
         key={`${regionId}:${projectId}`}
