@@ -1,13 +1,20 @@
-import { Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import Form from "next/form";
+import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
 import { DesignateProjectRecordsetsTable } from "@/components/Dns/DesignateTables";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ServiceAvailabilityPage } from "@/components/service-landing/ServiceLanding";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Pagination,
+  PaginationContent,
+  PaginationItem,
+} from "@/components/ui/pagination";
 import {
   Select,
   SelectContent,
@@ -20,39 +27,148 @@ import { loadCloudContext } from "@/lib/cloud-context";
 import {
   recordsetLookupSchema,
   recordsetLookupTypes,
+  recordsetPageCursorSchema,
   type RecordsetLookup,
+  type RecordsetPageCursor,
+  type RecordsetPageMarker,
 } from "@/lib/openstack/designate-recordset-input";
 import {
+  DesignateRecordsetCursorError,
   lookupDesignateRecordsets,
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import { MAX_ZONE_NAME } from "@/lib/openstack/designate-zone-input";
 
+const recordsetsPath = "/dns/recordsets";
+
+function recordsetsHref(
+  filters: RecordsetLookup,
+  cursor?: RecordsetPageCursor,
+) {
+  const query = new URLSearchParams();
+  if (filters.name) query.set("name", filters.name);
+  if (filters.type !== "all") query.set("type", filters.type);
+  if (cursor) {
+    query.set(cursor.direction, `${cursor.marker.zoneId}:${cursor.marker.id}`);
+  }
+  return query.size ? `${recordsetsPath}?${query}` : recordsetsPath;
+}
+
+function RecordsetPageUnavailable({ filters }: { filters: RecordsetLookup }) {
+  return (
+    <MutationAlert variant="warning">
+      This recordset page is no longer available.{" "}
+      <ResourceLink href={recordsetsHref(filters)} prefetch={false}>
+        Back to first page
+      </ResourceLink>
+    </MutationAlert>
+  );
+}
+
+function RecordsetPageControl({
+  href,
+  backwards = false,
+}: {
+  href?: string;
+  backwards?: boolean;
+}) {
+  const label = backwards ? "previous" : "next";
+  const ariaLabel = `Go to ${label} recordset page`;
+  const content = (
+    <>
+      {backwards && <ChevronLeft />}
+      <span className="hidden capitalize sm:inline">{label}</span>
+      {!backwards && <ChevronRight />}
+    </>
+  );
+  return href ? (
+    <Link
+      href={href}
+      prefetch={false}
+      className={buttonVariants({ variant: "ghost" })}
+      aria-label={ariaLabel}
+    >
+      {content}
+    </Link>
+  ) : (
+    <Button type="button" disabled variant="ghost" aria-label={ariaLabel}>
+      {content}
+    </Button>
+  );
+}
+
+function RecordsetsPagination({
+  filters,
+  previous,
+  next,
+}: {
+  filters: RecordsetLookup;
+  previous?: RecordsetPageMarker;
+  next?: RecordsetPageMarker;
+}) {
+  if (!previous && !next) return null;
+  return (
+    <Pagination aria-label="Recordset pages" className="mx-0 w-auto">
+      <PaginationContent>
+        <PaginationItem>
+          <RecordsetPageControl
+            backwards
+            href={
+              previous &&
+              recordsetsHref(filters, { direction: "before", marker: previous })
+            }
+          />
+        </PaginationItem>
+        <PaginationItem>
+          <RecordsetPageControl
+            href={
+              next &&
+              recordsetsHref(filters, { direction: "after", marker: next })
+            }
+          />
+        </PaginationItem>
+      </PaginationContent>
+    </Pagination>
+  );
+}
+
 async function RecordsetResults({
   scope,
   filters,
+  cursor,
 }: {
   scope: DesignateScope;
   filters: RecordsetLookup;
+  cursor?: RecordsetPageCursor;
 }) {
   let result;
   try {
-    result = await lookupDesignateRecordsets(scope, filters);
+    result = await lookupDesignateRecordsets(scope, filters, cursor);
   } catch (error) {
     unstable_rethrow(error);
+    if (error instanceof DesignateRecordsetCursorError) {
+      return <RecordsetPageUnavailable filters={filters} />;
+    }
     return (
       <MutationAlert>Could not load project DNS recordsets.</MutationAlert>
     );
   }
-  const { recordsets, truncated, limit } = result;
+  const { recordsets, previous, next } = result;
+  if (cursor && !recordsets.length) {
+    return <RecordsetPageUnavailable filters={filters} />;
+  }
   return (
     <div className="space-y-3">
-      {truncated && (
-        <MutationAlert variant="warning">
-          Only the first {limit} results from Designate were checked.
-        </MutationAlert>
-      )}
-      <DesignateProjectRecordsetsTable recordsets={recordsets} />
+      <DesignateProjectRecordsetsTable
+        recordsets={recordsets}
+        pagination={
+          <RecordsetsPagination
+            filters={filters}
+            previous={previous}
+            next={next}
+          />
+        }
+      />
     </div>
   );
 }
@@ -60,9 +176,14 @@ async function RecordsetResults({
 export default async function ProjectRecordsetsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ name?: string | string[]; type?: string | string[] }>;
+  searchParams: Promise<{
+    name?: string | string[];
+    type?: string | string[];
+    after?: string | string[];
+    before?: string | string[];
+  }>;
 }) {
-  const [{ snapshot }, { name, type }] = await Promise.all([
+  const [{ snapshot }, { name, type, after, before }] = await Promise.all([
     loadCloudContext(),
     searchParams,
   ]);
@@ -82,6 +203,7 @@ export default async function ProjectRecordsetsPage({
   }
 
   const result = recordsetLookupSchema.safeParse({ name, type });
+  const cursor = recordsetPageCursorSchema.safeParse({ after, before });
   const recordName =
     typeof name === "string" ? name.slice(0, MAX_ZONE_NAME) : "";
   const selectedType =
@@ -91,7 +213,7 @@ export default async function ProjectRecordsetsPage({
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Recordsets</h1>
       <Form
-        action="/dns/recordsets"
+        action={recordsetsPath}
         className="flex flex-wrap items-end gap-3"
         key={JSON.stringify([regionId, projectId, recordName, selectedType])}
       >
@@ -126,9 +248,15 @@ export default async function ProjectRecordsetsPage({
           <Search /> Search
         </Button>
       </Form>
-      {result.success ? (
+      {!result.success ? (
+        <MutationAlert variant="warning">
+          {result.error.issues[0]?.message ?? "Invalid recordset search."}
+        </MutationAlert>
+      ) : !cursor.success ? (
+        <RecordsetPageUnavailable filters={result.data} />
+      ) : (
         <Suspense
-          key={JSON.stringify([regionId, projectId, result.data])}
+          key={JSON.stringify([regionId, projectId, result.data, cursor.data])}
           fallback={
             <p
               role="status"
@@ -141,12 +269,9 @@ export default async function ProjectRecordsetsPage({
           <RecordsetResults
             scope={{ regionId, projectId }}
             filters={result.data}
+            cursor={cursor.data}
           />
         </Suspense>
-      ) : (
-        <MutationAlert variant="warning">
-          {result.error.issues[0]?.message ?? "Invalid recordset search."}
-        </MutationAlert>
       )}
     </div>
   );

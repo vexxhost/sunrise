@@ -16,6 +16,7 @@ import {
   isSrvRecordsetName,
   normalizeRecordsetValues,
   type RecordsetLookup,
+  type RecordsetPageCursor,
   recordsetMutationSchema,
   resolveRecordsetName,
   srvRecordsetNameError,
@@ -38,6 +39,7 @@ const service = { serviceType: "dns", serviceName: "designate" } as const;
 const uuid = z.uuid().toLowerCase();
 const pageSize = 100;
 const maxPages = 100;
+const recordsetLookupPageSize = 10;
 
 const zoneSchema = z.object({
   id: uuid,
@@ -165,6 +167,24 @@ const recordsetsPageSchema = z.object({
   links: linksSchema,
 });
 
+function readNextMarker(next: string, path: string, seenMarkers: Set<string>) {
+  // Keep requests on the scoped catalog endpoint; links only supply a marker.
+  const link = URL.parse(next, `https://designate.invalid${path}`);
+  const markers = link?.searchParams.getAll("marker") ?? [];
+  const marker = uuid.safeParse(markers[0]);
+  if (
+    !link ||
+    !link.pathname.replace(/\/$/, "").endsWith(path) ||
+    markers.length !== 1 ||
+    !marker.success ||
+    seenMarkers.has(marker.data)
+  ) {
+    throw new OpenStackPayloadError("Invalid Designate pagination link");
+  }
+  seenMarkers.add(marker.data);
+  return marker.data;
+}
+
 export async function readDesignateCollection<T extends { id: string }>(
   read: DesignateRead,
   path: string,
@@ -180,21 +200,7 @@ export async function readDesignateCollection<T extends { id: string }>(
     for (const item of items) collected.set(item.id, item);
     if (!next) return [...collected.values()];
 
-    // Keep requests on the scoped catalog endpoint; links only supply a marker.
-    const link = URL.parse(next, `https://designate.invalid${path}`);
-    const markers = link?.searchParams.getAll("marker") ?? [];
-    const nextMarker = uuid.safeParse(markers[0]);
-    if (
-      !link ||
-      !link.pathname.replace(/\/$/, "").endsWith(path) ||
-      markers.length !== 1 ||
-      !nextMarker.success ||
-      seenMarkers.has(nextMarker.data)
-    ) {
-      throw new OpenStackPayloadError("Invalid Designate pagination link");
-    }
-    marker = nextMarker.data;
-    seenMarkers.add(marker);
+    marker = readNextMarker(next, path, seenMarkers);
   }
   throw new OpenStackPayloadError(
     "Designate collection exceeded the page limit",
@@ -305,43 +311,115 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
   );
 }
 
+export class DesignateRecordsetCursorError extends Error {}
+
 export async function lookupDesignateRecordsets(
   scope: Scope,
   filters: RecordsetLookup,
+  cursor?: RecordsetPageCursor,
 ) {
   const { read } = await resolveDesignate(scope);
+  const backwards = cursor?.direction === "before";
+  const path = "/v2/recordsets";
   const query = new URLSearchParams({
-    limit: String(pageSize),
+    limit: String(recordsetLookupPageSize + 1),
     sort_key: "name",
+    sort_dir: backwards ? "desc" : "asc",
   });
   if (filters.name) query.set("name", filters.name);
   if (filters.type !== "all") query.set("type", filters.type);
 
-  const page = recordsetsPageSchema.parse(
-    await read(`/v2/recordsets?${query}`),
-  );
-  const matches = page.recordsets.filter(
-    (recordset) =>
-      normalizeProjectId(recordset.project_id) ===
-        normalizeProjectId(scope.projectId) &&
-      (!filters.name || recordset.name.toLowerCase() === filters.name) &&
-      (filters.type === "all" || recordset.type === filters.type),
-  );
-  const zoneNames = new Map(
-    (matches.length ? await readOwnedZones(read, scope) : []).map(
-      ({ id, name }) => [id, name],
-    ),
-  );
-  const results = new Map<string, DesignateProjectRecordset>();
-  for (const recordset of matches) {
-    const zoneName = zoneNames.get(recordset.zone_id);
-    if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
+  const projectId = normalizeProjectId(scope.projectId);
+  const matches = (recordset: DesignateRecordset) =>
+    normalizeProjectId(recordset.project_id) === projectId &&
+    (!filters.name || recordset.name.toLowerCase() === filters.name) &&
+    (filters.type === "all" || recordset.type === filters.type);
+  let zoneNames: Map<string, string> | undefined;
+  async function getZoneNames() {
+    return (zoneNames ??= new Map(
+      (await readOwnedZones(read, scope)).map(({ id, name }) => [id, name]),
+    ));
   }
-  return {
-    recordsets: [...results.values()].slice(0, pageSize),
-    truncated: Boolean(page.links?.next) || results.size > pageSize,
-    limit: pageSize,
-  };
+  let marker = cursor?.marker.id;
+  if (cursor) {
+    const { zoneId, id } = cursor.marker;
+    if (!(await getZoneNames()).has(zoneId)) {
+      throw new DesignateRecordsetCursorError();
+    }
+    let boundary;
+    try {
+      boundary = recordsetSchema.parse(
+        await read(`/v2/zones/${zoneId}/recordsets/${id}`),
+      );
+    } catch (error) {
+      if (
+        error instanceof OpenStackRequestError &&
+        [403, 404].includes(error.status)
+      ) {
+        throw new DesignateRecordsetCursorError();
+      }
+      throw error;
+    }
+    if (
+      boundary.id !== id ||
+      boundary.zone_id !== zoneId ||
+      !matches(boundary)
+    ) {
+      throw new DesignateRecordsetCursorError();
+    }
+  }
+
+  const results = new Map<string, DesignateProjectRecordset>();
+  const seenMarkers = new Set(marker ? [marker] : []);
+  for (let index = 0; index < maxPages; index++) {
+    if (marker) query.set("marker", marker);
+    let payload;
+    try {
+      payload = await read(`${path}?${query}`);
+    } catch (error) {
+      if (
+        cursor &&
+        index === 0 &&
+        error instanceof OpenStackRequestError &&
+        [400, 404].includes(error.status)
+      ) {
+        throw new DesignateRecordsetCursorError();
+      }
+      throw error;
+    }
+    const page = recordsetsPageSchema.parse(payload);
+    for (const recordset of page.recordsets) {
+      if (recordset.id === cursor?.marker.id || !matches(recordset)) continue;
+      const zoneName = (await getZoneNames()).get(recordset.zone_id);
+      if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
+      if (results.size > recordsetLookupPageSize) break;
+    }
+    if (results.size > recordsetLookupPageSize || !page.links?.next) {
+      const hasMore = results.size > recordsetLookupPageSize;
+      const recordsets = [...results.values()].slice(
+        0,
+        recordsetLookupPageSize,
+      );
+      if (backwards) recordsets.reverse();
+      const first = recordsets[0];
+      const last = recordsets.at(-1);
+      return {
+        recordsets,
+        previous:
+          (backwards ? hasMore : cursor) && first
+            ? { zoneId: first.zone_id, id: first.id }
+            : undefined,
+        next:
+          (backwards || hasMore) && last
+            ? { zoneId: last.zone_id, id: last.id }
+            : undefined,
+      };
+    }
+    marker = readNextMarker(page.links.next, path, seenMarkers);
+  }
+  throw new OpenStackPayloadError(
+    "Designate recordset lookup exceeded the page limit",
+  );
 }
 
 const zoneOperations = {

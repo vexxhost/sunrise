@@ -5,8 +5,37 @@ import {
   ownsEditableRecordset,
   recordsetLookupSchema,
   recordsetMutationSchema,
+  recordsetPageCursorSchema,
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
+
+describe("Designate recordset page cursors", () => {
+  const zoneId = "a86dba58-0043-4cc6-a1bb-69d5e86f3ca3";
+  const id = "f7b10e9b-0cae-4a91-b162-562bc6096648";
+  const marker = `${zoneId}:${id}`;
+  it.each(["after", "before"])(
+    "parses a %s cursor with both resource IDs",
+    (direction) => {
+      expect(
+        recordsetPageCursorSchema.parse({ [direction]: marker.toUpperCase() }),
+      ).toEqual({
+        direction,
+        marker: { zoneId, id },
+      });
+    },
+  );
+  it("uses the first page when no marker is present", () => {
+    expect(recordsetPageCursorSchema.parse({})).toBeUndefined();
+  });
+  it.each([
+    { after: id },
+    { before: `${marker}:extra` },
+    { after: [marker, marker] },
+    { after: marker, before: marker },
+  ])("rejects malformed or ambiguous cursors: %j", (input) => {
+    expect(recordsetPageCursorSchema.safeParse(input).success).toBe(false);
+  });
+});
 
 describe("Designate project recordset filters", () => {
   it.each([

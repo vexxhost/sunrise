@@ -133,6 +133,30 @@ export const recordsetLookupSchema = z.object({
 });
 export type RecordsetLookup = z.output<typeof recordsetLookupSchema>;
 
+const recordsetPageMarkerSchema = z
+  .string()
+  .transform((value) => value.split(":"))
+  .pipe(z.tuple([uuid, uuid]))
+  .transform(([zoneId, id]) => ({ zoneId, id }));
+export type RecordsetPageMarker = z.output<typeof recordsetPageMarkerSchema>;
+
+export const recordsetPageCursorSchema = z
+  .object({
+    after: recordsetPageMarkerSchema.optional(),
+    before: recordsetPageMarkerSchema.optional(),
+  })
+  .refine(({ after, before }) => !(after && before))
+  .transform(({ after, before }) =>
+    after
+      ? { direction: "after" as const, marker: after }
+      : before
+        ? { direction: "before" as const, marker: before }
+        : undefined,
+  );
+export type RecordsetPageCursor = NonNullable<
+  z.output<typeof recordsetPageCursorSchema>
+>;
+
 export function reverseZoneFamily(zoneName: string): 4 | 6 | undefined {
   const suffix = "." + zoneName.toLowerCase().replace(/\.$/, "");
   if (suffix.endsWith(".in-addr.arpa")) return 4;
