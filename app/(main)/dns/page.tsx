@@ -1,5 +1,7 @@
-import { CircleCheck, Globe, TriangleAlert } from "lucide-react";
+import { CircleCheck, Globe, TriangleAlert, Upload } from "lucide-react";
 import { unstable_rethrow } from "next/navigation";
+import { Suspense } from "react";
+import { DesignateProjectLimits } from "@/components/Dns/DesignateProjectLimits";
 import { DesignateZoneEditor } from "@/components/Dns/DesignateZoneActions";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import {
@@ -86,9 +88,25 @@ export default async function DNSPage() {
               description: "View DNS zones and their recordsets.",
               meta: zones ? `${zones.length} owned by this project` : undefined,
             },
+            {
+              name: "Imports",
+              href: "/dns/imports",
+              icon: Upload,
+              description: "Import DNS zone files and view past imports.",
+            },
           ]}
         />
       </ServiceLandingSection>
+      <Suspense
+        key={`${regionId}:${projectId}`}
+        fallback={
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading DNS limits...
+          </p>
+        }
+      >
+        <DesignateProjectLimits scope={{ regionId, projectId }} />
+      </Suspense>
     </ServiceLandingPage>
   );
 }
