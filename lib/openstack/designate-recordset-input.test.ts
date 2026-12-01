@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   isSrvRecordsetName,
   normalizeRecordsetValues,
@@ -54,6 +54,26 @@ describe("Designate recordset input", () => {
     ["192.0.2.42", zone, "192.0.2.42." + zone],
   ])("resolves PTR owner %s within %s", (name, reverseZone, expected) => {
     expect(resolveRecordsetName(name, reverseZone, "PTR")).toBe(expected);
+  });
+
+  it("resolves IPv6 PTR owners with only the URL constructor available", () => {
+    const NativeURL = URL;
+    vi.stubGlobal(
+      "URL",
+      function LegacyURL(input: string | URL, base?: string | URL) {
+        return new NativeURL(input, base);
+      },
+    );
+    try {
+      expect(resolveRecordsetName("2001:db8::42", reverseV6, "PTR")).toBe(
+        v6Owner,
+      );
+      expect(
+        resolveRecordsetName("::ffff:192.0.2.42", "ip6.arpa.", "PTR"),
+      ).toBe("a.2.2.0.0.0.0.c.f.f.f.f." + "0.".repeat(20) + "ip6.arpa.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("normalizes PTR targets while supporting multiple values", () => {

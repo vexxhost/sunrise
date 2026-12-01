@@ -92,8 +92,12 @@ export function reverseZoneFamily(zoneName: string): 4 | 6 | undefined {
 
 function reverseIpv6Name(address: string) {
   // The URL parser turns IPv4-mapped addresses into hexadecimal groups.
-  const host = URL.parse("http://[" + address + "]/")?.hostname.slice(1, -1);
-  if (!host) return null;
+  let host: string;
+  try {
+    host = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  } catch {
+    return null;
+  }
   const [head, tail] = host.split("::");
   const left = head ? head.split(":") : [];
   const right = tail ? tail.split(":") : [];
