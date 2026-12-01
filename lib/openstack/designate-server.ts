@@ -1,9 +1,20 @@
 import "server-only";
 
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
+import { guardMutationContext } from "@/lib/mutation-context";
+import {
+  mutationErrorForStatus,
+  mutationFailure,
+  type MutationResult,
+} from "@/lib/mutations";
 import { getServiceEndpoint } from "@/lib/openstack/catalog";
+import {
+  canChangePrimaryZone,
+  primaryZoneMutationSchema,
+} from "@/lib/openstack/designate-zone-input";
+import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import {
   OpenStackPayloadError,
   OpenStackRequestError,
@@ -70,7 +81,7 @@ export type DesignateRecordset = z.output<typeof recordsetSchema>;
 type Scope = { regionId: string; projectId: string };
 type DesignateRead = (path: string) => Promise<unknown>;
 
-async function openDesignate(scope: Scope): Promise<DesignateRead> {
+async function resolveDesignate(scope: Scope) {
   const session = await getSession();
   const projectId = normalizeProjectId(session.projectId);
   if (
@@ -99,14 +110,19 @@ async function openDesignate(scope: Scope): Promise<DesignateRead> {
 
   const endpointPath = new URL(endpoint).pathname.replace(/\/+$/, "");
   const hasVersion = endpointPath.endsWith("/v2");
-  return (path) =>
-    openstackRequest<unknown>({
-      ...service,
-      regionId: scope.regionId,
-      endpointOverride: endpoint,
-      path: hasVersion ? path.slice(3) : path,
-      errorMode: "throw",
-    });
+  const path = (value: string) => (hasVersion ? value.slice(3) : value);
+  return {
+    endpoint,
+    path,
+    read: ((value) =>
+      openstackRequest<unknown>({
+        ...service,
+        regionId: scope.regionId,
+        endpointOverride: endpoint,
+        path: path(value),
+        errorMode: "throw",
+      })) satisfies DesignateRead,
+  };
 }
 
 const linksSchema = z.object({ next: z.string().min(1).nullish() }).nullish();
@@ -172,11 +188,11 @@ async function readOwnedZone(read: DesignateRead, scope: Scope, id: string) {
   const zone = zoneSchema.parse(payload);
   if (zone.id !== id || !ownsZone(zone, scope))
     throw new OpenStackRequestError(404, "DNS zone not found");
-  return payload;
+  return { zone, payload };
 }
 
 export async function listDesignateZones(scope: Scope) {
-  const read = await openDesignate(scope);
+  const { read } = await resolveDesignate(scope);
   return readCollection(read, "/v2/zones", (payload) => {
     const page = zonesPageSchema.parse(payload);
     return {
@@ -188,9 +204,9 @@ export async function listDesignateZones(scope: Scope) {
 
 export async function getDesignateZone(scope: Scope, zoneId: string) {
   const id = parseZoneId(zoneId);
-  return zoneDetailsSchema.parse(
-    await readOwnedZone(await openDesignate(scope), scope, id),
-  );
+  const { read } = await resolveDesignate(scope);
+  const { payload } = await readOwnedZone(read, scope, id);
+  return zoneDetailsSchema.parse(payload);
 }
 
 export async function listDesignateZoneNameservers(
@@ -198,7 +214,7 @@ export async function listDesignateZoneNameservers(
   zoneId: string,
 ) {
   const id = parseZoneId(zoneId);
-  const read = await openDesignate(scope);
+  const { read } = await resolveDesignate(scope);
   await readOwnedZone(read, scope, id);
   const { nameservers } = nameserversSchema.parse(
     await read(`/v2/zones/${id}/nameservers`),
@@ -208,7 +224,7 @@ export async function listDesignateZoneNameservers(
 
 export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
   const id = parseZoneId(zoneId);
-  const read = await openDesignate(scope);
+  const { read } = await resolveDesignate(scope);
   await readOwnedZone(read, scope, id);
   return readCollection(read, `/v2/zones/${id}/recordsets`, (payload) => {
     const page = recordsetsPageSchema.parse(payload);
@@ -218,5 +234,124 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
       );
     }
     return { items: page.recordsets, next: page.links?.next };
+  });
+}
+
+const zoneOperations = {
+  create: ["POST", "create this DNS zone", "Zone creation requested."],
+  update: ["PATCH", "update this DNS zone", "Zone update requested."],
+  delete: ["DELETE", "delete this DNS zone", "Zone deletion requested."],
+} as const;
+
+const zoneVersionSchema = zoneDetailsSchema.pick({ version: true });
+
+export async function mutateDesignatePrimaryZone(
+  scope: Scope,
+  input: unknown,
+): Promise<MutationResult<{ id: string } | null>> {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  const parsed = primaryZoneMutationSchema.safeParse(input);
+  if (!parsed.success) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message:
+          parsed.error.issues[0]?.message ?? "Review the DNS zone settings.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+  const value = parsed.data;
+  const [method, actionLabel, successMessage] = zoneOperations[value.operation];
+  const id = "zoneId" in value ? value.zoneId : undefined;
+  const conflict = (message: string) =>
+    mutationFailure({ code: "conflict", message, retryable: true }, active);
+  let connection;
+  try {
+    connection = await resolveDesignate(active);
+    if (value.operation !== "create") {
+      const { zone, payload } = await readOwnedZone(
+        connection.read,
+        active,
+        value.zoneId,
+      );
+      if (zone.type !== "PRIMARY") {
+        return mutationFailure(
+          {
+            code: "validation-failed",
+            message: "Only primary zones can be changed here.",
+            retryable: false,
+          },
+          active,
+        );
+      }
+      if (!canChangePrimaryZone(zone, value.operation)) {
+        return conflict(
+          "This zone is not ready for that action. Refresh and try again.",
+        );
+      }
+      if (value.operation === "update" && value.version != null) {
+        const { version } = zoneVersionSchema.parse(payload);
+        if (version != null && version !== value.version) {
+          return conflict(
+            "This zone changed while the form was open. Reopen the form and review the current settings.",
+          );
+        }
+      }
+    }
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      return mutationFailure(
+        mutationErrorForStatus(error.status, actionLabel),
+        active,
+      );
+    }
+    return mutationFailure(
+      {
+        code: "service-error",
+        message:
+          "Could not verify the Designate request. No changes were sent.",
+        retryable: true,
+      },
+      active,
+    );
+  }
+
+  const body =
+    value.operation === "create"
+      ? { ...value.fields, type: "PRIMARY" }
+      : value.operation === "update"
+        ? value.fields
+        : undefined;
+  return executeOpenStackMutation({
+    ...service,
+    scope: active,
+    method,
+    actionLabel,
+    successMessage,
+    endpointOverride: connection.endpoint,
+    path: connection.path(id ? `/v2/zones/${id}` : "/v2/zones"),
+    body,
+    invalidates: [
+      "/dns",
+      "/dns/zones",
+      ...(value.operation === "update" ? [`/dns/zones/${id}`] : []),
+    ],
+    transform: (payload) => {
+      if (value.operation !== "create") return null;
+      const zone = zoneSchema.parse(payload);
+      if (!ownsZone(zone, active))
+        throw new OpenStackPayloadError(
+          "Designate returned a zone owned by another project",
+        );
+      return { id: zone.id };
+    },
   });
 }

@@ -1,5 +1,6 @@
 import { notFound, unstable_rethrow } from "next/navigation";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
+import { DesignateZoneDetailActions } from "@/components/Dns/DesignateZoneActions";
 import {
   DesignateRecordsetsTable,
   DesignateZoneNameservers,
@@ -60,12 +61,19 @@ export default async function DesignateZonePage({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center gap-3">
-        <h1 className="min-w-0 break-words text-2xl font-semibold [overflow-wrap:anywhere]">
-          {zone.name}
-        </h1>
-        <CopyButton label="Copy zone name" value={zone.name} />
-        <DesignateStatus status={zone.status} />
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="min-w-0 break-words text-2xl font-semibold [overflow-wrap:anywhere]">
+            {zone.name}
+          </h1>
+          <CopyButton label="Copy zone name" value={zone.name} />
+          <DesignateStatus status={zone.status} />
+        </div>
+        <DesignateZoneDetailActions
+          key={zone.id}
+          scope={{ regionId, projectId }}
+          zone={zone}
+        />
       </header>
       <div className="grid gap-6 xl:grid-cols-2">
         <div className="min-w-0 space-y-6">

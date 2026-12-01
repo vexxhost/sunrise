@@ -23,6 +23,16 @@ import type {
 
 type Scope = { regionId: string; projectId: string };
 
+function pollPendingRows({
+  state,
+}: {
+  state: { error: unknown; data?: readonly { status: string }[] };
+}) {
+  return !state.error && state.data?.some(({ status }) => status === "PENDING")
+    ? 3_000
+    : false;
+}
+
 function DnsLoadState({
   pending,
   message,
@@ -164,6 +174,7 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
     queryKey: [regionId, projectId, "designate", "zones"],
     queryFn: () => listDesignateZonesAction(regionId, projectId),
     retry: false,
+    refetchInterval: pollPendingRows,
   });
   if (!query.data || query.isError)
     return (
@@ -195,6 +206,7 @@ export function DesignateRecordsetsTable({
     queryKey: [regionId, projectId, "designate", "zones", zoneId, "recordsets"],
     queryFn: () => listDesignateRecordsetsAction(regionId, projectId, zoneId),
     retry: false,
+    refetchInterval: pollPendingRows,
   });
   if (!query.data || query.isError)
     return (

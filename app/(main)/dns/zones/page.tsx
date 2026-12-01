@@ -1,4 +1,5 @@
 import { DesignateZonesTable } from "@/components/Dns/DesignateTables";
+import { DesignateZoneEditor } from "@/components/Dns/DesignateZoneActions";
 import { ServiceAvailabilityPage } from "@/components/service-landing/ServiceLanding";
 import { loadCloudContext } from "@/lib/cloud-context";
 
@@ -20,7 +21,10 @@ export default async function DesignateZonesPage() {
   }
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-semibold">DNS Zones</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">DNS Zones</h1>
+        <DesignateZoneEditor scope={{ regionId, projectId }} />
+      </header>
       <DesignateZonesTable regionId={regionId} projectId={projectId} />
     </div>
   );
