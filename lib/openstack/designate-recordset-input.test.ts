@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   normalizeRecordsetValues,
+  ownsEditableRecordset,
   recordsetMutationSchema,
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
@@ -23,6 +24,23 @@ describe("Designate recordset input", () => {
   ])("resolves %s within the selected zone", (name, expected) => {
     expect(resolveRecordsetName(name, zone)).toBe(expected);
   });
+
+  it.each([
+    [false, true],
+    [true, false],
+    [null, true],
+    [undefined, true],
+  ] as const)(
+    "keeps standard API rows eligible unless explicitly managed (%s)",
+    (managed, editable) => {
+      expect(
+        ownsEditableRecordset(
+          { project_id: "project", type: "A", managed },
+          "project",
+        ),
+      ).toBe(editable);
+    },
+  );
 
   it("uses the appropriate address family without adding prefixes", () => {
     expect(normalizeRecordsetValues("A", ["192.0.2.10", "192.0.2.11"])).toEqual(

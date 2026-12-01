@@ -139,12 +139,13 @@ export function ownsEditableRecordset(
   },
   projectId: string,
 ) {
+  // Standard Designate v2 omits this flag and enforces management on writes.
   return (
     Boolean(recordset.project_id) &&
     normalizeMutationProjectId(recordset.project_id) ===
       normalizeMutationProjectId(projectId) &&
     recordsetType.safeParse(recordset.type).success &&
-    !recordset.managed
+    recordset.managed !== true
   );
 }
 

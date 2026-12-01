@@ -14,7 +14,6 @@ import {
   canChangeRecordset,
   isRecordsetType,
   normalizeRecordsetValues,
-  ownsEditableRecordset,
   recordsetMutationSchema,
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
@@ -387,6 +386,14 @@ const recordsetOperations = {
   ],
 } as const;
 
+const managedRecordsetMessage =
+  "This recordset is managed by OpenStack and cannot be edited or deleted here.";
+
+const managedRecordsetRejections = {
+  update: "Managed records may not be updated",
+  delete: "Managed records may not be deleted",
+} as const;
+
 export async function mutateDesignateRecordset(
   scope: Scope,
   zoneId: string,
@@ -457,10 +464,8 @@ export async function mutateDesignateRecordset(
           mutationErrorForStatus(404, actionLabel),
           active,
         );
-      if (
-        !ownsEditableRecordset(recordset, active.projectId) ||
-        !isRecordsetType(recordset.type)
-      )
+      if (recordset.managed === true) return invalid(managedRecordsetMessage);
+      if (!isRecordsetType(recordset.type))
         return invalid("This kind of recordset is read-only.");
       if (!canChangeRecordset(recordset, value.operation))
         return conflict(
@@ -487,7 +492,7 @@ export async function mutateDesignateRecordset(
     return designatePreflightFailure(error, actionLabel, active);
   }
 
-  return executeOpenStackMutation({
+  const result = await executeOpenStackMutation({
     ...service,
     scope: active,
     method,
@@ -499,4 +504,16 @@ export async function mutateDesignateRecordset(
     invalidates: [`/dns/zones/${parent.data}`],
     transform: () => null,
   });
+  if (
+    value.operation !== "create" &&
+    !result.ok &&
+    result.error.status === 400 &&
+    result.error.message === managedRecordsetRejections[value.operation]
+  ) {
+    return {
+      ...result,
+      error: { ...result.error, message: managedRecordsetMessage },
+    };
+  }
+  return result;
 }

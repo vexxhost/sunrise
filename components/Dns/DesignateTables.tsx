@@ -239,7 +239,11 @@ export function DesignateRecordsetsTable({
                     recordset={row.original}
                     onChanged={() => void refetch()}
                   />
-                ) : null,
+                ) : (
+                  <span className="text-muted-foreground">
+                    {row.original.managed === true ? "Managed" : "Read-only"}
+                  </span>
+                ),
             },
           ]
         : recordsetColumns,

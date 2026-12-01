@@ -74,6 +74,13 @@ describe("Designate project reads", () => {
     });
     mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
     mocks.getServiceEndpoint.mockResolvedValue(endpoint);
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: true,
+      status: "success",
+      data: null,
+      message: "Change requested.",
+      scope,
+    });
   });
 
   it("uses the region's catalog endpoint, preserving v2 exactly once for either catalog layout", async () => {
@@ -473,7 +480,12 @@ describe("Designate project reads", () => {
     );
   });
 
-  const ownedRecord = { ...recordset, project_id: zone.project_id, version: 3 };
+  const standardRecordset = {
+    ...recordset,
+    project_id: zone.project_id,
+    version: 3,
+  };
+  const ownedRecord = { ...standardRecordset, managed: false };
   const createRecord = {
     operation: "create",
     fields: {
@@ -585,6 +597,92 @@ describe("Designate project reads", () => {
       }),
     );
   });
+
+  it.each([
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      "PUT",
+    ],
+    [{ operation: "delete", recordsetId: recordId }, "DELETE"],
+  ] as const)(
+    "allows %s when the standard payload omits managed, without an override",
+    async (input, method) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(standardRecordset);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, input),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ method }),
+      );
+      expect(
+        mocks.executeOpenStackMutation.mock.calls[0][0],
+      ).not.toHaveProperty("headers");
+    },
+  );
+
+  it.each([
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      400,
+      "Managed records may not be updated",
+      true,
+    ],
+    [
+      { operation: "delete", recordsetId: recordId },
+      400,
+      "Managed records may not be deleted",
+      true,
+    ],
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      400,
+      "TTL is below the cloud minimum",
+      false,
+    ],
+    [
+      { operation: "delete", recordsetId: recordId },
+      403,
+      "Managed records may not be deleted",
+      false,
+    ],
+  ] as const)(
+    "explains only the managed-record rejection (%s, %s, %s)",
+    async (input, status, message, managed) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(standardRecordset);
+      const rejection = {
+        ok: false,
+        status: "error",
+        error: {
+          code: "validation-failed",
+          status,
+          message,
+          requestId: "req-example",
+          retryable: false,
+        },
+        scope,
+      };
+      mocks.executeOpenStackMutation.mockResolvedValueOnce(rejection);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, input),
+      ).resolves.toEqual({
+        ...rejection,
+        error: {
+          ...rejection.error,
+          message: managed
+            ? "This recordset is managed by OpenStack and cannot be edited or deleted here."
+            : message,
+        },
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
+      expect(
+        mocks.executeOpenStackMutation.mock.calls[0][0],
+      ).not.toHaveProperty("headers");
+    },
+  );
 
   it("deletes only the selected recordset without managed overrides", async () => {
     const path = `/v2/zones/${firstId}/recordsets/${recordId}`;
