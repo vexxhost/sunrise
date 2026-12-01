@@ -3,9 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { FileText, Globe, RefreshCw } from "lucide-react";
+import { useMemo } from "react";
 import { DataTable } from "@/components/DataTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
+import { DesignateRecordsetActions } from "@/components/Dns/DesignateRecordsetActions";
 import { DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
@@ -20,6 +22,8 @@ import type {
   DesignateRecordset,
   DesignateZone,
 } from "@/lib/openstack/designate-server";
+import { ownsEditableRecordset } from "@/lib/openstack/designate-recordset-input";
+import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
 
 type Scope = { regionId: string; projectId: string };
 
@@ -200,32 +204,86 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
 export function DesignateRecordsetsTable({
   regionId,
   projectId,
-  zoneId,
-}: Scope & { zoneId: string }) {
+  zone,
+}: Scope & {
+  zone: Pick<DesignateZone, "id" | "name" | "type" | "status" | "action">;
+}) {
+  const { id: zoneId, name: zoneName } = zone;
   const query = useQuery({
     queryKey: [regionId, projectId, "designate", "zones", zoneId, "recordsets"],
     queryFn: () => listDesignateRecordsetsAction(regionId, projectId, zoneId),
     retry: false,
     refetchInterval: pollPendingRows,
   });
-  if (!query.data || query.isError)
-    return (
-      <DnsLoadState
-        pending={query.isPending}
-        message="Could not load recordsets in this zone."
-        retry={() => void query.refetch()}
-      />
-    );
+  const primary = zone.type === "PRIMARY";
+  const zoneReady = canChangePrimaryZone(zone, "update");
+  const refetch = query.refetch;
+  const columns = useMemo<ColumnDef<DesignateRecordset>[]>(
+    () =>
+      primary
+        ? [
+            ...recordsetColumns,
+            {
+              id: "actions",
+              header: "Actions",
+              enableHiding: false,
+              enableSorting: false,
+              cell: ({ row }) =>
+                ownsEditableRecordset(row.original, projectId) ? (
+                  <DesignateRecordsetActions
+                    regionId={regionId}
+                    projectId={projectId}
+                    zoneId={zoneId}
+                    zoneName={zoneName}
+                    zoneReady={zoneReady}
+                    recordset={row.original}
+                    onChanged={() => void refetch()}
+                  />
+                ) : (
+                  <span className="text-muted-foreground">
+                    {row.original.managed === true ? "Managed" : "Read-only"}
+                  </span>
+                ),
+            },
+          ]
+        : recordsetColumns,
+    [primary, projectId, refetch, regionId, zoneId, zoneName, zoneReady],
+  );
   return (
-    <DataTable
-      columns={recordsetColumns}
-      data={query.data}
-      resourceName="recordset"
-      emptyIcon={FileText}
-      getRowId={({ id }) => id}
-      isRefetching={query.isRefetching}
-      refetch={() => void query.refetch()}
-    />
+    <section className="space-y-3" aria-labelledby="zone-recordsets">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="zone-recordsets" className="text-sm font-semibold">
+          Recordsets
+        </h2>
+        {primary && query.data && !query.isError && (
+          <DesignateRecordsetActions
+            regionId={regionId}
+            projectId={projectId}
+            zoneId={zoneId}
+            zoneName={zoneName}
+            zoneReady={zoneReady}
+            onChanged={() => void refetch()}
+          />
+        )}
+      </div>
+      {!query.data || query.isError ? (
+        <DnsLoadState
+          pending={query.isPending}
+          message="Could not load recordsets in this zone."
+          retry={() => void refetch()}
+        />
+      ) : (
+        <DataTable
+          columns={columns}
+          data={query.data}
+          resourceName="recordset"
+          emptyIcon={FileText}
+          getRowId={({ id }) => id}
+          isRefetching={query.isRefetching}
+          refetch={() => void refetch()}
+        />
+      )}
+    </section>
   );
 }
 

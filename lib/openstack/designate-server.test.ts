@@ -33,6 +33,7 @@ import {
   listDesignateZoneNameservers,
   listDesignateZones,
   mutateDesignatePrimaryZone,
+  mutateDesignateRecordset,
 } from "./designate-server";
 
 const endpoint = "https://dns.example.test/prefix/";
@@ -73,6 +74,13 @@ describe("Designate project reads", () => {
     });
     mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
     mocks.getServiceEndpoint.mockResolvedValue(endpoint);
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: true,
+      status: "success",
+      data: null,
+      message: "Change requested.",
+      scope,
+    });
   });
 
   it("uses the region's catalog endpoint, preserving v2 exactly once for either catalog layout", async () => {
@@ -470,5 +478,223 @@ describe("Designate project reads", () => {
         body: undefined,
       }),
     );
+  });
+
+  const standardRecordset = {
+    ...recordset,
+    project_id: zone.project_id,
+    version: 3,
+  };
+  const ownedRecord = { ...standardRecordset, managed: false };
+  const createRecord = {
+    operation: "create",
+    fields: {
+      name: "www",
+      type: "A",
+      records: ["192.0.2.10", "192.0.2.11"],
+      ttl: null,
+    },
+  };
+  it("creates recordsets in an owned zone using the requested name and inherited TTL", async () => {
+    const versioned = `${endpoint}v2/`;
+    mocks.getServiceEndpoint.mockResolvedValueOnce(versioned);
+    mocks.openstackRequest.mockResolvedValueOnce(zone);
+    await mutateDesignateRecordset(scope, firstId, createRecord);
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: `/zones/${firstId}/recordsets`,
+        endpointOverride: versioned,
+        scope,
+        body: { ...createRecord.fields, name: "www.example.test." },
+      }),
+    );
+  });
+
+  it.each([
+    { ...createRecord.fields, name: "outside.test." },
+    { ...createRecord.fields, records: ["2001:db8::1"] },
+    {
+      ...createRecord.fields,
+      name: "@",
+      type: "CNAME",
+      records: ["www.example.org."],
+    },
+    { ...createRecord.fields, type: "SOA" },
+  ])("does not submit invalid create fields to Designate", async (fields) => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone);
+    await expect(
+      mutateDesignateRecordset(scope, firstId, { operation: "create", fields }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ ...zone, project_id: "another-project" }, "not-found"],
+    [{ ...zone, type: "SECONDARY" }, "validation-failed"],
+    [{ ...zone, status: "PENDING" }, "conflict"],
+  ] as const)(
+    "does not write to an inaccessible or non-writable zone",
+    async (parent, code) => {
+      mocks.openstackRequest.mockResolvedValueOnce(parent);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, createRecord),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [{ ...ownedRecord, project_id: "another-project" }, "not-found"],
+    [{ ...ownedRecord, project_id: undefined }, "not-found"],
+    [{ ...ownedRecord, zone_id: secondId }, "not-found"],
+    [{ ...ownedRecord, id: secondId }, "not-found"],
+    [{ ...ownedRecord, type: "SOA" }, "validation-failed"],
+    [{ ...ownedRecord, type: "NS" }, "validation-failed"],
+    [{ ...ownedRecord, managed: true }, "validation-failed"],
+    [{ ...ownedRecord, version: 4 }, "conflict"],
+    [{ ...ownedRecord, status: "PENDING" }, "conflict"],
+  ] as const)(
+    "does not delete a mismatched, managed, or stale recordset",
+    async (record, code) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(record);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, {
+          operation: "delete",
+          recordsetId: recordId,
+          version: 3,
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("updates only submitted values and resets TTL using null", async () => {
+    const path = `/v2/zones/${firstId}/recordsets/${recordId}`;
+    mocks.openstackRequest
+      .mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce(ownedRecord);
+    await mutateDesignateRecordset(scope, firstId, {
+      operation: "update",
+      recordsetId: recordId,
+      version: 3,
+      fields: { ttl: null, records: ["10 replacement.example.org"] },
+    });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path }),
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "PUT",
+        path,
+        body: { ttl: null, records: ["10 replacement.example.org."] },
+        invalidates: [`/dns/zones/${firstId}`],
+      }),
+    );
+  });
+
+  it.each([
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      "PUT",
+    ],
+    [{ operation: "delete", recordsetId: recordId }, "DELETE"],
+  ] as const)(
+    "allows %s when the standard payload omits managed, without an override",
+    async (input, method) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(standardRecordset);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, input),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ method }),
+      );
+      expect(
+        mocks.executeOpenStackMutation.mock.calls[0][0],
+      ).not.toHaveProperty("headers");
+    },
+  );
+
+  it.each([
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      400,
+      "Managed records may not be updated",
+      true,
+    ],
+    [
+      { operation: "delete", recordsetId: recordId },
+      400,
+      "Managed records may not be deleted",
+      true,
+    ],
+    [
+      { operation: "update", fields: { ttl: 600 }, recordsetId: recordId },
+      400,
+      "TTL is below the cloud minimum",
+      false,
+    ],
+    [
+      { operation: "delete", recordsetId: recordId },
+      403,
+      "Managed records may not be deleted",
+      false,
+    ],
+  ] as const)(
+    "explains only the managed-record rejection (%s, %s, %s)",
+    async (input, status, message, managed) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(standardRecordset);
+      const rejection = {
+        ok: false,
+        status: "error",
+        error: {
+          code: "validation-failed",
+          status,
+          message,
+          requestId: "req-example",
+          retryable: false,
+        },
+        scope,
+      };
+      mocks.executeOpenStackMutation.mockResolvedValueOnce(rejection);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, input),
+      ).resolves.toEqual({
+        ...rejection,
+        error: {
+          ...rejection.error,
+          message: managed
+            ? "This recordset is managed by OpenStack and cannot be edited or deleted here."
+            : message,
+        },
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
+      expect(
+        mocks.executeOpenStackMutation.mock.calls[0][0],
+      ).not.toHaveProperty("headers");
+    },
+  );
+
+  it("deletes only the selected recordset without managed overrides", async () => {
+    const path = `/v2/zones/${firstId}/recordsets/${recordId}`;
+    mocks.openstackRequest
+      .mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce(ownedRecord);
+    await mutateDesignateRecordset(scope, firstId, {
+      operation: "delete",
+      recordsetId: recordId,
+    });
+    const [request] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(request).toMatchObject({ method: "DELETE", path, body: undefined });
+    expect(request).not.toHaveProperty("headers");
   });
 });

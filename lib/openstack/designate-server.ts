@@ -11,6 +11,13 @@ import {
 } from "@/lib/mutations";
 import { getServiceEndpoint } from "@/lib/openstack/catalog";
 import {
+  canChangeRecordset,
+  isRecordsetType,
+  normalizeRecordsetValues,
+  recordsetMutationSchema,
+  resolveRecordsetName,
+} from "@/lib/openstack/designate-recordset-input";
+import {
   canChangePrimaryZone,
   primaryZoneMutationSchema,
 } from "@/lib/openstack/designate-zone-input";
@@ -66,6 +73,7 @@ const nameserversSchema = z.object({
 const recordsetSchema = z.object({
   id: uuid,
   zone_id: uuid,
+  project_id: z.string().min(1).nullish(),
   name: z.string().min(1),
   type: z.string(),
   ttl: z.number().int().nonnegative().nullish(),
@@ -73,6 +81,8 @@ const recordsetSchema = z.object({
   action: z.string(),
   records: z.array(z.string()),
   description: z.string().nullish(),
+  version: z.number().int().nonnegative().nullish(),
+  managed: z.boolean().nullish(),
 });
 
 export type DesignateZone = z.output<typeof zoneSchema>;
@@ -180,6 +190,27 @@ function parseZoneId(value: string) {
 function ownsZone(zone: DesignateZone, scope: Scope) {
   return (
     normalizeProjectId(zone.project_id) === normalizeProjectId(scope.projectId)
+  );
+}
+
+function designatePreflightFailure(
+  error: unknown,
+  actionLabel: string,
+  scope: Scope,
+) {
+  unstable_rethrow(error);
+  if (error instanceof OpenStackRequestError)
+    return mutationFailure(
+      mutationErrorForStatus(error.status, actionLabel),
+      scope,
+    );
+  return mutationFailure(
+    {
+      code: "service-error",
+      message: "Could not verify the Designate request. No changes were sent.",
+      retryable: true,
+    },
+    scope,
   );
 }
 
@@ -306,22 +337,7 @@ export async function mutateDesignatePrimaryZone(
       }
     }
   } catch (error) {
-    unstable_rethrow(error);
-    if (error instanceof OpenStackRequestError) {
-      return mutationFailure(
-        mutationErrorForStatus(error.status, actionLabel),
-        active,
-      );
-    }
-    return mutationFailure(
-      {
-        code: "service-error",
-        message:
-          "Could not verify the Designate request. No changes were sent.",
-        retryable: true,
-      },
-      active,
-    );
+    return designatePreflightFailure(error, actionLabel, active);
   }
 
   const body =
@@ -354,4 +370,150 @@ export async function mutateDesignatePrimaryZone(
       return { id: zone.id };
     },
   });
+}
+
+const recordsetOperations = {
+  create: [
+    "POST",
+    "create this DNS recordset",
+    "Recordset creation requested.",
+  ],
+  update: ["PUT", "edit this DNS recordset", "Recordset update requested."],
+  delete: [
+    "DELETE",
+    "delete this DNS recordset",
+    "Recordset deletion requested.",
+  ],
+} as const;
+
+const managedRecordsetMessage =
+  "This recordset is managed by OpenStack and cannot be edited or deleted here.";
+
+const managedRecordsetRejections = {
+  update: "Managed records may not be updated",
+  delete: "Managed records may not be deleted",
+} as const;
+
+export async function mutateDesignateRecordset(
+  scope: Scope,
+  zoneId: string,
+  input: unknown,
+): Promise<MutationResult<null>> {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  const invalid = (message: string) =>
+    mutationFailure(
+      { code: "validation-failed", message, retryable: false },
+      active,
+    );
+  const conflict = (message: string) =>
+    mutationFailure({ code: "conflict", message, retryable: true }, active);
+  const parent = uuid.safeParse(zoneId);
+  if (!parent.success) return invalid("Select a valid DNS zone.");
+  const parsed = recordsetMutationSchema.safeParse(input);
+  if (!parsed.success)
+    return invalid(
+      parsed.error.issues[0]?.message ?? "Review the recordset settings.",
+    );
+
+  const value = parsed.data;
+  const [method, actionLabel, successMessage] =
+    recordsetOperations[value.operation];
+  const zonePath = `/v2/zones/${parent.data}/recordsets`;
+  const path =
+    value.operation === "create"
+      ? zonePath
+      : `${zonePath}/${value.recordsetId}`;
+  let connection;
+  let body: Record<string, unknown> | undefined;
+  try {
+    connection = await resolveDesignate(active);
+    const { zone } = await readOwnedZone(connection.read, active, parent.data);
+    if (zone.type !== "PRIMARY")
+      return invalid("Only primary zone recordsets can be changed here.");
+    if (!canChangePrimaryZone(zone, "update"))
+      return conflict(
+        "The DNS zone is not ready for changes. Refresh and try again.",
+      );
+
+    if (value.operation === "create") {
+      const { name, type, records, ...settings } = value.fields;
+      const fqdn = resolveRecordsetName(name, zone.name);
+      if (!fqdn)
+        return invalid("Enter a valid recordset name within this zone.");
+      if (type === "CNAME" && fqdn === resolveRecordsetName("@", zone.name))
+        return invalid("A CNAME cannot be created at the zone apex.");
+      const normalized = normalizeRecordsetValues(type, records);
+      if (!normalized)
+        return invalid(`Enter valid ${type} values, one per line.`);
+      body = { ...settings, name: fqdn, type, records: normalized };
+    } else {
+      const recordset = recordsetSchema.parse(await connection.read(path));
+      if (
+        recordset.id !== value.recordsetId ||
+        recordset.zone_id !== parent.data ||
+        !recordset.project_id ||
+        normalizeProjectId(recordset.project_id) !==
+          normalizeProjectId(active.projectId)
+      )
+        return mutationFailure(
+          mutationErrorForStatus(404, actionLabel),
+          active,
+        );
+      if (recordset.managed === true) return invalid(managedRecordsetMessage);
+      if (!isRecordsetType(recordset.type))
+        return invalid("This kind of recordset is read-only.");
+      if (!canChangeRecordset(recordset, value.operation))
+        return conflict(
+          "This recordset is not ready for changes. Refresh and try again.",
+        );
+      if (
+        value.version != null &&
+        recordset.version != null &&
+        value.version !== recordset.version
+      )
+        return conflict(
+          "This recordset changed. Reopen the dialog and review the current values.",
+        );
+      if (value.operation === "update") {
+        const { records, ...settings } = value.fields;
+        const normalized =
+          records && normalizeRecordsetValues(recordset.type, records);
+        if (normalized === null)
+          return invalid(`Enter valid ${recordset.type} values, one per line.`);
+        body = { ...settings, records: normalized };
+      }
+    }
+  } catch (error) {
+    return designatePreflightFailure(error, actionLabel, active);
+  }
+
+  const result = await executeOpenStackMutation({
+    ...service,
+    scope: active,
+    method,
+    actionLabel,
+    successMessage,
+    endpointOverride: connection.endpoint,
+    path: connection.path(path),
+    body,
+    invalidates: [`/dns/zones/${parent.data}`],
+    transform: () => null,
+  });
+  if (
+    value.operation !== "create" &&
+    !result.ok &&
+    result.error.status === 400 &&
+    result.error.message === managedRecordsetRejections[value.operation]
+  ) {
+    return {
+      ...result,
+      error: { ...result.error, message: managedRecordsetMessage },
+    };
+  }
+  return result;
 }
