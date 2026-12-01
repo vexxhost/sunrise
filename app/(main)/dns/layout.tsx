@@ -7,7 +7,10 @@ const dnsSidebarSections = [
   },
   {
     title: "DNS",
-    items: [{ name: "Zones", href: "/dns/zones", icon: "Globe" }],
+    items: [
+      { name: "Zones", href: "/dns/zones", icon: "Globe" },
+      { name: "Imports", href: "/dns/imports", icon: "Upload" },
+    ],
   },
 ];
 

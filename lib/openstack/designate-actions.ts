@@ -5,11 +5,16 @@ import {
   prepareDesignateZoneExport,
 } from "@/lib/openstack/designate-export-server";
 import {
+  importDesignateZone,
+  listDesignateZoneImports,
+} from "@/lib/openstack/designate-import-server";
+import {
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
   mutateDesignatePrimaryZone,
   mutateDesignateRecordset,
+  type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import type { RecordsetMutation } from "@/lib/openstack/designate-recordset-input";
 import type { PrimaryZoneMutation } from "@/lib/openstack/designate-zone-input";
@@ -19,6 +24,17 @@ export async function listDesignateZonesAction(
   projectId: string,
 ) {
   return listDesignateZones({ regionId, projectId });
+}
+
+export async function listDesignateZoneImportsAction(scope: DesignateScope) {
+  return listDesignateZoneImports(scope);
+}
+
+export async function importDesignateZoneAction(
+  scope: DesignateScope,
+  zonefile: string,
+) {
+  return importDesignateZone(scope, zonefile);
 }
 
 export async function listDesignateZoneNameserversAction(
