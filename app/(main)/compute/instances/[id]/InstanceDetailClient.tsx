@@ -9,6 +9,7 @@ import { Console } from "@/components/Instance/Console";
 import { ConsoleLog } from "@/components/Instance/ConsoleLog";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { InstanceDetailActions } from "@/components/Instance/InstanceDetailActions";
+import { InstanceFloatingIps } from "@/components/Instance/InstanceFloatingIps";
 import {
   flavorsQueryOptions,
   serverQueryOptions,
@@ -46,6 +47,7 @@ interface InstanceDetailClientProps {
   projectId?: string;
   activeTab: InstanceDetailTab;
   attachmentPolicySupport: OpenStackFeatureSupport;
+  neutronRevisionPreconditions: boolean;
 }
 
 const tabContentClass = "mt-4";
@@ -56,6 +58,7 @@ export function InstanceDetailClient({
   projectId,
   activeTab,
   attachmentPolicySupport,
+  neutronRevisionPreconditions,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
   const { data: server } = useSuspenseQuery({
@@ -220,18 +223,34 @@ export function InstanceDetailClient({
         </TabsContent>
         <TabsContent
           value="interfaces"
-          className={`${tabContentClass} rounded-md border`}
+          className={`${tabContentClass} space-y-6`}
         >
-          <Interfaces
-            allPorts={allPorts}
-            canModify={canModifyServerAttachments(server)}
-            networkPorts={networkPorts || []}
-            networks={networks}
-            projectId={projectId}
-            regionId={regionId}
-            securityGroups={securityGroups}
-            serverId={server.id}
-          />
+          <div className="rounded-md border">
+            <Interfaces
+              allPorts={allPorts}
+              canModify={canModifyServerAttachments(server)}
+              networkPorts={networkPorts || []}
+              networks={networks}
+              projectId={projectId}
+              regionId={regionId}
+              securityGroups={securityGroups}
+              serverId={server.id}
+            />
+          </div>
+          {regionId && projectId ? (
+            <InstanceFloatingIps
+              key={`${regionId}:${projectId}:${server.id}`}
+              canModify={canModifyServerAttachments(server)}
+              externalNetworkIds={networks
+                .filter((network) => network["router:external"])
+                .map((network) => network.id)}
+              ports={networkPorts}
+              projectId={projectId}
+              regionId={regionId}
+              revisionPreconditions={neutronRevisionPreconditions}
+              serverId={server.id}
+            />
+          ) : null}
         </TabsContent>
         <TabsContent
           value="log"

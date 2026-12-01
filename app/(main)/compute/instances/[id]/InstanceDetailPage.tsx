@@ -22,6 +22,8 @@ import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server"
 import { microversionSupport } from "@/lib/openstack/capabilities";
 import {
   discoverComputeCapabilities,
+  discoverNetworkCapabilities,
+  NEUTRON_REVISION_IF_MATCH_EXTENSION,
   NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
 } from "@/lib/openstack/capabilities-server";
 
@@ -36,6 +38,10 @@ export async function InstanceDetailPage({
 }: InstanceDetailPageProps) {
   const session = await getSession();
   const { regionId, projectId } = session;
+  const neutronCapabilitiesPromise =
+    regionId && projectId
+      ? discoverNetworkCapabilities(regionId)
+      : Promise.resolve(null);
   const attachmentPolicySupportPromise = regionId
     ? discoverComputeCapabilities(regionId).then((capabilities) =>
         microversionSupport(
@@ -94,7 +100,10 @@ export async function InstanceDetailPage({
       serverConsoleOutputQueryOptions(regionId, projectId, id, 35) as any,
     );
   }
-  const attachmentPolicySupport = await attachmentPolicySupportPromise;
+  const [attachmentPolicySupport, neutronCapabilities] = await Promise.all([
+    attachmentPolicySupportPromise,
+    neutronCapabilitiesPromise,
+  ]);
 
   return (
     <PrefetchHydrationBoundary queries={queries} queryClient={queryClient}>
@@ -104,6 +113,14 @@ export async function InstanceDetailPage({
         projectId={projectId}
         activeTab={activeTab}
         attachmentPolicySupport={attachmentPolicySupport}
+        neutronRevisionPreconditions={
+          neutronCapabilities?.discoveryStatus === "available" &&
+          Boolean(
+            neutronCapabilities.extensions?.includes(
+              NEUTRON_REVISION_IF_MATCH_EXTENSION,
+            ),
+          )
+        }
       />
     </PrefetchHydrationBoundary>
   );

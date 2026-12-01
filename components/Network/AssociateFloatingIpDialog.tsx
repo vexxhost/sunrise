@@ -30,11 +30,14 @@ import {
 } from "@/hooks/queries/useNetworks";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import type { MutationError, MutationResult } from "@/lib/mutations";
+import { floatingIpPortSelectionValue } from "@/lib/openstack/neutron-floating-ip";
 import type { NeutronFloatingIpReference } from "@/lib/openstack/neutron-floating-ip-server";
 
 const AUTOMATIC = "automatic";
 
 type PoolSelection = { floatingNetworkId: string; subnetId?: string };
+type PortTarget = { portId: string; fixedIpAddress: string };
+type PortChoice = PortTarget & { label: string };
 
 function associationUncertain(error: MutationError) {
   return (
@@ -47,7 +50,8 @@ function associationUncertain(error: MutationError) {
 export function AssociateFloatingIpDialog({
   projectId,
   regionId,
-  fixedIpAddress,
+  fixedTarget,
+  portChoices,
   existing,
   onAllocate,
   onClose,
@@ -55,18 +59,33 @@ export function AssociateFloatingIpDialog({
 }: {
   projectId: string;
   regionId: string;
-  fixedIpAddress: string;
   existing?: {
     list: () => Promise<NeutronFloatingIpReference[]>;
-    associate: (floatingIpId: string) => Promise<MutationResult<null>>;
+    associate: (
+      floatingIpId: string,
+      target: PortTarget,
+    ) => Promise<MutationResult<null>>;
   };
   onAllocate: (
     pool: PoolSelection,
+    target: PortTarget,
   ) => Promise<MutationResult<{ address: string }>>;
   onClose: () => void;
   onSuccess: (message: string) => void;
-}) {
+} & (
+  | { fixedTarget: PortTarget; portChoices?: never }
+  | { portChoices: PortChoice[]; fixedTarget?: never }
+)) {
   const id = useId();
+  const [selectedPort, setSelectedPort] = useState(() => {
+    const onlyChoice = portChoices?.length === 1 ? portChoices[0] : undefined;
+    return onlyChoice
+      ? floatingIpPortSelectionValue(
+          onlyChoice.portId,
+          onlyChoice.fixedIpAddress,
+        )
+      : "";
+  });
   const [selection, setSelection] = useState("");
   const [poolId, setPoolId] = useState(AUTOMATIC);
   const [error, setError] = useState("");
@@ -135,6 +154,12 @@ export function AssociateFloatingIpDialog({
             },
           }
         : null;
+  const target =
+    fixedTarget ??
+    portChoices?.find(
+      ({ portId, fixedIpAddress }) =>
+        floatingIpPortSelectionValue(portId, fixedIpAddress) === selectedPort,
+    );
   const close = () => {
     if (!inFlight.current) onClose();
   };
@@ -149,15 +174,15 @@ export function AssociateFloatingIpDialog({
   };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!choice || pending || locked || inFlight.current) return;
+    if (!choice || !target || pending || locked || inFlight.current) return;
     inFlight.current = true;
     setError("");
     startTransition(async () => {
       try {
         const result =
           choice.kind === "allocate"
-            ? await onAllocate(choice.pool)
-            : await choice.associate(choice.floatingIpId);
+            ? await onAllocate(choice.pool, target)
+            : await choice.associate(choice.floatingIpId, target);
         if (!result.ok) {
           if (associationUncertain(result.error)) uncertain();
           else {
@@ -196,14 +221,54 @@ export function AssociateFloatingIpDialog({
         <DialogHeader>
           <DialogTitle>Associate Floating IP</DialogTitle>
           <DialogDescription>
-            {existing
-              ? "Associate an existing address or allocate a new one for "
-              : "Allocate an address to associate with "}
-            <span className="font-mono">{fixedIpAddress}</span>. Enabled
-            services may become reachable from the public network.
+            {fixedTarget ? (
+              <>
+                {existing
+                  ? "Associate an existing address or allocate a new one for "
+                  : "Allocate an address to associate with "}
+                <span className="font-mono">{fixedTarget.fixedIpAddress}</span>
+                .{" "}
+              </>
+            ) : null}
+            Enabled services may become reachable from the public network.
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={submit}>
+          {portChoices ? (
+            <div className="space-y-2">
+              <Label htmlFor={`${id}-port`}>Instance port and fixed IP</Label>
+              <Select
+                value={target ? selectedPort : ""}
+                disabled={pending || locked || portChoices.length === 0}
+                onValueChange={(value) => {
+                  setSelectedPort(value);
+                  setError("");
+                }}
+              >
+                <SelectTrigger id={`${id}-port`}>
+                  <SelectValue placeholder="Select a port and fixed IP" />
+                </SelectTrigger>
+                <SelectContent>
+                  {portChoices.map(({ portId, fixedIpAddress, label }) => {
+                    const value = floatingIpPortSelectionValue(
+                      portId,
+                      fixedIpAddress,
+                    );
+                    return (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+              {!portChoices.length ? (
+                <p className="text-sm text-muted-foreground">
+                  No eligible fixed IPv4 addresses are available.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <div className="space-y-2">
             <Label htmlFor={`${id}-source`}>Floating IP address or pool</Label>
             <Select
@@ -324,7 +389,7 @@ export function AssociateFloatingIpDialog({
             <Button
               type="submit"
               loading={pending}
-              disabled={locked || !choice}
+              disabled={locked || !choice || !target}
             >
               {network ? (
                 <>
