@@ -15,6 +15,7 @@ import {
 import { DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { EditActionButton } from "@/components/resources/EditActionButton";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
@@ -24,6 +25,7 @@ import {
   listDesignateZonesAction,
 } from "@/lib/openstack/designate-actions";
 import type {
+  DesignateProjectRecordset,
   DesignateRecordset,
   DesignateZone,
 } from "@/lib/openstack/designate-server";
@@ -113,72 +115,120 @@ const zoneColumns: ColumnDef<DesignateZone>[] = [
   },
 ];
 
-const recordsetColumns: ColumnDef<DesignateRecordset>[] = [
-  {
-    accessorKey: "name",
-    header: "Name",
+function zoneRecordsetsHref(zoneId: string, recordsetId?: string) {
+  const query = recordsetId
+    ? `?${new URLSearchParams({ recordset: recordsetId })}`
+    : "";
+  return `${resourceDetailHref("dns-zone", zoneId)}${query}#zone-recordsets`;
+}
+
+function buildRecordsetColumns<T extends DesignateRecordset>(
+  zoneColumn?: ColumnDef<T>,
+): ColumnDef<T>[] {
+  return [
+    {
+      accessorKey: "name",
+      header: "Name",
+      meta: { fieldType: "string", visible: true },
+      cell: ({ row: { original } }) =>
+        zoneColumn ? (
+          <ResourceNameCell
+            href={zoneRecordsetsHref(original.zone_id, original.id)}
+            value={original.name}
+          />
+        ) : (
+          <span className="block min-w-32 max-w-64 break-words [overflow-wrap:anywhere]">
+            {original.name}
+          </span>
+        ),
+    },
+    ...(zoneColumn ? [zoneColumn] : []),
+    {
+      accessorKey: "type",
+      header: "Type",
+      meta: { fieldType: "string", visible: true },
+    },
+    {
+      id: "records",
+      accessorFn: (row) => row.records.join("\n"),
+      header: "Values",
+      enableSorting: false,
+      meta: { fieldType: "string", visible: true },
+      cell: ({ row }) =>
+        row.original.records.length ? (
+          <div className="flex items-start gap-1">
+            <ul className="min-w-36 max-w-md space-y-1 whitespace-pre-wrap break-words font-mono [overflow-wrap:anywhere]">
+              {row.original.records.map((record, index) => (
+                <li key={index}>{record}</li>
+              ))}
+            </ul>
+            <CopyButton
+              className="-my-1 shrink-0 text-muted-foreground"
+              label={`Copy ${row.original.type} records for ${row.original.name}`}
+              value={row.original.records.join("\n")}
+            />
+          </div>
+        ) : (
+          "-"
+        ),
+    },
+    {
+      accessorKey: "ttl",
+      header: "TTL (seconds)",
+      meta: { fieldType: "number", visible: true },
+      cell: ({ row }) => row.original.ttl ?? "Zone default",
+    },
+    {
+      accessorKey: "status",
+      header: "Status",
+      meta: { fieldType: "string", visible: true },
+      cell: ({ row }) => <DesignateStatus status={row.original.status} />,
+    },
+    {
+      accessorKey: "description",
+      header: "Description",
+      meta: { fieldType: "string", visible: false },
+      cell: ({ row }) => row.original.description || "-",
+    },
+    {
+      accessorKey: "action",
+      header: "Action",
+      meta: { fieldType: "string", visible: false },
+      cell: ({ row }) =>
+        row.original.action === "NONE" ? "-" : row.original.action,
+    },
+  ];
+}
+
+const recordsetColumns = buildRecordsetColumns<DesignateRecordset>();
+const projectRecordsetColumns =
+  buildRecordsetColumns<DesignateProjectRecordset>({
+    accessorKey: "zoneName",
+    header: "Zone",
     meta: { fieldType: "string", visible: true },
     cell: ({ row }) => (
-      <span className="block min-w-32 max-w-64 break-words [overflow-wrap:anywhere]">
-        {row.original.name}
-      </span>
+      <ResourceNameCell
+        href={zoneRecordsetsHref(row.original.zone_id)}
+        value={row.original.zoneName}
+      />
     ),
-  },
-  {
-    accessorKey: "type",
-    header: "Type",
-    meta: { fieldType: "string", visible: true },
-  },
-  {
-    id: "records",
-    accessorFn: (row) => row.records.join("\n"),
-    header: "Values",
-    enableSorting: false,
-    meta: { fieldType: "string", visible: true },
-    cell: ({ row }) =>
-      row.original.records.length ? (
-        <div className="flex items-start gap-1">
-          <ul className="min-w-36 max-w-md space-y-1 whitespace-pre-wrap break-words font-mono [overflow-wrap:anywhere]">
-            {row.original.records.map((record, index) => (
-              <li key={index}>{record}</li>
-            ))}
-          </ul>
-          <CopyButton
-            className="-my-1 shrink-0 text-muted-foreground"
-            label={`Copy ${row.original.type} records for ${row.original.name}`}
-            value={row.original.records.join("\n")}
-          />
-        </div>
-      ) : (
-        "-"
-      ),
-  },
-  {
-    accessorKey: "ttl",
-    header: "TTL (seconds)",
-    meta: { fieldType: "number", visible: true },
-    cell: ({ row }) => row.original.ttl ?? "Zone default",
-  },
-  {
-    accessorKey: "status",
-    header: "Status",
-    meta: { fieldType: "string", visible: true },
-    cell: ({ row }) => <DesignateStatus status={row.original.status} />,
-  },
-  {
-    accessorKey: "description",
-    header: "Description",
-    meta: { fieldType: "string", visible: false },
-    cell: ({ row }) => row.original.description || "-",
-  },
-  {
-    accessorKey: "action",
-    header: "Action",
-    meta: { fieldType: "string", visible: false },
-    cell: ({ row }) =>
-      row.original.action === "NONE" ? "-" : row.original.action,
-  },
-];
+  });
+
+export function DesignateProjectRecordsetsTable({
+  recordsets,
+}: {
+  recordsets: DesignateProjectRecordset[];
+}) {
+  return (
+    <DataTable
+      columns={projectRecordsetColumns}
+      data={recordsets}
+      emptyIcon={FileText}
+      getRowId={({ id }) => id}
+      resourceName="project recordset"
+    />
+  );
+}
 
 export function DesignateZonesTable({ regionId, projectId }: Scope) {
   const query = useQuery({
@@ -301,8 +351,10 @@ export function DesignateRecordsetsTable({
   regionId,
   projectId,
   zone,
+  focusId,
 }: Scope & {
   zone: Pick<DesignateZone, "id" | "name" | "type" | "status" | "action">;
+  focusId?: string;
 }) {
   const { id: zoneId, name: zoneName } = zone;
   const query = useQuery({
@@ -314,6 +366,9 @@ export function DesignateRecordsetsTable({
   const primary = zone.type === "PRIMARY";
   const zoneReady = canChangePrimaryZone(zone, "update");
   const refetch = query.refetch;
+  const rows = focusId
+    ? query.data?.filter(({ id }) => id === focusId)
+    : query.data;
   const columns = useMemo<ColumnDef<DesignateRecordset>[]>(
     () =>
       primary
@@ -348,30 +403,43 @@ export function DesignateRecordsetsTable({
   return (
     <section className="space-y-3" aria-labelledby="zone-recordsets">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="zone-recordsets" className="text-sm font-semibold">
+        <h2 id="zone-recordsets" className="scroll-mt-28 text-sm font-semibold">
           Recordsets
         </h2>
-        {primary && query.data && !query.isError && (
-          <DesignateRecordsetActions
-            regionId={regionId}
-            projectId={projectId}
-            zoneId={zoneId}
-            zoneName={zoneName}
-            zoneReady={zoneReady}
-            onChanged={() => void refetch()}
-          />
+        {focusId ? (
+          <ResourceLink href={zoneRecordsetsHref(zoneId)}>
+            View all recordsets
+          </ResourceLink>
+        ) : (
+          primary &&
+          query.data &&
+          !query.isError && (
+            <DesignateRecordsetActions
+              regionId={regionId}
+              projectId={projectId}
+              zoneId={zoneId}
+              zoneName={zoneName}
+              zoneReady={zoneReady}
+              onChanged={() => void refetch()}
+            />
+          )
         )}
       </div>
-      {!query.data || query.isError ? (
+      {!rows || query.isError ? (
         <DnsLoadState
           pending={query.isPending}
           message="Could not load recordsets in this zone."
           retry={() => void refetch()}
         />
+      ) : focusId && rows.length === 0 ? (
+        <MutationAlert variant="warning">
+          This recordset is no longer available in this zone.
+        </MutationAlert>
       ) : (
         <DataTable
+          key={focusId ?? "all"}
           columns={columns}
-          data={query.data}
+          data={rows}
           resourceName="recordset"
           emptyIcon={FileText}
           getRowId={({ id }) => id}

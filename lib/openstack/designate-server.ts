@@ -15,6 +15,7 @@ import {
   isRecordsetType,
   isSrvRecordsetName,
   normalizeRecordsetValues,
+  type RecordsetLookup,
   recordsetMutationSchema,
   resolveRecordsetName,
   srvRecordsetNameError,
@@ -102,6 +103,9 @@ const recordsetSchema = z.object({
 
 export type DesignateZone = z.output<typeof zoneSchema>;
 export type DesignateRecordset = z.output<typeof recordsetSchema>;
+export type DesignateProjectRecordset = DesignateRecordset & {
+  zoneName: string;
+};
 export type DesignateProjectLimits = z.output<typeof projectLimitsSchema>;
 
 export type DesignateScope = { regionId: string; projectId: string };
@@ -242,8 +246,7 @@ export async function readOwnedZone(
   return { zone, payload };
 }
 
-export async function listDesignateZones(scope: Scope) {
-  const { read } = await resolveDesignate(scope);
+function readOwnedZones(read: DesignateRead, scope: Scope) {
   return readDesignateCollection(read, "/v2/zones", (payload) => {
     const page = zonesPageSchema.parse(payload);
     return {
@@ -251,6 +254,11 @@ export async function listDesignateZones(scope: Scope) {
       next: page.links?.next,
     };
   });
+}
+
+export async function listDesignateZones(scope: Scope) {
+  const { read } = await resolveDesignate(scope);
+  return readOwnedZones(read, scope);
 }
 
 export async function getDesignateProjectLimits(scope: Scope) {
@@ -295,6 +303,45 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
       return { items: page.recordsets, next: page.links?.next };
     },
   );
+}
+
+export async function lookupDesignateRecordsets(
+  scope: Scope,
+  filters: RecordsetLookup,
+) {
+  const { read } = await resolveDesignate(scope);
+  const query = new URLSearchParams({
+    limit: String(pageSize),
+    sort_key: "name",
+  });
+  if (filters.name) query.set("name", filters.name);
+  if (filters.type !== "all") query.set("type", filters.type);
+
+  const page = recordsetsPageSchema.parse(
+    await read(`/v2/recordsets?${query}`),
+  );
+  const matches = page.recordsets.filter(
+    (recordset) =>
+      normalizeProjectId(recordset.project_id) ===
+        normalizeProjectId(scope.projectId) &&
+      (!filters.name || recordset.name.toLowerCase() === filters.name) &&
+      (filters.type === "all" || recordset.type === filters.type),
+  );
+  const zoneNames = new Map(
+    (matches.length ? await readOwnedZones(read, scope) : []).map(
+      ({ id, name }) => [id, name],
+    ),
+  );
+  const results = new Map<string, DesignateProjectRecordset>();
+  for (const recordset of matches) {
+    const zoneName = zoneNames.get(recordset.zone_id);
+    if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
+  }
+  return {
+    recordsets: [...results.values()].slice(0, pageSize),
+    truncated: Boolean(page.links?.next) || results.size > pageSize,
+    limit: pageSize,
+  };
 }
 
 const zoneOperations = {
