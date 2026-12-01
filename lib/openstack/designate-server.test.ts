@@ -28,6 +28,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 }));
 
 import {
+  getDesignateProjectLimits,
   getDesignateZone,
   listDesignateRecordsets,
   listDesignateZoneNameservers,
@@ -106,6 +107,65 @@ describe("Designate project reads", () => {
       "designate",
       "scoped-token",
     );
+  });
+
+  it.each([
+    [endpoint, "/v2/limits"],
+    [`${endpoint}v2/`, "/limits"],
+  ])(
+    "reads project limits from the scoped Designate endpoint %s",
+    async (url, path) => {
+      const limits = {
+        max_zones: 0,
+        max_zone_recordsets: -1,
+        max_zone_records: 500,
+        max_recordset_records: 20,
+        min_ttl: null,
+        max_zone_name_length: 255,
+        max_recordset_name_length: 255,
+      };
+      mocks.getServiceEndpoint.mockResolvedValueOnce(url);
+      mocks.openstackRequest.mockResolvedValueOnce({
+        ...limits,
+        max_page_limit: 1000,
+      });
+      await expect(getDesignateProjectLimits(scope)).resolves.toEqual(limits);
+      expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith({
+        serviceType: "dns",
+        serviceName: "designate",
+        regionId: scope.regionId,
+        endpointOverride: url,
+        path,
+        errorMode: "throw",
+      });
+    },
+  );
+
+  it("preserves absent limits without inventing a zero value", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ min_ttl: 0, max_zones: 10 });
+    await expect(getDesignateProjectLimits(scope)).resolves.toEqual({
+      min_ttl: 0,
+      max_zones: 10,
+    });
+  });
+
+  it.each([
+    null,
+    {},
+    { max_zones: "10" },
+    { max_zone_records: 2.5 },
+    { min_ttl: -1 },
+  ])("rejects an unusable project limits payload %#", async (limits) => {
+    mocks.openstackRequest.mockResolvedValueOnce(limits);
+    await expect(getDesignateProjectLimits(scope)).rejects.toThrow();
+  });
+
+  it("does not fetch limits for a different project", async () => {
+    await expect(
+      getDesignateProjectLimits({ ...scope, projectId: "another-project" }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(mocks.getServiceEndpoint).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });
 
   it("reads all pages, filters foreign zones, and never forwards pagination origins or extra parameters", async () => {

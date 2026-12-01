@@ -72,6 +72,18 @@ const nameserversSchema = z.object({
   ),
 });
 
+const projectLimitsSchema = z
+  .object({
+    max_zones: z.int().nullish(),
+    max_zone_recordsets: z.int().nullish(),
+    max_zone_records: z.int().nullish(),
+    max_recordset_records: z.int().nullish(),
+    min_ttl: z.int().nonnegative().nullish(),
+    max_zone_name_length: z.int().positive().nullish(),
+    max_recordset_name_length: z.int().positive().nullish(),
+  })
+  .refine((value) => Object.values(value).some((limit) => limit !== undefined));
+
 const recordsetSchema = z.object({
   id: uuid,
   zone_id: uuid,
@@ -89,6 +101,7 @@ const recordsetSchema = z.object({
 
 export type DesignateZone = z.output<typeof zoneSchema>;
 export type DesignateRecordset = z.output<typeof recordsetSchema>;
+export type DesignateProjectLimits = z.output<typeof projectLimitsSchema>;
 
 export type DesignateScope = { regionId: string; projectId: string };
 type Scope = DesignateScope;
@@ -239,6 +252,11 @@ export async function listDesignateZones(scope: Scope) {
       next: page.links?.next,
     };
   });
+}
+
+export async function getDesignateProjectLimits(scope: Scope) {
+  const { read } = await resolveDesignate(scope);
+  return projectLimitsSchema.parse(await read("/v2/limits"));
 }
 
 export async function getDesignateZone(scope: Scope, zoneId: string) {
