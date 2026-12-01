@@ -31,6 +31,23 @@ describe("Designate project recordset filters", () => {
   ])("rejects invalid filters %j", (filters) => {
     expect(recordsetLookupSchema.safeParse(filters).success).toBe(false);
   });
+
+  it.each([
+    "CERT",
+    "HTTPS",
+    "NAPTR",
+    "NS",
+    "SOA",
+    "SPF",
+    "SSHFP",
+    "SVCB",
+    "TLSA",
+  ])("allows %s in lookup without enabling mutations", (type) => {
+    expect(recordsetLookupSchema.parse({ type })).toEqual({ name: "", type });
+    expect(
+      ownsEditableRecordset({ project_id: "project", type }, "project"),
+    ).toBe(false);
+  });
 });
 
 describe("Designate recordset input", () => {

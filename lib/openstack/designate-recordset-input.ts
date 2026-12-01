@@ -90,11 +90,26 @@ function validOwnerLabels(labels: string[]) {
   );
 }
 
+// Designate's readable types include records Sunrise does not create or edit.
 export const recordsetLookupTypes = [
   "all",
-  ...recordsetTypes,
+  "A",
+  "AAAA",
+  "CAA",
+  "CERT",
+  "CNAME",
+  "HTTPS",
+  "MX",
+  "NAPTR",
   "NS",
+  "PTR",
   "SOA",
+  "SPF",
+  "SRV",
+  "SSHFP",
+  "SVCB",
+  "TLSA",
+  "TXT",
 ] as const;
 export const recordsetLookupSchema = z.object({
   name: z

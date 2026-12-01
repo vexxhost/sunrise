@@ -169,6 +169,35 @@ describe("Designate project reads", () => {
     );
   });
 
+  it("finds legacy SPF records without treating TXT as an equivalent type", async () => {
+    const spf = {
+      ...recordset,
+      project_id: zone.project_id,
+      name: zone.name,
+      type: "SPF",
+      records: ['"v=spf1 -all"'],
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [spf, { ...spf, id: secondId, type: "TXT" }],
+      })
+      .mockResolvedValueOnce({ zones: [zone] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, { name: zone.name, type: "SPF" }),
+    ).resolves.toMatchObject({
+      recordsets: [{ ...spf, zoneName: zone.name }],
+      truncated: false,
+    });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: "/v2/recordsets?limit=100&sort_key=name&name=example.test.&type=SPF",
+      }),
+    );
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("rejects a stale project before issuing a project-wide lookup", async () => {
     await expect(
       lookupDesignateRecordsets(
