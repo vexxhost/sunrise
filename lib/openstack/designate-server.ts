@@ -46,6 +46,7 @@ const zoneSchema = z.object({
   description: z.string().nullish(),
   ttl: z.number().int().nonnegative().nullish(),
   serial: z.number().int().nonnegative().nullish(),
+  version: z.number().int().nonnegative().nullish(),
   status: z.string(),
   action: z.string(),
   created_at: z.string().nullish(),
@@ -54,7 +55,6 @@ const zoneSchema = z.object({
 
 const zoneDetailsSchema = zoneSchema.extend({
   pool_id: uuid.nullish(),
-  version: z.number().int().nonnegative().nullish(),
   transferred_at: z.string().nullish(),
   masters: z.array(z.string()).nullish(),
   attributes: z
@@ -282,8 +282,6 @@ const zoneOperations = {
   delete: ["DELETE", "delete this DNS zone", "Zone deletion requested."],
 } as const;
 
-const zoneVersionSchema = zoneDetailsSchema.pick({ version: true });
-
 export async function mutateDesignatePrimaryZone(
   scope: Scope,
   input: unknown,
@@ -315,7 +313,7 @@ export async function mutateDesignatePrimaryZone(
   try {
     connection = await resolveDesignate(active);
     if (value.operation !== "create") {
-      const { zone, payload } = await readOwnedZone(
+      const { zone } = await readOwnedZone(
         connection.read,
         active,
         value.zoneId,
@@ -335,13 +333,25 @@ export async function mutateDesignatePrimaryZone(
           "This zone is not ready for that action. Refresh and try again.",
         );
       }
-      if (value.operation === "update" && value.version != null) {
-        const { version } = zoneVersionSchema.parse(payload);
-        if (version != null && version !== value.version) {
-          return conflict(
-            "This zone changed while the form was open. Reopen the form and review the current settings.",
-          );
-        }
+      if (
+        value.operation === "update" &&
+        value.version != null &&
+        zone.version != null &&
+        zone.version !== value.version
+      ) {
+        return conflict(
+          "This zone changed while the form was open. Reopen the form and review the current settings.",
+        );
+      }
+      if (value.operation === "delete" && value.confirmation !== zone.name) {
+        return mutationFailure(
+          {
+            code: "validation-failed",
+            message: "Enter the exact DNS zone name to confirm deletion.",
+            retryable: false,
+          },
+          active,
+        );
       }
     }
   } catch (error) {
@@ -363,11 +373,7 @@ export async function mutateDesignatePrimaryZone(
     endpointOverride: connection.endpoint,
     path: connection.path(id ? `/v2/zones/${id}` : "/v2/zones"),
     body,
-    invalidates: [
-      "/dns",
-      "/dns/zones",
-      ...(value.operation === "update" ? [`/dns/zones/${id}`] : []),
-    ],
+    invalidates: ["/dns", "/dns/zones", ...(id ? [`/dns/zones/${id}`] : [])],
     transform: (payload) => {
       if (value.operation !== "create") return null;
       const zone = zoneSchema.parse(payload);

@@ -2,14 +2,19 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { FileText, Globe, RefreshCw } from "lucide-react";
-import { useMemo } from "react";
-import { DataTable } from "@/components/DataTable";
+import { FileText, Globe, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateRecordsetActions } from "@/components/Dns/DesignateRecordsetActions";
+import {
+  DesignateZoneDeleteDialog,
+  DesignateZoneEditorDialog,
+} from "@/components/Dns/DesignateZoneActions";
 import { DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { EditActionButton } from "@/components/resources/EditActionButton";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
@@ -26,6 +31,7 @@ import { ownsEditableRecordset } from "@/lib/openstack/designate-recordset-input
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
 
 type Scope = { regionId: string; projectId: string };
+type ZoneAction = "update" | "delete";
 
 function pollPendingRows({
   state,
@@ -180,6 +186,71 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
     retry: false,
     refetchInterval: pollPendingRows,
   });
+  const [target, setTarget] = useState<{
+    action: ZoneAction;
+    zoneId: string;
+  } | null>(null);
+  const openAction = useCallback((action: ZoneAction, zone: DesignateZone) => {
+    if (canChangePrimaryZone(zone, action))
+      setTarget({ action, zoneId: zone.id });
+  }, []);
+  const columns = useMemo<ColumnDef<DesignateZone>[]>(
+    () => [
+      ...zoneColumns,
+      {
+        id: "actions",
+        header: "Actions",
+        enableHiding: false,
+        enableSorting: false,
+        cell: ({ row: { original: zone } }) => (
+          <div className="flex items-center gap-1">
+            <EditActionButton
+              compact
+              label={`Edit ${zone.name}`}
+              disabled={!canChangePrimaryZone(zone, "update")}
+              onClick={() => openAction("update", zone)}
+            />
+            <Button
+              aria-label={`Delete ${zone.name}`}
+              title={`Delete ${zone.name}`}
+              size="icon-sm"
+              variant="ghost"
+              tone="danger"
+              disabled={!canChangePrimaryZone(zone, "delete")}
+              onClick={() => openAction("delete", zone)}
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+        ),
+      },
+    ],
+    [openAction],
+  );
+  const rowActions = useMemo<DataTableRowAction<DesignateZone>[]>(
+    () => [
+      {
+        label: "Edit",
+        icon: Pencil,
+        isDisabled: (rows) =>
+          rows.length !== 1 || !canChangePrimaryZone(rows[0], "update"),
+        onClick: (rows) => {
+          if (rows.length === 1) openAction("update", rows[0]);
+        },
+      },
+      {
+        label: "Delete",
+        icon: Trash2,
+        variant: "destructive",
+        isDisabled: (rows) =>
+          rows.length !== 1 || !canChangePrimaryZone(rows[0], "delete"),
+        onClick: (rows) => {
+          if (rows.length === 1) openAction("delete", rows[0]);
+        },
+      },
+    ],
+    [openAction],
+  );
   if (!query.data || query.isError)
     return (
       <DnsLoadState
@@ -188,16 +259,40 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
         retry={() => void query.refetch()}
       />
     );
+  const zone = query.data.find(({ id }) => id === target?.zoneId);
+  const scope = { regionId, projectId };
   return (
-    <DataTable
-      columns={zoneColumns}
-      data={query.data}
-      resourceName="DNS zone"
-      emptyIcon={Globe}
-      getRowId={({ id }) => id}
-      isRefetching={query.isRefetching}
-      refetch={() => void query.refetch()}
-    />
+    <>
+      <DataTable
+        columns={columns}
+        data={query.data}
+        resourceName="DNS zone"
+        emptyIcon={Globe}
+        getRowId={({ id }) => id}
+        isRefetching={query.isRefetching}
+        refetch={() => void query.refetch()}
+        rowActions={rowActions}
+      />
+      {zone && target?.action === "update" && (
+        <DesignateZoneEditorDialog
+          key={zone.id}
+          scope={scope}
+          zone={zone}
+          open
+          onOpenChange={(open) => {
+            if (!open) setTarget(null);
+          }}
+        />
+      )}
+      {zone && target?.action === "delete" && (
+        <DesignateZoneDeleteDialog
+          key={zone.id}
+          scope={scope}
+          zone={zone}
+          onClose={() => setTarget(null)}
+        />
+      )}
+    </>
   );
 }
 

@@ -20,6 +20,7 @@ const serviceNames: Record<string, string> = {
   roles: "Roles",
   orchestration: "Orchestration",
   dns: "DNS",
+  zones: "Zones",
   "shared-file-systems": "Shared File System",
   "key-manager": "Key Manager",
   secrets: "Secrets",
