@@ -21,6 +21,7 @@ interface DataTableToolbarProps<TData> {
   table?: Table<TData>;
   data?: TData[];
   additionalFilters?: React.ReactNode;
+  serverPageNavigation?: React.ReactNode;
   forceVisibleColumnIds?: string[];
   resourceName: string;
   rowActions?: DataTableRowAction<TData>[];
@@ -33,6 +34,7 @@ export function DataTableToolbar<TData>({
   table,
   data = [],
   additionalFilters,
+  serverPageNavigation,
   forceVisibleColumnIds = [],
   resourceName,
   rowActions = [],
@@ -47,7 +49,8 @@ export function DataTableToolbar<TData>({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
       <div className="flex flex-wrap items-center gap-2">
-        {hasTable && onFiltersChange ? (
+        {serverPageNavigation !== undefined ? null : hasTable &&
+          onFiltersChange ? (
           <FilterBuilder
             columns={table.getAllColumns()}
             onFiltersChange={onFiltersChange}
@@ -63,7 +66,9 @@ export function DataTableToolbar<TData>({
       </div>
 
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {hasTable && <DataTablePagination table={table} />}
+        {serverPageNavigation !== undefined
+          ? serverPageNavigation
+          : hasTable && <DataTablePagination table={table} />}
 
         {rowActions.length > 0 && (
           <DropdownMenu>

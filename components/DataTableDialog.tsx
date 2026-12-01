@@ -180,6 +180,7 @@ export function DataTableDialog<TData>({
 }: DataTableDialogProps<TData>) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [columnSearch, setColumnSearch] = useState("");
+  const canSetPageSize = !table.options.manualPagination;
   const columns = table
     .getAllLeafColumns()
     .filter((column) => column.id !== "select" && column.id !== "actions");
@@ -270,34 +271,38 @@ export function DataTableDialog<TData>({
         <DialogHeader>
           <DialogTitle>Table Settings</DialogTitle>
           <DialogDescription>
-            Customize the table page size, column order, and visible columns.
+            {canSetPageSize
+              ? "Customize the table page size, column order, and visible columns."
+              : "Customize the table column order and visible columns."}
           </DialogDescription>
         </DialogHeader>
         <div className="flex gap-8 py-6">
-          <div className="flex-shrink-0 w-48">
-            <Label className="text-base font-semibold block mb-4">
-              Page size
-            </Label>
-            <RadioGroup
-              value={String(table.getState().pagination.pageSize)}
-              onValueChange={(value) => table.setPageSize(Number(value))}
-              className="gap-3"
-            >
-              {[10, 25, 50].map((size) => (
-                <div key={size} className="flex items-center space-x-2">
-                  <RadioGroupItem value={String(size)} id={`r${size}`} />
-                  <Label
-                    htmlFor={`r${size}`}
-                    className="font-normal cursor-pointer"
-                  >
-                    {resourceName
-                      ? `${size} ${pluralize(resourceName)}`
-                      : String(size)}
-                  </Label>
-                </div>
-              ))}
-            </RadioGroup>
-          </div>
+          {canSetPageSize && (
+            <div className="flex-shrink-0 w-48">
+              <Label className="text-base font-semibold block mb-4">
+                Page size
+              </Label>
+              <RadioGroup
+                value={String(table.getState().pagination.pageSize)}
+                onValueChange={(value) => table.setPageSize(Number(value))}
+                className="gap-3"
+              >
+                {[10, 25, 50].map((size) => (
+                  <div key={size} className="flex items-center space-x-2">
+                    <RadioGroupItem value={String(size)} id={`r${size}`} />
+                    <Label
+                      htmlFor={`r${size}`}
+                      className="font-normal cursor-pointer"
+                    >
+                      {resourceName
+                        ? `${size} ${pluralize(resourceName)}`
+                        : String(size)}
+                    </Label>
+                  </div>
+                ))}
+              </RadioGroup>
+            </div>
+          )}
 
           <div className="flex-1 min-w-0">
             <Label className="text-base font-semibold block mb-4">

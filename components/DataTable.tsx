@@ -62,6 +62,7 @@ interface DataTableBaseProps<TData, TValue> {
   columns: ColumnDef<TData, TValue>[];
   data: TData[];
   additionalFilters?: React.ReactNode;
+  serverPageNavigation?: React.ReactNode;
   forceVisibleColumnIds?: string[];
   isRefetching?: boolean;
   refetch?: () => void;
@@ -87,6 +88,7 @@ export function DataTable<TData, TValue>({
   columns,
   data,
   additionalFilters,
+  serverPageNavigation,
   forceVisibleColumnIds = NO_FORCED_VISIBLE_COLUMNS,
   isRefetching = false,
   refetch,
@@ -100,6 +102,8 @@ export function DataTable<TData, TValue>({
 
   // Use extracted hooks
   const { globalFilter, setGlobalFilter } = useGlobalFilter();
+  // A server page is already filtered and sorted.
+  const serverPages = serverPageNavigation !== undefined;
 
   // Build columns array conditionally including checkbox column
   const tableColumns = React.useMemo(() => {
@@ -154,6 +158,9 @@ export function DataTable<TData, TValue>({
     columns: tableColumns,
     getRowId,
     getCoreRowModel: getCoreRowModel(),
+    manualPagination: serverPages,
+    manualFiltering: serverPages,
+    enableSorting: !serverPages,
     getPaginationRowModel: getPaginationRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     globalFilterFn: createGlobalFilterFn(columns),
@@ -189,6 +196,7 @@ export function DataTable<TData, TValue>({
         table={table}
         data={data}
         additionalFilters={additionalFilters}
+        serverPageNavigation={serverPageNavigation}
         forceVisibleColumnIds={forceVisibleColumnIds}
         resourceName={resourceName}
         rowActions={rowActions}

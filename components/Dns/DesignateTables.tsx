@@ -3,7 +3,14 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { FileText, Globe, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  useTransition,
+} from "react";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
@@ -216,9 +223,13 @@ const projectRecordsetColumns =
 
 export function DesignateProjectRecordsetsTable({
   recordsets,
+  pagination,
 }: {
   recordsets: DesignateProjectRecordset[];
+  pagination: ReactNode;
 }) {
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
   return (
     <DataTable
       columns={projectRecordsetColumns}
@@ -226,6 +237,9 @@ export function DesignateProjectRecordsetsTable({
       emptyIcon={FileText}
       getRowId={({ id }) => id}
       resourceName="project recordset"
+      serverPageNavigation={pagination}
+      isRefetching={refreshing}
+      refetch={() => startRefresh(() => router.refresh())}
     />
   );
 }

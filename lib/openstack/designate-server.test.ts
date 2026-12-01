@@ -28,6 +28,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 }));
 
 import {
+  DesignateRecordsetCursorError,
   getDesignateProjectLimits,
   getDesignateZone,
   listDesignateRecordsets,
@@ -37,6 +38,7 @@ import {
   mutateDesignatePrimaryZone,
   mutateDesignateRecordset,
 } from "./designate-server";
+import { OpenStackRequestError } from "./request";
 
 const endpoint = "https://dns.example.test/prefix/";
 const scope = {
@@ -66,6 +68,16 @@ const recordset = {
   description: "Mail exchangers",
   records: ["10 mx1.example.test.", "20 mx2.example.test."],
 };
+function numberedRecordset(index: number) {
+  const number = String(index).padStart(2, "0");
+  return {
+    ...recordset,
+    project_id: zone.project_id,
+    id: `00000000-0000-4000-8000-${number.padStart(12, "0")}`,
+    name: `host-${number}.example.test.`,
+  };
+}
+const projectRecordsetsPath = "/v2/recordsets?limit=11&sort_key=name";
 
 describe("Designate project reads", () => {
   beforeEach(() => {
@@ -127,9 +139,6 @@ describe("Designate project reads", () => {
           { ...owned, name: "nonmatch.example.test." },
           { ...owned, type: "TXT" },
         ],
-        links: {
-          next: "https://dns.example.test/prefix/v2/recordsets?marker=next",
-        },
       })
       .mockResolvedValueOnce({
         zones: [zone, { ...zone, id: secondId, project_id: "another-project" }],
@@ -141,14 +150,14 @@ describe("Designate project reads", () => {
       recordsets: [
         { ...recordset, project_id: zone.project_id, zoneName: zone.name },
       ],
-      truncated: true,
-      limit: 100,
+      previous: undefined,
+      next: undefined,
     });
     expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
     expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        path: "/recordsets?limit=100&sort_key=name&name=mail.example.test.&type=MX",
+        path: "/recordsets?limit=11&sort_key=name&sort_dir=asc&name=mail.example.test.&type=MX",
       }),
     );
     expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
@@ -161,10 +170,14 @@ describe("Designate project reads", () => {
     mocks.openstackRequest.mockResolvedValueOnce({ recordsets: [] });
     await expect(
       lookupDesignateRecordsets(scope, { name: "", type: "PTR" }),
-    ).resolves.toMatchObject({ recordsets: [], truncated: false });
+    ).resolves.toEqual({
+      recordsets: [],
+      previous: undefined,
+      next: undefined,
+    });
     expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        path: "/v2/recordsets?limit=100&sort_key=name&type=PTR",
+        path: `${projectRecordsetsPath}&sort_dir=asc&type=PTR`,
       }),
     );
   });
@@ -187,15 +200,157 @@ describe("Designate project reads", () => {
       lookupDesignateRecordsets(scope, { name: zone.name, type: "SPF" }),
     ).resolves.toMatchObject({
       recordsets: [{ ...spf, zoneName: zone.name }],
-      truncated: false,
+      previous: undefined,
+      next: undefined,
     });
     expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        path: "/v2/recordsets?limit=100&sort_key=name&name=example.test.&type=SPF",
+        path: `${projectRecordsetsPath}&sort_dir=asc&name=example.test.&type=SPF`,
       }),
     );
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("fills the first page from sparse upstream pages without exposing a foreign cursor", async () => {
+    const records = Array.from({ length: 11 }, (_, i) =>
+      numberedRecordset(i + 1),
+    );
+    const excluded = { ...numberedRecordset(30), zone_id: secondId };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [...records.slice(0, 7), excluded],
+        links: {
+          next: `${endpoint}v2/recordsets?marker=${excluded.id}&type=TXT`,
+        },
+      })
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce({ recordsets: records.slice(7) });
+
+    const page = await lookupDesignateRecordsets(scope, {
+      name: "",
+      type: "MX",
+    });
+
+    expect(page.recordsets.map(({ id }) => id)).toEqual(
+      records.slice(0, 10).map(({ id }) => id),
+    );
+    expect(page.previous).toBeUndefined();
+    expect(page.next).toEqual({ zoneId: firstId, id: records[9].id });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        path: `${projectRecordsetsPath}&sort_dir=asc&type=MX&marker=${excluded.id}`,
+      }),
+    );
+  });
+
+  it("preserves filters when requesting the last page after an owned marker", async () => {
+    const marker = numberedRecordset(10);
+    const records = [numberedRecordset(11), numberedRecordset(12)];
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(marker)
+      .mockResolvedValueOnce({ recordsets: [marker, ...records] });
+
+    const page = await lookupDesignateRecordsets(
+      scope,
+      { name: "", type: "MX" },
+      { direction: "after", marker: { zoneId: firstId, id: marker.id } },
+    );
+    expect(page.recordsets.map(({ id }) => id)).toEqual(
+      records.map(({ id }) => id),
+    );
+    expect(page.previous).toEqual({ zoneId: firstId, id: records[0].id });
+    expect(page.next).toBeUndefined();
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        path: `/v2/zones/${firstId}/recordsets/${marker.id}`,
+      }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        path: `${projectRecordsetsPath}&sort_dir=asc&type=MX&marker=${marker.id}`,
+      }),
+    );
+  });
+
+  it("moves backward with descending lookup and presents the rows in ascending order", async () => {
+    const marker = numberedRecordset(22);
+    const records = Array.from({ length: 11 }, (_, i) =>
+      numberedRecordset(21 - i),
+    );
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(marker)
+      .mockResolvedValueOnce({ recordsets: records });
+
+    const page = await lookupDesignateRecordsets(
+      scope,
+      { name: "", type: "all" },
+      { direction: "before", marker: { zoneId: firstId, id: marker.id } },
+    );
+    expect(page.recordsets.map(({ id }) => id)).toEqual(
+      records
+        .slice(0, 10)
+        .reverse()
+        .map(({ id }) => id),
+    );
+    expect(page.previous).toEqual({ zoneId: firstId, id: records[9].id });
+    expect(page.next).toEqual({ zoneId: firstId, id: records[0].id });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: `${projectRecordsetsPath}&sort_dir=desc&marker=${marker.id}`,
+      }),
+    );
+  });
+
+  it("does not submit a cursor from a zone outside the active project", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      zones: [{ ...zone, id: secondId, project_id: "another-project" }],
+    });
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "", type: "all" },
+        { direction: "after", marker: { zoneId: secondId, id: recordId } },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a cursor from a different filter before querying the project list", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(numberedRecordset(10));
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "", type: "PTR" },
+        {
+          direction: "after",
+          marker: { zoneId: firstId, id: numberedRecordset(10).id },
+        },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles deletion of the marker between verification and the page read", async () => {
+    const marker = numberedRecordset(10);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(marker)
+      .mockRejectedValueOnce(new OpenStackRequestError(400, "Invalid marker"));
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "", type: "all" },
+        { direction: "after", marker: { zoneId: firstId, id: marker.id } },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
   });
 
   it("rejects a stale project before issuing a project-wide lookup", async () => {
