@@ -26,6 +26,60 @@ describe("Designate recordset input", () => {
     expect(resolveRecordsetName(name, zone)).toBe(expected);
   });
 
+  const reverseV4 = "2.0.192.in-addr.arpa.";
+  const reverseV6 = "8.b.d.0.1.0.0.2.ip6.arpa.";
+  const v6Owner = "2.4." + "0.".repeat(22) + reverseV6;
+  it.each([
+    ["192.0.2.42", reverseV4, "42." + reverseV4],
+    ["192.0.2.42", "2.0.192.IN-ADDR.ARPA.", "42.2.0.192.IN-ADDR.ARPA."],
+    ["42", reverseV4, "42." + reverseV4],
+    ["42." + reverseV4, reverseV4, "42." + reverseV4],
+    ["@", "42." + reverseV4, "42." + reverseV4],
+    ["192.0.2.129", "129." + reverseV4, "129." + reverseV4],
+    ["2001:db8::42", reverseV6, v6Owner],
+    ["2001:0DB8:0000:0000:0000:0000:0000:0042", reverseV6, v6Owner],
+    ["::", "ip6.arpa.", "0.".repeat(32) + "ip6.arpa."],
+    [
+      "::ffff:192.0.2.42",
+      "ip6.arpa.",
+      "a.2.2.0.0.0.0.c.f.f.f.f." + "0.".repeat(20) + "ip6.arpa.",
+    ],
+    ["192.0.3.42", reverseV4, null],
+    ["42.3.0.192.in-addr.arpa", reverseV4, null],
+    ["42." + reverseV4.slice(0, -1), reverseV6, null],
+    ["192.0.2.42", reverseV6, null],
+    ["2001:db8::42", reverseV4, null],
+    ["2001:db9::42", reverseV6, null],
+    ["fe80::1%eth0", "ip6.arpa.", null],
+    ["192.0.2.42", zone, "192.0.2.42." + zone],
+  ])("resolves PTR owner %s within %s", (name, reverseZone, expected) => {
+    expect(resolveRecordsetName(name, reverseZone, "PTR")).toBe(expected);
+  });
+
+  it("normalizes PTR targets while supporting multiple values", () => {
+    expect(
+      normalizeRecordsetValues("PTR", [
+        "host.Example.org",
+        "other.example.org.",
+        "local.",
+      ]),
+    ).toEqual(["host.Example.org.", "other.example.org.", "local."]);
+  });
+
+  it.each([
+    "192.0.2.42",
+    "192.0.2.42.",
+    "2001:db8::42",
+    "relative",
+    ".",
+    "*.example.org.",
+    "host..example.org.",
+    "-bad.example.org.",
+    "https://example.org",
+  ])("rejects a malformed PTR target: %s", (value) => {
+    expect(normalizeRecordsetValues("PTR", [value])).toBeNull();
+  });
+
   it.each([
     [false, true],
     [true, false],
