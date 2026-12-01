@@ -19,6 +19,7 @@ describe("resource recovery", () => {
     expect(recoveryDestination({ kind: "address-group" })).toBe(
       "/networking/address-groups",
     );
+    expect(recoveryDestination({ kind: "dns-zone" })).toBe("/dns/zones");
     expect(recoveryDestination({ kind: "share-snapshot" })).toBe(
       "/shared-file-systems/snapshots",
     );
@@ -70,6 +71,7 @@ describe("resource recovery", () => {
     expect(recoveryPreferenceKind("port")).toBe("port");
     expect(recoveryPreferenceKind("floating-ip")).toBe("floating-ip");
     expect(recoveryPreferenceKind("security-group")).toBe("security-group");
+    expect(recoveryPreferenceKind("dns-zone")).toBe("dns-zone");
     expect(recoveryPreferenceKind("address-group")).toBeUndefined();
   });
 

@@ -353,6 +353,105 @@ describe("global search actions", () => {
   });
 });
 
+describe("Designate global search", () => {
+  const zone = {
+    id: "c805c362-9c29-4c54-aa24-dfb36bacac04",
+    name: "test.example.org.",
+    project_id: "b9651b10dafd44f6ae150b3bc4fb93c8",
+    status: "ACTIVE",
+  };
+  const dnsCatalogEntry = (url: string, region = "RegionOne") => ({
+    name: "designate",
+    type: "dns",
+    endpoints: [{ interface: "public", region, url }],
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getSession.mockResolvedValue({
+      keystoneProjectToken: "project-token",
+      projectId: "B9651B10-DAFD-44F6-AE15-0B3BC4FB93C8",
+      regionId: "RegionOne",
+    });
+    mocks.getServicePolicy.mockReturnValue({});
+    mocks.isServiceEnabled.mockImplementation(
+      (_policy: unknown, service: string) => service === "dns",
+    );
+    mocks.isSunriseServiceEnabled.mockReturnValue(false);
+    mocks.getServiceCatalog.mockResolvedValue([
+      dnsCatalogEntry("https://dns.example.test"),
+    ]);
+  });
+
+  it.each(["/dns", "/dns/v2/"])(
+    "loads searchable owned zones from the catalog mount %s",
+    async (mount) => {
+      mocks.getServiceCatalog.mockResolvedValue([
+        dnsCatalogEntry(`https://dns.example.test${mount}`),
+      ]);
+      mocks.requestJson.mockResolvedValue({
+        zones: [
+          zone,
+          {
+            ...zone,
+            name: "shared.example.org.",
+            project_id: "another-project",
+          },
+          { ...zone, name: "unknown.example.org.", project_id: undefined },
+          { ...zone, name: "invalid.example.org.", id: ".." },
+        ],
+      });
+
+      const { resources, unavailableSources } = await loadGlobalSearchIndex();
+
+      expect(mocks.requestJson).toHaveBeenCalledExactlyOnceWith(
+        "https://dns.example.test/dns/v2/zones?limit=100",
+        { "X-Auth-Token": "project-token" },
+      );
+      expect(resources).toEqual([
+        {
+          kind: "dns-zone",
+          id: zone.id,
+          name: zone.name,
+          status: zone.status,
+          href: `/dns/zones/${zone.id}`,
+        },
+      ]);
+      expect(unavailableSources).toEqual([]);
+      const value = globalSearchResourceValue(resources[0]);
+      for (const search of [
+        "test.example.org",
+        zone.id,
+        "dns zone",
+        "route53",
+        "Route 53",
+      ]) {
+        expect(commandPaletteFilter(value, search)).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  it("does not fetch zones if DNS is disabled in this region", async () => {
+    mocks.isServiceEnabled.mockReturnValue(false);
+    expect(await loadGlobalSearchIndex()).toEqual({
+      resources: [],
+      unavailableSources: [],
+    });
+    expect(mocks.requestJson).not.toHaveBeenCalled();
+  });
+
+  it("does not query a DNS endpoint in another region", async () => {
+    mocks.getServiceCatalog.mockResolvedValue([
+      dnsCatalogEntry("https://dns.example.test", "RegionTwo"),
+    ]);
+    expect(await loadGlobalSearchIndex()).toEqual({
+      resources: [],
+      unavailableSources: ["DNS zones"],
+    });
+    expect(mocks.requestJson).not.toHaveBeenCalled();
+  });
+});
+
 describe("Octavia global search", () => {
   const listUrl =
     "https://octavia.example.test/v2/lbaas/loadbalancers?project_id=project-a&limit=100";

@@ -30,6 +30,18 @@ export class OpenStackConnectionError extends Error {
 
 export class OpenStackPayloadError extends Error {}
 
+export function serviceVersionedPath(
+  endpoint: string,
+  version: string,
+  path: string,
+) {
+  const endpointPath = new URL(endpoint).pathname.replace(/\/+$/, "");
+  const prefix = `/${version}`;
+  return endpointPath.endsWith(prefix) && path.startsWith(`${prefix}/`)
+    ? path.slice(prefix.length)
+    : path;
+}
+
 export function serviceUrl(endpoint: string, path: string) {
   const url = new URL(endpoint);
   const requested = new URL(path, "http://openstack.invalid");

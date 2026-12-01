@@ -8,11 +8,15 @@ import {
 } from "@/components/Dns/DesignateTables";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { CopyButton } from "@/components/ui/copy-button";
+import { getServicePolicy } from "@/lib/deployment-config";
 import { getDesignateZone } from "@/lib/openstack/designate-server";
 import { isOpenStackNotFoundError } from "@/lib/openstack/request";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { recoverMissingResource } from "@/lib/resource-recovery-server";
+import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 
 function CopyableId({
@@ -40,14 +44,20 @@ export default async function DesignateZonePage({
     params,
     getSession(),
   ]);
-  if (!regionId || !projectId) notFound();
+  if (
+    !regionId ||
+    !projectId ||
+    !isServiceEnabled(getServicePolicy(), "dns", regionId)
+  )
+    notFound();
 
   let zone;
   try {
     zone = await getDesignateZone({ regionId, projectId }, id);
   } catch (error) {
     unstable_rethrow(error);
-    if (isOpenStackNotFoundError(error)) notFound();
+    if (isOpenStackNotFoundError(error))
+      return recoverMissingResource({ kind: "dns-zone", id });
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold">DNS Zone</h1>
@@ -63,6 +73,7 @@ export default async function DesignateZonePage({
 
   return (
     <div className="space-y-6">
+      <RecentResourceTracker kind="dns-zone" id={zone.id} name={zone.name} />
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h1 className="min-w-0 break-words text-2xl font-semibold [overflow-wrap:anywhere]">

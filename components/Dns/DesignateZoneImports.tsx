@@ -10,9 +10,11 @@ import { DesignateZoneImportAction } from "@/components/Dns/DesignateZoneImportA
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { globalSearchIndexKey } from "@/lib/global-search";
 import { listDesignateZoneImportsAction } from "@/lib/openstack/designate-actions";
 import type { DesignateZoneImport } from "@/lib/openstack/designate-import-server";
 import type { DesignateScope } from "@/lib/openstack/designate-server";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 const columns: ColumnDef<DesignateZoneImport>[] = [
   {
@@ -47,7 +49,7 @@ const columns: ColumnDef<DesignateZoneImport>[] = [
       row.original.status === "COMPLETE" && row.original.zone_id ? (
         <IDCell
           value={row.original.zone_id}
-          href={`/dns/zones/${row.original.zone_id}`}
+          href={resourceDetailHref("dns-zone", row.original.zone_id)}
           copyLabel="Copy imported zone ID"
         />
       ) : (
@@ -84,6 +86,10 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
     void client.invalidateQueries({ queryKey: key, exact: true });
     void client.invalidateQueries({
       queryKey: [...prefix, "zones"],
+      exact: true,
+    });
+    void client.invalidateQueries({
+      queryKey: globalSearchIndexKey(scope.regionId, scope.projectId),
       exact: true,
     });
   }

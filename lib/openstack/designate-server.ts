@@ -27,6 +27,7 @@ import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import {
   OpenStackPayloadError,
   OpenStackRequestError,
+  serviceVersionedPath,
 } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { isServiceEnabled } from "@/lib/service-policy";
@@ -134,9 +135,7 @@ export async function resolveDesignate(scope: Scope) {
   if (!endpoint)
     throw new OpenStackRequestError(503, "Designate endpoint unavailable");
 
-  const endpointPath = new URL(endpoint).pathname.replace(/\/+$/, "");
-  const hasVersion = endpointPath.endsWith("/v2");
-  const path = (value: string) => (hasVersion ? value.slice(3) : value);
+  const path = (value: string) => serviceVersionedPath(endpoint, "v2", value);
   return {
     endpoint,
     projectToken: session.keystoneProjectToken,
@@ -396,6 +395,9 @@ export async function mutateDesignatePrimaryZone(
     path: connection.path(id ? `/v2/zones/${id}` : "/v2/zones"),
     body,
     invalidates: ["/dns", "/dns/zones", ...(id ? [`/dns/zones/${id}`] : [])],
+    ...(value.operation === "delete"
+      ? { removedResource: { kind: "dns-zone", id: value.zoneId } as const }
+      : {}),
     transform: (payload) => {
       if (value.operation !== "create") return null;
       const zone = zoneSchema.parse(payload);

@@ -8,6 +8,7 @@ import {
   ServiceAvailabilityPage,
   ServiceLandingPage,
   ServiceLandingSection,
+  ServiceRecentResources,
   ServiceResourceGrid,
 } from "@/components/service-landing/ServiceLanding";
 import { loadCloudContext } from "@/lib/cloud-context";
@@ -107,6 +108,14 @@ export default async function DNSPage() {
       >
         <DesignateProjectLimits scope={{ regionId, projectId }} />
       </Suspense>
+      <ServiceRecentResources
+        resources={[
+          ...snapshot.personalResources.pinned,
+          ...snapshot.personalResources.recent,
+        ]}
+        kinds={["dns-zone"]}
+        emptyMessage="No pinned or recently viewed DNS zones in this project."
+      />
     </ServiceLandingPage>
   );
 }

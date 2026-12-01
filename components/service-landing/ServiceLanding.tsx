@@ -85,6 +85,7 @@ const recentResourceIcons: Record<ResourceKind, LandingIcon> = {
   port: Cable,
   "floating-ip": Globe,
   "security-group": Shield,
+  "dns-zone": Globe,
   bucket: Database,
   share: Database,
   "share-snapshot": Camera,

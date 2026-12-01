@@ -7,6 +7,10 @@ import {
 
 export const GLOBAL_SEARCH_RESOURCE_LIMIT = 100;
 
+export function globalSearchIndexKey(regionId?: string, projectId?: string) {
+  return ["global-search-index", regionId, projectId] as const;
+}
+
 export type GlobalSearchResource = ResourcePreferenceInput & {
   href: string;
   status?: string;
@@ -29,6 +33,7 @@ const resourceSearchTerms: Record<ResourceKind, string[]> = {
   port: ["neutron", "networking", "interface", "nic"],
   "floating-ip": ["neutron", "networking", "floating ip", "public ip"],
   "security-group": ["neutron", "networking", "firewall", "rules"],
+  "dns-zone": ["dns", "zone", "designate", "domain", "route53", "route 53"],
   bucket: ["s3", "rgw", "object storage", "blob storage"],
   share: ["manila", "nfs", "shared file system"],
   "share-snapshot": ["manila", "share snapshot", "shared file system backup"],

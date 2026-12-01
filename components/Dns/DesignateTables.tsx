@@ -29,6 +29,7 @@ import type {
 } from "@/lib/openstack/designate-server";
 import { ownsEditableRecordset } from "@/lib/openstack/designate-recordset-input";
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 type Scope = { regionId: string; projectId: string };
 type ZoneAction = "update" | "delete";
@@ -76,7 +77,7 @@ const zoneColumns: ColumnDef<DesignateZone>[] = [
     meta: { fieldType: "string", visible: true },
     cell: ({ row }) => (
       <ResourceNameCell
-        href={`/dns/zones/${row.original.id}`}
+        href={resourceDetailHref("dns-zone", row.original.id)}
         value={row.original.name}
       />
     ),
