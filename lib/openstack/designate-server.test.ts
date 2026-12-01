@@ -33,6 +33,7 @@ import {
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
+  lookupDesignateRecordsets,
   mutateDesignatePrimaryZone,
   mutateDesignateRecordset,
 } from "./designate-server";
@@ -107,6 +108,75 @@ describe("Designate project reads", () => {
       "designate",
       "scoped-token",
     );
+  });
+
+  it("searches on the project endpoint and checks both record and zone ownership", async () => {
+    const owned = {
+      ...recordset,
+      project_id: zone.project_id,
+      zone_name: "ignore.test.",
+    };
+    mocks.getServiceEndpoint.mockResolvedValueOnce(`${endpoint}v2/`);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [
+          owned,
+          { ...owned, project_id: "another-project" },
+          { ...owned, project_id: undefined },
+          { ...owned, zone_id: secondId },
+          { ...owned, name: "nonmatch.example.test." },
+          { ...owned, type: "TXT" },
+        ],
+        links: {
+          next: "https://dns.example.test/prefix/v2/recordsets?marker=next",
+        },
+      })
+      .mockResolvedValueOnce({
+        zones: [zone, { ...zone, id: secondId, project_id: "another-project" }],
+      });
+
+    await expect(
+      lookupDesignateRecordsets(scope, { name: recordset.name, type: "MX" }),
+    ).resolves.toEqual({
+      recordsets: [
+        { ...recordset, project_id: zone.project_id, zoneName: zone.name },
+      ],
+      truncated: true,
+      limit: 100,
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: "/recordsets?limit=100&sort_key=name&name=mail.example.test.&type=MX",
+      }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ path: "/zones?limit=100" }),
+    );
+  });
+
+  it("does not fetch zones if the recordset lookup has no matches", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ recordsets: [] });
+    await expect(
+      lookupDesignateRecordsets(scope, { name: "", type: "PTR" }),
+    ).resolves.toMatchObject({ recordsets: [], truncated: false });
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: "/v2/recordsets?limit=100&sort_key=name&type=PTR",
+      }),
+    );
+  });
+
+  it("rejects a stale project before issuing a project-wide lookup", async () => {
+    await expect(
+      lookupDesignateRecordsets(
+        { ...scope, projectId: "another-project" },
+        { name: "", type: "all" },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });
 
   it.each([

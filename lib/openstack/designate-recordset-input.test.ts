@@ -3,9 +3,35 @@ import {
   isSrvRecordsetName,
   normalizeRecordsetValues,
   ownsEditableRecordset,
+  recordsetLookupSchema,
   recordsetMutationSchema,
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
+
+describe("Designate project recordset filters", () => {
+  it.each([
+    [" WWW.Example.org ", "www.example.org."],
+    ["_sip._tcp.example.org.", "_sip._tcp.example.org."],
+    ["*.example.org", "*.example.org."],
+    ["", ""],
+  ])("normalizes the exact owner name %s", (name, expected) => {
+    expect(recordsetLookupSchema.parse({ name })).toEqual({
+      name: expected,
+      type: "all",
+    });
+  });
+
+  it.each([
+    { name: "%" },
+    { name: "www" },
+    { name: ["www.example.org", "other.example.org"] },
+    { name: "a".repeat(64) + ".example.org" },
+    { type: ["A", "AAAA"] },
+    { type: "unknown" },
+  ])("rejects invalid filters %j", (filters) => {
+    expect(recordsetLookupSchema.safeParse(filters).success).toBe(false);
+  });
+});
 
 describe("Designate recordset input", () => {
   const zone = "Example.test.";

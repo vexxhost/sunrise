@@ -84,6 +84,40 @@ const srvOwnerPrefix = /^_[a-z0-9_-]+\._[a-z0-9_-]+\.[^.]/i;
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6();
 
+function validOwnerLabels(labels: string[]) {
+  return labels.every(
+    (label, index) => (index === 0 && label === "*") || ownerLabel.test(label),
+  );
+}
+
+export const recordsetLookupTypes = [
+  "all",
+  ...recordsetTypes,
+  "NS",
+  "SOA",
+] as const;
+export const recordsetLookupSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .default("")
+    .transform((value) => (!value || value.endsWith(".") ? value : `${value}.`))
+    .refine((value) => {
+      if (!value) return true;
+      const labels = value.slice(0, -1).split(".");
+      return (
+        value.length <= MAX_ZONE_NAME &&
+        labels.length >= 2 &&
+        validOwnerLabels(labels)
+      );
+    }, "Enter a full record name such as www.example.org."),
+  type: z
+    .enum(recordsetLookupTypes, { error: "Select a valid record type." })
+    .default("all"),
+});
+export type RecordsetLookup = z.output<typeof recordsetLookupSchema>;
+
 export function reverseZoneFamily(zoneName: string): 4 | 6 | undefined {
   const suffix = "." + zoneName.toLowerCase().replace(/\.$/, "");
   if (suffix.endsWith(".in-addr.arpa")) return 4;
@@ -145,13 +179,7 @@ export function resolveRecordsetName(
   if (
     fqdn.length > MAX_ZONE_NAME ||
     (fqdn !== zone && !fqdn.endsWith(`.${zone}`)) ||
-    !fqdn
-      .slice(0, -1)
-      .split(".")
-      .every(
-        (label, index) =>
-          (index === 0 && label === "*") || ownerLabel.test(label),
-      )
+    !validOwnerLabels(fqdn.slice(0, -1).split("."))
   )
     return null;
   // Designate compares the owner name with the stored zone suffix literally.

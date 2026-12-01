@@ -1,4 +1,10 @@
-import { CircleCheck, Globe, TriangleAlert, Upload } from "lucide-react";
+import {
+  CircleCheck,
+  FileText,
+  Globe,
+  TriangleAlert,
+  Upload,
+} from "lucide-react";
 import { unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
 import { DesignateProjectLimits } from "@/components/Dns/DesignateProjectLimits";
@@ -88,6 +94,12 @@ export default async function DNSPage() {
               icon: Globe,
               description: "View DNS zones and their recordsets.",
               meta: zones ? `${zones.length} owned by this project` : undefined,
+            },
+            {
+              name: "Recordsets",
+              href: "/dns/recordsets",
+              icon: FileText,
+              description: "Find DNS records across project-owned zones.",
             },
             {
               name: "Imports",

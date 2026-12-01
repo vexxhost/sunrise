@@ -1,4 +1,5 @@
 import { notFound, unstable_rethrow } from "next/navigation";
+import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateZoneDetailActions } from "@/components/Dns/DesignateZoneActions";
 import { DesignateZoneExportAction } from "@/components/Dns/DesignateZoneExportAction";
@@ -37,12 +38,15 @@ function CopyableId({
 
 export default async function DesignateZonePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ recordset?: string | string[] }>;
 }) {
-  const [{ id }, { regionId, projectId }] = await Promise.all([
+  const [{ id }, { regionId, projectId }, { recordset }] = await Promise.all([
     params,
     getSession(),
+    searchParams,
   ]);
   if (
     !regionId ||
@@ -70,6 +74,7 @@ export default async function DesignateZonePage({
   const attributes = Object.entries(zone.attributes ?? {});
   const primaryServers = zone.masters ?? [];
   const zoneKey = `${regionId}:${projectId}:${zone.id}`;
+  const focusId = z.uuid().toLowerCase().safeParse(recordset).data;
 
   return (
     <div className="space-y-6">
@@ -170,6 +175,7 @@ export default async function DesignateZonePage({
         regionId={regionId}
         projectId={projectId}
         zone={zone}
+        focusId={focusId}
       />
     </div>
   );
