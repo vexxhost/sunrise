@@ -6,17 +6,30 @@ import {
   MAX_ZONE_TTL,
 } from "@/lib/openstack/designate-zone-input";
 
-export const recordsetTypes = ["A", "AAAA", "CNAME", "MX", "TXT"] as const;
+export const recordsetTypes = [
+  "A",
+  "AAAA",
+  "CAA",
+  "CNAME",
+  "MX",
+  "SRV",
+  "TXT",
+] as const;
 const recordsetType = z.enum(recordsetTypes);
 export type RecordsetType = z.infer<typeof recordsetType>;
 
 export const recordsetExamples: Record<RecordsetType, string> = {
   A: "192.0.2.10\n192.0.2.11",
   AAAA: "2001:db8::10",
+  CAA: '0 issue "letsencrypt.org"',
   CNAME: "www.example.net.",
   MX: "10 mail.example.net.",
+  SRV: "10 5 5060 sip.example.net.",
   TXT: '"v=spf1 -all"',
 };
+
+export const srvRecordsetNameError =
+  "Use a service and protocol name such as _sip._tcp.";
 
 const recordsetFields = {
   ttl: z.int().min(0).max(MAX_ZONE_TTL).nullish(),
@@ -65,6 +78,7 @@ export type RecordsetMutation = z.input<typeof recordsetMutationSchema>;
 
 const ownerLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/i;
 const targetLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const srvOwnerPrefix = /^_[a-z0-9_-]+\._[a-z0-9_-]+\.[^.]/i;
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6();
 
@@ -98,6 +112,10 @@ export function resolveRecordsetName(value: string, zoneName: string) {
   return `${fqdn.slice(0, -zone.length)}${storedZone}`;
 }
 
+export function isSrvRecordsetName(fqdn: string) {
+  return srvOwnerPrefix.test(fqdn);
+}
+
 function absoluteTarget(value: string) {
   const bare = value.endsWith(".") ? value.slice(0, -1) : value;
   const labels = bare.split(".");
@@ -124,6 +142,29 @@ export function normalizeRecordsetValues(
       const host =
         match[2] === "." && preference === 0 ? "." : absoluteTarget(match[2]);
       return host ? `${preference} ${host}` : null;
+    }
+    if (type === "SRV") {
+      const match = /^(\d{1,5})[ \t]+(\d{1,5})[ \t]+(\d{1,5})[ \t]+(\S+)$/.exec(
+        value,
+      );
+      if (!match) return null;
+      const fields = match.slice(1, 4).map(Number);
+      if (fields.some((field) => field > 65_535)) return null;
+      const host = absoluteTarget(match[4]);
+      return host ? [...fields, host].join(" ") : null;
+    }
+    if (type === "CAA") {
+      const match =
+        /^(\d{1,3})[ \t]+(issue|issuewild|iodef)[ \t]+(?:"([^"]+)"|([^"\s][^"]*))$/i.exec(
+          value,
+        );
+      if (!match || Number(match[1]) > 255) return null;
+      // The Designate API expects the property without zone-file quotes.
+      return [
+        Number(match[1]),
+        match[2].toLowerCase(),
+        match[3] ?? match[4],
+      ].join(" ");
     }
     return value;
   });

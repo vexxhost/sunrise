@@ -13,9 +13,11 @@ import { getServiceEndpoint } from "@/lib/openstack/catalog";
 import {
   canChangeRecordset,
   isRecordsetType,
+  isSrvRecordsetName,
   normalizeRecordsetValues,
   recordsetMutationSchema,
   resolveRecordsetName,
+  srvRecordsetNameError,
 } from "@/lib/openstack/designate-recordset-input";
 import {
   canChangePrimaryZone,
@@ -453,6 +455,8 @@ export async function mutateDesignateRecordset(
         return invalid("Enter a valid recordset name within this zone.");
       if (type === "CNAME" && fqdn === resolveRecordsetName("@", zone.name))
         return invalid("A CNAME cannot be created at the zone apex.");
+      if (type === "SRV" && !isSrvRecordsetName(fqdn))
+        return invalid(srvRecordsetNameError);
       const normalized = normalizeRecordsetValues(type, records);
       if (!normalized)
         return invalid(`Enter valid ${type} values, one per line.`);

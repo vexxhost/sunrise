@@ -29,9 +29,11 @@ import { mutateDesignateRecordsetAction } from "@/lib/openstack/designate-action
 import {
   canChangeRecordset,
   isRecordsetType,
+  isSrvRecordsetName,
   recordsetExamples,
   recordsetTypes,
   resolveRecordsetName,
+  srvRecordsetNameError,
   type RecordsetMutation,
   type RecordsetType,
 } from "@/lib/openstack/designate-recordset-input";
@@ -41,6 +43,11 @@ import {
   MAX_ZONE_TTL,
 } from "@/lib/openstack/designate-zone-input";
 import type { DesignateRecordset } from "@/lib/openstack/designate-server";
+
+const valueHints: Partial<Record<RecordsetType, string>> = {
+  CAA: "Flags, tag, value.",
+  SRV: "Priority, weight, port, target hostname.",
+};
 
 function formValues(recordset?: DesignateRecordset) {
   return {
@@ -83,9 +90,19 @@ export function DesignateRecordsetActions({
   const canDelete =
     zoneReady && !!recordset && canChangeRecordset(recordset, "delete");
   const preview = !recordset && resolveRecordsetName(form.name, zoneName);
+  const nameError =
+    !recordset && form.name.trim()
+      ? !preview
+        ? "Enter a name within this zone."
+        : form.type === "SRV" && !isSrvRecordsetName(preview)
+          ? srvRecordsetNameError
+          : undefined
+      : undefined;
+  const valueHint = valueHints[form.type];
   const changed = (key: keyof typeof form) =>
     form[key].trim() !== initial[key].trim();
   const dirty = changed("records") || changed("ttl") || changed("description");
+  const canSubmit = canEdit && (recordset ? dirty : !!preview && !nameError);
 
   function open(next: "editor" | "delete") {
     if (pending) return;
@@ -123,7 +140,7 @@ export function DesignateRecordsetActions({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || !canEdit || (recordset ? !dirty : !preview)) return;
+    if (pending || !canSubmit) return;
     const ttl = form.ttl === "" ? null : Number(form.ttl);
     const records = form.records
       .split(/\r?\n/)
@@ -205,21 +222,28 @@ export function DesignateRecordsetActions({
                     maxLength={MAX_ZONE_NAME}
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder="@ or www"
+                    placeholder={form.type === "SRV" ? "_sip._tcp" : "@ or www"}
+                    aria-invalid={!!nameError}
+                    aria-describedby={
+                      nameError ? `${formId}-name-error` : undefined
+                    }
                     disabled={pending}
                     value={form.name}
                     onChange={(event) =>
                       setForm({ ...form, name: event.target.value })
                     }
                   />
-                  {preview && (
+                  {preview && !nameError && (
                     <p className="break-all font-mono text-xs text-muted-foreground">
                       {preview}
                     </p>
                   )}
-                  {!preview && form.name.trim() && (
-                    <p className="text-sm text-destructive">
-                      Enter a name within this zone.
+                  {nameError && (
+                    <p
+                      id={`${formId}-name-error`}
+                      className="text-sm text-destructive"
+                    >
+                      {nameError}
                     </p>
                   )}
                 </div>
@@ -256,12 +280,23 @@ export function DesignateRecordsetActions({
                 spellCheck={false}
                 required
                 placeholder={recordsetExamples[form.type]}
+                aria-describedby={
+                  valueHint ? `${formId}-values-hint` : undefined
+                }
                 disabled={pending}
                 value={form.records}
                 onChange={(event) =>
                   setForm({ ...form, records: event.target.value })
                 }
               />
+              {valueHint && (
+                <p
+                  id={`${formId}-values-hint`}
+                  className="text-sm text-muted-foreground"
+                >
+                  {valueHint}
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`${formId}-ttl`}>TTL (seconds)</Label>
@@ -301,11 +336,7 @@ export function DesignateRecordsetActions({
               >
                 Cancel
               </Button>
-              <Button
-                type="submit"
-                loading={pending}
-                disabled={!canEdit || (recordset ? !dirty : !preview)}
-              >
+              <Button type="submit" loading={pending} disabled={!canSubmit}>
                 {recordset ? "Save changes" : "Add recordset"}
               </Button>
             </DialogFooter>
