@@ -1,0 +1,153 @@
+import { notFound, unstable_rethrow } from "next/navigation";
+import { DesignateStatus } from "@/components/Dns/DesignateStatus";
+import {
+  DesignateRecordsetsTable,
+  DesignateZoneNameservers,
+} from "@/components/Dns/DesignateTables";
+import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { ResourceLink } from "@/components/resources/ResourceLink";
+import { CopyButton } from "@/components/ui/copy-button";
+import { getDesignateZone } from "@/lib/openstack/designate-server";
+import { isOpenStackNotFoundError } from "@/lib/openstack/request";
+import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { getSession } from "@/lib/session";
+
+function CopyableId({
+  value,
+  label,
+}: {
+  value?: string | null;
+  label: string;
+}) {
+  if (!value) return "-";
+  return (
+    <div className="flex items-start gap-1">
+      <code className="min-w-0 [overflow-wrap:anywhere]">{value}</code>
+      <CopyButton className="-my-1 shrink-0" label={label} value={value} />
+    </div>
+  );
+}
+
+export default async function DesignateZonePage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const [{ id }, { regionId, projectId }] = await Promise.all([
+    params,
+    getSession(),
+  ]);
+  if (!regionId || !projectId) notFound();
+
+  let zone;
+  try {
+    zone = await getDesignateZone({ regionId, projectId }, id);
+  } catch (error) {
+    unstable_rethrow(error);
+    if (isOpenStackNotFoundError(error)) notFound();
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-semibold">DNS Zone</h1>
+        <MutationAlert>Could not load this DNS zone.</MutationAlert>
+        <ResourceLink href="/dns/zones">Back to DNS zones</ResourceLink>
+      </div>
+    );
+  }
+
+  const attributes = Object.entries(zone.attributes ?? {});
+  const primaryServers = zone.masters ?? [];
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="min-w-0 break-words text-2xl font-semibold [overflow-wrap:anywhere]">
+          {zone.name}
+        </h1>
+        <CopyButton label="Copy zone name" value={zone.name} />
+        <DesignateStatus status={zone.status} />
+      </header>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <div className="min-w-0 space-y-6">
+          <DetailSection title="Zone properties">
+            <DetailField label="Type">{zone.type}</DetailField>
+            <DetailField label="SOA email">{zone.email || "-"}</DetailField>
+            <DetailField label="Description">
+              {zone.description || "-"}
+            </DetailField>
+            <DetailField label="Default TTL (seconds)">{zone.ttl}</DetailField>
+            <DetailField label="SOA serial">{zone.serial}</DetailField>
+            <DetailField label="Action">
+              {zone.action === "NONE" ? "None" : zone.action}
+            </DetailField>
+          </DetailSection>
+          {(zone.type === "SECONDARY" || primaryServers.length > 0) && (
+            <DetailSection title="Zone transfers">
+              <DetailField label="Primary servers">
+                {primaryServers.length ? (
+                  <ul className="space-y-1 font-mono">
+                    {primaryServers.map((server) => (
+                      <li key={server}>{server}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </DetailField>
+              <DetailField label="Last transferred">
+                {formatUtcTimestamp(zone.transferred_at)}
+              </DetailField>
+            </DetailSection>
+          )}
+          {attributes.length > 0 && (
+            <DetailSection title="Zone attributes">
+              {attributes.map(([key, value]) => (
+                <DetailField key={key} label={key}>
+                  {String(value)}
+                </DetailField>
+              ))}
+            </DetailSection>
+          )}
+        </div>
+        <div className="min-w-0 space-y-6">
+          <DesignateZoneNameservers
+            regionId={regionId}
+            projectId={projectId}
+            zoneId={zone.id}
+          />
+          <DetailSection title="Metadata">
+            <DetailField label="Zone ID">
+              <CopyableId label="Copy zone ID" value={zone.id} />
+            </DetailField>
+            <DetailField label="Project ID">
+              <CopyableId label="Copy project ID" value={zone.project_id} />
+            </DetailField>
+            <DetailField label="Pool ID">
+              <CopyableId label="Copy pool ID" value={zone.pool_id} />
+            </DetailField>
+            <DetailField label="Version">{zone.version}</DetailField>
+            {zone.shared != null && (
+              <DetailField label="Shared">
+                {zone.shared ? "Yes" : "No"}
+              </DetailField>
+            )}
+            <DetailField label="Created">
+              {formatUtcTimestamp(zone.created_at)}
+            </DetailField>
+            <DetailField label="Updated">
+              {formatUtcTimestamp(zone.updated_at)}
+            </DetailField>
+          </DetailSection>
+        </div>
+      </div>
+      <section className="space-y-3" aria-labelledby="zone-recordsets">
+        <h2 id="zone-recordsets" className="text-base font-semibold">
+          Recordsets
+        </h2>
+        <DesignateRecordsetsTable
+          regionId={regionId}
+          projectId={projectId}
+          zoneId={zone.id}
+        />
+      </section>
+    </div>
+  );
+}

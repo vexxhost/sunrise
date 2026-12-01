@@ -1,0 +1,280 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { FileText, Globe, RefreshCw } from "lucide-react";
+import { DataTable } from "@/components/DataTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { DesignateStatus } from "@/components/Dns/DesignateStatus";
+import { DetailSection } from "@/components/Instance/DetailFields";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  listDesignateRecordsetsAction,
+  listDesignateZoneNameserversAction,
+  listDesignateZonesAction,
+} from "@/lib/openstack/designate-actions";
+import type {
+  DesignateRecordset,
+  DesignateZone,
+} from "@/lib/openstack/designate-server";
+
+type Scope = { regionId: string; projectId: string };
+
+function DnsLoadState({
+  pending,
+  message,
+  retry,
+}: {
+  pending: boolean;
+  message: string;
+  retry: () => void;
+}) {
+  return pending ? (
+    <div
+      role="status"
+      className="flex items-center gap-2 text-sm text-muted-foreground"
+    >
+      <Spinner /> Loading...
+    </div>
+  ) : (
+    <div className="flex flex-wrap items-center gap-2">
+      <MutationAlert>{message}</MutationAlert>
+      <Button type="button" variant="outline" size="sm" onClick={retry}>
+        <RefreshCw className="size-4" /> Retry
+      </Button>
+    </div>
+  );
+}
+
+const zoneColumns: ColumnDef<DesignateZone>[] = [
+  {
+    accessorKey: "name",
+    header: "Name",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) => (
+      <ResourceNameCell
+        href={`/dns/zones/${row.original.id}`}
+        value={row.original.name}
+      />
+    ),
+  },
+  {
+    accessorKey: "type",
+    header: "Type",
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    accessorKey: "status",
+    header: "Status",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) => <DesignateStatus status={row.original.status} />,
+  },
+  {
+    accessorKey: "action",
+    header: "Action",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) =>
+      row.original.action === "NONE" ? "-" : row.original.action,
+  },
+  {
+    accessorKey: "ttl",
+    header: "TTL (seconds)",
+    meta: { fieldType: "number", visible: true },
+    cell: ({ row }) => row.original.ttl ?? "-",
+  },
+  {
+    accessorKey: "created_at",
+    header: "Age",
+    meta: { fieldType: "date", dateDisplay: "age", visible: true },
+  },
+];
+
+const recordsetColumns: ColumnDef<DesignateRecordset>[] = [
+  {
+    accessorKey: "name",
+    header: "Name",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) => (
+      <span className="block min-w-32 max-w-64 break-words [overflow-wrap:anywhere]">
+        {row.original.name}
+      </span>
+    ),
+  },
+  {
+    accessorKey: "type",
+    header: "Type",
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    id: "records",
+    accessorFn: (row) => row.records.join("\n"),
+    header: "Values",
+    enableSorting: false,
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) =>
+      row.original.records.length ? (
+        <div className="flex items-start gap-1">
+          <ul className="min-w-36 max-w-md space-y-1 whitespace-pre-wrap break-words font-mono [overflow-wrap:anywhere]">
+            {row.original.records.map((record, index) => (
+              <li key={index}>{record}</li>
+            ))}
+          </ul>
+          <CopyButton
+            className="-my-1 shrink-0 text-muted-foreground"
+            label={`Copy ${row.original.type} records for ${row.original.name}`}
+            value={row.original.records.join("\n")}
+          />
+        </div>
+      ) : (
+        "-"
+      ),
+  },
+  {
+    accessorKey: "ttl",
+    header: "TTL (seconds)",
+    meta: { fieldType: "number", visible: true },
+    cell: ({ row }) => row.original.ttl ?? "Zone default",
+  },
+  {
+    accessorKey: "status",
+    header: "Status",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row }) => <DesignateStatus status={row.original.status} />,
+  },
+  {
+    accessorKey: "description",
+    header: "Description",
+    meta: { fieldType: "string", visible: false },
+    cell: ({ row }) => row.original.description || "-",
+  },
+  {
+    accessorKey: "action",
+    header: "Action",
+    meta: { fieldType: "string", visible: false },
+    cell: ({ row }) =>
+      row.original.action === "NONE" ? "-" : row.original.action,
+  },
+];
+
+export function DesignateZonesTable({ regionId, projectId }: Scope) {
+  const query = useQuery({
+    queryKey: [regionId, projectId, "designate", "zones"],
+    queryFn: () => listDesignateZonesAction(regionId, projectId),
+    retry: false,
+  });
+  if (!query.data || query.isError)
+    return (
+      <DnsLoadState
+        pending={query.isPending}
+        message="Could not load DNS zones in this project."
+        retry={() => void query.refetch()}
+      />
+    );
+  return (
+    <DataTable
+      columns={zoneColumns}
+      data={query.data}
+      resourceName="DNS zone"
+      emptyIcon={Globe}
+      getRowId={({ id }) => id}
+      isRefetching={query.isRefetching}
+      refetch={() => void query.refetch()}
+    />
+  );
+}
+
+export function DesignateRecordsetsTable({
+  regionId,
+  projectId,
+  zoneId,
+}: Scope & { zoneId: string }) {
+  const query = useQuery({
+    queryKey: [regionId, projectId, "designate", "zones", zoneId, "recordsets"],
+    queryFn: () => listDesignateRecordsetsAction(regionId, projectId, zoneId),
+    retry: false,
+  });
+  if (!query.data || query.isError)
+    return (
+      <DnsLoadState
+        pending={query.isPending}
+        message="Could not load recordsets in this zone."
+        retry={() => void query.refetch()}
+      />
+    );
+  return (
+    <DataTable
+      columns={recordsetColumns}
+      data={query.data}
+      resourceName="recordset"
+      emptyIcon={FileText}
+      getRowId={({ id }) => id}
+      isRefetching={query.isRefetching}
+      refetch={() => void query.refetch()}
+    />
+  );
+}
+
+export function DesignateZoneNameservers({
+  regionId,
+  projectId,
+  zoneId,
+}: Scope & { zoneId: string }) {
+  const query = useQuery({
+    queryKey: [
+      regionId,
+      projectId,
+      "designate",
+      "zones",
+      zoneId,
+      "nameservers",
+    ],
+    queryFn: () =>
+      listDesignateZoneNameserversAction(regionId, projectId, zoneId),
+    retry: false,
+  });
+  const nameservers = query.data;
+  return (
+    <DetailSection
+      title="Authoritative nameservers"
+      actions={
+        nameservers?.length && !query.isError ? (
+          <CopyButton
+            label="Copy all nameservers"
+            value={nameservers.map(({ hostname }) => hostname).join("\n")}
+          />
+        ) : undefined
+      }
+    >
+      {!nameservers || query.isError ? (
+        <div className="p-3">
+          <DnsLoadState
+            pending={query.isPending}
+            message="Could not load nameservers for this zone."
+            retry={() => void query.refetch()}
+          />
+        </div>
+      ) : nameservers.length ? (
+        <ul className="divide-y">
+          {nameservers.map(({ hostname, priority }) => (
+            <li
+              key={hostname}
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-sm"
+            >
+              <code className="min-w-0 [overflow-wrap:anywhere]">
+                {hostname}
+              </code>
+              <span className="text-muted-foreground">Priority {priority}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="px-3 py-2 text-sm text-muted-foreground">
+          No nameservers reported.
+        </p>
+      )}
+    </DetailSection>
+  );
+}
