@@ -545,6 +545,7 @@ describe("Designate project reads", () => {
         path: `/v2/zones/${firstId}`,
         body: undefined,
         invalidates: ["/dns", "/dns/zones", `/dns/zones/${firstId}`],
+        removedResource: { kind: "dns-zone", id: firstId },
       }),
     );
   });

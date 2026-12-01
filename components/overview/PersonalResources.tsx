@@ -49,6 +49,7 @@ const resourceIcons: Record<
   port: Cable,
   "floating-ip": Globe,
   "security-group": Shield,
+  "dns-zone": Globe,
   bucket: Database,
   share: FolderTree,
   "share-snapshot": Camera,

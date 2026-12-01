@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect, unstable_rethrow } from "next/navigation";
+import { z } from "zod";
 import { createLogger } from "@/lib/logging";
 import {
   buildGlobalSearchResources,
@@ -16,6 +17,7 @@ import {
   OpenStackRequestError,
   requestJson,
   serviceUrl,
+  serviceVersionedPath,
 } from "@/lib/openstack/request";
 import { parseExtensionAliases } from "@/lib/openstack/capabilities";
 import { NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION } from "@/lib/openstack/capabilities-server";
@@ -37,6 +39,11 @@ import { listBuckets } from "@/lib/s3/actions";
 import { getSession } from "@/lib/session";
 
 const logger = createLogger("global-search");
+const dnsZoneSearchSchema = z.object({
+  id: z.uuid().toLowerCase(),
+  name: z.string().trim().min(1),
+  status: z.string().optional(),
+});
 
 type LoadedSource = {
   kind: ResourceKind;
@@ -53,6 +60,7 @@ type OpenStackSearchSource = {
   serviceName: string;
   path: string | ((projectId: string, searchTags: boolean) => string);
   responseKey: string;
+  apiPathVersion?: string;
   apiVersion?: string;
   apiVersionHeader?: string;
   projectIdField?: string;
@@ -247,6 +255,19 @@ const openStackSources: OpenStackSearchSource[] = [
     },
   },
   {
+    kind: "dns-zone",
+    service: "dns",
+    label: "DNS zones",
+    serviceType: "dns",
+    serviceName: "designate",
+    path: `/v2/zones?limit=${GLOBAL_SEARCH_RESOURCE_LIMIT}`,
+    responseKey: "zones",
+    apiPathVersion: "v2",
+    projectIdField: "project_id",
+    projectIdRequired: true,
+    normalize: (item) => dnsZoneSearchSchema.safeParse(item).data,
+  },
+  {
     kind: "share",
     service: "share",
     label: "Shares",
@@ -362,11 +383,15 @@ async function loadOpenStackSource({
   }
 
   try {
-    const url = serviceUrl(
-      endpoint,
+    const path =
       typeof source.path === "function"
         ? source.path(projectId, searchTags)
-        : source.path,
+        : source.path;
+    const url = serviceUrl(
+      endpoint,
+      source.apiPathVersion
+        ? serviceVersionedPath(endpoint, source.apiPathVersion, path)
+        : path,
     );
     const read = (apiVersion?: string) =>
       requestJson(url, {

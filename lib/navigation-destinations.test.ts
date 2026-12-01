@@ -4,6 +4,7 @@ import {
   commandPaletteFilter,
   MAX_FAVORITE_DESTINATIONS,
   parseFavoriteDestinationIds,
+  serviceDirectorySearchTerms,
   toggleFavoriteDestination,
 } from "@/lib/navigation-destinations";
 import { parseServicePolicy } from "@/lib/service-policy";
@@ -171,6 +172,14 @@ describe("navigation destinations", () => {
       ),
     ).toBeGreaterThan(0);
   });
+
+  it.each(["route53", "Route 53"])(
+    "finds the DNS service with the AWS alias %s",
+    (alias) => {
+      const value = ["DNS", ...serviceDirectorySearchTerms.dns].join(" ");
+      expect(commandPaletteFilter(value, alias)).toBeGreaterThan(0);
+    },
+  );
 
   it("uses locale-independent case folding", () => {
     const localeLowerCase = vi

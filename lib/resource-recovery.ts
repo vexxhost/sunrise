@@ -14,6 +14,7 @@ export const recoveryResourceKinds = [
   "security-group",
   "address-group",
   "load-balancer",
+  "dns-zone",
   "cluster",
   "cluster-template",
   "node-group",
@@ -54,6 +55,7 @@ const recoveryLabels: Record<RecoveryResourceKind, string> = {
   "security-group": "security group",
   "address-group": "address group",
   "load-balancer": "load balancer",
+  "dns-zone": "DNS zone",
   cluster: "Kubernetes cluster",
   "cluster-template": "Kubernetes template",
   "node-group": "node group",
@@ -74,6 +76,7 @@ const preferenceKinds: Partial<Record<RecoveryResourceKind, ResourceKind>> = {
   image: "image",
   volume: "volume",
   "load-balancer": "load-balancer",
+  "dns-zone": "dns-zone",
   network: "network",
   router: "router",
   port: "port",
@@ -140,6 +143,8 @@ export function recoveryDestination({
       return "/networking/address-groups";
     case "load-balancer":
       return "/networking/load-balancers";
+    case "dns-zone":
+      return "/dns/zones";
     case "cluster":
       return "/kubernetes/clusters";
     case "cluster-template":

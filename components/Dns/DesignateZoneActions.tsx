@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { globalSearchIndexKey } from "@/lib/global-search";
 import { mutateDesignatePrimaryZoneAction } from "@/lib/openstack/designate-actions";
 import type { DesignateZone } from "@/lib/openstack/designate-server";
 import {
@@ -36,6 +37,7 @@ import {
   MAX_ZONE_TTL,
   type PrimaryZoneMutation,
 } from "@/lib/openstack/designate-zone-input";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 type Scope = { regionId: string; projectId: string };
 const requestFailed =
@@ -155,8 +157,12 @@ export function DesignateZoneEditorDialog({
         onOpenChange(false);
         const key = [scope.regionId, scope.projectId, "designate", "zones"];
         void queryClient.invalidateQueries({ queryKey: key, exact: true });
+        void queryClient.invalidateQueries({
+          queryKey: globalSearchIndexKey(scope.regionId, scope.projectId),
+          exact: true,
+        });
         if (result.data) {
-          router.push(`/dns/zones/${result.data.id}`);
+          router.push(resourceDetailHref("dns-zone", result.data.id));
         } else if (zone) {
           void queryClient.invalidateQueries({ queryKey: [...key, zone.id] });
         }
@@ -354,6 +360,10 @@ export function DesignateZoneDeleteDialog({
         void queryClient.invalidateQueries({
           queryKey: [...key, zone.id],
           refetchType: "none",
+        });
+        void queryClient.invalidateQueries({
+          queryKey: globalSearchIndexKey(scope.regionId, scope.projectId),
+          exact: true,
         });
         await queryClient.invalidateQueries({ queryKey: key, exact: true });
         onClose();

@@ -12,6 +12,7 @@ describe("resource detail links", () => {
     ["cluster-template", "/kubernetes/templates/resource-id"],
     ["floating-ip", "/networking/floating-ips/resource-id"],
     ["load-balancer", "/networking/load-balancers/resource-id"],
+    ["dns-zone", "/dns/zones/resource-id"],
     ["bucket", "/object-storage/buckets/resource-id"],
     ["instance-snapshot", "/compute/snapshots/resource-id"],
     ["share-snapshot", "/shared-file-systems/snapshots/resource-id"],

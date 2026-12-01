@@ -212,6 +212,7 @@ const resourceServices: Partial<
   port: "network",
   "floating-ip": "network",
   "security-group": "network",
+  "dns-zone": "dns",
   share: "share",
   "share-snapshot": "share",
   secret: "key-manager",

@@ -498,7 +498,7 @@ export const serviceDirectorySearchTerms: Record<ServiceDirectoryId, string[]> =
     ],
     identity: ["keystone", "application credentials", "access"],
     orchestration: ["heat", "stacks", "infrastructure as code"],
-    dns: ["designate", "zones", "records"],
+    dns: ["designate", "zones", "records", "route53", "route 53"],
     "shared-file-system": ["manila", "nfs", "shares"],
     "key-manager": ["barbican", "secrets", "certificates", "kms"],
   };

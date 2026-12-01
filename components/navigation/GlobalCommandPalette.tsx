@@ -62,6 +62,7 @@ import { createActionIcons } from "@/components/resources/CreateResourceMenu";
 import {
   enrichGlobalSearchResources,
   excludeKnownGlobalSearchResources,
+  globalSearchIndexKey,
   globalSearchResourceDescription,
   globalSearchResourceValue,
   type GlobalSearchResource,
@@ -93,6 +94,7 @@ const resourceIcons: Record<
   port: Cable,
   "floating-ip": Globe,
   "security-group": Shield,
+  "dns-zone": Globe,
   bucket: Database,
   share: FolderTree,
   "share-snapshot": Camera,
@@ -269,7 +271,7 @@ export function GlobalCommandPalette() {
   const projectId = project.id ?? undefined;
   const hasContext = Boolean(regionId && projectId);
   const searchIndex = useQuery({
-    queryKey: ["global-search-index", regionId, projectId],
+    queryKey: globalSearchIndexKey(regionId, projectId),
     queryFn: () => loadGlobalSearchIndex(),
     enabled: open && hasContext,
     staleTime: 60_000,
