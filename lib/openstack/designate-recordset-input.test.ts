@@ -127,14 +127,31 @@ describe("Designate recordset input", () => {
     expect(
       normalizeRecordsetValues("CAA", [
         '000 ISSUE "letsencrypt.org"',
-        "128 issuewild letsencrypt.org;validationmethods=dns-01",
+        "128 issuewild letsencrypt.org",
+        "255 issue letsencrypt.org",
         '0 iodef "mailto:dns@example.org"',
       ]),
     ).toEqual([
       "0 issue letsencrypt.org",
-      "128 issuewild letsencrypt.org;validationmethods=dns-01",
+      "128 issuewild letsencrypt.org",
+      "255 issue letsencrypt.org",
       "0 iodef mailto:dns@example.org",
     ]);
+  });
+
+  it("normalizes each CAA issuer separator without changing iodef URLs", () => {
+    const records = [
+      '0 issue "letsencrypt.org;validationmethods=dns-01"',
+      "128 issuewild letsencrypt.org \t;  accounturi=https://example.org/account/1;validationmethods=dns-01",
+      '0 iodef "https://example.org/report;a=b"',
+    ];
+    const normalized = [
+      "0 issue letsencrypt.org; validationmethods=dns-01",
+      "128 issuewild letsencrypt.org; accounturi=https://example.org/account/1; validationmethods=dns-01",
+      "0 iodef https://example.org/report;a=b",
+    ];
+    expect(normalizeRecordsetValues("CAA", records)).toEqual(normalized);
+    expect(normalizeRecordsetValues("CAA", normalized)).toEqual(normalized);
   });
 
   it.each([

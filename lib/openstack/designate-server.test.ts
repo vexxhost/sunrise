@@ -643,12 +643,22 @@ describe("Designate project reads", () => {
       operation: "update",
       recordsetId: recordId,
       version: 3,
-      fields: { records: ['0 iodef "mailto:dns@example.org"'] },
+      fields: {
+        records: [
+          '128 issuewild "letsencrypt.org;validationmethods=dns-01"',
+          '0 iodef "mailto:dns@example.org"',
+        ],
+      },
     });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "PUT",
-        body: { records: ["0 iodef mailto:dns@example.org"] },
+        body: {
+          records: [
+            "128 issuewild letsencrypt.org; validationmethods=dns-01",
+            "0 iodef mailto:dns@example.org",
+          ],
+        },
       }),
     );
   });

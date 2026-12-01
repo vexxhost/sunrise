@@ -159,12 +159,12 @@ export function normalizeRecordsetValues(
           value,
         );
       if (!match || Number(match[1]) > 255) return null;
-      // The Designate API expects the property without zone-file quotes.
-      return [
-        Number(match[1]),
-        match[2].toLowerCase(),
-        match[3] ?? match[4],
-      ].join(" ");
+      const tag = match[2].toLowerCase();
+      const property = match[3] ?? match[4];
+      // Designate expects no zone-file quotes and a space before each issuer parameter.
+      const normalizedProperty =
+        tag === "iodef" ? property : property.replace(/[ \t]*;[ \t]*/g, "; ");
+      return [Number(match[1]), tag, normalizedProperty].join(" ");
     }
     return value;
   });
