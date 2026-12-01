@@ -478,7 +478,7 @@ export async function mutateDesignateRecordset(
 
     if (value.operation === "create") {
       const { name, type, records, ...settings } = value.fields;
-      const fqdn = resolveRecordsetName(name, zone.name);
+      const fqdn = resolveRecordsetName(name, zone.name, type);
       if (!fqdn)
         return invalid("Enter a valid recordset name within this zone.");
       if (type === "CNAME" && fqdn === resolveRecordsetName("@", zone.name))

@@ -573,6 +573,13 @@ describe("Designate project reads", () => {
     version: 3,
   };
   const ownedRecord = { ...standardRecordset, managed: false };
+  const reverseZone = { ...zone, name: "2.0.192.in-addr.arpa." };
+  const ptrRecord = {
+    ...standardRecordset,
+    type: "PTR",
+    name: "42.2.0.192.in-addr.arpa.",
+    records: ["host.example.org."],
+  };
   const createRecord = {
     operation: "create",
     fields: {
@@ -627,6 +634,101 @@ describe("Designate project reads", () => {
       );
     },
   );
+
+  it("creates a PTR recordset with the reverse owner and absolute targets", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(reverseZone);
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "create",
+        fields: {
+          name: "192.0.2.42",
+          type: "PTR",
+          records: ["host.example.org", "backup.example.org."],
+        },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: `/v2/zones/${firstId}/recordsets`,
+        body: {
+          name: ptrRecord.name,
+          type: "PTR",
+          records: ["host.example.org.", "backup.example.org."],
+        },
+      }),
+    );
+  });
+
+  it("does not submit a PTR address outside the selected reverse zone", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(reverseZone);
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "create",
+        fields: {
+          name: "192.0.3.42",
+          type: "PTR",
+          records: ["host.example.org."],
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("edits an owned PTR but cannot delete an explicitly managed PTR", async () => {
+    const target = { recordsetId: recordId, version: 3 };
+    mocks.openstackRequest
+      .mockResolvedValueOnce(reverseZone)
+      .mockResolvedValueOnce(ptrRecord)
+      .mockResolvedValueOnce(reverseZone)
+      .mockResolvedValueOnce({ ...ptrRecord, managed: true });
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "update",
+        ...target,
+        fields: { records: ["replacement.example.org"] },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "delete",
+        ...target,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "PUT",
+        path: `/v2/zones/${firstId}/recordsets/${recordId}`,
+        body: { records: ["replacement.example.org."] },
+      }),
+    );
+  });
+
+  it("deletes only the selected owned PTR without a managed override", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce(reverseZone)
+      .mockResolvedValueOnce(ptrRecord);
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "delete",
+        recordsetId: recordId,
+        version: 3,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "DELETE",
+        path: `/v2/zones/${firstId}/recordsets/${recordId}`,
+        body: undefined,
+      }),
+    );
+  });
 
   it.each([
     { ...createRecord.fields, name: "outside.test." },

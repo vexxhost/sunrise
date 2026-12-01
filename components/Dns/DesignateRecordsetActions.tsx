@@ -33,6 +33,7 @@ import {
   recordsetExamples,
   recordsetTypes,
   resolveRecordsetName,
+  reverseZoneFamily,
   srvRecordsetNameError,
   type RecordsetMutation,
   type RecordsetType,
@@ -46,6 +47,7 @@ import type { DesignateRecordset } from "@/lib/openstack/designate-server";
 
 const valueHints: Partial<Record<RecordsetType, string>> = {
   CAA: "Flags, tag, value. IODEF URLs use mailto:, http://, or https://.",
+  PTR: "Destination DNS name, not an IP address.",
   SRV: "Priority, weight, port, target hostname.",
 };
 
@@ -89,7 +91,10 @@ export function DesignateRecordsetActions({
     zoneReady && (!recordset || canChangeRecordset(recordset, "update"));
   const canDelete =
     zoneReady && !!recordset && canChangeRecordset(recordset, "delete");
-  const preview = !recordset && resolveRecordsetName(form.name, zoneName);
+  const preview =
+    !recordset && resolveRecordsetName(form.name, zoneName, form.type);
+  const reverseFamily =
+    form.type === "PTR" ? reverseZoneFamily(zoneName) : undefined;
   const nameError =
     !recordset && form.name.trim()
       ? !preview
@@ -222,7 +227,15 @@ export function DesignateRecordsetActions({
                     maxLength={MAX_ZONE_NAME}
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder={form.type === "SRV" ? "_sip._tcp" : "@ or www"}
+                    placeholder={
+                      reverseFamily === 4
+                        ? "IPv4 address or reverse name"
+                        : reverseFamily === 6
+                          ? "IPv6 address or reverse name"
+                          : form.type === "SRV"
+                            ? "_sip._tcp"
+                            : "@ or www"
+                    }
                     aria-invalid={!!nameError}
                     aria-describedby={
                       nameError ? `${formId}-name-error` : undefined

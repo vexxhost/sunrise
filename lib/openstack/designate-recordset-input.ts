@@ -12,6 +12,7 @@ export const recordsetTypes = [
   "CAA",
   "CNAME",
   "MX",
+  "PTR",
   "SRV",
   "TXT",
 ] as const;
@@ -24,6 +25,7 @@ export const recordsetExamples: Record<RecordsetType, string> = {
   CAA: '0 issue "letsencrypt.org"',
   CNAME: "www.example.net.",
   MX: "10 mail.example.net.",
+  PTR: "host.example.net.",
   SRV: "10 5 5060 sip.example.net.",
   TXT: '"v=spf1 -all"',
 };
@@ -82,11 +84,55 @@ const srvOwnerPrefix = /^_[a-z0-9_-]+\._[a-z0-9_-]+\.[^.]/i;
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6();
 
-export function resolveRecordsetName(value: string, zoneName: string) {
-  const name = value.trim().toLowerCase();
+export function reverseZoneFamily(zoneName: string): 4 | 6 | undefined {
+  const suffix = "." + zoneName.toLowerCase().replace(/\.$/, "");
+  if (suffix.endsWith(".in-addr.arpa")) return 4;
+  if (suffix.endsWith(".ip6.arpa")) return 6;
+}
+
+function reverseIpv6Name(address: string) {
+  // The URL parser turns IPv4-mapped addresses into hexadecimal groups.
+  let host: string;
+  try {
+    host = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  } catch {
+    return null;
+  }
+  const [head, tail] = host.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups =
+    tail === undefined
+      ? left
+      : [
+          ...left,
+          ...Array<string>(8 - left.length - right.length).fill("0"),
+          ...right,
+        ];
+  const digits = groups.map((group) => group.padStart(4, "0")).join("");
+  return digits.split("").reverse().join(".") + ".ip6.arpa.";
+}
+
+export function resolveRecordsetName(
+  value: string,
+  zoneName: string,
+  type?: RecordsetType,
+) {
+  let name = value.trim().toLowerCase();
   const storedZone = zoneName.endsWith(".") ? zoneName : `${zoneName}.`;
   const zone = storedZone.toLowerCase();
   if (!name) return null;
+  const reverseFamily = type === "PTR" ? reverseZoneFamily(zone) : undefined;
+  if (reverseFamily && ipv4.safeParse(name).success) {
+    if (reverseFamily !== 4) return null;
+    name = name.split(".").reverse().join(".") + ".in-addr.arpa.";
+  } else if (reverseFamily && ipv6.safeParse(name).success) {
+    const reverse = reverseFamily === 6 && reverseIpv6Name(name);
+    if (!reverse) return null;
+    name = reverse;
+  } else if (reverseFamily && reverseZoneFamily(name) && !name.endsWith(".")) {
+    name += ".";
+  }
   const absolute = `${name}.`;
   const fqdn =
     name === "@"
@@ -126,7 +172,17 @@ function absoluteTarget(value: string) {
     : null;
 }
 
-function isCaaDomain(value: string) {
+function ptrTarget(value: string) {
+  const absolute = value.endsWith(".");
+  const bare = absolute ? value.slice(0, -1) : value;
+  return (absolute || bare.includes(".")) &&
+    isBareDomain(bare) &&
+    !ipv4.safeParse(bare).success
+    ? bare + "."
+    : null;
+}
+
+function isBareDomain(value: string) {
   return (
     value.length < MAX_ZONE_NAME &&
     value.split(".").every((label) => ownerLabel.test(label))
@@ -138,17 +194,17 @@ function normalizeCaaProperty(tag: string, value: string) {
     const mail = /^mailto:[A-Za-z0-9_-]+(?:\+[A-Za-z0-9_-]+)?@([^@]+)$/.exec(
       value,
     );
-    if (mail) return isCaaDomain(mail[1]) ? value : null;
+    if (mail) return isBareDomain(mail[1]) ? value : null;
 
     const web = /^(https?:\/\/)([^/?#\\\s]+)([/?#][^\\\s]*)?$/.exec(value);
-    if (!web || !isCaaDomain(web[2]) || !URL.canParse(value)) return null;
+    if (!web || !isBareDomain(web[2]) || !URL.canParse(value)) return null;
     const path = web[3] ?? "";
     // Designate expects a slash immediately after the HTTP(S) host.
     return path.startsWith("/") ? value : [web[1], web[2], "/", path].join("");
   }
 
   const [issuer, ...parameters] = value.split(";").map((part) => part.trim());
-  if (!isCaaDomain(issuer)) return null;
+  if (!isBareDomain(issuer)) return null;
   const normalized = parameters.map((parameter) =>
     parameter.replace(/^([a-z0-9]+)[ \t]*=[ \t]*/i, "$1="),
   );
@@ -171,6 +227,7 @@ export function normalizeRecordsetValues(
     if (type === "A") return ipv4.safeParse(value).success ? value : null;
     if (type === "AAAA") return ipv6.safeParse(value).success ? value : null;
     if (type === "CNAME") return absoluteTarget(value);
+    if (type === "PTR") return ptrTarget(value);
     if (type === "MX") {
       const match = /^(\d{1,5})[ \t]+(\S+)$/.exec(value);
       if (!match || Number(match[1]) > 65_535) return null;
