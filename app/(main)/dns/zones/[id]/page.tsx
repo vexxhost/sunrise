@@ -146,16 +146,11 @@ export default async function DesignateZonePage({
           </DetailSection>
         </div>
       </div>
-      <section className="space-y-3" aria-labelledby="zone-recordsets">
-        <h2 id="zone-recordsets" className="text-base font-semibold">
-          Recordsets
-        </h2>
-        <DesignateRecordsetsTable
-          regionId={regionId}
-          projectId={projectId}
-          zoneId={zone.id}
-        />
-      </section>
+      <DesignateRecordsetsTable
+        regionId={regionId}
+        projectId={projectId}
+        zone={zone}
+      />
     </div>
   );
 }

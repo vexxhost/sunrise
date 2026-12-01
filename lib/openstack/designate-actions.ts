@@ -5,7 +5,9 @@ import {
   listDesignateZoneNameservers,
   listDesignateZones,
   mutateDesignatePrimaryZone,
+  mutateDesignateRecordset,
 } from "@/lib/openstack/designate-server";
+import type { RecordsetMutation } from "@/lib/openstack/designate-recordset-input";
 import type { PrimaryZoneMutation } from "@/lib/openstack/designate-zone-input";
 
 export async function listDesignateZonesAction(
@@ -36,4 +38,12 @@ export async function mutateDesignatePrimaryZoneAction(
   input: PrimaryZoneMutation,
 ) {
   return mutateDesignatePrimaryZone(scope, input);
+}
+
+export async function mutateDesignateRecordsetAction(
+  scope: { regionId: string; projectId: string },
+  zoneId: string,
+  input: RecordsetMutation,
+) {
+  return mutateDesignateRecordset(scope, zoneId, input);
 }

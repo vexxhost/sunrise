@@ -1,0 +1,359 @@
+"use client";
+
+import { Plus, Trash2 } from "lucide-react";
+import { useId, useState, useTransition, type FormEvent } from "react";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { EditActionButton } from "@/components/resources/EditActionButton";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { mutateDesignateRecordsetAction } from "@/lib/openstack/designate-actions";
+import {
+  canChangeRecordset,
+  isRecordsetType,
+  recordsetExamples,
+  recordsetTypes,
+  resolveRecordsetName,
+  type RecordsetMutation,
+  type RecordsetType,
+} from "@/lib/openstack/designate-recordset-input";
+import {
+  MAX_ZONE_DESCRIPTION,
+  MAX_ZONE_NAME,
+  MAX_ZONE_TTL,
+} from "@/lib/openstack/designate-zone-input";
+import type { DesignateRecordset } from "@/lib/openstack/designate-server";
+
+function formValues(recordset?: DesignateRecordset) {
+  return {
+    name: recordset?.name ?? "",
+    type: (recordset && isRecordsetType(recordset.type)
+      ? recordset.type
+      : "A") as RecordsetType,
+    records: recordset?.records.join("\n") ?? "",
+    description: recordset?.description ?? "",
+    ttl: recordset?.ttl == null ? "" : String(recordset.ttl),
+  };
+}
+
+export function DesignateRecordsetActions({
+  regionId,
+  projectId,
+  zoneId,
+  zoneName,
+  zoneReady,
+  recordset,
+  onChanged,
+}: {
+  regionId: string;
+  projectId: string;
+  zoneId: string;
+  zoneName: string;
+  zoneReady: boolean;
+  recordset?: DesignateRecordset;
+  onChanged: () => void;
+}) {
+  const formId = useId();
+  const [dialog, setDialog] = useState<"editor" | "delete" | null>(null);
+  const [initial, setInitial] = useState(() => formValues(recordset));
+  const [form, setForm] = useState(initial);
+  const [version, setVersion] = useState(recordset?.version);
+  const [error, setError] = useState<string>();
+  const [pending, startTransition] = useTransition();
+  const canEdit =
+    zoneReady && (!recordset || canChangeRecordset(recordset, "update"));
+  const canDelete =
+    zoneReady && !!recordset && canChangeRecordset(recordset, "delete");
+  const preview = !recordset && resolveRecordsetName(form.name, zoneName);
+  const changed = (key: keyof typeof form) =>
+    form[key].trim() !== initial[key].trim();
+  const dirty = changed("records") || changed("ttl") || changed("description");
+
+  function open(next: "editor" | "delete") {
+    if (pending) return;
+    const snapshot = formValues(recordset);
+    setInitial(snapshot);
+    setForm(snapshot);
+    setVersion(recordset?.version);
+    setError(undefined);
+    setDialog(next);
+  }
+
+  function run(input: RecordsetMutation) {
+    setError(undefined);
+    startTransition(async () => {
+      try {
+        const result = await mutateDesignateRecordsetAction(
+          { regionId, projectId },
+          zoneId,
+          input,
+        );
+        if (!result.ok) {
+          setError(result.error.message);
+          if (result.error.code === "conflict") onChanged();
+          return;
+        }
+        setDialog(null);
+        onChanged();
+      } catch {
+        setError(
+          "Could not confirm the recordset change. Refresh before trying again.",
+        );
+      }
+    });
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending || !canEdit || (recordset ? !dirty : !preview)) return;
+    const ttl = form.ttl === "" ? null : Number(form.ttl);
+    const records = form.records
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+    run(
+      recordset
+        ? {
+            operation: "update",
+            recordsetId: recordset.id,
+            version,
+            fields: {
+              records: changed("records") ? records : undefined,
+              description: changed("description")
+                ? form.description
+                : undefined,
+              ttl: changed("ttl") ? ttl : undefined,
+            },
+          }
+        : {
+            operation: "create",
+            fields: {
+              name: form.name,
+              type: form.type,
+              records,
+              ttl,
+              description: form.description || undefined,
+            },
+          },
+    );
+  }
+
+  const target = recordset
+    ? `${recordset.type} recordset for ${recordset.name}`
+    : "";
+  return (
+    <div className="flex items-center justify-end gap-1">
+      <Dialog
+        open={dialog === "editor"}
+        onOpenChange={(next) => {
+          if (pending) return;
+          if (next) open("editor");
+          else setDialog(null);
+        }}
+      >
+        <DialogTrigger asChild>
+          {recordset ? (
+            <EditActionButton
+              compact
+              label={`Edit ${target}`}
+              disabled={!canEdit}
+            />
+          ) : (
+            <Button disabled={!canEdit}>
+              <Plus /> Add recordset
+            </Button>
+          )}
+        </DialogTrigger>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-xl"
+          showCloseButton={!pending}
+        >
+          <form className="min-w-0 space-y-4" onSubmit={submit}>
+            <DialogHeader>
+              <DialogTitle>
+                {recordset ? "Edit recordset" : "Add recordset"}
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {target || zoneName}
+              </DialogDescription>
+            </DialogHeader>
+            {!recordset && (
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8rem]">
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${formId}-name`}>Name</Label>
+                  <Input
+                    id={`${formId}-name`}
+                    required
+                    maxLength={MAX_ZONE_NAME}
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="@ or www"
+                    disabled={pending}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm({ ...form, name: event.target.value })
+                    }
+                  />
+                  {preview && (
+                    <p className="break-all font-mono text-xs text-muted-foreground">
+                      {preview}
+                    </p>
+                  )}
+                  {!preview && form.name.trim() && (
+                    <p className="text-sm text-destructive">
+                      Enter a name within this zone.
+                    </p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${formId}-type`}>Type</Label>
+                  <Select
+                    value={form.type}
+                    disabled={pending}
+                    onValueChange={(type) => {
+                      if (isRecordsetType(type)) setForm({ ...form, type });
+                    }}
+                  >
+                    <SelectTrigger id={`${formId}-type`} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {recordsetTypes.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label htmlFor={`${formId}-values`}>Values (one per line)</Label>
+              <Textarea
+                id={`${formId}-values`}
+                className="max-h-56 min-h-24 max-w-full resize-y font-mono [overflow-wrap:anywhere]"
+                wrap="soft"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                placeholder={recordsetExamples[form.type]}
+                disabled={pending}
+                value={form.records}
+                onChange={(event) =>
+                  setForm({ ...form, records: event.target.value })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${formId}-ttl`}>TTL (seconds)</Label>
+              <Input
+                id={`${formId}-ttl`}
+                type="number"
+                step={1}
+                min={0}
+                max={MAX_ZONE_TTL}
+                placeholder="Zone default"
+                disabled={pending}
+                value={form.ttl}
+                onChange={(event) =>
+                  setForm({ ...form, ttl: event.target.value })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${formId}-description`}>Description</Label>
+              <Input
+                id={`${formId}-description`}
+                maxLength={MAX_ZONE_DESCRIPTION}
+                disabled={pending}
+                value={form.description}
+                onChange={(event) =>
+                  setForm({ ...form, description: event.target.value })
+                }
+              />
+            </div>
+            {error && <MutationAlert>{error}</MutationAlert>}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={() => setDialog(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                loading={pending}
+                disabled={!canEdit || (recordset ? !dirty : !preview)}
+              >
+                {recordset ? "Save changes" : "Add recordset"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {recordset && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            tone="danger"
+            size="icon-sm"
+            aria-label={`Delete ${target}`}
+            title={`Delete ${target}`}
+            disabled={!canDelete}
+            onClick={() => open("delete")}
+          >
+            <Trash2 />
+          </Button>
+          <MutationConfirmationDialog
+            open={dialog === "delete"}
+            onOpenChange={(next) => {
+              if (!next) setDialog(null);
+            }}
+            title="Delete recordset?"
+            description={
+              <>
+                Remove all values in the{" "}
+                <strong className="[overflow-wrap:anywhere]">{target}</strong>?
+              </>
+            }
+            variant="destructive"
+            confirmLabel="Delete recordset"
+            pending={pending}
+            error={error}
+            confirmDisabled={!canDelete}
+            onConfirm={() => {
+              if (canDelete && !pending)
+                run({
+                  operation: "delete",
+                  recordsetId: recordset.id,
+                  version,
+                });
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+}
