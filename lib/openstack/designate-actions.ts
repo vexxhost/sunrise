@@ -1,6 +1,10 @@
 "use server";
 
 import {
+  getDesignateZoneExport,
+  prepareDesignateZoneExport,
+} from "@/lib/openstack/designate-export-server";
+import {
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
@@ -46,4 +50,19 @@ export async function mutateDesignateRecordsetAction(
   input: RecordsetMutation,
 ) {
   return mutateDesignateRecordset(scope, zoneId, input);
+}
+
+export async function prepareDesignateZoneExportAction(
+  scope: { regionId: string; projectId: string },
+  zoneId: string,
+) {
+  return prepareDesignateZoneExport(scope, zoneId);
+}
+
+export async function getDesignateZoneExportAction(
+  scope: { regionId: string; projectId: string },
+  zoneId: string,
+  exportId: string,
+) {
+  return getDesignateZoneExport(scope, zoneId, exportId);
 }

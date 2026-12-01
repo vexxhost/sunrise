@@ -88,10 +88,11 @@ const recordsetSchema = z.object({
 export type DesignateZone = z.output<typeof zoneSchema>;
 export type DesignateRecordset = z.output<typeof recordsetSchema>;
 
-type Scope = { regionId: string; projectId: string };
+export type DesignateScope = { regionId: string; projectId: string };
+type Scope = DesignateScope;
 type DesignateRead = (path: string) => Promise<unknown>;
 
-async function resolveDesignate(scope: Scope) {
+export async function resolveDesignate(scope: Scope) {
   const session = await getSession();
   const projectId = normalizeProjectId(session.projectId);
   if (
@@ -123,6 +124,7 @@ async function resolveDesignate(scope: Scope) {
   const path = (value: string) => (hasVersion ? value.slice(3) : value);
   return {
     endpoint,
+    projectToken: session.keystoneProjectToken,
     path,
     read: ((value) =>
       openstackRequest<unknown>({
@@ -181,7 +183,7 @@ async function readCollection<T extends { id: string }>(
   );
 }
 
-function parseZoneId(value: string) {
+export function parseZoneId(value: string) {
   const id = uuid.safeParse(value);
   if (!id.success) throw new OpenStackRequestError(404, "DNS zone not found");
   return id.data;
@@ -193,7 +195,7 @@ function ownsZone(zone: DesignateZone, scope: Scope) {
   );
 }
 
-function designatePreflightFailure(
+export function designatePreflightFailure(
   error: unknown,
   actionLabel: string,
   scope: Scope,
@@ -214,7 +216,11 @@ function designatePreflightFailure(
   );
 }
 
-async function readOwnedZone(read: DesignateRead, scope: Scope, id: string) {
+export async function readOwnedZone(
+  read: DesignateRead,
+  scope: Scope,
+  id: string,
+) {
   const payload = await read(`/v2/zones/${id}`);
   const zone = zoneSchema.parse(payload);
   if (zone.id !== id || !ownsZone(zone, scope))
