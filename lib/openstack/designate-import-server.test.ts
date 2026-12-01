@@ -4,6 +4,11 @@ import {
   zoneImportInputError,
   zoneImportSizeError,
 } from "@/lib/openstack/designate-import-input";
+import {
+  mutationFailure,
+  mutationSuccess,
+  type MutationErrorCode,
+} from "@/lib/mutations";
 import { defaultServicePolicy } from "@/lib/service-policy";
 
 const mocks = vi.hoisted(() => ({
@@ -58,10 +63,18 @@ describe("Designate zone-file import", () => {
     });
     mocks.policy.mockReturnValue(defaultServicePolicy);
     mocks.endpoint.mockResolvedValue(endpoint);
+    mocks.write.mockResolvedValue(
+      mutationSuccess({ scope, data: task, message: "Zone import requested." }),
+    );
   });
 
   it("passes raw DNS text without changing whitespace and strips an initial UTF-8 BOM", async () => {
-    await importDesignateZone(scope, "\uFEFF" + file);
+    await expect(
+      importDesignateZone(scope, "\uFEFF" + file),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { id: importId },
+    });
     expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "POST",
@@ -94,6 +107,7 @@ describe("Designate zone-file import", () => {
     async (input, message) => {
       await expect(importDesignateZone(scope, input)).resolves.toMatchObject({
         ok: false,
+        submissionUnknown: false,
         error: {
           code: "validation-failed",
           message: expect.stringContaining(message),
@@ -125,6 +139,47 @@ describe("Designate zone-file import", () => {
     expect(mocks.write).not.toHaveBeenCalled();
     expect(mocks.endpoint).not.toHaveBeenCalled();
   });
+
+  it("preserves the retryable discovery error when no POST was sent", async () => {
+    mocks.endpoint.mockResolvedValueOnce(null);
+    await expect(importDesignateZone(scope, file)).resolves.toMatchObject({
+      ok: false,
+      submissionUnknown: false,
+      error: {
+        status: 503,
+        message:
+          "The cloud service could not complete this action. Try again shortly.",
+        retryable: true,
+      },
+    });
+    expect(mocks.write).not.toHaveBeenCalled();
+    await expect(importDesignateZone(scope, file)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(mocks.write).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["service-error", 503, true],
+    ["network-error", undefined, true],
+    ["invalid-response", undefined, true],
+    ["validation-failed", 400, false],
+    ["permission-denied", 403, false],
+  ] satisfies [MutationErrorCode, number | undefined, boolean][])(
+    "reports uncertainty for ambiguous submission failures: %s (%s)",
+    async (code, status, submissionUnknown) => {
+      const failure = mutationFailure(
+        { code, status, message: "Request failed.", retryable: true },
+        scope,
+      );
+      mocks.write.mockResolvedValueOnce(failure);
+      await expect(importDesignateZone(scope, file)).resolves.toEqual({
+        ...failure,
+        submissionUnknown,
+      });
+      expect(mocks.write).toHaveBeenCalledOnce();
+    },
+  );
 
   it("pages project-owned task history, retaining a failed task without a zone link", async () => {
     const failed = {

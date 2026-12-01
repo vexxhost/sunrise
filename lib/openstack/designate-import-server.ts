@@ -2,7 +2,11 @@ import "server-only";
 
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
-import { mutationFailure, type MutationResult } from "@/lib/mutations";
+import {
+  mutationFailure,
+  type MutationFailure,
+  type MutationResult,
+} from "@/lib/mutations";
 import { zoneImportInputError } from "@/lib/openstack/designate-import-input";
 import {
   designatePreflightFailure,
@@ -29,6 +33,9 @@ const importsPageSchema = z.object({
 });
 type ImportRecord = z.output<typeof importSchema>;
 export type DesignateZoneImport = Omit<ImportRecord, "project_id">;
+type ImportResult =
+  | Extract<MutationResult<DesignateZoneImport>, { ok: true }>
+  | (MutationFailure & { submissionUnknown: boolean });
 
 function isOwnedImport(task: ImportRecord, projectId: string) {
   return normalizeProjectId(task.project_id) === normalizeProjectId(projectId);
@@ -65,9 +72,9 @@ export async function listDesignateZoneImports(scope: DesignateScope) {
 export async function importDesignateZone(
   expected: DesignateScope,
   input: unknown,
-): Promise<MutationResult<DesignateZoneImport>> {
+): Promise<ImportResult> {
   const guarded = await guardMutationContext(expected);
-  if (!guarded.ok) return guarded.result;
+  if (!guarded.ok) return { ...guarded.result, submissionUnknown: false };
   const scope = {
     ...guarded.context.scope,
     regionId: guarded.context.scope.regionId!,
@@ -76,20 +83,26 @@ export async function importDesignateZone(
     typeof input === "string" ? input.replace(/^\uFEFF/, "") : "";
   const error = zoneImportInputError(zonefile);
   if (error)
-    return mutationFailure(
-      { code: "validation-failed", message: error, retryable: false },
-      scope,
-    );
+    return {
+      ...mutationFailure(
+        { code: "validation-failed", message: error, retryable: false },
+        scope,
+      ),
+      submissionUnknown: false,
+    };
 
   const actionLabel = "import a DNS zone";
   let connection;
   try {
     connection = await resolveDesignate(scope);
   } catch (error) {
-    return designatePreflightFailure(error, actionLabel, scope);
+    return {
+      ...designatePreflightFailure(error, actionLabel, scope),
+      submissionUnknown: false,
+    };
   }
 
-  return executeOpenStackMutation({
+  const result = await executeOpenStackMutation({
     scope,
     serviceName: "designate",
     serviceType: "dns",
@@ -109,4 +122,12 @@ export async function importDesignateZone(
       return asZoneImport(task);
     },
   });
+  if (result.ok) return result;
+  return {
+    ...result,
+    submissionUnknown:
+      result.error.code === "network-error" ||
+      result.error.code === "invalid-response" ||
+      (result.error.status ?? 0) >= 500,
+  };
 }

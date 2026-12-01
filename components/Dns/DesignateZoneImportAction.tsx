@@ -93,11 +93,7 @@ export function DesignateZoneImportAction({
           setOpen(false);
           return;
         }
-        if (
-          result.error.code !== "network-error" &&
-          result.error.code !== "invalid-response" &&
-          (result.error.status ?? 0) < 500
-        ) {
+        if (!result.submissionUnknown) {
           setError(result.error.message);
           return;
         }
