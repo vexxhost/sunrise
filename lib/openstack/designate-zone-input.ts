@@ -46,7 +46,14 @@ export const primaryZoneMutationSchema = z.discriminatedUnion("operation", [
         "Change at least one setting.",
       ),
   }),
-  z.strictObject({ operation: z.literal("delete"), zoneId: id }),
+  z.strictObject({
+    operation: z.literal("delete"),
+    zoneId: id,
+    confirmation: z
+      .string()
+      .min(1, "Enter the DNS zone name to confirm deletion.")
+      .max(MAX_ZONE_NAME),
+  }),
 ]);
 
 export type PrimaryZoneMutation = z.input<typeof primaryZoneMutationSchema>;

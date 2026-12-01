@@ -5,6 +5,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
+  type ReactNode,
   useEffect,
   useId,
   useState,
@@ -37,11 +38,10 @@ import {
 } from "@/lib/openstack/designate-zone-input";
 
 type Scope = { regionId: string; projectId: string };
-type EditableZone = DesignateZone & { version?: number | null };
 const requestFailed =
   "Could not confirm the zone change. Refresh before trying again.";
 
-function zoneFormFields(zone?: EditableZone) {
+function zoneFormFields(zone?: DesignateZone) {
   return {
     name: zone?.name ?? "",
     email: zone?.email ?? "",
@@ -55,12 +55,49 @@ export function DesignateZoneEditor({
   zone,
 }: {
   scope: Scope;
-  zone?: EditableZone;
+  zone?: DesignateZone;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <DesignateZoneEditorDialog
+      scope={scope}
+      zone={zone}
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        zone ? (
+          <EditActionButton
+            label="Edit DNS zone"
+            disabled={!canChangePrimaryZone(zone, "update")}
+          />
+        ) : (
+          <Button>
+            <Plus />
+            Create zone
+          </Button>
+        )
+      }
+    />
+  );
+}
+
+export function DesignateZoneEditorDialog({
+  scope,
+  zone,
+  open,
+  onOpenChange,
+  trigger,
+}: {
+  scope: Scope;
+  zone?: DesignateZone;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger?: ReactNode;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const formId = useId();
-  const [open, setOpen] = useState(false);
   const [initial, setInitial] = useState(() => zoneFormFields(zone));
   const [form, setForm] = useState(initial);
   const [version, setVersion] = useState(zone?.version);
@@ -82,7 +119,7 @@ export function DesignateZoneEditor({
       setVersion(zone?.version);
       setError(undefined);
     }
-    setOpen(next);
+    onOpenChange(next);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -106,10 +143,16 @@ export function DesignateZoneEditor({
         const result = await mutateDesignatePrimaryZoneAction(scope, input);
         if (!result.ok) {
           setError(result.error.message);
-          if (result.error.code === "conflict" && zone) router.refresh();
+          if (result.error.code === "conflict" && zone) {
+            void queryClient.invalidateQueries({
+              queryKey: [scope.regionId, scope.projectId, "designate", "zones"],
+              exact: true,
+            });
+            router.refresh();
+          }
           return;
         }
-        setOpen(false);
+        onOpenChange(false);
         const key = [scope.regionId, scope.projectId, "designate", "zones"];
         void queryClient.invalidateQueries({ queryKey: key, exact: true });
         if (result.data) {
@@ -125,21 +168,15 @@ export function DesignateZoneEditor({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
-        {edit ? (
-          <EditActionButton label="Edit DNS zone" disabled={!editable} />
-        ) : (
-          <Button>
-            <Plus />
-            Create zone
-          </Button>
-        )}
-      </DialogTrigger>
-      <DialogContent className="max-w-xl" showCloseButton={!pending}>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] max-w-xl grid-cols-1 overflow-y-auto"
+        showCloseButton={!pending}
+      >
         <form className="space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="[overflow-wrap:anywhere]">
               {zone?.name ?? "Primary DNS zone in the active project."}
             </DialogDescription>
           </DialogHeader>
@@ -236,13 +273,10 @@ export function DesignateZoneDetailActions({
   zone,
 }: {
   scope: Scope;
-  zone: EditableZone;
+  zone: DesignateZone;
 }) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [error, setError] = useState<string>();
-  const [pending, startTransition] = useTransition();
   const provisioning = zone.status === "PENDING";
 
   useEffect(() => {
@@ -255,30 +289,6 @@ export function DesignateZoneDetailActions({
 
   if (zone.type !== "PRIMARY") return null;
 
-  function confirmDelete() {
-    if (pending || !canChangePrimaryZone(zone, "delete")) return;
-    startTransition(async () => {
-      try {
-        const result = await mutateDesignatePrimaryZoneAction(scope, {
-          operation: "delete",
-          zoneId: zone.id,
-        });
-        if (!result.ok) {
-          setError(result.error.message);
-          return;
-        }
-        setDeleteOpen(false);
-        void queryClient.invalidateQueries({
-          queryKey: [scope.regionId, scope.projectId, "designate", "zones"],
-          exact: true,
-        });
-        router.replace("/dns/zones");
-      } catch {
-        setError(requestFailed);
-      }
-    });
-  }
-
   return (
     <div className="flex flex-wrap gap-2">
       <DesignateZoneEditor scope={scope} zone={zone} />
@@ -286,31 +296,114 @@ export function DesignateZoneDetailActions({
         variant="outline"
         tone="danger"
         disabled={!canChangePrimaryZone(zone, "delete")}
-        onClick={() => {
-          setError(undefined);
-          setDeleteOpen(true);
-        }}
+        onClick={() => setDeleteOpen(true)}
       >
         <Trash2 /> Delete
       </Button>
-      <MutationConfirmationDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title="Delete DNS zone?"
-        description={
-          <>
-            Delete{" "}
-            <strong className="[overflow-wrap:anywhere]">{zone.name}</strong>{" "}
-            and all of its recordsets? This cannot be undone.
-          </>
-        }
-        variant="destructive"
-        confirmLabel="Delete zone"
-        pendingLabel="Requesting deletion"
-        pending={pending}
-        error={error}
-        onConfirm={confirmDelete}
-      />
+      {deleteOpen && (
+        <DesignateZoneDeleteDialog
+          scope={scope}
+          zone={zone}
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={() => router.replace("/dns/zones")}
+        />
+      )}
     </div>
+  );
+}
+
+export function DesignateZoneDeleteDialog({
+  scope,
+  zone,
+  onClose,
+  onDeleted,
+}: {
+  scope: Scope;
+  zone: DesignateZone;
+  onClose: () => void;
+  onDeleted?: () => void;
+}) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const confirmationId = useId();
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState<string>();
+  const [pending, startTransition] = useTransition();
+  const canDelete =
+    confirmation === zone.name && canChangePrimaryZone(zone, "delete");
+
+  function confirmDelete() {
+    if (pending || !canDelete) return;
+    setError(undefined);
+    startTransition(async () => {
+      try {
+        const result = await mutateDesignatePrimaryZoneAction(scope, {
+          operation: "delete",
+          zoneId: zone.id,
+          confirmation,
+        });
+        const key = [scope.regionId, scope.projectId, "designate", "zones"];
+        if (!result.ok) {
+          setError(result.error.message);
+          if (result.error.code === "conflict") {
+            void queryClient.invalidateQueries({ queryKey: key, exact: true });
+            router.refresh();
+          }
+          return;
+        }
+        void queryClient.invalidateQueries({
+          queryKey: [...key, zone.id],
+          refetchType: "none",
+        });
+        await queryClient.invalidateQueries({ queryKey: key, exact: true });
+        onClose();
+        onDeleted?.();
+      } catch {
+        setError(requestFailed);
+      }
+    });
+  }
+
+  return (
+    <MutationConfirmationDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title="Delete DNS zone?"
+      description={
+        <>
+          Delete{" "}
+          <strong className="[overflow-wrap:anywhere]">{zone.name}</strong> and
+          all of its recordsets? This cannot be undone.
+        </>
+      }
+      variant="destructive"
+      confirmLabel="Delete zone"
+      pendingLabel="Requesting deletion"
+      pending={pending}
+      error={error}
+      confirmDisabled={!canDelete}
+      onConfirm={confirmDelete}
+    >
+      <div className="min-w-0 space-y-2">
+        <Label
+          htmlFor={confirmationId}
+          className="block [overflow-wrap:anywhere]"
+        >
+          Type <span className="font-mono">{zone.name}</span> to confirm
+        </Label>
+        <Input
+          id={confirmationId}
+          value={confirmation}
+          onChange={(event) => setConfirmation(event.target.value)}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          maxLength={MAX_ZONE_NAME}
+          disabled={pending}
+        />
+      </div>
+    </MutationConfirmationDialog>
   );
 }

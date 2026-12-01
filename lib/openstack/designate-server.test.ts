@@ -109,6 +109,7 @@ describe("Designate project reads", () => {
   });
 
   it("reads all pages, filters foreign zones, and never forwards pagination origins or extra parameters", async () => {
+    const versionedZone = { ...zone, version: 3 };
     mocks.openstackRequest
       .mockResolvedValueOnce({
         zones: [{ ...zone, id: secondId, project_id: "another-project" }],
@@ -116,8 +117,8 @@ describe("Designate project reads", () => {
           next: `https://elsewhere.test/prefix/v2/zones?marker=${secondId}&all_projects=true&limit=1`,
         },
       })
-      .mockResolvedValueOnce({ zones: [zone], links: { next: null } });
-    await expect(listDesignateZones(scope)).resolves.toEqual([zone]);
+      .mockResolvedValueOnce({ zones: [versionedZone], links: { next: null } });
+    await expect(listDesignateZones(scope)).resolves.toEqual([versionedZone]);
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
       expect.objectContaining({
         endpointOverride: endpoint,
@@ -202,7 +203,7 @@ describe("Designate project reads", () => {
     expect(mocks.openstackRequest).toHaveBeenCalledOnce();
   });
 
-  it("preserves optional zone properties without adding them to the collection contract", async () => {
+  it("shares the zone version with list edits but keeps other optional properties in details", async () => {
     const secondary = {
       ...zone,
       type: "SECONDARY",
@@ -218,7 +219,7 @@ describe("Designate project reads", () => {
       .mockResolvedValueOnce({ zones: [secondary] });
     await expect(getDesignateZone(scope, firstId)).resolves.toEqual(secondary);
     await expect(listDesignateZones(scope)).resolves.toEqual([
-      { ...zone, type: "SECONDARY" },
+      { ...zone, type: "SECONDARY", version: 3 },
     ]);
   });
 
@@ -361,7 +362,9 @@ describe("Designate project reads", () => {
     },
     { operation: "update", zoneId: firstId, fields: { name: "renamed.test." } },
     { operation: "update", zoneId: firstId, fields: {} },
-    { operation: "delete", zoneId: "../zones" },
+    { operation: "delete", zoneId: "../zones", confirmation: zone.name },
+    { operation: "delete", zoneId: firstId },
+    { operation: "delete", zoneId: firstId, confirmation: "" },
   ])(
     "rejects invalid mutation payload %# before contacting Designate",
     async (input) => {
@@ -386,6 +389,7 @@ describe("Designate project reads", () => {
         mutateDesignatePrimaryZone(requested, {
           operation: "delete",
           zoneId: firstId,
+          confirmation: zone.name,
         }),
       ).resolves.toMatchObject({
         ok: false,
@@ -452,7 +456,11 @@ describe("Designate project reads", () => {
   );
 
   it("checks ownership and provisioning before issuing an ordinary delete", async () => {
-    const input = { operation: "delete", zoneId: firstId };
+    const input = {
+      operation: "delete",
+      zoneId: firstId,
+      confirmation: zone.name,
+    };
     mocks.openstackRequest
       .mockResolvedValueOnce({ ...zone, project_id: "another-project" })
       .mockResolvedValueOnce({ ...zone, status: "PENDING", action: "UPDATE" })
@@ -476,9 +484,28 @@ describe("Designate project reads", () => {
         method: "DELETE",
         path: `/v2/zones/${firstId}`,
         body: undefined,
+        invalidates: ["/dns", "/dns/zones", `/dns/zones/${firstId}`],
       }),
     );
   });
+
+  it.each(["other.test.", "example.test", "Example.test.", "example.test. "])(
+    "does not delete the zone with a nonmatching confirmation: %s",
+    async (confirmation) => {
+      mocks.openstackRequest.mockResolvedValueOnce(zone);
+      await expect(
+        mutateDesignatePrimaryZone(scope, {
+          operation: "delete",
+          zoneId: firstId,
+          confirmation,
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   const standardRecordset = {
     ...recordset,

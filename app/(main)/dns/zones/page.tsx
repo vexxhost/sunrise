@@ -25,7 +25,11 @@ export default async function DesignateZonesPage() {
         <h1 className="text-2xl font-semibold">DNS Zones</h1>
         <DesignateZoneEditor scope={{ regionId, projectId }} />
       </header>
-      <DesignateZonesTable regionId={regionId} projectId={projectId} />
+      <DesignateZonesTable
+        key={`${regionId}:${projectId}`}
+        regionId={regionId}
+        projectId={projectId}
+      />
     </div>
   );
 }

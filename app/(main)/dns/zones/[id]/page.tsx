@@ -59,6 +59,7 @@ export default async function DesignateZonePage({
 
   const attributes = Object.entries(zone.attributes ?? {});
   const primaryServers = zone.masters ?? [];
+  const zoneKey = `${regionId}:${projectId}:${zone.id}`;
 
   return (
     <div className="space-y-6">
@@ -72,12 +73,12 @@ export default async function DesignateZonePage({
         </div>
         <div className="flex flex-wrap gap-2">
           <DesignateZoneExportAction
-            key={`${regionId}:${projectId}:${zone.id}`}
+            key={`export:${zoneKey}`}
             scope={{ regionId, projectId }}
             zone={zone}
           />
           <DesignateZoneDetailActions
-            key={zone.id}
+            key={`manage:${zoneKey}`}
             scope={{ regionId, projectId }}
             zone={zone}
           />
