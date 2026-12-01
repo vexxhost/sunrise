@@ -1,5 +1,6 @@
 import { CircleCheck, Globe, TriangleAlert } from "lucide-react";
 import { unstable_rethrow } from "next/navigation";
+import { DesignateZoneEditor } from "@/components/Dns/DesignateZoneActions";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import {
   ServiceAvailabilityPage,
@@ -67,6 +68,7 @@ export default async function DNSPage() {
       description={description}
       context={snapshot}
       serviceId="dns"
+      actions={<DesignateZoneEditor scope={{ regionId, projectId }} />}
       metrics={metrics}
     >
       {!zones ? (
