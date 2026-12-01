@@ -33,6 +33,13 @@ export function DisassociateFloatingIpDialog({
   const inFlight = useRef(false);
   const refreshAssociation = () =>
     queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
+  const recoverUncertainResult = () => {
+    setRequiresNewTarget(true);
+    setError(
+      "The result could not be confirmed. Close this dialog and check the association on the affected resource and in the Floating IPs list before trying again.",
+    );
+    void refreshAssociation();
+  };
   const close = () => {
     if (!pending && !inFlight.current) onClose();
   };
@@ -51,14 +58,15 @@ export function DisassociateFloatingIpDialog({
             code === "unknown" ||
             status === 408 ||
             (status ?? 0) >= 500;
-          const needsRefresh =
-            code === "conflict" || code === "not-found" || uncertain;
+          if (uncertain) {
+            recoverUncertainResult();
+            return;
+          }
+          const needsRefresh = code === "conflict" || code === "not-found";
           setError(
-            uncertain
-              ? "The result could not be confirmed. Close this dialog and check the load balancer and Floating IPs before trying again."
-              : needsRefresh
-                ? `${message} Close this dialog to check the association.`
-                : message,
+            needsRefresh
+              ? `${message} Close this dialog to check the association.`
+              : message,
           );
           if (needsRefresh) {
             setRequiresNewTarget(true);
@@ -69,11 +77,7 @@ export function DisassociateFloatingIpDialog({
         await refreshAssociation();
         onSuccess(result.message);
       } catch {
-        setRequiresNewTarget(true);
-        setError(
-          "The result could not be confirmed. Close this dialog and check the load balancer and Floating IPs before trying again.",
-        );
-        void refreshAssociation();
+        recoverUncertainResult();
       } finally {
         inFlight.current = false;
       }
