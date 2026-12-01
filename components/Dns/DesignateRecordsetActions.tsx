@@ -45,7 +45,7 @@ import {
 import type { DesignateRecordset } from "@/lib/openstack/designate-server";
 
 const valueHints: Partial<Record<RecordsetType, string>> = {
-  CAA: "Flags, tag, value.",
+  CAA: "Flags, tag, value. IODEF URLs use mailto:, http://, or https://.",
   SRV: "Priority, weight, port, target hostname.",
 };
 

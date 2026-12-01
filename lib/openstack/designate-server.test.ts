@@ -555,6 +555,11 @@ describe("Designate project reads", () => {
     { ...createRecord.fields, type: "SPF", records: ['"v=spf1 -all"'] },
     {
       ...createRecord.fields,
+      type: "CAA",
+      records: ["0 iodef ftp://example.org/report"],
+    },
+    {
+      ...createRecord.fields,
       type: "SRV",
       records: ["10 5 5060 sip.example.org."],
     },
@@ -661,6 +666,29 @@ describe("Designate project reads", () => {
         },
       }),
     );
+  });
+
+  it("rejects a malformed CAA edit before writing any record values", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce({ ...standardRecordset, type: "CAA" });
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "update",
+        recordsetId: recordId,
+        version: 3,
+        fields: {
+          records: [
+            "0 issue letsencrypt.org",
+            "0 iodef ftp://example.org/report",
+          ],
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it.each([

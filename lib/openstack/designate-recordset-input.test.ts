@@ -141,7 +141,7 @@ describe("Designate recordset input", () => {
 
   it("normalizes each CAA issuer separator without changing iodef URLs", () => {
     const records = [
-      '0 issue "letsencrypt.org;validationmethods=dns-01"',
+      '0 issue "letsencrypt.org; validationmethods = dns-01"',
       "128 issuewild letsencrypt.org \t;  accounturi=https://example.org/account/1;validationmethods=dns-01",
       '0 iodef "https://example.org/report;a=b"',
     ];
@@ -155,12 +155,41 @@ describe("Designate recordset input", () => {
   });
 
   it.each([
+    ["mailto:dns+caa@example.org", "mailto:dns+caa@example.org"],
+    [
+      "http://example.org/report?source=ca",
+      "http://example.org/report?source=ca",
+    ],
+    ["https://example.org", "https://example.org/"],
+    ["https://example.org?source=ca", "https://example.org/?source=ca"],
+  ])("validates the IODEF URL %s", (url, expected) => {
+    expect(normalizeRecordsetValues("CAA", ["0 iodef " + url])).toEqual([
+      "0 iodef " + expected,
+    ]);
+  });
+
+  it.each([
     "256 issue letsencrypt.org",
     "-1 issue letsencrypt.org",
     "0 unknown letsencrypt.org",
     "0 issue",
     '0 issue "letsencrypt.org',
     '0 issue ""',
+    "0 issue https://example.org/",
+    "0 issuewild -example.org",
+    "0 issue example.org;validationmethods",
+    "0 issue example.org;validationmethods=",
+    "0 issue example.org;",
+    "0 issue example.org;;validationmethods=dns-01",
+    "0 iodef ftp://example.org/report",
+    "0 iodef https:///report",
+    "0 iodef https://example..org/report",
+    "0 iodef https://user@example.org/report",
+    "0 iodef https://example.org:8443/report",
+    '0 iodef "https://example.org/bad path"',
+    "0 iodef mailto:example.org",
+    "0 iodef mailto:dns@@example.org",
+    "0 iodef mailto:dns@example.org.",
   ])("rejects malformed CAA value %s", (value) => {
     expect(normalizeRecordsetValues("CAA", [value])).toBeNull();
   });

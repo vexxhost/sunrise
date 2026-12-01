@@ -126,6 +126,42 @@ function absoluteTarget(value: string) {
     : null;
 }
 
+function isCaaDomain(value: string) {
+  return (
+    value.length < MAX_ZONE_NAME &&
+    value.split(".").every((label) => ownerLabel.test(label))
+  );
+}
+
+function normalizeCaaProperty(tag: string, value: string) {
+  if (tag === "iodef") {
+    const mail = /^mailto:[A-Za-z0-9_-]+(?:\+[A-Za-z0-9_-]+)?@([^@]+)$/.exec(
+      value,
+    );
+    if (mail) return isCaaDomain(mail[1]) ? value : null;
+
+    const web = /^(https?:\/\/)([^/?#\\\s]+)([/?#][^\\\s]*)?$/.exec(value);
+    if (!web || !isCaaDomain(web[2]) || !URL.canParse(value)) return null;
+    const path = web[3] ?? "";
+    // Designate expects a slash immediately after the HTTP(S) host.
+    return path.startsWith("/") ? value : [web[1], web[2], "/", path].join("");
+  }
+
+  const [issuer, ...parameters] = value.split(";").map((part) => part.trim());
+  if (!isCaaDomain(issuer)) return null;
+  const normalized = parameters.map((parameter) =>
+    parameter.replace(/^([a-z0-9]+)[ \t]*=[ \t]*/i, "$1="),
+  );
+  // Designate requires an alphanumeric key and an alphanumeric start to the value.
+  if (
+    !normalized.every((parameter) =>
+      /^[a-z0-9]+=[a-z0-9][!-~]*$/i.test(parameter),
+    )
+  )
+    return null;
+  return [issuer, ...normalized].join("; ");
+}
+
 export function normalizeRecordsetValues(
   type: RecordsetType,
   records: string[],
@@ -160,11 +196,10 @@ export function normalizeRecordsetValues(
         );
       if (!match || Number(match[1]) > 255) return null;
       const tag = match[2].toLowerCase();
-      const property = match[3] ?? match[4];
-      // Designate expects no zone-file quotes and a space before each issuer parameter.
-      const normalizedProperty =
-        tag === "iodef" ? property : property.replace(/[ \t]*;[ \t]*/g, "; ");
-      return [Number(match[1]), tag, normalizedProperty].join(" ");
+      const property = normalizeCaaProperty(tag, match[3] ?? match[4]);
+      return property === null
+        ? null
+        : [Number(match[1]), tag, property].join(" ");
     }
     return value;
   });
