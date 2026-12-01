@@ -6,17 +6,30 @@ import {
   MAX_ZONE_TTL,
 } from "@/lib/openstack/designate-zone-input";
 
-export const recordsetTypes = ["A", "AAAA", "CNAME", "MX", "TXT"] as const;
+export const recordsetTypes = [
+  "A",
+  "AAAA",
+  "CAA",
+  "CNAME",
+  "MX",
+  "SRV",
+  "TXT",
+] as const;
 const recordsetType = z.enum(recordsetTypes);
 export type RecordsetType = z.infer<typeof recordsetType>;
 
 export const recordsetExamples: Record<RecordsetType, string> = {
   A: "192.0.2.10\n192.0.2.11",
   AAAA: "2001:db8::10",
+  CAA: '0 issue "letsencrypt.org"',
   CNAME: "www.example.net.",
   MX: "10 mail.example.net.",
+  SRV: "10 5 5060 sip.example.net.",
   TXT: '"v=spf1 -all"',
 };
+
+export const srvRecordsetNameError =
+  "Use a service and protocol name such as _sip._tcp.";
 
 const recordsetFields = {
   ttl: z.int().min(0).max(MAX_ZONE_TTL).nullish(),
@@ -65,6 +78,7 @@ export type RecordsetMutation = z.input<typeof recordsetMutationSchema>;
 
 const ownerLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/i;
 const targetLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const srvOwnerPrefix = /^_[a-z0-9_-]+\._[a-z0-9_-]+\.[^.]/i;
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6();
 
@@ -98,6 +112,10 @@ export function resolveRecordsetName(value: string, zoneName: string) {
   return `${fqdn.slice(0, -zone.length)}${storedZone}`;
 }
 
+export function isSrvRecordsetName(fqdn: string) {
+  return srvOwnerPrefix.test(fqdn);
+}
+
 function absoluteTarget(value: string) {
   const bare = value.endsWith(".") ? value.slice(0, -1) : value;
   const labels = bare.split(".");
@@ -106,6 +124,42 @@ function absoluteTarget(value: string) {
     labels.every((label) => targetLabel.test(label))
     ? `${bare}.`
     : null;
+}
+
+function isCaaDomain(value: string) {
+  return (
+    value.length < MAX_ZONE_NAME &&
+    value.split(".").every((label) => ownerLabel.test(label))
+  );
+}
+
+function normalizeCaaProperty(tag: string, value: string) {
+  if (tag === "iodef") {
+    const mail = /^mailto:[A-Za-z0-9_-]+(?:\+[A-Za-z0-9_-]+)?@([^@]+)$/.exec(
+      value,
+    );
+    if (mail) return isCaaDomain(mail[1]) ? value : null;
+
+    const web = /^(https?:\/\/)([^/?#\\\s]+)([/?#][^\\\s]*)?$/.exec(value);
+    if (!web || !isCaaDomain(web[2]) || !URL.canParse(value)) return null;
+    const path = web[3] ?? "";
+    // Designate expects a slash immediately after the HTTP(S) host.
+    return path.startsWith("/") ? value : [web[1], web[2], "/", path].join("");
+  }
+
+  const [issuer, ...parameters] = value.split(";").map((part) => part.trim());
+  if (!isCaaDomain(issuer)) return null;
+  const normalized = parameters.map((parameter) =>
+    parameter.replace(/^([a-z0-9]+)[ \t]*=[ \t]*/i, "$1="),
+  );
+  // Designate requires an alphanumeric key and an alphanumeric start to the value.
+  if (
+    !normalized.every((parameter) =>
+      /^[a-z0-9]+=[a-z0-9][!-~]*$/i.test(parameter),
+    )
+  )
+    return null;
+  return [issuer, ...normalized].join("; ");
 }
 
 export function normalizeRecordsetValues(
@@ -124,6 +178,28 @@ export function normalizeRecordsetValues(
       const host =
         match[2] === "." && preference === 0 ? "." : absoluteTarget(match[2]);
       return host ? `${preference} ${host}` : null;
+    }
+    if (type === "SRV") {
+      const match = /^(\d{1,5})[ \t]+(\d{1,5})[ \t]+(\d{1,5})[ \t]+(\S+)$/.exec(
+        value,
+      );
+      if (!match) return null;
+      const fields = match.slice(1, 4).map(Number);
+      if (fields.some((field) => field > 65_535)) return null;
+      const host = absoluteTarget(match[4]);
+      return host ? [...fields, host].join(" ") : null;
+    }
+    if (type === "CAA") {
+      const match =
+        /^(\d{1,3})[ \t]+(issue|issuewild|iodef)[ \t]+(?:"([^"]+)"|([^"\s][^"]*))$/i.exec(
+          value,
+        );
+      if (!match || Number(match[1]) > 255) return null;
+      const tag = match[2].toLowerCase();
+      const property = normalizeCaaProperty(tag, match[3] ?? match[4]);
+      return property === null
+        ? null
+        : [Number(match[1]), tag, property].join(" ");
     }
     return value;
   });

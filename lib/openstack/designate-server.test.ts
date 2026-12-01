@@ -512,6 +512,36 @@ describe("Designate project reads", () => {
   });
 
   it.each([
+    [
+      "SRV",
+      "_sip._tcp",
+      "10  5 5060 sip.example.org",
+      "10 5 5060 sip.example.org.",
+    ],
+    ["CAA", "@", '0 issue "letsencrypt.org"', "0 issue letsencrypt.org"],
+  ])(
+    "creates a %s recordset with Designate's value format",
+    async (type, name, input, expected) => {
+      mocks.openstackRequest.mockResolvedValueOnce(zone);
+      await mutateDesignateRecordset(scope, firstId, {
+        operation: "create",
+        fields: { name, type, records: [input] },
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "POST",
+          path: `/v2/zones/${firstId}/recordsets`,
+          body: {
+            name: name === "@" ? zone.name : `${name}.${zone.name}`,
+            type,
+            records: [expected],
+          },
+        }),
+      );
+    },
+  );
+
+  it.each([
     { ...createRecord.fields, name: "outside.test." },
     { ...createRecord.fields, records: ["2001:db8::1"] },
     {
@@ -521,6 +551,18 @@ describe("Designate project reads", () => {
       records: ["www.example.org."],
     },
     { ...createRecord.fields, type: "SOA" },
+    { ...createRecord.fields, type: "LOC" },
+    { ...createRecord.fields, type: "SPF", records: ['"v=spf1 -all"'] },
+    {
+      ...createRecord.fields,
+      type: "CAA",
+      records: ["0 iodef ftp://example.org/report"],
+    },
+    {
+      ...createRecord.fields,
+      type: "SRV",
+      records: ["10 5 5060 sip.example.org."],
+    },
   ])("does not submit invalid create fields to Designate", async (fields) => {
     mocks.openstackRequest.mockResolvedValueOnce(zone);
     await expect(
@@ -596,6 +638,57 @@ describe("Designate project reads", () => {
         invalidates: [`/dns/zones/${firstId}`],
       }),
     );
+  });
+
+  it("normalizes edits according to the stored CAA type", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce({ ...standardRecordset, type: "CAA" });
+    await mutateDesignateRecordset(scope, firstId, {
+      operation: "update",
+      recordsetId: recordId,
+      version: 3,
+      fields: {
+        records: [
+          '128 issuewild "letsencrypt.org;validationmethods=dns-01"',
+          '0 iodef "mailto:dns@example.org"',
+        ],
+      },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "PUT",
+        body: {
+          records: [
+            "128 issuewild letsencrypt.org; validationmethods=dns-01",
+            "0 iodef mailto:dns@example.org",
+          ],
+        },
+      }),
+    );
+  });
+
+  it("rejects a malformed CAA edit before writing any record values", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce({ ...standardRecordset, type: "CAA" });
+    await expect(
+      mutateDesignateRecordset(scope, firstId, {
+        operation: "update",
+        recordsetId: recordId,
+        version: 3,
+        fields: {
+          records: [
+            "0 issue letsencrypt.org",
+            "0 iodef ftp://example.org/report",
+          ],
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it.each([
