@@ -1,11 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { Link2, Unlink2 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { AssociateFloatingIpDialog } from "@/components/Network/AssociateFloatingIpDialog";
 import { DisassociateFloatingIpDialog } from "@/components/Network/DisassociateFloatingIpDialog";
+import {
+  FloatingIpDnsSection,
+  useFloatingIpDns,
+} from "@/components/Network/FloatingIpDnsSection";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +22,7 @@ import {
 } from "@/components/ui/table";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { detectIpVersion } from "@/lib/network-address";
+import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
 import {
   allocateNovaFloatingIpAction,
   changeNovaFloatingIpAssociationAction,
@@ -49,6 +54,7 @@ export function InstanceFloatingIps({
   ports,
   externalNetworkIds,
   canModify,
+  designateAvailable,
   revisionPreconditions,
 }: {
   regionId: string;
@@ -57,10 +63,13 @@ export function InstanceFloatingIps({
   ports: InstancePort[];
   externalNetworkIds: string[];
   canModify: boolean;
+  designateAvailable: boolean;
   revisionPreconditions: boolean;
 }) {
   const [dialog, setDialog] = useState<"associate" | Attachment | null>(null);
   const [notice, setNotice] = useState("");
+  const [selectedDnsKey, setSelectedDnsKey] = useState<string>();
+  const dnsPanelId = useId();
   const eligiblePorts = ports.filter(
     (port) =>
       port.device_id.toLowerCase() === serverId.toLowerCase() &&
@@ -110,7 +119,9 @@ export function InstanceFloatingIps({
       portId: port.id,
       fixedIpAddress: address.fixed_ip_address ?? "",
       label: portLabel(port),
-      canDetach:
+      dnsKey: `${address.id}:${address.floating_ip_address}:${port.id}:${address.fixed_ip_address}`,
+      allocationRecordName: floatingIpAllocationRecordName(address),
+      verifiedBinding:
         port.fixed_ips.some(
           ({ ip_address }) =>
             ip_address === address.fixed_ip_address &&
@@ -121,6 +132,13 @@ export function InstanceFloatingIps({
   const loading = attachedQueries.some((query) => query.isPending);
   const failed = attachedQueries.some((query) => query.isError);
   const scope = { projectId, regionId };
+  const dnsTarget = designateAvailable
+    ? rows.find(
+        ({ dnsKey, verifiedBinding }) =>
+          verifiedBinding && dnsKey === selectedDnsKey,
+      )
+    : undefined;
+  const dns = useFloatingIpDns(scope, dnsTarget?.address ?? "", !!dnsTarget);
   const onSuccess = (message: string) => {
     setNotice(message);
     setDialog(null);
@@ -165,7 +183,7 @@ export function InstanceFloatingIps({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map(({ canDetach, ...row }) => (
+            {rows.map(({ verifiedBinding, ...row }) => (
               <TableRow key={row.floatingIpId}>
                 <TableCell>
                   <ResourceLink
@@ -183,7 +201,32 @@ export function InstanceFloatingIps({
                   {row.fixedIpAddress || "-"}
                 </TableCell>
                 <TableCell className="text-right">
-                  {revisionPreconditions && canDetach ? (
+                  {designateAvailable && verifiedBinding ? (
+                    <Button
+                      type="button"
+                      variant={
+                        dnsTarget?.dnsKey === row.dnsKey ? "secondary" : "ghost"
+                      }
+                      size="sm"
+                      aria-label={`Manage DNS for ${row.address}`}
+                      aria-expanded={dnsTarget?.dnsKey === row.dnsKey}
+                      aria-controls={
+                        dnsTarget?.dnsKey === row.dnsKey
+                          ? dnsPanelId
+                          : undefined
+                      }
+                      onClick={() =>
+                        setSelectedDnsKey(
+                          dnsTarget?.dnsKey === row.dnsKey
+                            ? undefined
+                            : row.dnsKey,
+                        )
+                      }
+                    >
+                      Manage DNS
+                    </Button>
+                  ) : null}
+                  {revisionPreconditions && verifiedBinding ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -217,6 +260,23 @@ export function InstanceFloatingIps({
           </TableBody>
         </Table>
       </div>
+      {dnsTarget && dns.available ? (
+        <div id={dnsPanelId}>
+          <FloatingIpDnsSection
+            key={dnsTarget.dnsKey}
+            scope={scope}
+            floatingIpId={dnsTarget.floatingIpId}
+            address={dnsTarget.address}
+            allocationRecordName={dnsTarget.allocationRecordName}
+            instance={{
+              serverId,
+              portId: dnsTarget.portId,
+              fixedIpAddress: dnsTarget.fixedIpAddress,
+            }}
+            lookup={dns.query}
+          />
+        </div>
+      ) : null}
       {notice ? (
         <MutationAlert variant="success">{notice}</MutationAlert>
       ) : null}
@@ -253,6 +313,11 @@ export function InstanceFloatingIps({
           projectId={projectId}
           regionId={regionId}
           address={dialog.address}
+          releaseWarning={
+            designateAvailable
+              ? "Releasing this address does not remove manually created DNS records."
+              : undefined
+          }
           attachment={
             <strong>
               {dialog.label} ({dialog.fixedIpAddress})
@@ -269,7 +334,10 @@ export function InstanceFloatingIps({
             })
           }
           onClose={() => setDialog(null)}
-          onSuccess={onSuccess}
+          onSuccess={(message) => {
+            setSelectedDnsKey(undefined);
+            onSuccess(message);
+          }}
         />
       ) : null}
     </section>

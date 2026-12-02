@@ -32,6 +32,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 }));
 
 import {
+  changeInstanceFloatingIpDnsRecordAction,
   createFloatingIpDnsRecordAction,
   listFloatingIpDnsRecordsAction,
   listFloatingIpDnsSummariesAction,
@@ -62,6 +63,63 @@ const input = {
   name: "api",
   ttl: 300,
 };
+const instance = {
+  serverId: "85a43715-4802-436b-8fa9-e92001514383",
+  portId: "2e14d262-af43-4c7e-9346-2bf89f540c4f",
+  fixedIpAddress: "10.0.0.5",
+};
+const attached = {
+  ...floatingip,
+  port_id: instance.portId,
+  fixed_ip_address: instance.fixedIpAddress,
+};
+const manualRecord = {
+  id: "b8521c39-85aa-4ca7-9eaf-dff231b831a8",
+  zone_id: zone.id,
+  project_id: scope.projectId,
+  name: "api.example.test.",
+  type: "A",
+  status: "ACTIVE",
+  action: "NONE",
+  records: [attached.floating_ip_address],
+  version: 3,
+};
+const { floatingIpId, expectedAddress } = input;
+const target = { floatingIpId, expectedAddress, instance };
+const deleteRecord = {
+  operation: "delete",
+  recordsetId: manualRecord.id,
+  version: manualRecord.version,
+} as const;
+
+function mockBindingReads(
+  fip = attached,
+  { instanceProject = scope.projectId, deviceId = instance.serverId } = {},
+) {
+  const fixed_ips = [{ ip_address: instance.fixedIpAddress }];
+  mocks.openstackRequest
+    .mockResolvedValueOnce({
+      server: {
+        id: instance.serverId,
+        tenant_id: instanceProject,
+        status: "SHUTOFF",
+        locked: true,
+      },
+    })
+    .mockResolvedValueOnce({
+      interfaceAttachment: { port_id: instance.portId, fixed_ips },
+    })
+    .mockResolvedValueOnce({
+      port: {
+        id: instance.portId,
+        project_id: scope.projectId,
+        device_id: deviceId,
+        device_owner: "compute:nova",
+        fixed_ips,
+      },
+    })
+    .mockResolvedValueOnce({ floatingip: fip });
+}
 
 describe("floating IP DNS actions", () => {
   beforeEach(() => {
@@ -174,6 +232,113 @@ describe("floating IP DNS actions", () => {
     });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
   });
+
+  it("verifies the Nova interface and Neutron binding even on a locked instance", async () => {
+    mocks.openstackRequest.mockReset();
+    mockBindingReads();
+    mocks.openstackRequest.mockResolvedValueOnce(zone);
+    await expect(
+      createFloatingIpDnsRecordAction(scope, { ...input, instance }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest.mock.calls.map(([{ path }]) => path)).toEqual(
+      [
+        `/servers/${instance.serverId}`,
+        `/servers/${instance.serverId}/os-interface/${instance.portId}`,
+        `/v2.0/ports/${instance.portId}`,
+        `/v2.0/floatingips/${floatingip.id}`,
+        `/v2/zones/${zone.id}`,
+      ],
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ serviceType: "dns", method: "POST" }),
+    );
+  });
+
+  it.each([
+    ["floating IP moved", { ...attached, port_id: zone.id }, {}, "conflict"],
+    [
+      "fixed address changed",
+      { ...attached, fixed_ip_address: "10.0.0.6" },
+      {},
+      "conflict",
+    ],
+    ["port moved", attached, { deviceId: zone.id }, "conflict"],
+    [
+      "foreign instance",
+      attached,
+      { instanceProject: "other-project" },
+      "not-found",
+    ],
+  ] as const)(
+    "does not create DNS when the %s",
+    async (_label, binding, options, code) => {
+      mocks.openstackRequest.mockReset();
+      mockBindingReads(binding, options);
+      await expect(
+        createFloatingIpDnsRecordAction(scope, { ...input, instance }),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["update", "delete"] as const)(
+    "allows %s of a matching owned record",
+    async (operation) => {
+      mocks.openstackRequest.mockReset();
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(manualRecord);
+      mockBindingReads();
+      const change =
+        operation === "delete"
+          ? deleteRecord
+          : { ...deleteRecord, operation, fields: { ttl: 600 } };
+      await expect(
+        changeInstanceFloatingIpDnsRecordAction(scope, target, zone.id, change),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: operation === "update" ? "PUT" : "DELETE",
+          path: `/v2/zones/${zone.id}/recordsets/${manualRecord.id}`,
+        }),
+      );
+    },
+  );
+
+  it.each([
+    [
+      { ...manualRecord, records: ["192.0.2.19"] },
+      attached,
+      "no longer references",
+    ],
+    [
+      manualRecord,
+      { ...attached, dns_name: "aPi", dns_domain: "EXAMPLE.test." },
+      "read-only",
+    ],
+    [manualRecord, { ...attached, port_id: zone.id }, "no longer associated"],
+  ] as const)(
+    "rejects a stale or allocation-owned target before deleting DNS (%s)",
+    async (record, binding, message) => {
+      mocks.openstackRequest.mockReset();
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce(record);
+      mockBindingReads(binding);
+      await expect(
+        changeInstanceFloatingIpDnsRecordAction(
+          scope,
+          target,
+          zone.id,
+          deleteRecord,
+        ),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining(message) },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   it("scopes the lookup to the IPv4 value and owned recordsets", async () => {
     const record = {

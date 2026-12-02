@@ -20,6 +20,7 @@ import { makeQueryClient } from "@/lib/query-client";
 import type { InstanceDetailTab } from "./tabs";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { microversionSupport } from "@/lib/openstack/capabilities";
+import { isDesignateAvailable } from "@/lib/openstack/designate-server";
 import {
   discoverComputeCapabilities,
   discoverNetworkCapabilities,
@@ -38,6 +39,11 @@ export async function InstanceDetailPage({
 }: InstanceDetailPageProps) {
   const session = await getSession();
   const { regionId, projectId } = session;
+  // Instance tabs change history without remounting this page.
+  const designateAvailablePromise =
+    regionId && projectId
+      ? isDesignateAvailable(session)
+      : Promise.resolve(false);
   const neutronCapabilitiesPromise =
     regionId && projectId
       ? discoverNetworkCapabilities(regionId)
@@ -100,10 +106,12 @@ export async function InstanceDetailPage({
       serverConsoleOutputQueryOptions(regionId, projectId, id, 35) as any,
     );
   }
-  const [attachmentPolicySupport, neutronCapabilities] = await Promise.all([
-    attachmentPolicySupportPromise,
-    neutronCapabilitiesPromise,
-  ]);
+  const [attachmentPolicySupport, neutronCapabilities, designateAvailable] =
+    await Promise.all([
+      attachmentPolicySupportPromise,
+      neutronCapabilitiesPromise,
+      designateAvailablePromise,
+    ]);
 
   return (
     <PrefetchHydrationBoundary queries={queries} queryClient={queryClient}>
@@ -113,6 +121,7 @@ export async function InstanceDetailPage({
         projectId={projectId}
         activeTab={activeTab}
         attachmentPolicySupport={attachmentPolicySupport}
+        designateAvailable={designateAvailable}
         neutronRevisionPreconditions={
           neutronCapabilities?.discoveryStatus === "available" &&
           Boolean(

@@ -7,6 +7,7 @@ import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
   mutationFailure,
+  type MutationFailure,
   type MutationResult,
 } from "@/lib/mutations";
 import { getServiceEndpoint } from "@/lib/openstack/catalog";
@@ -639,6 +640,9 @@ export async function mutateDesignateRecordset(
   scope: Scope,
   zoneId: string,
   input: unknown,
+  verifyRecordset?: (
+    recordset: DesignateRecordset,
+  ) => Promise<MutationFailure | null>,
 ): Promise<MutationResult<null>> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
@@ -729,6 +733,10 @@ export async function mutateDesignateRecordset(
         if (normalized === null)
           return invalid(`Enter valid ${recordset.type} values, one per line.`);
         body = { ...settings, records: normalized };
+      }
+      if (verifyRecordset) {
+        const failure = await verifyRecordset(recordset);
+        if (failure) return failure;
       }
     }
   } catch (error) {
