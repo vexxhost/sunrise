@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
+import { z } from "zod";
 import {
   EthernetPort,
   Globe2,
@@ -40,8 +41,14 @@ import type {
 } from "@/types/openstack";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  dnsRecordsForAddressHref,
+  resourceDetailHref,
+  zoneRecordsetsHref,
+} from "@/lib/resource-detail-paths";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { normalizeMutationProjectId } from "@/lib/mutations";
+import { listFloatingIpDnsSummariesAction } from "@/lib/openstack/floating-ip-dns-actions";
 import {
   neutronPortHardwareOffloadTypeLabel,
   neutronPortNumaAffinityPolicyLabel,
@@ -65,6 +72,7 @@ interface NetworkingTableProps {
 }
 
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
+const ipv4 = z.ipv4();
 
 function StateBadge({ active, label }: { active: boolean; label: string }) {
   return <Badge variant={active ? "secondary" : "outline"}>{label}</Badge>;
@@ -782,6 +790,7 @@ export function PortsTableClient({
 }
 
 export function FloatingIpsTableClient({
+  designateAvailable,
   dnsIntegrationSupport,
   projectId,
   regionId,
@@ -792,6 +801,7 @@ export function FloatingIpsTableClient({
   tagFilterError,
   tagSupport,
 }: NetworkingTableProps & {
+  designateAvailable: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
   qosNetworkPolicySupport: OpenStackFeatureSupport;
   qosSupport: OpenStackFeatureSupport;
@@ -799,6 +809,31 @@ export function FloatingIpsTableClient({
   const floatingIps = useSuspenseQuery(
     floatingIpsQueryOptions(regionId, projectId, tagFilter),
   );
+  const [visibleFloatingIps, setVisibleFloatingIps] = useState<FloatingIp[]>(
+    [],
+  );
+  const isDnsTarget = useCallback(
+    (floatingIp: FloatingIp) =>
+      normalizeMutationProjectId(
+        floatingIp.project_id ?? floatingIp.tenant_id,
+      ) === normalizeMutationProjectId(projectId) &&
+      ipv4.safeParse(floatingIp.floating_ip_address).success,
+    [projectId],
+  );
+  const addresses = [
+    ...new Set(
+      visibleFloatingIps
+        .filter(isDnsTarget)
+        .map(({ floating_ip_address }) => floating_ip_address),
+    ),
+  ].sort();
+  const dns = useQuery({
+    queryKey: [regionId, projectId, "floating-ip-dns", "summaries", addresses],
+    queryFn: () =>
+      listFloatingIpDnsSummariesAction({ projectId, regionId }, addresses),
+    enabled: designateAvailable && addresses.length > 0,
+    retry: false,
+  });
   const columns = useMemo<ColumnDef<FloatingIp>[]>(
     () => [
       {
@@ -869,17 +904,67 @@ export function FloatingIpsTableClient({
         header: "Description",
         meta: { fieldType: "string", visible: true },
       },
+      ...(designateAvailable
+        ? [
+            {
+              id: "dns-records",
+              header: "DNS records",
+              enableSorting: false,
+              meta: { fieldType: "string", visible: true },
+              cell: ({ row }) => {
+                if (!isDnsTarget(row.original)) return null;
+                const address = row.original.floating_ip_address;
+                const summary = dns.data?.find(
+                  (item) => item.address === address,
+                );
+                if (dns.isError || summary?.unavailable) {
+                  return (
+                    <span className="text-muted-foreground">Unavailable</span>
+                  );
+                }
+                if (!summary?.match) {
+                  return (
+                    <span className="text-muted-foreground">
+                      {summary ? "None" : "Checking..."}
+                    </span>
+                  );
+                }
+                return (
+                  <div className="space-y-0.5">
+                    <ResourceNameCell
+                      value={summary.match.name}
+                      href={zoneRecordsetsHref(
+                        summary.match.zoneId,
+                        summary.match.id,
+                      )}
+                    />
+                    {summary.more ? (
+                      <ResourceLink
+                        href={dnsRecordsForAddressHref(address)}
+                        className="text-xs"
+                      >
+                        View all matches
+                      </ResourceLink>
+                    ) : null}
+                  </div>
+                );
+              },
+            } satisfies ColumnDef<FloatingIp>,
+          ]
+        : []),
       ...(dnsIntegrationSupport.status === "unsupported"
         ? []
         : [
             {
               accessorKey: "dns_name",
-              header: "DNS name",
+              header: "Allocation DNS name",
+              cell: ({ row }) => row.original.dns_name || "-",
               meta: { fieldType: "string", visible: false },
             } satisfies ColumnDef<FloatingIp>,
             {
               accessorKey: "dns_domain",
-              header: "DNS domain",
+              header: "Allocation DNS domain",
+              cell: ({ row }) => row.original.dns_domain || "-",
               meta: { fieldType: "string", visible: false },
             } satisfies ColumnDef<FloatingIp>,
           ]),
@@ -906,7 +991,11 @@ export function FloatingIpsTableClient({
         : [neutronTagColumn<FloatingIp>("floating-ip", tagSupport)]),
     ],
     [
+      designateAvailable,
+      dns.data,
+      dns.isError,
       dnsIntegrationSupport.status,
+      isDnsTarget,
       qosNetworkPolicySupport.status,
       qosSupport.status,
       tagSupport,
@@ -942,9 +1031,13 @@ export function FloatingIpsTableClient({
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
-        isRefetching={floatingIps.isRefetching}
+        isRefetching={floatingIps.isRefetching || dns.isRefetching}
+        onPageRowsChange={
+          designateAvailable ? setVisibleFloatingIps : undefined
+        }
         refetch={() => {
           void floatingIps.refetch();
+          if (designateAvailable && addresses.length) void dns.refetch();
         }}
         resourceName="floating IP"
       />

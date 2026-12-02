@@ -115,6 +115,28 @@ export type DesignateScope = { regionId: string; projectId: string };
 type Scope = DesignateScope;
 type DesignateRead = (path: string) => Promise<unknown>;
 
+export async function isDesignateAvailable({
+  regionId,
+  keystoneProjectToken,
+}: Pick<
+  Awaited<ReturnType<typeof getSession>>,
+  "regionId" | "keystoneProjectToken"
+>) {
+  if (
+    !regionId ||
+    !keystoneProjectToken ||
+    !isServiceEnabled(getServicePolicy(), "dns", regionId)
+  ) {
+    return false;
+  }
+  return !!(await getServiceEndpoint(
+    regionId,
+    service.serviceType,
+    service.serviceName,
+    keystoneProjectToken,
+  ));
+}
+
 export async function resolveDesignate(scope: Scope) {
   const session = await getSession();
   const projectId = normalizeProjectId(session.projectId);
@@ -314,12 +336,36 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
 
 export class DesignateRecordsetCursorError extends Error {}
 
+export async function resolveDesignateRecordsetLookup(scope: Scope) {
+  const { read } = await resolveDesignate(scope);
+  let zones: Promise<Map<string, DesignateZone>> | undefined;
+  const getZones = () =>
+    (zones ??= readOwnedZones(read, scope).then(
+      (items) => new Map(items.map((zone) => [zone.id, zone])),
+    ));
+  return {
+    getZones,
+    lookup: (filters: RecordsetLookup, cursor?: RecordsetPageCursor) =>
+      lookupProjectRecordsets(read, getZones, scope, filters, cursor),
+  };
+}
+
 export async function lookupDesignateRecordsets(
   scope: Scope,
   filters: RecordsetLookup,
   cursor?: RecordsetPageCursor,
 ) {
-  const { read } = await resolveDesignate(scope);
+  const { lookup } = await resolveDesignateRecordsetLookup(scope);
+  return lookup(filters, cursor);
+}
+
+async function lookupProjectRecordsets(
+  read: DesignateRead,
+  getZones: () => Promise<Map<string, DesignateZone>>,
+  scope: Scope,
+  filters: RecordsetLookup,
+  cursor?: RecordsetPageCursor,
+) {
   const backwards = cursor?.direction === "before";
   const { address, name, type } = filters;
   const status = filters.status === "all" ? undefined : filters.status;
@@ -357,16 +403,10 @@ export async function lookupDesignateRecordsets(
         (value) =>
           (ipv6Lookup ? canonicalRecordsetIpv6(value) : value) === address,
       ));
-  let zoneNames: Map<string, string> | undefined;
-  async function getZoneNames() {
-    return (zoneNames ??= new Map(
-      (await readOwnedZones(read, scope)).map(({ id, name }) => [id, name]),
-    ));
-  }
   let marker = cursor?.marker.id;
   if (cursor) {
     const { zoneId, id } = cursor.marker;
-    if (!(await getZoneNames()).has(zoneId)) {
+    if (!(await getZones()).has(zoneId)) {
       throw new DesignateRecordsetCursorError();
     }
     let boundary;
@@ -413,7 +453,7 @@ export async function lookupDesignateRecordsets(
     const page = recordsetsPageSchema.parse(payload);
     for (const recordset of page.recordsets) {
       if (recordset.id === cursor?.marker.id || !matches(recordset)) continue;
-      const zoneName = (await getZoneNames()).get(recordset.zone_id);
+      const zoneName = (await getZones()).get(recordset.zone_id)?.name;
       if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
       if (results.size > recordsetLookupPageSize) break;
     }

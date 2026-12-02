@@ -4,6 +4,7 @@ import {
   floatingIpPortForwardingsQueryOptions,
   portsQueryOptions,
 } from "@/hooks/queries/useNetworks";
+import { isDesignateAvailable } from "@/lib/openstack/designate-server";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
@@ -81,19 +82,23 @@ export default async function Page({
   const owned =
     floatingIp.project_id === session.projectId ||
     floatingIp.tenant_id === session.projectId;
-  if (owned && portForwardingSupport.status !== "unsupported") {
-    await queryClient.prefetchQuery(
-      floatingIpPortForwardingsQueryOptions(
-        session.regionId,
-        session.projectId,
-        id,
-      ),
-    );
-  }
+  const [designateAvailable] = await Promise.all([
+    owned && isDesignateAvailable(session),
+    owned && portForwardingSupport.status !== "unsupported"
+      ? queryClient.prefetchQuery(
+          floatingIpPortForwardingsQueryOptions(
+            session.regionId,
+            session.projectId,
+            id,
+          ),
+        )
+      : null,
+  ]);
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <FloatingIpDetailClient
+        designateAvailable={designateAvailable}
         dnsIntegrationSupport={dnsIntegrationSupport}
         id={id}
         projectId={session.projectId}

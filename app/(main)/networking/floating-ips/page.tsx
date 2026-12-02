@@ -6,6 +6,7 @@ import { getSession } from "@/lib/session";
 import { FloatingIpsTableClient } from "../NetworkingTablesClient";
 import { isCreateActionRequested } from "@/lib/create-actions";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { isDesignateAvailable } from "@/lib/openstack/designate-server";
 import {
   discoverNetworkCapabilities,
   NEUTRON_DNS_INTEGRATION_EXTENSION,
@@ -36,6 +37,7 @@ export default async function Page({
   );
   const parsedTagFilter = parseNeutronTagFilterSearchParams(pageSearchParams);
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
+  const designateAvailablePromise = isDesignateAvailable(session);
   const tagFilterPromise = parsedTagFilter.filter
     ? capabilitiesPromise.then((capabilities) =>
         extensionSupport(
@@ -48,13 +50,16 @@ export default async function Page({
       )
     : Promise.resolve(undefined);
   const queryClient = makeQueryClient();
-  await tagFilterPromise.then((tagFilter) =>
-    queryClient.prefetchQuery(
-      floatingIpsQueryOptions(session.regionId, session.projectId, tagFilter),
+  const [capabilities, tagFilter, designateAvailable] = await Promise.all([
+    capabilitiesPromise,
+    tagFilterPromise,
+    designateAvailablePromise,
+    tagFilterPromise.then((tagFilter) =>
+      queryClient.prefetchQuery(
+        floatingIpsQueryOptions(session.regionId, session.projectId, tagFilter),
+      ),
     ),
-  );
-  const capabilities = await capabilitiesPromise;
-  const tagFilter = await tagFilterPromise;
+  ]);
   const tagSupport = extensionSupport(
     capabilities,
     NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
@@ -85,6 +90,7 @@ export default async function Page({
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <FloatingIpsTableClient
         key={createRequested ? "create" : "idle"}
+        designateAvailable={designateAvailable}
         dnsIntegrationSupport={dnsIntegrationSupport}
         regionId={session.regionId}
         projectId={session.projectId}
