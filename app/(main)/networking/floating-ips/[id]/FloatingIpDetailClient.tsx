@@ -3,6 +3,10 @@ import type { ReactNode } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Globe2 } from "lucide-react";
 import { FloatingIpDetailActions } from "@/components/Network/FloatingIpDetailActions";
+import {
+  FloatingIpDnsSection,
+  useFloatingIpDns,
+} from "@/components/Network/FloatingIpDnsSection";
 import { FloatingIpPortForwardingSection } from "@/components/Network/FloatingIpPortForwardingSection";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
@@ -16,8 +20,10 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { resolveRecordsetName } from "@/lib/openstack/designate-recordset-input";
 
 export function FloatingIpDetailClient({
+  designateAvailable,
   dnsIntegrationSupport,
   id,
   projectId,
@@ -29,6 +35,7 @@ export function FloatingIpDetailClient({
   portForwardingSupport,
   regionId,
 }: {
+  designateAvailable: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
   id: string;
   projectId: string;
@@ -58,6 +65,19 @@ export function FloatingIpDetailClient({
   const owned =
     floatingIp.data.project_id === projectId ||
     floatingIp.data.tenant_id === projectId;
+  const dnsScope = { regionId, projectId };
+  const address = floatingIp.data.floating_ip_address;
+  const { dns_name: dnsName, dns_domain: dnsDomain } = floatingIp.data;
+  const dns = useFloatingIpDns(dnsScope, address, owned && designateAvailable);
+  const dnsReleaseWarning = !dns.available
+    ? undefined
+    : dns.query.isError
+      ? "Could not check for matching DNS records. Releasing this address does not remove manually created records."
+      : dns.query.data?.recordsets.length
+        ? "DNS records match this address. Manually created records are not removed when the address is released."
+        : dns.query.isFetching
+          ? "Checking for matching DNS records. Manually created records are not removed when the address is released."
+          : "Releasing this address does not remove manually created DNS records.";
   const portForwardings = useQuery({
     ...floatingIpPortForwardingsQueryOptions(regionId, projectId, id),
     enabled: owned && portForwardingSupport.status !== "unsupported",
@@ -93,8 +113,8 @@ export function FloatingIpDetailClient({
     floatingIp.data.dns_name ||
     floatingIp.data.dns_domain
       ? ([
-          ["DNS name", floatingIp.data.dns_name || "None"],
-          ["DNS domain", floatingIp.data.dns_domain || "None"],
+          ["Allocation DNS name", dnsName || "None"],
+          ["Allocation DNS domain", dnsDomain || "None"],
         ] as Array<[string, ReactNode]>)
       : []),
     ["Fixed IP", floatingIp.data.fixed_ip_address || "Not associated"],
@@ -166,6 +186,10 @@ export function FloatingIpDetailClient({
         </div>
         {owned ? (
           <FloatingIpDetailActions
+            dnsReleaseWarning={dnsReleaseWarning}
+            onCheckDnsBeforeRelease={
+              dns.available ? () => void dns.query.refetch() : undefined
+            }
             floatingIp={floatingIp.data}
             ports={ports.data}
             projectId={projectId}
@@ -195,6 +219,19 @@ export function FloatingIpDetailClient({
           ))}
         </div>
       </section>
+      {dns.available ? (
+        <FloatingIpDnsSection
+          scope={dnsScope}
+          floatingIpId={floatingIp.data.id}
+          address={address}
+          allocationRecordName={
+            dnsName && dnsDomain
+              ? resolveRecordsetName(dnsName, dnsDomain, "A")
+              : undefined
+          }
+          lookup={dns.query}
+        />
+      ) : null}
       <NeutronResourceTagsSection
         owned={owned}
         projectId={projectId}

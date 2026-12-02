@@ -38,7 +38,10 @@ import type {
 } from "@/lib/openstack/designate-server";
 import { ownsEditableRecordset } from "@/lib/openstack/designate-recordset-input";
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  resourceDetailHref,
+  zoneRecordsetsHref,
+} from "@/lib/resource-detail-paths";
 
 type Scope = { regionId: string; projectId: string };
 type ZoneAction = "update" | "delete";
@@ -122,16 +125,11 @@ const zoneColumns: ColumnDef<DesignateZone>[] = [
   },
 ];
 
-function zoneRecordsetsHref(zoneId: string, recordsetId?: string) {
-  const query = recordsetId
-    ? `?${new URLSearchParams({ recordset: recordsetId })}`
-    : "";
-  return `${resourceDetailHref("dns-zone", zoneId)}${query}#zone-recordsets`;
-}
-
 function buildRecordsetColumns<T extends DesignateRecordset>(
   zoneColumn?: ColumnDef<T>,
 ): ColumnDef<T>[] {
+  const nameClass =
+    "block min-w-32 max-w-64 whitespace-normal [overflow-wrap:anywhere]";
   return [
     {
       accessorKey: "name",
@@ -139,14 +137,15 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
       meta: { fieldType: "string", visible: true },
       cell: ({ row: { original } }) =>
         zoneColumn ? (
-          <ResourceNameCell
+          <ResourceLink
             href={zoneRecordsetsHref(original.zone_id, original.id)}
-            value={original.name}
-          />
-        ) : (
-          <span className="block min-w-32 max-w-64 break-words [overflow-wrap:anywhere]">
+            prefetch={false}
+            className={nameClass}
+          >
             {original.name}
-          </span>
+          </ResourceLink>
+        ) : (
+          <span className={nameClass}>{original.name}</span>
         ),
     },
     ...(zoneColumn ? [zoneColumn] : []),

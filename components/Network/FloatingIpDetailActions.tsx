@@ -48,14 +48,18 @@ import type { FloatingIp, Port } from "@/types/openstack";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 
 export function FloatingIpDetailActions({
+  dnsReleaseWarning,
   floatingIp,
+  onCheckDnsBeforeRelease,
   ports,
   portForwardingCount,
   projectId,
   qosSupport,
   regionId,
 }: {
+  dnsReleaseWarning?: string;
   floatingIp: FloatingIp;
+  onCheckDnsBeforeRelease?: () => void;
   ports: Port[];
   portForwardingCount: number | null;
   projectId: string;
@@ -112,6 +116,7 @@ export function FloatingIpDetailActions({
     router.refresh();
   };
   const open = (next: typeof dialog) => {
+    if (next === "delete") onCheckDnsBeforeRelease?.();
     setError(null);
     setDescription(floatingIp.description);
     setPortSelection(currentSelection);
@@ -358,6 +363,11 @@ export function FloatingIpDetailActions({
         <div className="rounded-md border px-3 py-2 font-mono text-sm">
           {floatingIp.floating_ip_address}
         </div>
+        {dnsReleaseWarning ? (
+          <MutationAlert variant="info" title="DNS records">
+            {dnsReleaseWarning}
+          </MutationAlert>
+        ) : null}
       </MutationConfirmationDialog>
     </>
   );

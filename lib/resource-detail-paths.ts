@@ -32,3 +32,14 @@ export function resourceDetailHref(kind: ResourceDetailKind, id: string) {
   const url = `${detailPaths[kind]}/${encodeURIComponent(id)}`;
   return kind === "instance" || kind === "cluster" ? `${url}/overview` : url;
 }
+
+export function zoneRecordsetsHref(zoneId: string, recordsetId?: string) {
+  const query = recordsetId
+    ? `?${new URLSearchParams({ recordset: recordsetId })}`
+    : "";
+  return `${resourceDetailHref("dns-zone", zoneId)}${query}#zone-recordsets`;
+}
+
+export function dnsRecordsForAddressHref(address: string) {
+  return `/dns/recordsets?${new URLSearchParams({ address })}`;
+}
