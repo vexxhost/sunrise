@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
+import { MAX_DATA_TABLE_PAGE_SIZE } from "@/lib/data-table-pagination";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
@@ -25,6 +26,7 @@ import { openstackRequest } from "@/lib/openstack/request-server";
 
 const uuid = z.uuid().toLowerCase();
 const ipv4 = z.ipv4();
+const DNS_SUMMARY_CONCURRENCY = 10;
 const createSchema = z.strictObject({
   floatingIpId: uuid,
   expectedAddress: z.ipv4(),
@@ -73,28 +75,42 @@ export async function listFloatingIpDnsSummariesAction(
 ) {
   // The list requests one page of floating IPs, not the entire project.
   const addresses = [
-    ...new Set(z.array(ipv4).min(1).max(10).parse(requestedAddresses)),
+    ...new Set(
+      z
+        .array(ipv4)
+        .min(1)
+        .max(MAX_DATA_TABLE_PAGE_SIZE)
+        .parse(requestedAddresses),
+    ),
   ];
   const { lookup } = await resolveDesignateRecordsetLookup(scope);
-  return Promise.all(
-    addresses.map(async (address) => {
-      try {
-        const { recordsets, next } = await lookup(addressLookup(address));
-        const first = recordsets[0];
-        return {
-          address,
-          match: first
-            ? { id: first.id, name: first.name, zoneId: first.zone_id }
-            : null,
-          more: recordsets.length > 1 || !!next,
-          unavailable: false,
-        };
-      } catch (error) {
-        unstable_rethrow(error);
-        return { address, match: null, more: false, unavailable: true };
-      }
-    }),
-  );
+  async function summarize(address: string) {
+    try {
+      const { recordsets, next } = await lookup(addressLookup(address));
+      const first = recordsets[0];
+      return {
+        address,
+        match: first
+          ? { id: first.id, name: first.name, zoneId: first.zone_id }
+          : null,
+        more: recordsets.length > 1 || !!next,
+        unavailable: false,
+      };
+    } catch (error) {
+      unstable_rethrow(error);
+      return { address, match: null, more: false, unavailable: true };
+    }
+  }
+  const summaries: Awaited<ReturnType<typeof summarize>>[] = [];
+  for (
+    let index = 0;
+    index < addresses.length;
+    index += DNS_SUMMARY_CONCURRENCY
+  ) {
+    const batch = addresses.slice(index, index + DNS_SUMMARY_CONCURRENCY);
+    summaries.push(...(await Promise.all(batch.map(summarize))));
+  }
+  return summaries;
 }
 
 export async function createFloatingIpDnsRecordAction(

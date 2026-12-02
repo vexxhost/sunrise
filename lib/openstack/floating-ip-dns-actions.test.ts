@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DATA_TABLE_PAGE_SIZES,
+  MAX_DATA_TABLE_PAGE_SIZE,
+} from "@/lib/data-table-pagination";
 import { defaultServicePolicy } from "@/lib/service-policy";
 
 const mocks = vi.hoisted(() => ({
@@ -244,9 +248,39 @@ describe("floating IP DNS actions", () => {
     expect(mocks.openstackRequest).toHaveBeenCalledTimes(5);
   });
 
+  it.each(DATA_TABLE_PAGE_SIZES)(
+    "handles all %i visible addresses with bounded concurrency",
+    async (size) => {
+      const addresses = Array.from(
+        { length: size },
+        (_, index) => `192.0.2.${index + 1}`,
+      );
+      let active = 0;
+      let peak = 0;
+      mocks.openstackRequest.mockReset();
+      mocks.openstackRequest.mockImplementation(async () => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        return { recordsets: [] };
+      });
+      const summaries = await listFloatingIpDnsSummariesAction(
+        scope,
+        addresses,
+      );
+      expect(summaries.map(({ address }) => address)).toEqual(addresses);
+      expect(summaries.every(({ unavailable }) => !unavailable)).toBe(true);
+      expect(mocks.openstackRequest).toHaveBeenCalledTimes(size);
+      expect(peak).toBe(10);
+    },
+  );
+
   it("rejects more addresses than fit on a page before calling Designate", async () => {
     await expect(
-      listFloatingIpDnsSummariesAction(scope, Array(11).fill("192.0.2.15")),
+      listFloatingIpDnsSummariesAction(
+        scope,
+        Array(MAX_DATA_TABLE_PAGE_SIZE + 1).fill("192.0.2.15"),
+      ),
     ).rejects.toThrow();
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });

@@ -28,6 +28,7 @@ import { useColumnVisibility } from "@/hooks/useColumnVisibility";
 import { useColumnOrder } from "@/hooks/useColumnOrder";
 import { useGlobalFilter, createGlobalFilterFn } from "@/hooks/useGlobalFilter";
 import { ensureRequiredDataTableColumn } from "@/lib/data-table-columns";
+import { DATA_TABLE_PAGE_SIZES } from "@/lib/data-table-pagination";
 import { formatAge } from "@/lib/openstack/time";
 import {
   resourceDetailHref,
@@ -170,7 +171,7 @@ export function DataTable<TData, TValue>({
     onColumnOrderChange: setColumnOrder,
     initialState: {
       pagination: {
-        pageSize: 10,
+        pageSize: DATA_TABLE_PAGE_SIZES[0],
       },
     },
     state: {

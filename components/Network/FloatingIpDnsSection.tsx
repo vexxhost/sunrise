@@ -91,6 +91,7 @@ export function FloatingIpDnsSection({
   lookup: ReturnType<typeof useFloatingIpDns>["query"];
 }) {
   const queryClient = useQueryClient();
+  const normalizedAllocationName = allocationRecordName?.toLowerCase();
   function onChanged(zoneId: string) {
     void queryClient.invalidateQueries({
       queryKey: [scope.regionId, scope.projectId, "floating-ip-dns"],
@@ -158,7 +159,7 @@ export function FloatingIpDnsSection({
                 </ResourceLink>
                 <div className="flex shrink-0 items-center gap-2">
                   <DesignateStatus status={recordset.status} />
-                  {recordset.name.toLowerCase() === allocationRecordName ? (
+                  {recordset.name.toLowerCase() === normalizedAllocationName ? (
                     <span className="text-muted-foreground">
                       From allocation
                     </span>

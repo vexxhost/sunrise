@@ -36,6 +36,7 @@ import pluralize from "pluralize";
 import { useState } from "react";
 import { titleCase } from "title-case";
 import { DataTableDialogButton } from "./DataTable/Dialog";
+import { DATA_TABLE_PAGE_SIZES } from "@/lib/data-table-pagination";
 import { cn } from "@/lib/utils";
 
 // Helper function to extract label from column definition
@@ -287,7 +288,7 @@ export function DataTableDialog<TData>({
                 onValueChange={(value) => table.setPageSize(Number(value))}
                 className="gap-3"
               >
-                {[10, 25, 50].map((size) => (
+                {DATA_TABLE_PAGE_SIZES.map((size) => (
                   <div key={size} className="flex items-center space-x-2">
                     <RadioGroupItem value={String(size)} id={`r${size}`} />
                     <Label
