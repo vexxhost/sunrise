@@ -70,7 +70,12 @@ const share = {
 };
 const duplicate = "This zone is already shared with that project.";
 
-function renderDialog({ pending = false, existing = false, error = "" } = {}) {
+function renderDialog({
+  pending = false,
+  existing = false,
+  fetching = false,
+  error = "",
+} = {}) {
   mocks.state
     .mockReturnValueOnce(["share", mocks.setDialog])
     .mockReturnValueOnce(["", vi.fn()])
@@ -81,6 +86,7 @@ function renderDialog({ pending = false, existing = false, error = "" } = {}) {
   mocks.query.mockReturnValue({
     data: existing ? [share] : [],
     isSuccess: true,
+    isFetching: fetching,
     refetch: mocks.refetch,
   });
   return renderToStaticMarkup(
@@ -93,6 +99,15 @@ describe("sharing a DNS zone", () => {
     vi.resetAllMocks();
     mocks.state.mockImplementation((initial) => [initial, vi.fn()]);
     mocks.start.mockImplementation((action) => action());
+  });
+
+  it("uses the shared button loading state while the shares list refreshes", () => {
+    const markup = renderDialog({ fetching: true });
+    const refreshButton = markup.match(
+      /<button[^>]*aria-label="Refresh zone shares"[^>]*>/,
+    )?.[0];
+    expect(refreshButton).toContain('aria-busy="true"');
+    expect(refreshButton).toContain('data-loading=""');
   });
 
   it("closes on success before refreshing the list, then shows the confirmation", async () => {

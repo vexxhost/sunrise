@@ -173,7 +173,7 @@ export function DesignateZoneShares({
             size="icon"
             aria-label="Refresh zone shares"
             title="Refresh zone shares"
-            disabled={query.isFetching}
+            loading={query.isFetching}
             onClick={() => void query.refetch()}
           >
             <RefreshCw />
