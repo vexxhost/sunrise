@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateZoneDetailActions } from "@/components/Dns/DesignateZoneActions";
 import { DesignateZoneExportAction } from "@/components/Dns/DesignateZoneExportAction";
+import { DesignateZoneShares } from "@/components/Dns/DesignateZoneShares";
 import {
   DesignateRecordsetsTable,
   DesignateZoneNameservers,
@@ -177,6 +178,13 @@ export default async function DesignateZonePage({
         zone={zone}
         focusId={focusId}
       />
+      {zone.shared != null && (
+        <DesignateZoneShares
+          key={zoneKey}
+          scope={{ regionId, projectId }}
+          zone={zone}
+        />
+      )}
     </div>
   );
 }

@@ -8,6 +8,11 @@ import {
   importDesignateZone,
   listDesignateZoneImports,
 } from "@/lib/openstack/designate-import-server";
+import type { ZoneShareMutation } from "@/lib/openstack/designate-share-input";
+import {
+  listDesignateZoneShares,
+  mutateDesignateZoneShare,
+} from "@/lib/openstack/designate-share-server";
 import {
   listDesignateRecordsets,
   listDesignateZoneNameservers,
@@ -24,6 +29,21 @@ export async function listDesignateZonesAction(
   projectId: string,
 ) {
   return listDesignateZones({ regionId, projectId });
+}
+
+export async function listDesignateZoneSharesAction(
+  scope: DesignateScope,
+  zoneId: string,
+) {
+  return listDesignateZoneShares(scope, zoneId);
+}
+
+export async function mutateDesignateZoneShareAction(
+  scope: DesignateScope,
+  zoneId: string,
+  input: ZoneShareMutation,
+) {
+  return mutateDesignateZoneShare(scope, zoneId, input);
 }
 
 export async function listDesignateZoneImportsAction(scope: DesignateScope) {
