@@ -38,6 +38,25 @@ describe("Designate recordset page cursors", () => {
 });
 
 describe("Designate project recordset filters", () => {
+  it.each(["all", "ACTIVE", "PENDING", "ERROR"])(
+    "accepts the recordset status %s alongside the other filters",
+    (status) => {
+      expect(
+        recordsetLookupSchema.parse({
+          name: "www.example.org",
+          type: "A",
+          address: "192.0.2.10",
+          status,
+        }),
+      ).toEqual({
+        name: "www.example.org.",
+        type: "A",
+        address: "192.0.2.10",
+        status,
+      });
+    },
+  );
+
   it.each([
     [" 192.0.2.10 ", "192.0.2.10"],
     ["2001:0DB8:0000:0000:0000:0000:0000:0010", "2001:db8::10"],
@@ -66,6 +85,8 @@ describe("Designate project recordset filters", () => {
     { name: "a".repeat(64) + ".example.org" },
     { type: ["A", "AAAA"] },
     { type: "unknown" },
+    { status: "DELETED" },
+    { status: ["ACTIVE", "PENDING"] },
     { address: ["192.0.2.10", "192.0.2.11"] },
     { address: "192.0.2.10/32" },
     { address: "2001:db8::10/128" },

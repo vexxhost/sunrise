@@ -376,6 +376,127 @@ describe("Designate project reads", () => {
     expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
   });
 
+  it("finds recordset errors even when the searched address belongs to a different member record", async () => {
+    const address = "192.0.2.10";
+    const active = { ...numberedRecordset(1), type: "A", records: [address] };
+    const pending = { ...active, id: recordId, status: "PENDING" };
+    const error = {
+      ...numberedRecordset(2),
+      type: "A",
+      status: "ERROR",
+      action: "UPDATE",
+      records: [address, "192.0.2.11"],
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [active, pending],
+        links: { next: `${endpoint}v2/recordsets?marker=${pending.id}` },
+      })
+      .mockResolvedValueOnce({ recordsets: [error] })
+      .mockResolvedValueOnce({ zones: [zone] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, {
+        name: "",
+        type: "all",
+        address,
+        status: "ERROR",
+      }),
+    ).resolves.toEqual({
+      recordsets: [{ ...error, zoneName: zone.name }],
+      previous: undefined,
+      next: undefined,
+    });
+    const path = `/v2/recordsets?limit=100&sort_key=name&sort_dir=asc&type=A&data=${address}`;
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ path }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ path: `${path}&marker=${pending.id}` }),
+    );
+  });
+
+  it("includes recordsets that Designate reports active even without member records", async () => {
+    const active = { ...numberedRecordset(1), records: [] };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ recordsets: [active] })
+      .mockResolvedValueOnce({ zones: [zone] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, {
+        name: "",
+        type: "all",
+        status: "ACTIVE",
+      }),
+    ).resolves.toMatchObject({
+      recordsets: [{ ...active, zoneName: zone.name }],
+    });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: "/v2/recordsets?limit=100&sort_key=name&sort_dir=asc",
+      }),
+    );
+  });
+
+  it("uses native pending filtering but continues short pages and checks the aggregate state", async () => {
+    const first = { ...numberedRecordset(1), status: "PENDING" };
+    const mixed = { ...numberedRecordset(2), status: "ERROR" };
+    const last = { ...numberedRecordset(3), status: "PENDING" };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ recordsets: [first, mixed] })
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce({ recordsets: [last] })
+      .mockResolvedValueOnce({ recordsets: [] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, {
+        name: "",
+        type: "all",
+        status: "PENDING",
+      }),
+    ).resolves.toEqual({
+      recordsets: [first, last].map((record) => ({
+        ...record,
+        zoneName: zone.name,
+      })),
+      previous: undefined,
+      next: undefined,
+    });
+    const path =
+      "/v2/recordsets?limit=100&sort_key=name&sort_dir=asc&status=PENDING";
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ path }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ path: `${path}&marker=${mixed.id}` }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({ path: `${path}&marker=${last.id}` }),
+    );
+  });
+
+  it("rejects a pending page cursor that has since become active", async () => {
+    const marker = numberedRecordset(10);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(marker);
+
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "", type: "all", status: "PENDING" },
+        { direction: "after", marker: { zoneId: firstId, id: marker.id } },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+  });
+
   it("moves backward with descending lookup and presents the rows in ascending order", async () => {
     const marker = numberedRecordset(22);
     const records = Array.from({ length: 11 }, (_, i) =>

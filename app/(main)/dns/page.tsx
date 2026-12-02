@@ -1,15 +1,18 @@
 import {
   CircleCheck,
+  Clock,
   FileText,
   Globe,
   TriangleAlert,
   Upload,
 } from "lucide-react";
+import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
 import { DesignateProjectLimits } from "@/components/Dns/DesignateProjectLimits";
 import { DesignateZoneEditor } from "@/components/Dns/DesignateZoneActions";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { buttonVariants } from "@/components/ui/button";
 import {
   ServiceAvailabilityPage,
   ServiceLandingPage,
@@ -109,6 +112,24 @@ export default async function DNSPage() {
             },
           ]}
         />
+      </ServiceLandingSection>
+      <ServiceLandingSection title="Recordset health">
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/dns/recordsets?status=PENDING"
+            prefetch={false}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Clock /> Pending recordsets
+          </Link>
+          <Link
+            href="/dns/recordsets?status=ERROR"
+            prefetch={false}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <TriangleAlert /> Recordset errors
+          </Link>
+        </div>
       </ServiceLandingSection>
       <Suspense
         key={`${regionId}:${projectId}`}

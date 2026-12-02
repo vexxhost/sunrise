@@ -27,6 +27,7 @@ import { loadCloudContext } from "@/lib/cloud-context";
 import {
   MAX_RECORDSET_ADDRESS_LENGTH,
   recordsetLookupSchema,
+  recordsetLookupStatuses,
   recordsetLookupTypes,
   recordsetPageCursorSchema,
   type RecordsetLookup,
@@ -50,6 +51,8 @@ function recordsetsHref(
   if (filters.name) query.set("name", filters.name);
   if (filters.type !== "all") query.set("type", filters.type);
   if (filters.address) query.set("address", filters.address);
+  if (filters.status && filters.status !== "all")
+    query.set("status", filters.status);
   if (cursor) {
     query.set(cursor.direction, `${cursor.marker.zoneId}:${cursor.marker.id}`);
   }
@@ -163,6 +166,7 @@ async function RecordsetResults({
     <div className="space-y-3">
       <DesignateProjectRecordsetsTable
         recordsets={recordsets}
+        showAction={filters.status === "PENDING" || filters.status === "ERROR"}
         pagination={
           <RecordsetsPagination
             filters={filters}
@@ -182,11 +186,12 @@ export default async function ProjectRecordsetsPage({
     name?: string | string[];
     type?: string | string[];
     address?: string | string[];
+    status?: string | string[];
     after?: string | string[];
     before?: string | string[];
   }>;
 }) {
-  const [{ snapshot }, { name, type, address, after, before }] =
+  const [{ snapshot }, { name, type, address, status, after, before }] =
     await Promise.all([loadCloudContext(), searchParams]);
   const { id: regionId } = snapshot.region;
   const { id: projectId } = snapshot.project;
@@ -203,7 +208,12 @@ export default async function ProjectRecordsetsPage({
     );
   }
 
-  const result = recordsetLookupSchema.safeParse({ name, type, address });
+  const result = recordsetLookupSchema.safeParse({
+    name,
+    type,
+    address,
+    status,
+  });
   const cursor = recordsetPageCursorSchema.safeParse({ after, before });
   const recordName =
     typeof name === "string" ? name.slice(0, MAX_ZONE_NAME) : "";
@@ -213,6 +223,8 @@ export default async function ProjectRecordsetsPage({
       : "";
   const selectedType =
     recordsetLookupTypes.find((option) => option === type) ?? "all";
+  const selectedStatus =
+    recordsetLookupStatuses.find((option) => option === status) ?? "all";
 
   return (
     <div className="space-y-4">
@@ -226,6 +238,7 @@ export default async function ProjectRecordsetsPage({
           recordName,
           selectedType,
           recordAddress,
+          selectedStatus,
         ])}
       >
         <div className="w-full space-y-1.5 sm:w-80">
@@ -266,6 +279,23 @@ export default async function ProjectRecordsetsPage({
             autoCapitalize="none"
             spellCheck={false}
           />
+        </div>
+        <div className="w-36 space-y-1.5">
+          <Label htmlFor="record-status">Status</Label>
+          <Select name="status" defaultValue={selectedStatus}>
+            <SelectTrigger id="record-status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {recordsetLookupStatuses.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {option === "all"
+                    ? "All statuses"
+                    : option[0] + option.slice(1).toLowerCase()}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <Button type="submit">
           <Search /> Search

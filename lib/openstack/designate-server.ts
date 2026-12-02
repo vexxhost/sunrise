@@ -322,24 +322,36 @@ export async function lookupDesignateRecordsets(
   const { read } = await resolveDesignate(scope);
   const backwards = cursor?.direction === "before";
   const { address, name, type } = filters;
+  const status = filters.status === "all" ? undefined : filters.status;
   const ipv6Lookup = address?.includes(":") ?? false;
   const recordType = address ? (ipv6Lookup ? "AAAA" : "A") : type;
+  const nativeAddress = address && !ipv6Lookup ? address : undefined;
+  // The upstream status and data predicates apply to the same member record.
+  const nativeStatus =
+    !nativeAddress && (status === "PENDING" || status === "ERROR")
+      ? status
+      : undefined;
   const path = "/v2/recordsets";
   const query = new URLSearchParams({
-    limit: String(ipv6Lookup ? pageSize : recordsetLookupPageSize + 1),
+    limit: String(
+      ipv6Lookup || status ? pageSize : recordsetLookupPageSize + 1,
+    ),
     sort_key: "name",
     sort_dir: backwards ? "desc" : "asc",
   });
   if (name) query.set("name", name);
   if (recordType !== "all") query.set("type", recordType);
   // Designate filters on stored text. Equivalent IPv6 spellings require comparing AAAA values locally.
-  if (address && !ipv6Lookup) query.set("data", address);
+  if (nativeAddress) query.set("data", nativeAddress);
+  if (nativeStatus) query.set("status", nativeStatus);
 
   const projectId = normalizeProjectId(scope.projectId);
+  // The upstream status query filters individual records, not the recordset's overall state.
   const matches = (recordset: DesignateRecordset) =>
     normalizeProjectId(recordset.project_id) === projectId &&
     (!name || recordset.name.toLowerCase() === name) &&
     (recordType === "all" || recordset.type === recordType) &&
+    (!status || recordset.status.toUpperCase() === status) &&
     (!address ||
       recordset.records.some(
         (value) =>
@@ -405,7 +417,13 @@ export async function lookupDesignateRecordsets(
       if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
       if (results.size > recordsetLookupPageSize) break;
     }
-    if (results.size > recordsetLookupPageSize || !page.links?.next) {
+    // A member-status query can collapse multiple matching records into one
+    // recordset, leaving a short page with no next link even when more exist.
+    const lastJoinedId = nativeStatus ? page.recordsets.at(-1)?.id : undefined;
+    if (
+      results.size > recordsetLookupPageSize ||
+      (!page.links?.next && !lastJoinedId)
+    ) {
       const hasMore = results.size > recordsetLookupPageSize;
       const recordsets = [...results.values()].slice(
         0,
@@ -426,7 +444,16 @@ export async function lookupDesignateRecordsets(
             : undefined,
       };
     }
-    marker = readNextMarker(page.links.next, path, seenMarkers);
+    if (page.links?.next) {
+      marker = readNextMarker(page.links.next, path, seenMarkers);
+    } else if (lastJoinedId && !seenMarkers.has(lastJoinedId)) {
+      marker = lastJoinedId;
+      seenMarkers.add(marker);
+    } else {
+      throw new OpenStackPayloadError(
+        "Invalid Designate recordset pagination marker",
+      );
+    }
   }
   throw new OpenStackPayloadError(
     "Designate recordset lookup exceeded the page limit",
