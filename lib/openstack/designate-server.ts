@@ -12,6 +12,7 @@ import {
 import { getServiceEndpoint } from "@/lib/openstack/catalog";
 import {
   canChangeRecordset,
+  canonicalRecordsetIpv6,
   isRecordsetType,
   isSrvRecordsetName,
   normalizeRecordsetValues,
@@ -320,20 +321,30 @@ export async function lookupDesignateRecordsets(
 ) {
   const { read } = await resolveDesignate(scope);
   const backwards = cursor?.direction === "before";
+  const { address, name, type } = filters;
+  const ipv6Lookup = address?.includes(":") ?? false;
+  const recordType = address ? (ipv6Lookup ? "AAAA" : "A") : type;
   const path = "/v2/recordsets";
   const query = new URLSearchParams({
-    limit: String(recordsetLookupPageSize + 1),
+    limit: String(ipv6Lookup ? pageSize : recordsetLookupPageSize + 1),
     sort_key: "name",
     sort_dir: backwards ? "desc" : "asc",
   });
-  if (filters.name) query.set("name", filters.name);
-  if (filters.type !== "all") query.set("type", filters.type);
+  if (name) query.set("name", name);
+  if (recordType !== "all") query.set("type", recordType);
+  // Designate filters on stored text. Equivalent IPv6 spellings require comparing AAAA values locally.
+  if (address && !ipv6Lookup) query.set("data", address);
 
   const projectId = normalizeProjectId(scope.projectId);
   const matches = (recordset: DesignateRecordset) =>
     normalizeProjectId(recordset.project_id) === projectId &&
-    (!filters.name || recordset.name.toLowerCase() === filters.name) &&
-    (filters.type === "all" || recordset.type === filters.type);
+    (!name || recordset.name.toLowerCase() === name) &&
+    (recordType === "all" || recordset.type === recordType) &&
+    (!address ||
+      recordset.records.some(
+        (value) =>
+          (ipv6Lookup ? canonicalRecordsetIpv6(value) : value) === address,
+      ));
   let zoneNames: Map<string, string> | undefined;
   async function getZoneNames() {
     return (zoneNames ??= new Map(

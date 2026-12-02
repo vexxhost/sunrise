@@ -277,6 +277,105 @@ describe("Designate project reads", () => {
     );
   });
 
+  it("uses the IPv4 data filter and preserves every address in a matching recordset", async () => {
+    const address = "192.0.2.10";
+    const match = {
+      ...numberedRecordset(1),
+      type: "A",
+      records: ["192.0.2.11", address],
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [
+          match,
+          { ...match, id: recordId, records: ["192.0.2.100"] },
+          { ...match, id: secondId, type: "TXT" },
+        ],
+      })
+      .mockResolvedValueOnce({ zones: [zone] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, {
+        name: match.name,
+        type: "all",
+        address,
+      }),
+    ).resolves.toEqual({
+      recordsets: [{ ...match, zoneName: zone.name }],
+      previous: undefined,
+      next: undefined,
+    });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: `${projectRecordsetsPath}&sort_dir=asc&name=${match.name}&type=A&data=${address}`,
+      }),
+    );
+  });
+
+  it("finds equivalent IPv6 values across sparse AAAA pages without changing their text", async () => {
+    const expanded = "2001:0DB8:0000:0000:0000:0000:0000:0010";
+    const mismatch = {
+      ...numberedRecordset(1),
+      type: "AAAA",
+      records: ["2001:db8::100"],
+    };
+    const match = {
+      ...numberedRecordset(2),
+      type: "AAAA",
+      records: [expanded],
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [mismatch],
+        links: { next: `${endpoint}v2/recordsets?marker=${mismatch.id}` },
+      })
+      .mockResolvedValueOnce({ recordsets: [match] })
+      .mockResolvedValueOnce({ zones: [zone] });
+
+    await expect(
+      lookupDesignateRecordsets(scope, {
+        name: "",
+        type: "all",
+        address: "2001:db8::10",
+      }),
+    ).resolves.toEqual({
+      recordsets: [{ ...match, zoneName: zone.name }],
+      previous: undefined,
+      next: undefined,
+    });
+    const path =
+      "/v2/recordsets?limit=100&sort_key=name&sort_dir=asc&type=AAAA";
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ path }),
+    );
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ path: `${path}&marker=${mismatch.id}` }),
+    );
+  });
+
+  it("rejects a page cursor if the boundary record lost the searched address", async () => {
+    const marker = {
+      ...numberedRecordset(10),
+      type: "A",
+      records: ["192.0.2.11"],
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce(marker);
+
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "", type: "A", address: "192.0.2.10" },
+        { direction: "after", marker: { zoneId: firstId, id: marker.id } },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+  });
+
   it("moves backward with descending lookup and presents the rows in ascending order", async () => {
     const marker = numberedRecordset(22);
     const records = Array.from({ length: 11 }, (_, i) =>
