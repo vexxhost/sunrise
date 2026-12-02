@@ -102,6 +102,32 @@ describe("Neutron floating IP references", () => {
     );
   });
 
+  it("preserves allocation DNS metadata for attached addresses", async () => {
+    const dns = { dns_name: "api", dns_domain: "example.test." };
+    mocks.openstackRequest.mockResolvedValueOnce({
+      floatingips: [
+        { ...floatingIp(firstId, "203.0.113.10"), ...dns },
+        {
+          ...floatingIp(secondId, "203.0.113.11"),
+          dns_name: "",
+          dns_domain: null,
+        },
+      ],
+    });
+
+    await expect(
+      listFloatingIpsForPort(portId, "RegionOne", "project-a"),
+    ).resolves.toEqual([
+      {
+        id: firstId,
+        port_id: portId,
+        floating_ip_address: "203.0.113.10",
+        ...dns,
+      },
+      { id: secondId, port_id: portId, floating_ip_address: "203.0.113.11" },
+    ]);
+  });
+
   it("deduplicates address filters before issuing requests", async () => {
     mocks.openstackRequest.mockResolvedValueOnce({ floatingips: [] });
 

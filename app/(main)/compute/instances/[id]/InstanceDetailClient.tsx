@@ -47,6 +47,7 @@ interface InstanceDetailClientProps {
   projectId?: string;
   activeTab: InstanceDetailTab;
   attachmentPolicySupport: OpenStackFeatureSupport;
+  designateAvailable: boolean;
   neutronRevisionPreconditions: boolean;
 }
 
@@ -58,6 +59,7 @@ export function InstanceDetailClient({
   projectId,
   activeTab,
   attachmentPolicySupport,
+  designateAvailable,
   neutronRevisionPreconditions,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
@@ -241,6 +243,7 @@ export function InstanceDetailClient({
             <InstanceFloatingIps
               key={`${regionId}:${projectId}:${server.id}`}
               canModify={canModifyServerAttachments(server)}
+              designateAvailable={designateAvailable}
               externalNetworkIds={networks
                 .filter((network) => network["router:external"])
                 .map((network) => network.id)}

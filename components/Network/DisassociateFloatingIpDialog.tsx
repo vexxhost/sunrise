@@ -11,6 +11,7 @@ export function DisassociateFloatingIpDialog({
   projectId,
   regionId,
   address,
+  releaseWarning,
   attachment,
   onChange,
   onClose,
@@ -19,6 +20,7 @@ export function DisassociateFloatingIpDialog({
   projectId: string;
   regionId: string;
   address: string;
+  releaseWarning?: string;
   attachment: React.ReactNode;
   onChange: (release: boolean) => Promise<MutationResult<null>>;
   onClose: () => void;
@@ -123,7 +125,7 @@ export function DisassociateFloatingIpDialog({
             className="text-sm text-muted-foreground"
           >
             Return the address to the external pool. It may be assigned to
-            another project.
+            another project.{releaseWarning ? ` ${releaseWarning}` : null}
           </p>
         </div>
       </div>

@@ -39,9 +39,11 @@ import {
   MAX_ZONE_TTL,
 } from "@/lib/openstack/designate-zone-input";
 import {
+  changeInstanceFloatingIpDnsRecordAction,
   createFloatingIpDnsRecordAction,
   listFloatingIpDnsRecordsAction,
 } from "@/lib/openstack/floating-ip-dns-actions";
+import type { FloatingIpInstanceBinding } from "@/lib/openstack/floating-ip-dns";
 import {
   dnsRecordsForAddressHref,
   zoneRecordsetsHref,
@@ -82,15 +84,18 @@ export function FloatingIpDnsSection({
   floatingIpId,
   address,
   allocationRecordName,
+  instance,
   lookup,
 }: {
   scope: DesignateScope;
   floatingIpId: string;
   address: string;
   allocationRecordName?: string | null;
+  instance?: FloatingIpInstanceBinding;
   lookup: ReturnType<typeof useFloatingIpDns>["query"];
 }) {
   const queryClient = useQueryClient();
+  const heading = instance ? `DNS records for ${address}` : "DNS records";
   const normalizedAllocationName = allocationRecordName?.toLowerCase();
   function onChanged(zoneId: string) {
     void queryClient.invalidateQueries({
@@ -108,9 +113,9 @@ export function FloatingIpDnsSection({
     });
   }
   return (
-    <section className="space-y-3" aria-label="DNS records">
+    <section className="space-y-3" aria-label={heading}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">DNS records</h3>
+        <h3 className="text-sm font-semibold">{heading}</h3>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -127,6 +132,7 @@ export function FloatingIpDnsSection({
             scope={scope}
             floatingIpId={floatingIpId}
             address={address}
+            instance={instance}
             onChanged={onChanged}
           />
         </div>
@@ -171,6 +177,21 @@ export function FloatingIpDnsSection({
                       zoneName={recordset.zoneName}
                       zoneReady={recordset.zoneReady}
                       recordset={recordset}
+                      mutate={
+                        instance
+                          ? (input) =>
+                              changeInstanceFloatingIpDnsRecordAction(
+                                scope,
+                                {
+                                  floatingIpId,
+                                  expectedAddress: address,
+                                  instance,
+                                },
+                                recordset.zone_id,
+                                input,
+                              )
+                          : undefined
+                      }
                       onChanged={() => onChanged(recordset.zone_id)}
                     />
                   ) : (
@@ -197,11 +218,13 @@ function CreateRecordDialog({
   scope,
   floatingIpId,
   address,
+  instance,
   onChanged,
 }: {
   scope: DesignateScope;
   floatingIpId: string;
   address: string;
+  instance?: FloatingIpInstanceBinding;
   onChanged: (zoneId: string) => void;
 }) {
   const formId = useId();
@@ -267,6 +290,7 @@ function CreateRecordDialog({
                 const result = await createFloatingIpDnsRecordAction(scope, {
                   floatingIpId,
                   expectedAddress: address,
+                  ...(instance ? { instance } : {}),
                   zoneId,
                   name,
                   ttl: ttlValue,

@@ -20,7 +20,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
-import { resolveRecordsetName } from "@/lib/openstack/designate-recordset-input";
+import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
 
 export function FloatingIpDetailClient({
   designateAvailable,
@@ -224,11 +224,7 @@ export function FloatingIpDetailClient({
           scope={dnsScope}
           floatingIpId={floatingIp.data.id}
           address={address}
-          allocationRecordName={
-            dnsName && dnsDomain
-              ? resolveRecordsetName(dnsName, dnsDomain, "A")
-              : undefined
-          }
+          allocationRecordName={floatingIpAllocationRecordName(floatingIp.data)}
           lookup={dns.query}
         />
       ) : null}

@@ -71,6 +71,7 @@ export function DesignateRecordsetActions({
   zoneReady,
   recordset,
   onChanged,
+  mutate,
 }: {
   regionId: string;
   projectId: string;
@@ -79,6 +80,9 @@ export function DesignateRecordsetActions({
   zoneReady: boolean;
   recordset?: DesignateRecordset;
   onChanged: () => void;
+  mutate?: (
+    input: RecordsetMutation,
+  ) => ReturnType<typeof mutateDesignateRecordsetAction>;
 }) {
   const formId = useId();
   const [dialog, setDialog] = useState<"editor" | "delete" | null>(null);
@@ -123,11 +127,13 @@ export function DesignateRecordsetActions({
     setError(undefined);
     startTransition(async () => {
       try {
-        const result = await mutateDesignateRecordsetAction(
-          { regionId, projectId },
-          zoneId,
-          input,
-        );
+        const result = await (mutate
+          ? mutate(input)
+          : mutateDesignateRecordsetAction(
+              { regionId, projectId },
+              zoneId,
+              input,
+            ));
         if (!result.ok) {
           setError(result.error.message);
           if (result.error.code === "conflict") onChanged();

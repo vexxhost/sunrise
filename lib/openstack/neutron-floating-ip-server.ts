@@ -29,6 +29,8 @@ export type NeutronFloatingIpReference = {
   id: string;
   port_id: string | null;
   fixed_ip_address?: string | null;
+  dns_name?: string;
+  dns_domain?: string;
 };
 
 function normalizeProjectId(value: string) {
@@ -129,6 +131,8 @@ function parseFloatingIps(
     const address = Reflect.get(floatingIp, "floating_ip_address");
     const portId = Reflect.get(floatingIp, "port_id");
     const fixedIp = Reflect.get(floatingIp, "fixed_ip_address");
+    const dnsName = Reflect.get(floatingIp, "dns_name");
+    const dnsDomain = Reflect.get(floatingIp, "dns_domain");
     const forwardings = Reflect.get(floatingIp, "port_forwardings");
     const resourceProjectId =
       Reflect.get(floatingIp, "project_id") ??
@@ -170,6 +174,10 @@ function parseFloatingIps(
       port_id: portId,
       ...(fixedIp === null || (typeof fixedIp === "string" && isIP(fixedIp))
         ? { fixed_ip_address: fixedIp }
+        : {}),
+      ...(typeof dnsName === "string" && dnsName ? { dns_name: dnsName } : {}),
+      ...(typeof dnsDomain === "string" && dnsDomain
+        ? { dns_domain: dnsDomain }
         : {}),
     });
   }
