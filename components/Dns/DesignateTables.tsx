@@ -220,13 +220,16 @@ const projectRecordsetColumns =
       />
     ),
   });
+const recordsetActionColumns = ["action"];
 
 export function DesignateProjectRecordsetsTable({
   recordsets,
   pagination,
+  showAction,
 }: {
   recordsets: DesignateProjectRecordset[];
   pagination: ReactNode;
+  showAction?: boolean;
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
@@ -237,6 +240,7 @@ export function DesignateProjectRecordsetsTable({
       emptyIcon={FileText}
       getRowId={({ id }) => id}
       resourceName="project recordset"
+      forceVisibleColumnIds={showAction ? recordsetActionColumns : undefined}
       serverPageNavigation={pagination}
       isRefetching={refreshing}
       refetch={() => startRefresh(() => router.refresh())}

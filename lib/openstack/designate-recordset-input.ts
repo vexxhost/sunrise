@@ -122,6 +122,13 @@ export const recordsetLookupTypes = [
   "TLSA",
   "TXT",
 ] as const;
+export const recordsetLookupStatuses = [
+  "all",
+  "ACTIVE",
+  "PENDING",
+  "ERROR",
+] as const;
+
 export const recordsetLookupSchema = z
   .object({
     name: z
@@ -144,6 +151,11 @@ export const recordsetLookupSchema = z
     type: z
       .enum(recordsetLookupTypes, { error: "Select a valid record type." })
       .default("all"),
+    status: z
+      .enum(recordsetLookupStatuses, {
+        error: "Select a valid recordset status.",
+      })
+      .optional(),
     address: z
       .string()
       .trim()
