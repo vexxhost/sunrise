@@ -25,6 +25,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { loadCloudContext } from "@/lib/cloud-context";
 import {
+  MAX_RECORDSET_ADDRESS_LENGTH,
   recordsetLookupSchema,
   recordsetLookupTypes,
   recordsetPageCursorSchema,
@@ -48,6 +49,7 @@ function recordsetsHref(
   const query = new URLSearchParams();
   if (filters.name) query.set("name", filters.name);
   if (filters.type !== "all") query.set("type", filters.type);
+  if (filters.address) query.set("address", filters.address);
   if (cursor) {
     query.set(cursor.direction, `${cursor.marker.zoneId}:${cursor.marker.id}`);
   }
@@ -179,14 +181,13 @@ export default async function ProjectRecordsetsPage({
   searchParams: Promise<{
     name?: string | string[];
     type?: string | string[];
+    address?: string | string[];
     after?: string | string[];
     before?: string | string[];
   }>;
 }) {
-  const [{ snapshot }, { name, type, after, before }] = await Promise.all([
-    loadCloudContext(),
-    searchParams,
-  ]);
+  const [{ snapshot }, { name, type, address, after, before }] =
+    await Promise.all([loadCloudContext(), searchParams]);
   const { id: regionId } = snapshot.region;
   const { id: projectId } = snapshot.project;
   const service = snapshot.services.find(({ id }) => id === "dns");
@@ -202,10 +203,14 @@ export default async function ProjectRecordsetsPage({
     );
   }
 
-  const result = recordsetLookupSchema.safeParse({ name, type });
+  const result = recordsetLookupSchema.safeParse({ name, type, address });
   const cursor = recordsetPageCursorSchema.safeParse({ after, before });
   const recordName =
     typeof name === "string" ? name.slice(0, MAX_ZONE_NAME) : "";
+  const recordAddress =
+    typeof address === "string"
+      ? address.slice(0, MAX_RECORDSET_ADDRESS_LENGTH)
+      : "";
   const selectedType =
     recordsetLookupTypes.find((option) => option === type) ?? "all";
 
@@ -215,7 +220,13 @@ export default async function ProjectRecordsetsPage({
       <Form
         action={recordsetsPath}
         className="flex flex-wrap items-end gap-3"
-        key={JSON.stringify([regionId, projectId, recordName, selectedType])}
+        key={JSON.stringify([
+          regionId,
+          projectId,
+          recordName,
+          selectedType,
+          recordAddress,
+        ])}
       >
         <div className="w-full space-y-1.5 sm:w-80">
           <Label htmlFor="record-name">Full record name</Label>
@@ -243,6 +254,18 @@ export default async function ProjectRecordsetsPage({
               ))}
             </SelectContent>
           </Select>
+        </div>
+        <div className="w-full space-y-1.5 sm:w-56">
+          <Label htmlFor="record-address">IPv4 or IPv6 address</Label>
+          <Input
+            id="record-address"
+            name="address"
+            defaultValue={recordAddress}
+            placeholder="192.0.2.10"
+            maxLength={MAX_RECORDSET_ADDRESS_LENGTH}
+            autoCapitalize="none"
+            spellCheck={false}
+          />
         </div>
         <Button type="submit">
           <Search /> Search

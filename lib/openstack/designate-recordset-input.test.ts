@@ -39,6 +39,15 @@ describe("Designate recordset page cursors", () => {
 
 describe("Designate project recordset filters", () => {
   it.each([
+    [" 192.0.2.10 ", "192.0.2.10"],
+    ["2001:0DB8:0000:0000:0000:0000:0000:0010", "2001:db8::10"],
+    ["::ffff:192.0.2.42", "::ffff:c000:22a"],
+    ["", undefined],
+  ])("normalizes the lookup address %s", (address, expected) => {
+    expect(recordsetLookupSchema.parse({ address }).address).toBe(expected);
+  });
+
+  it.each([
     [" WWW.Example.org ", "www.example.org."],
     ["_sip._tcp.example.org.", "_sip._tcp.example.org."],
     ["*.example.org", "*.example.org."],
@@ -57,6 +66,13 @@ describe("Designate project recordset filters", () => {
     { name: "a".repeat(64) + ".example.org" },
     { type: ["A", "AAAA"] },
     { type: "unknown" },
+    { address: ["192.0.2.10", "192.0.2.11"] },
+    { address: "192.0.2.10/32" },
+    { address: "2001:db8::10/128" },
+    { address: "fe80::1%eth0" },
+    { address: "192.0.2.10", type: "AAAA" },
+    { address: "2001:db8::10", type: "A" },
+    { address: "192.0.2.10", type: "PTR" },
   ])("rejects invalid filters %j", (filters) => {
     expect(recordsetLookupSchema.safeParse(filters).success).toBe(false);
   });

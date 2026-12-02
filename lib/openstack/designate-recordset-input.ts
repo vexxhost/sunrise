@@ -84,6 +84,17 @@ const srvOwnerPrefix = /^_[a-z0-9_-]+\._[a-z0-9_-]+\.[^.]/i;
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6();
 
+export const MAX_RECORDSET_ADDRESS_LENGTH = 45;
+
+export function canonicalRecordsetIpv6(address: string) {
+  if (!ipv6.safeParse(address).success) return null;
+  try {
+    return new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  } catch {
+    return null;
+  }
+}
+
 function validOwnerLabels(labels: string[]) {
   return labels.every(
     (label, index) => (index === 0 && label === "*") || ownerLabel.test(label),
@@ -111,26 +122,52 @@ export const recordsetLookupTypes = [
   "TLSA",
   "TXT",
 ] as const;
-export const recordsetLookupSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .default("")
-    .transform((value) => (!value || value.endsWith(".") ? value : `${value}.`))
-    .refine((value) => {
-      if (!value) return true;
-      const labels = value.slice(0, -1).split(".");
-      return (
-        value.length <= MAX_ZONE_NAME &&
-        labels.length >= 2 &&
-        validOwnerLabels(labels)
-      );
-    }, "Enter a full record name such as www.example.org."),
-  type: z
-    .enum(recordsetLookupTypes, { error: "Select a valid record type." })
-    .default("all"),
-});
+export const recordsetLookupSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .default("")
+      .transform((value) =>
+        !value || value.endsWith(".") ? value : `${value}.`,
+      )
+      .refine((value) => {
+        if (!value) return true;
+        const labels = value.slice(0, -1).split(".");
+        return (
+          value.length <= MAX_ZONE_NAME &&
+          labels.length >= 2 &&
+          validOwnerLabels(labels)
+        );
+      }, "Enter a full record name such as www.example.org."),
+    type: z
+      .enum(recordsetLookupTypes, { error: "Select a valid record type." })
+      .default("all"),
+    address: z
+      .string()
+      .trim()
+      .max(MAX_RECORDSET_ADDRESS_LENGTH)
+      .pipe(
+        z.union([z.literal(""), ipv4, ipv6], {
+          error: "Enter a single IPv4 or IPv6 address without a prefix length.",
+        }),
+      )
+      .transform((value) =>
+        value ? (canonicalRecordsetIpv6(value) ?? value) : undefined,
+      )
+      .optional(),
+  })
+  .refine(
+    ({ address, type }) =>
+      !address ||
+      type === "all" ||
+      type === (address.includes(":") ? "AAAA" : "A"),
+    {
+      path: ["type"],
+      error: "Use A for IPv4 addresses or AAAA for IPv6 addresses.",
+    },
+  );
 export type RecordsetLookup = z.output<typeof recordsetLookupSchema>;
 
 const recordsetPageMarkerSchema = z
@@ -165,12 +202,8 @@ export function reverseZoneFamily(zoneName: string): 4 | 6 | undefined {
 
 function reverseIpv6Name(address: string) {
   // The URL parser turns IPv4-mapped addresses into hexadecimal groups.
-  let host: string;
-  try {
-    host = new URL(`http://[${address}]/`).hostname.slice(1, -1);
-  } catch {
-    return null;
-  }
+  const host = canonicalRecordsetIpv6(address);
+  if (!host) return null;
   const [head, tail] = host.split("::");
   const left = head ? head.split(":") : [];
   const right = tail ? tail.split(":") : [];
