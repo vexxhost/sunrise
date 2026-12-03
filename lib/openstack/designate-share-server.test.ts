@@ -29,12 +29,15 @@ import {
   mutateDesignateZoneShare,
 } from "./designate-share-server";
 import {
+  DesignateRecordsetCursorError,
   getIncomingDesignateZone,
   listDesignateRecordsets,
   listIncomingDesignateZoneRecordsets,
   listIncomingDesignateZones,
+  lookupSharedDesignateRecordsets,
   mutateDesignateRecordset,
 } from "./designate-server";
+import { recordsetLookupSchema } from "./designate-recordset-input";
 import { OpenStackRequestError } from "./request";
 
 const scope = {
@@ -319,6 +322,206 @@ describe("incoming Designate zone shares", () => {
     await expect(getIncomingDesignateZone(recipient, zoneId)).resolves.toEqual(
       zone,
     );
+  });
+
+  it("searches visible owner and recipient records only in zones shared with this project", async () => {
+    const ownerRecord = {
+      ...recordset,
+      id: shareId,
+      project_id: zone.project_id,
+      name: "owner.example.test.",
+    };
+    const ungrantedZone = {
+      ...sharedZone,
+      id: otherZoneId,
+      name: "other.test.",
+    };
+    mocks.read.mockImplementation(async ({ path: requestPath }) => {
+      if (requestPath === "/zones?limit=100")
+        return {
+          zones: [
+            sharedZone,
+            ungrantedZone,
+            { ...sharedZone, id: recordsetId, project_id: target },
+          ],
+        };
+      if (requestPath === verifyPath) return { shared_zones: [share] };
+      if (requestPath.startsWith(`/zones/${otherZoneId}/shares?`))
+        return {
+          shared_zones: [
+            {
+              ...share,
+              zone_id: otherZoneId,
+              target_project_id: "another-project",
+            },
+          ],
+        };
+      if (
+        requestPath ===
+        `/zones/${zoneId}/recordsets?limit=11&sort_key=name&sort_dir=asc&type=A&data=192.0.2.10`
+      )
+        return { recordsets: [ownerRecord, recordset] };
+      throw new Error(`Unexpected request: ${requestPath}`);
+    });
+    const filters = recordsetLookupSchema.parse({ address: "192.0.2.10" });
+    const result = await lookupSharedDesignateRecordsets(recipient, filters);
+    expect(result.recordsets).toEqual([
+      { ...ownerRecord, zoneName: zone.name },
+      { ...recordset, zoneName: zone.name },
+    ]);
+    expect(mocks.read).toHaveBeenCalledTimes(4);
+    expect(result.next).toBeUndefined();
+  });
+
+  it("combines name, address, type and status filters for incoming zones", async () => {
+    const record = {
+      ...recordset,
+      name: "api.example.test.",
+      type: "AAAA",
+      status: "PENDING",
+      records: ["2001:0db8:0:0:0:0:0:42"],
+    };
+    mocks.read
+      .mockResolvedValueOnce({
+        zones: [
+          sharedZone,
+          { ...sharedZone, id: otherZoneId, name: "other.test." },
+        ],
+      })
+      .mockResolvedValueOnce({ shared_zones: [share] })
+      .mockResolvedValueOnce({
+        recordsets: [record, { ...record, id: shareId, status: "ACTIVE" }],
+      })
+      .mockResolvedValueOnce({ recordsets: [] });
+    const result = await lookupSharedDesignateRecordsets(
+      recipient,
+      recordsetLookupSchema.parse({
+        name: "API.example.test",
+        address: "2001:db8::42",
+        type: "AAAA",
+        status: "PENDING",
+      }),
+    );
+    expect(result.recordsets).toEqual([{ ...record, zoneName: zone.name }]);
+    expect(mocks.read).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        path: `/zones/${zoneId}/recordsets?limit=100&sort_key=name&sort_dir=asc&name=api.example.test.&type=AAAA&status=PENDING`,
+      }),
+    );
+    expect(mocks.read).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: expect.stringContaining(`marker=${shareId}`),
+      }),
+    );
+    expect(mocks.read).toHaveBeenCalledTimes(4);
+  });
+
+  it("pages forward and back across zones without using a marker in the wrong zone", async () => {
+    const secondZone = { ...sharedZone, id: otherZoneId, name: "second.test." };
+    const records = (
+      count: number,
+      container: typeof sharedZone,
+      first: number,
+    ) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...recordset,
+        id: `c86dba58-0043-4cc6-a1bb-${String(first + index).padStart(12, "0")}`,
+        zone_id: container.id,
+        name: `record-${index}.${container.name}`,
+      }));
+    const firstRows = records(8, sharedZone, 0);
+    const secondRows = records(6, secondZone, 8);
+    mocks.read.mockImplementation(async ({ path: requestPath }) => {
+      const request = new URL(requestPath, "https://designate.example.test");
+      if (request.pathname === "/zones")
+        return { zones: [secondZone, sharedZone] };
+      const [, , id, kind, detail] = request.pathname.split("/");
+      if (kind === "shares")
+        return { shared_zones: [{ ...share, zone_id: id }] };
+      if (kind !== "recordsets")
+        throw new Error(`Unexpected request: ${requestPath}`);
+      const data = [...(id === zoneId ? firstRows : secondRows)];
+      if (detail) return data.find(({ id }) => id === detail);
+      if (request.searchParams.get("sort_dir") === "desc") data.reverse();
+      const marker = request.searchParams.get("marker");
+      const markerIndex = data.findIndex(({ id }) => id === marker);
+      if (marker && markerIndex < 0)
+        throw new Error("Marker from the wrong zone");
+      return { recordsets: data.slice(markerIndex + 1) };
+    });
+    const filters = recordsetLookupSchema.parse({});
+    const first = await lookupSharedDesignateRecordsets(recipient, filters);
+    expect(first.recordsets.map(({ id }) => id)).toEqual(
+      [...firstRows, ...secondRows.slice(0, 2)].map(({ id }) => id),
+    );
+    expect(first.next).toEqual({ zoneId: otherZoneId, id: secondRows[1].id });
+    const second = await lookupSharedDesignateRecordsets(recipient, filters, {
+      direction: "after",
+      marker: first.next!,
+    });
+    expect(second.recordsets.map(({ id }) => id)).toEqual(
+      secondRows.slice(2).map(({ id }) => id),
+    );
+    expect(second.next).toBeUndefined();
+    const back = await lookupSharedDesignateRecordsets(recipient, filters, {
+      direction: "before",
+      marker: second.previous!,
+    });
+    expect(back).toEqual(first);
+  });
+
+  it("does not use a cursor for a share that has been revoked", async () => {
+    mocks.read
+      .mockResolvedValueOnce({ zones: [sharedZone] })
+      .mockResolvedValueOnce({ shared_zones: [] });
+    await expect(
+      lookupSharedDesignateRecordsets(
+        recipient,
+        recordsetLookupSchema.parse({}),
+        {
+          direction: "after",
+          marker: { zoneId, id: recordsetId },
+        },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not return buffered rows if the zone becomes unavailable midway through the search", async () => {
+    const recordsetPath = `/v2/zones/${zoneId}/recordsets`;
+    mocks.read
+      .mockResolvedValueOnce({ zones: [sharedZone] })
+      .mockResolvedValueOnce({ shared_zones: [share] })
+      .mockResolvedValueOnce({
+        recordsets: [recordset],
+        links: { next: `${recordsetPath}?marker=${recordsetId}` },
+      })
+      .mockRejectedValueOnce(
+        new OpenStackRequestError(403, "Share no longer visible"),
+      );
+
+    await expect(
+      lookupSharedDesignateRecordsets(
+        recipient,
+        recordsetLookupSchema.parse({}),
+      ),
+    ).resolves.toMatchObject({ recordsets: [] });
+  });
+
+  it("rejects a recordset returned from outside the verified zone", async () => {
+    mocks.read
+      .mockResolvedValueOnce({ zones: [sharedZone] })
+      .mockResolvedValueOnce({ shared_zones: [share] })
+      .mockResolvedValueOnce({
+        recordsets: [{ ...recordset, zone_id: otherZoneId }],
+      });
+    await expect(
+      lookupSharedDesignateRecordsets(
+        recipient,
+        recordsetLookupSchema.parse({}),
+      ),
+    ).rejects.toThrow("Designate returned a recordset from another zone");
   });
 
   it("does not mistake the active project's own zone for an incoming share", async () => {

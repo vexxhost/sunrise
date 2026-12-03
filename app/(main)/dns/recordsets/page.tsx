@@ -3,6 +3,7 @@ import Form from "next/form";
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
+import { z } from "zod";
 import { DesignateProjectRecordsetsTable } from "@/components/Dns/DesignateTables";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -37,17 +38,22 @@ import {
 import {
   DesignateRecordsetCursorError,
   lookupDesignateRecordsets,
+  lookupSharedDesignateRecordsets,
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import { MAX_ZONE_NAME } from "@/lib/openstack/designate-zone-input";
 
 const recordsetsPath = "/dns/recordsets";
+const zoneAccessSchema = z.enum(["owned", "shared"]).default("owned");
+type ZoneAccess = z.output<typeof zoneAccessSchema>;
 
 function recordsetsHref(
   filters: RecordsetLookup,
+  zoneAccess: ZoneAccess,
   cursor?: RecordsetPageCursor,
 ) {
   const query = new URLSearchParams();
+  if (zoneAccess === "shared") query.set("zoneAccess", zoneAccess);
   if (filters.name) query.set("name", filters.name);
   if (filters.type !== "all") query.set("type", filters.type);
   if (filters.address) query.set("address", filters.address);
@@ -59,11 +65,17 @@ function recordsetsHref(
   return query.size ? `${recordsetsPath}?${query}` : recordsetsPath;
 }
 
-function RecordsetPageUnavailable({ filters }: { filters: RecordsetLookup }) {
+function RecordsetPageUnavailable({
+  filters,
+  zoneAccess,
+}: {
+  filters: RecordsetLookup;
+  zoneAccess: ZoneAccess;
+}) {
   return (
     <MutationAlert variant="warning">
       This recordset page is no longer available.{" "}
-      <ResourceLink href={recordsetsHref(filters)} prefetch={false}>
+      <ResourceLink href={recordsetsHref(filters, zoneAccess)} prefetch={false}>
         Back to first page
       </ResourceLink>
     </MutationAlert>
@@ -104,10 +116,12 @@ function RecordsetPageControl({
 
 function RecordsetsPagination({
   filters,
+  zoneAccess,
   previous,
   next,
 }: {
   filters: RecordsetLookup;
+  zoneAccess: ZoneAccess;
   previous?: RecordsetPageMarker;
   next?: RecordsetPageMarker;
 }) {
@@ -120,7 +134,10 @@ function RecordsetsPagination({
             backwards
             href={
               previous &&
-              recordsetsHref(filters, { direction: "before", marker: previous })
+              recordsetsHref(filters, zoneAccess, {
+                direction: "before",
+                marker: previous,
+              })
             }
           />
         </PaginationItem>
@@ -128,7 +145,10 @@ function RecordsetsPagination({
           <RecordsetPageControl
             href={
               next &&
-              recordsetsHref(filters, { direction: "after", marker: next })
+              recordsetsHref(filters, zoneAccess, {
+                direction: "after",
+                marker: next,
+              })
             }
           />
         </PaginationItem>
@@ -140,36 +160,50 @@ function RecordsetsPagination({
 async function RecordsetResults({
   scope,
   filters,
+  zoneAccess,
   cursor,
 }: {
   scope: DesignateScope;
   filters: RecordsetLookup;
+  zoneAccess: ZoneAccess;
   cursor?: RecordsetPageCursor;
 }) {
   let result;
   try {
-    result = await lookupDesignateRecordsets(scope, filters, cursor);
+    result = await (zoneAccess === "shared"
+      ? lookupSharedDesignateRecordsets(scope, filters, cursor)
+      : lookupDesignateRecordsets(scope, filters, cursor));
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof DesignateRecordsetCursorError) {
-      return <RecordsetPageUnavailable filters={filters} />;
+      return (
+        <RecordsetPageUnavailable filters={filters} zoneAccess={zoneAccess} />
+      );
     }
     return (
-      <MutationAlert>Could not load project DNS recordsets.</MutationAlert>
+      <MutationAlert>
+        {zoneAccess === "shared"
+          ? "Could not load recordsets in shared zones."
+          : "Could not load project DNS recordsets."}
+      </MutationAlert>
     );
   }
   const { recordsets, previous, next } = result;
   if (cursor && !recordsets.length) {
-    return <RecordsetPageUnavailable filters={filters} />;
+    return (
+      <RecordsetPageUnavailable filters={filters} zoneAccess={zoneAccess} />
+    );
   }
   return (
     <div className="space-y-3">
       <DesignateProjectRecordsetsTable
         recordsets={recordsets}
+        zoneAccess={zoneAccess}
         showAction={filters.status === "PENDING" || filters.status === "ERROR"}
         pagination={
           <RecordsetsPagination
             filters={filters}
+            zoneAccess={zoneAccess}
             previous={previous}
             next={next}
           />
@@ -183,6 +217,7 @@ export default async function ProjectRecordsetsPage({
   searchParams,
 }: {
   searchParams: Promise<{
+    zoneAccess?: string | string[];
     name?: string | string[];
     type?: string | string[];
     address?: string | string[];
@@ -191,8 +226,10 @@ export default async function ProjectRecordsetsPage({
     before?: string | string[];
   }>;
 }) {
-  const [{ snapshot }, { name, type, address, status, after, before }] =
-    await Promise.all([loadCloudContext(), searchParams]);
+  const [
+    { snapshot },
+    { zoneAccess, name, type, address, status, after, before },
+  ] = await Promise.all([loadCloudContext(), searchParams]);
   const { id: regionId } = snapshot.region;
   const { id: projectId } = snapshot.project;
   const service = snapshot.services.find(({ id }) => id === "dns");
@@ -215,6 +252,8 @@ export default async function ProjectRecordsetsPage({
     status,
   });
   const cursor = recordsetPageCursorSchema.safeParse({ after, before });
+  const access = zoneAccessSchema.safeParse(zoneAccess);
+  const selectedZoneAccess = access.data ?? "owned";
   const recordName =
     typeof name === "string" ? name.slice(0, MAX_ZONE_NAME) : "";
   const recordAddress =
@@ -239,9 +278,22 @@ export default async function ProjectRecordsetsPage({
           selectedType,
           recordAddress,
           selectedStatus,
+          selectedZoneAccess,
         ])}
       >
-        <div className="w-full space-y-1.5 sm:w-80">
+        <div className="grid w-40 max-w-full gap-1.5">
+          <Label htmlFor="record-zones">Zones</Label>
+          <Select name="zoneAccess" defaultValue={selectedZoneAccess}>
+            <SelectTrigger id="record-zones" className="h-9">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="owned">Owned zones</SelectItem>
+              <SelectItem value="shared">Shared zones</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid w-full min-w-0 gap-1.5 sm:w-80">
           <Label htmlFor="record-name">Full record name</Label>
           <Input
             id="record-name"
@@ -253,10 +305,10 @@ export default async function ProjectRecordsetsPage({
             spellCheck={false}
           />
         </div>
-        <div className="w-36 space-y-1.5">
+        <div className="grid w-36 max-w-full gap-1.5">
           <Label htmlFor="record-type">Type</Label>
           <Select name="type" defaultValue={selectedType}>
-            <SelectTrigger id="record-type">
+            <SelectTrigger id="record-type" className="h-9">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -268,7 +320,7 @@ export default async function ProjectRecordsetsPage({
             </SelectContent>
           </Select>
         </div>
-        <div className="w-full space-y-1.5 sm:w-56">
+        <div className="grid w-full min-w-0 gap-1.5 sm:w-56">
           <Label htmlFor="record-address">IPv4 or IPv6 address</Label>
           <Input
             id="record-address"
@@ -280,10 +332,10 @@ export default async function ProjectRecordsetsPage({
             spellCheck={false}
           />
         </div>
-        <div className="w-36 space-y-1.5">
+        <div className="grid w-36 max-w-full gap-1.5">
           <Label htmlFor="record-status">Status</Label>
           <Select name="status" defaultValue={selectedStatus}>
-            <SelectTrigger id="record-status">
+            <SelectTrigger id="record-status" className="h-9">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -301,15 +353,28 @@ export default async function ProjectRecordsetsPage({
           <Search /> Search
         </Button>
       </Form>
-      {!result.success ? (
+      {!access.success ? (
+        <MutationAlert variant="warning">
+          Select owned or shared zones.
+        </MutationAlert>
+      ) : !result.success ? (
         <MutationAlert variant="warning">
           {result.error.issues[0]?.message ?? "Invalid recordset search."}
         </MutationAlert>
       ) : !cursor.success ? (
-        <RecordsetPageUnavailable filters={result.data} />
+        <RecordsetPageUnavailable
+          filters={result.data}
+          zoneAccess={access.data}
+        />
       ) : (
         <Suspense
-          key={JSON.stringify([regionId, projectId, result.data, cursor.data])}
+          key={JSON.stringify([
+            regionId,
+            projectId,
+            access.data,
+            result.data,
+            cursor.data,
+          ])}
           fallback={
             <p
               role="status"
@@ -322,6 +387,7 @@ export default async function ProjectRecordsetsPage({
           <RecordsetResults
             scope={{ regionId, projectId }}
             filters={result.data}
+            zoneAccess={access.data}
             cursor={cursor.data}
           />
         </Suspense>
