@@ -488,6 +488,67 @@ describe("incoming Designate zone shares", () => {
     expect(mocks.read).toHaveBeenCalledTimes(2);
   });
 
+  it.each([51, 100, 101])(
+    "counts recordset pages, not access checks, when searching %i shared zones",
+    async (zoneCount) => {
+      const zones = Array.from({ length: zoneCount }, (_, index) => {
+        const suffix = String(index).padStart(12, "0");
+        return {
+          ...sharedZone,
+          id: `c86dba58-0043-4cc6-a1bb-${suffix}`,
+          name: `zone-${suffix}.test.`,
+        };
+      });
+      const lastZone = zones.at(-1)!;
+      const lastRecord = {
+        ...recordset,
+        zone_id: lastZone.id,
+        name: `api.${lastZone.name}`,
+      };
+      const recordsetRequests: string[] = [];
+      mocks.read.mockImplementation(async ({ path: requestPath }) => {
+        const request = new URL(requestPath, "https://designate.example.test");
+        if (request.pathname === "/zones") {
+          if (request.searchParams.has("marker"))
+            return { zones: zones.slice(100) };
+          return {
+            zones: zones.slice(0, 100),
+            links:
+              zones.length > 100
+                ? { next: `/v2/zones?marker=${zones[99].id}` }
+                : undefined,
+          };
+        }
+        const [, , id, kind] = request.pathname.split("/");
+        if (kind === "shares")
+          return { shared_zones: [{ ...share, zone_id: id }] };
+        if (kind === "recordsets") {
+          recordsetRequests.push(id);
+          return { recordsets: id === lastZone.id ? [lastRecord] : [] };
+        }
+        throw new Error(`Unexpected request: ${requestPath}`);
+      });
+
+      const lookup = lookupSharedDesignateRecordsets(
+        recipient,
+        recordsetLookupSchema.parse({ type: "A" }),
+      );
+      if (zoneCount > 100) {
+        await expect(lookup).rejects.toThrow(
+          "Designate recordset lookup exceeded the page limit",
+        );
+      } else {
+        await expect(lookup).resolves.toMatchObject({
+          recordsets: [{ ...lastRecord, zoneName: lastZone.name }],
+          next: undefined,
+        });
+      }
+      expect(recordsetRequests).toEqual(
+        zones.slice(0, 100).map(({ id }) => id),
+      );
+    },
+  );
+
   it("does not return buffered rows if the zone becomes unavailable midway through the search", async () => {
     const recordsetPath = `/v2/zones/${zoneId}/recordsets`;
     mocks.read

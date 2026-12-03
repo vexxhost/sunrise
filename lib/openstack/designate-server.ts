@@ -692,12 +692,6 @@ export async function lookupSharedDesignateRecordsets(
   // Markers are local to a zone. Scan zones in name order and resume within
   // the cursor's zone before moving to the next one.
   for (const zone of zones.slice(start)) {
-    if (budget.remaining <= 0) {
-      throw new OpenStackPayloadError(
-        "Designate recordset lookup exceeded the page limit",
-      );
-    }
-    budget.remaining--;
     const boundary =
       cursor?.marker.zoneId === zone.id ? cursor.marker : undefined;
     if (!(await hasIncomingShare(read, scope, zone))) {
