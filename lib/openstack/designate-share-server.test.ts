@@ -615,6 +615,29 @@ describe("incoming Designate zone shares", () => {
   });
 
   it.each([
+    {
+      ...create,
+      fields: { name: "child", type: "NS", records: ["ns1.example.org."] },
+    },
+    update,
+    remove,
+  ])(
+    "rejects $operation on a delegation in an incoming shared zone",
+    async (input) => {
+      mockVerifiedZone();
+      if (input.operation !== "create")
+        mocks.read.mockResolvedValueOnce({ ...recordset, type: "NS" });
+      await expect(
+        mutateDesignateRecordset(recipient, zoneId, input, shared),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["POST", create],
     ["PUT", update],
     ["DELETE", remove],

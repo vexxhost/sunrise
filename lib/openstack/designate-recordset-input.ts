@@ -12,6 +12,7 @@ export const recordsetTypes = [
   "CAA",
   "CNAME",
   "MX",
+  "NS",
   "PTR",
   "SRV",
   "TXT",
@@ -25,6 +26,7 @@ export const recordsetExamples: Record<RecordsetType, string> = {
   CAA: '0 issue "letsencrypt.org"',
   CNAME: "www.example.net.",
   MX: "10 mail.example.net.",
+  NS: "ns1.example.net.\nns2.example.net.",
   PTR: "host.example.net.",
   SRV: "10 5 5060 sip.example.net.",
   TXT: '"v=spf1 -all"',
@@ -274,6 +276,32 @@ export function isSrvRecordsetName(fqdn: string) {
   return srvOwnerPrefix.test(fqdn);
 }
 
+export function isZoneManagedRecordset(
+  { type, name }: { type: string; name: string },
+  zoneName: string,
+) {
+  return (
+    type === "SOA" ||
+    (type === "NS" &&
+      name.toLowerCase().replace(/\.$/, "") ===
+        zoneName.toLowerCase().replace(/\.$/, ""))
+  );
+}
+
+export function recordsetOwnerError(
+  name: string,
+  type: RecordsetType,
+  zoneName: string,
+) {
+  if (type === "CNAME" && name === resolveRecordsetName("@", zoneName))
+    return "A CNAME cannot be created at the zone apex.";
+  if (type === "SRV" && !isSrvRecordsetName(name)) return srvRecordsetNameError;
+  if (isZoneManagedRecordset({ name, type }, zoneName))
+    return "Use a child name. The zone's own nameservers are managed by OpenStack.";
+  if (type === "NS" && name.startsWith("*."))
+    return "A delegation cannot use a wildcard name.";
+}
+
 function absoluteTarget(value: string) {
   const bare = value.endsWith(".") ? value.slice(0, -1) : value;
   const labels = bare.split(".");
@@ -339,6 +367,12 @@ export function normalizeRecordsetValues(
     if (type === "A") return ipv4.safeParse(value).success ? value : null;
     if (type === "AAAA") return ipv6.safeParse(value).success ? value : null;
     if (type === "CNAME") return absoluteTarget(value);
+    if (type === "NS") {
+      const target = absoluteTarget(value);
+      return target && !ipv4.safeParse(target.slice(0, -1)).success
+        ? target
+        : null;
+    }
     if (type === "PTR") return ptrTarget(value);
     if (type === "MX") {
       const match = /^(\d{1,5})[ \t]+(\S+)$/.exec(value);
@@ -378,11 +412,13 @@ export function normalizeRecordsetValues(
 
 export function ownsEditableRecordset(
   recordset: {
+    name: string;
     project_id?: string | null;
     type: string;
     managed?: boolean | null;
   },
   projectId: string,
+  ownedZoneName?: string,
 ) {
   // Standard Designate v2 omits this flag and enforces management on writes.
   return (
@@ -390,6 +426,8 @@ export function ownsEditableRecordset(
     normalizeMutationProjectId(recordset.project_id) ===
       normalizeMutationProjectId(projectId) &&
     recordsetType.safeParse(recordset.type).success &&
+    (recordset.type !== "NS" ||
+      (!!ownedZoneName && !isZoneManagedRecordset(recordset, ownedZoneName))) &&
     recordset.managed !== true
   );
 }

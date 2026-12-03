@@ -29,12 +29,11 @@ import { mutateDesignateRecordsetAction } from "@/lib/openstack/designate-action
 import {
   canChangeRecordset,
   isRecordsetType,
-  isSrvRecordsetName,
   recordsetExamples,
+  recordsetOwnerError,
   recordsetTypes,
   resolveRecordsetName,
   reverseZoneFamily,
-  srvRecordsetNameError,
   type RecordsetMutation,
   type RecordsetType,
 } from "@/lib/openstack/designate-recordset-input";
@@ -47,6 +46,7 @@ import type { DesignateRecordset } from "@/lib/openstack/designate-server";
 
 const valueHints: Partial<Record<RecordsetType, string>> = {
   CAA: "Flags, tag, value. IODEF URLs use mailto:, http://, or https://.",
+  NS: "Authoritative nameserver hostnames for the child zone.",
   PTR: "Destination DNS name, not an IP address.",
   SRV: "Priority, weight, port, target hostname.",
 };
@@ -72,6 +72,7 @@ export function DesignateRecordsetActions({
   recordset,
   onChanged,
   mutate,
+  allowDelegation = false,
 }: {
   regionId: string;
   projectId: string;
@@ -80,6 +81,7 @@ export function DesignateRecordsetActions({
   zoneReady: boolean;
   recordset?: DesignateRecordset;
   onChanged: () => void;
+  allowDelegation?: boolean;
   mutate?: (
     input: RecordsetMutation,
   ) => ReturnType<typeof mutateDesignateRecordsetAction>;
@@ -101,11 +103,9 @@ export function DesignateRecordsetActions({
     form.type === "PTR" ? reverseZoneFamily(zoneName) : undefined;
   const nameError =
     !recordset && form.name.trim()
-      ? !preview
-        ? "Enter a name within this zone."
-        : form.type === "SRV" && !isSrvRecordsetName(preview)
-          ? srvRecordsetNameError
-          : undefined
+      ? preview
+        ? recordsetOwnerError(preview, form.type, zoneName)
+        : "Enter a name within this zone."
       : undefined;
   const valueHint = valueHints[form.type];
   const changed = (key: keyof typeof form) =>
@@ -279,11 +279,13 @@ export function DesignateRecordsetActions({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {recordsetTypes.map((type) => (
-                        <SelectItem key={type} value={type}>
-                          {type}
-                        </SelectItem>
-                      ))}
+                      {recordsetTypes
+                        .filter((type) => type !== "NS" || allowDelegation)
+                        .map((type) => (
+                          <SelectItem key={type} value={type}>
+                            {type}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>

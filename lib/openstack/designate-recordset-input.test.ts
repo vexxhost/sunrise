@@ -5,6 +5,7 @@ import {
   ownsEditableRecordset,
   recordsetLookupSchema,
   recordsetMutationSchema,
+  recordsetOwnerError,
   recordsetPageCursorSchema,
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
@@ -98,22 +99,18 @@ describe("Designate project recordset filters", () => {
     expect(recordsetLookupSchema.safeParse(filters).success).toBe(false);
   });
 
-  it.each([
-    "CERT",
-    "HTTPS",
-    "NAPTR",
-    "NS",
-    "SOA",
-    "SPF",
-    "SSHFP",
-    "SVCB",
-    "TLSA",
-  ])("allows %s in lookup without enabling mutations", (type) => {
-    expect(recordsetLookupSchema.parse({ type })).toEqual({ name: "", type });
-    expect(
-      ownsEditableRecordset({ project_id: "project", type }, "project"),
-    ).toBe(false);
-  });
+  it.each(["CERT", "HTTPS", "NAPTR", "SOA", "SPF", "SSHFP", "SVCB", "TLSA"])(
+    "allows %s in lookup without enabling mutations",
+    (type) => {
+      expect(recordsetLookupSchema.parse({ type })).toEqual({ name: "", type });
+      expect(
+        ownsEditableRecordset(
+          { name: "example.test.", project_id: "project", type },
+          "project",
+        ),
+      ).toBe(false);
+    },
+  );
 });
 
 describe("Designate recordset input", () => {
@@ -219,12 +216,59 @@ describe("Designate recordset input", () => {
     (managed, editable) => {
       expect(
         ownsEditableRecordset(
-          { project_id: "project", type: "A", managed },
+          {
+            name: "www.example.test.",
+            project_id: "project",
+            type: "A",
+            managed,
+          },
           "project",
         ),
       ).toBe(editable);
     },
   );
+
+  it("accepts one or more nameserver hostnames and makes them absolute", () => {
+    expect(
+      normalizeRecordsetValues("NS", ["ns1.example.org", "ns2.example.org."]),
+    ).toEqual(["ns1.example.org.", "ns2.example.org."]);
+  });
+
+  it.each([
+    "192.0.2.10",
+    "192.0.2.10.",
+    "2001:db8::1",
+    "*",
+    "ns1",
+    ".",
+    "https://ns1.example.org",
+  ])("rejects a non-hostname NS target: %s", (value) =>
+    expect(normalizeRecordsetValues("NS", [value])).toBeNull(),
+  );
+
+  it("requires a child name for delegation and protects apex NS in edit eligibility", () => {
+    const delegation = {
+      name: "child.Example.test.",
+      project_id: "project",
+      type: "NS",
+    };
+    expect(recordsetOwnerError(delegation.name, "NS", zone)).toBeUndefined();
+    expect(recordsetOwnerError("example.test.", "NS", zone)).toMatch(
+      /child name/,
+    );
+    expect(recordsetOwnerError("*.example.test.", "NS", zone)).toMatch(
+      /wildcard/,
+    );
+    expect(ownsEditableRecordset(delegation, "project", zone)).toBe(true);
+    expect(ownsEditableRecordset(delegation, "project")).toBe(false);
+    expect(
+      ownsEditableRecordset(
+        { ...delegation, name: "example.test" },
+        "project",
+        zone,
+      ),
+    ).toBe(false);
+  });
 
   it("uses the appropriate address family without adding prefixes", () => {
     expect(normalizeRecordsetValues("A", ["192.0.2.10", "192.0.2.11"])).toEqual(

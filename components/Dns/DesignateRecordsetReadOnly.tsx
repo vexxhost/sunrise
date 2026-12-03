@@ -1,10 +1,7 @@
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { isZoneManagedRecordset } from "@/lib/openstack/designate-recordset-input";
 import type { DesignateRecordset } from "@/lib/openstack/designate-server";
-
-function dnsName(value: string) {
-  return value.toLowerCase().replace(/\.$/, "");
-}
 
 export function DesignateRecordsetReadOnly({
   recordset,
@@ -22,9 +19,7 @@ export function DesignateRecordsetReadOnly({
   const ownerId = normalizeMutationProjectId(recordset.project_id);
   const otherProject =
     !!ownerId && ownerId !== normalizeMutationProjectId(activeProjectId);
-  const zoneManaged =
-    recordset.type === "SOA" ||
-    (recordset.type === "NS" && dnsName(recordset.name) === dnsName(zoneName));
+  const zoneManaged = isZoneManagedRecordset(recordset, zoneName);
   const owner =
     otherProject && !zoneManaged
       ? projects.find(
