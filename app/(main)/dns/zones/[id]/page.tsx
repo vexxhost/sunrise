@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateZoneDetailActions } from "@/components/Dns/DesignateZoneActions";
 import { DesignateZoneExportAction } from "@/components/Dns/DesignateZoneExportAction";
+import { DesignateZoneTransferOffer } from "@/components/Dns/DesignateZoneTransfers";
 import { DesignateZoneShares } from "@/components/Dns/DesignateZoneShares";
 import {
   DesignateRecordsetsTable,
@@ -89,6 +90,11 @@ export default async function DesignateZonePage({
           <DesignateStatus status={zone.status} />
         </div>
         <div className="flex flex-wrap gap-2">
+          <DesignateZoneTransferOffer
+            key={`offer:${zoneKey}`}
+            scope={{ regionId, projectId }}
+            zone={zone}
+          />
           <DesignateZoneExportAction
             key={`export:${zoneKey}`}
             scope={{ regionId, projectId }}
