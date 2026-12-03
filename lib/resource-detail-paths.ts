@@ -33,11 +33,19 @@ export function resourceDetailHref(kind: ResourceDetailKind, id: string) {
   return kind === "instance" || kind === "cluster" ? `${url}/overview` : url;
 }
 
-export function zoneRecordsetsHref(zoneId: string, recordsetId?: string) {
+export function zoneRecordsetsHref(
+  zoneId: string,
+  recordsetId?: string,
+  zoneAccess: "owned" | "shared" = "owned",
+) {
   const query = recordsetId
     ? `?${new URLSearchParams({ recordset: recordsetId })}`
     : "";
-  return `${resourceDetailHref("dns-zone", zoneId)}${query}#zone-recordsets`;
+  const zoneHref =
+    zoneAccess === "shared"
+      ? sharedDnsZoneHref(zoneId)
+      : resourceDetailHref("dns-zone", zoneId);
+  return `${zoneHref}${query}#zone-recordsets`;
 }
 
 export function sharedDnsZoneHref(zoneId: string) {

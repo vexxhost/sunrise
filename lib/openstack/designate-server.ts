@@ -19,6 +19,7 @@ import {
   normalizeRecordsetValues,
   type RecordsetLookup,
   type RecordsetPageCursor,
+  type RecordsetPageMarker,
   recordsetMutationSchema,
   resolveRecordsetName,
   srvRecordsetNameError,
@@ -356,21 +357,21 @@ async function readIncomingZone(read: DesignateRead, scope: Scope, id: string) {
   return incomingZoneSummary(zone);
 }
 
+function readIncomingZoneCandidates(read: DesignateRead, scope: Scope) {
+  return readDesignateCollection(read, "/v2/zones", (payload) => {
+    const page = incomingZonesPageSchema.parse(payload);
+    return {
+      items: page.zones.filter(
+        (zone) => zone.shared === true && !ownsZone(zone, scope),
+      ),
+      next: page.links?.next,
+    };
+  });
+}
+
 export async function listIncomingDesignateZones(scope: Scope) {
   const { read } = await resolveDesignate(scope);
-  const candidates = await readDesignateCollection(
-    read,
-    "/v2/zones",
-    (payload) => {
-      const page = incomingZonesPageSchema.parse(payload);
-      return {
-        items: page.zones.filter(
-          (zone) => zone.shared === true && !ownsZone(zone, scope),
-        ),
-        next: page.links?.next,
-      };
-    },
-  );
+  const candidates = await readIncomingZoneCandidates(read, scope);
   // The zone's shared flag is not an entitlement for the active project.
   const verified: IncomingDesignateZone[] = [];
   const batchSize = 8;
@@ -492,14 +493,7 @@ export async function lookupDesignateRecordsets(
   return lookup(filters, cursor);
 }
 
-async function lookupProjectRecordsets(
-  read: DesignateRead,
-  getZones: () => Promise<Map<string, DesignateZone>>,
-  scope: Scope,
-  filters: RecordsetLookup,
-  cursor?: RecordsetPageCursor,
-) {
-  const backwards = cursor?.direction === "before";
+function recordsetSearch(filters: RecordsetLookup, backwards: boolean) {
   const { address, name, type } = filters;
   const status = filters.status === "all" ? undefined : filters.status;
   const ipv6Lookup = address?.includes(":") ?? false;
@@ -510,7 +504,6 @@ async function lookupProjectRecordsets(
     !nativeAddress && (status === "PENDING" || status === "ERROR")
       ? status
       : undefined;
-  const path = "/v2/recordsets";
   const query = new URLSearchParams({
     limit: String(
       ipv6Lookup || status ? pageSize : recordsetLookupPageSize + 1,
@@ -524,10 +517,8 @@ async function lookupProjectRecordsets(
   if (nativeAddress) query.set("data", nativeAddress);
   if (nativeStatus) query.set("status", nativeStatus);
 
-  const projectId = normalizeProjectId(scope.projectId);
   // The upstream status query filters individual records, not the recordset's overall state.
   const matches = (recordset: DesignateRecordset) =>
-    normalizeProjectId(recordset.project_id) === projectId &&
     (!name || recordset.name.toLowerCase() === name) &&
     (recordType === "all" || recordset.type === recordType) &&
     (!status || recordset.status.toUpperCase() === status) &&
@@ -536,46 +527,55 @@ async function lookupProjectRecordsets(
         (value) =>
           (ipv6Lookup ? canonicalRecordsetIpv6(value) : value) === address,
       ));
-  let marker = cursor?.marker.id;
-  if (cursor) {
-    const { zoneId, id } = cursor.marker;
-    if (!(await getZones()).has(zoneId)) {
-      throw new DesignateRecordsetCursorError();
-    }
-    let boundary;
-    try {
-      boundary = recordsetSchema.parse(
-        await read(`/v2/zones/${zoneId}/recordsets/${id}`),
-      );
-    } catch (error) {
-      if (
-        error instanceof OpenStackRequestError &&
-        [403, 404].includes(error.status)
-      ) {
-        throw new DesignateRecordsetCursorError();
-      }
-      throw error;
-    }
-    if (
-      boundary.id !== id ||
-      boundary.zone_id !== zoneId ||
-      !matches(boundary)
-    ) {
-      throw new DesignateRecordsetCursorError();
-    }
-  }
+  return { query, matches, nativeStatus };
+}
 
-  const results = new Map<string, DesignateProjectRecordset>();
+function isRecordsetAccessError(error: unknown) {
+  return (
+    error instanceof OpenStackRequestError && [403, 404].includes(error.status)
+  );
+}
+
+async function verifyRecordsetMarker(
+  read: DesignateRead,
+  { zoneId, id }: RecordsetPageMarker,
+  matches: (recordset: DesignateRecordset) => boolean,
+) {
+  let boundary;
+  try {
+    boundary = recordsetSchema.parse(
+      await read(`/v2/zones/${zoneId}/recordsets/${id}`),
+    );
+  } catch (error) {
+    if (isRecordsetAccessError(error)) {
+      throw new DesignateRecordsetCursorError();
+    }
+    throw error;
+  }
+  if (boundary.id !== id || boundary.zone_id !== zoneId || !matches(boundary))
+    throw new DesignateRecordsetCursorError();
+}
+
+async function* readRecordsetPages(
+  read: DesignateRead,
+  path: string,
+  search: ReturnType<typeof recordsetSearch>,
+  startMarker?: string,
+  budget = { remaining: maxPages },
+) {
+  const query = new URLSearchParams(search.query);
+  let marker = startMarker;
   const seenMarkers = new Set(marker ? [marker] : []);
-  for (let index = 0; index < maxPages; index++) {
+  for (let firstPage = true; budget.remaining > 0; firstPage = false) {
+    budget.remaining--;
     if (marker) query.set("marker", marker);
     let payload;
     try {
       payload = await read(`${path}?${query}`);
     } catch (error) {
       if (
-        cursor &&
-        index === 0 &&
+        startMarker &&
+        firstPage &&
         error instanceof OpenStackRequestError &&
         [400, 404].includes(error.status)
       ) {
@@ -584,39 +584,13 @@ async function lookupProjectRecordsets(
       throw error;
     }
     const page = recordsetsPageSchema.parse(payload);
-    for (const recordset of page.recordsets) {
-      if (recordset.id === cursor?.marker.id || !matches(recordset)) continue;
-      const zoneName = (await getZones()).get(recordset.zone_id)?.name;
-      if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
-      if (results.size > recordsetLookupPageSize) break;
-    }
+    yield page.recordsets;
     // A member-status query can collapse multiple matching records into one
     // recordset, leaving a short page with no next link even when more exist.
-    const lastJoinedId = nativeStatus ? page.recordsets.at(-1)?.id : undefined;
-    if (
-      results.size > recordsetLookupPageSize ||
-      (!page.links?.next && !lastJoinedId)
-    ) {
-      const hasMore = results.size > recordsetLookupPageSize;
-      const recordsets = [...results.values()].slice(
-        0,
-        recordsetLookupPageSize,
-      );
-      if (backwards) recordsets.reverse();
-      const first = recordsets[0];
-      const last = recordsets.at(-1);
-      return {
-        recordsets,
-        previous:
-          (backwards ? hasMore : cursor) && first
-            ? { zoneId: first.zone_id, id: first.id }
-            : undefined,
-        next:
-          (backwards || hasMore) && last
-            ? { zoneId: last.zone_id, id: last.id }
-            : undefined,
-      };
-    }
+    const lastJoinedId = search.nativeStatus
+      ? page.recordsets.at(-1)?.id
+      : undefined;
+    if (!page.links?.next && !lastJoinedId) return;
     if (page.links?.next) {
       marker = readNextMarker(page.links.next, path, seenMarkers);
     } else if (lastJoinedId && !seenMarkers.has(lastJoinedId)) {
@@ -631,6 +605,130 @@ async function lookupProjectRecordsets(
   throw new OpenStackPayloadError(
     "Designate recordset lookup exceeded the page limit",
   );
+}
+
+function recordsetPage(
+  results: Map<string, DesignateProjectRecordset>,
+  cursor?: RecordsetPageCursor,
+) {
+  const backwards = cursor?.direction === "before";
+  const hasMore = results.size > recordsetLookupPageSize;
+  const recordsets = [...results.values()].slice(0, recordsetLookupPageSize);
+  if (backwards) recordsets.reverse();
+  const first = recordsets[0];
+  const last = recordsets.at(-1);
+  return {
+    recordsets,
+    previous:
+      (backwards ? hasMore : cursor) && first
+        ? { zoneId: first.zone_id, id: first.id }
+        : undefined,
+    next:
+      (backwards || hasMore) && last
+        ? { zoneId: last.zone_id, id: last.id }
+        : undefined,
+  };
+}
+
+async function lookupProjectRecordsets(
+  read: DesignateRead,
+  getZones: () => Promise<Map<string, DesignateZone>>,
+  scope: Scope,
+  filters: RecordsetLookup,
+  cursor?: RecordsetPageCursor,
+) {
+  const search = recordsetSearch(filters, cursor?.direction === "before");
+  const projectId = normalizeProjectId(scope.projectId);
+  const matches = (recordset: DesignateRecordset) =>
+    normalizeProjectId(recordset.project_id) === projectId &&
+    search.matches(recordset);
+  if (cursor) {
+    if (!(await getZones()).has(cursor.marker.zoneId))
+      throw new DesignateRecordsetCursorError();
+    await verifyRecordsetMarker(read, cursor.marker, matches);
+  }
+  const results = new Map<string, DesignateProjectRecordset>();
+  for await (const page of readRecordsetPages(
+    read,
+    "/v2/recordsets",
+    search,
+    cursor?.marker.id,
+  )) {
+    for (const recordset of page) {
+      if (recordset.id === cursor?.marker.id || !matches(recordset)) continue;
+      const zoneName = (await getZones()).get(recordset.zone_id)?.name;
+      if (zoneName) results.set(recordset.id, { ...recordset, zoneName });
+      if (results.size > recordsetLookupPageSize)
+        return recordsetPage(results, cursor);
+    }
+  }
+  return recordsetPage(results, cursor);
+}
+
+function nameInZone(recordName: string, zoneName: string) {
+  const apex = zoneName.toLowerCase().replace(/\.$/, "") + ".";
+  return recordName === apex || recordName.endsWith(`.${apex}`);
+}
+
+export async function lookupSharedDesignateRecordsets(
+  scope: Scope,
+  filters: RecordsetLookup,
+  cursor?: RecordsetPageCursor,
+) {
+  const { read } = await resolveDesignate(scope);
+  const backwards = cursor?.direction === "before";
+  const search = recordsetSearch(filters, backwards);
+  const zones = (await readIncomingZoneCandidates(read, scope))
+    .filter((zone) => !filters.name || nameInZone(filters.name, zone.name))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  if (backwards) zones.reverse();
+  const start = cursor
+    ? zones.findIndex(({ id }) => id === cursor.marker.zoneId)
+    : 0;
+  if (start < 0) throw new DesignateRecordsetCursorError();
+
+  const budget = { remaining: maxPages };
+  const results = new Map<string, DesignateProjectRecordset>();
+  // Markers are local to a zone. Scan zones in name order and resume within
+  // the cursor's zone before moving to the next one.
+  for (const zone of zones.slice(start)) {
+    const boundary =
+      cursor?.marker.zoneId === zone.id ? cursor.marker : undefined;
+    if (!(await hasIncomingShare(read, scope, zone))) {
+      if (boundary) throw new DesignateRecordsetCursorError();
+      continue;
+    }
+    if (boundary) await verifyRecordsetMarker(read, boundary, search.matches);
+    const matches = new Map<string, DesignateProjectRecordset>();
+    try {
+      for await (const page of readRecordsetPages(
+        read,
+        `/v2/zones/${zone.id}/recordsets`,
+        search,
+        boundary?.id,
+        budget,
+      )) {
+        if (page.some(({ zone_id }) => zone_id !== zone.id))
+          throw new OpenStackPayloadError(
+            "Designate returned a recordset from another zone",
+          );
+        for (const recordset of page) {
+          if (recordset.id === boundary?.id || !search.matches(recordset))
+            continue;
+          matches.set(recordset.id, { ...recordset, zoneName: zone.name });
+          if (results.size + matches.size > recordsetLookupPageSize) break;
+        }
+        if (results.size + matches.size > recordsetLookupPageSize) break;
+      }
+    } catch (error) {
+      if (!isRecordsetAccessError(error)) throw error;
+      if (boundary) throw new DesignateRecordsetCursorError();
+      continue;
+    }
+    for (const [id, recordset] of matches) results.set(id, recordset);
+    if (results.size > recordsetLookupPageSize) break;
+  }
+  return recordsetPage(results, cursor);
 }
 
 const zoneOperations = {

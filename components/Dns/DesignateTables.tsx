@@ -153,6 +153,7 @@ const zoneColumns: ColumnDef<DesignateZone>[] = [
 
 function buildRecordsetColumns<T extends DesignateRecordset>(
   zoneColumn?: ColumnDef<T>,
+  zoneAccess: "owned" | "shared" = "owned",
 ): ColumnDef<T>[] {
   const nameClass =
     "block min-w-32 max-w-64 whitespace-normal [overflow-wrap:anywhere]";
@@ -164,7 +165,7 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
       cell: ({ row: { original } }) =>
         zoneColumn ? (
           <ResourceLink
-            href={zoneRecordsetsHref(original.zone_id, original.id)}
+            href={zoneRecordsetsHref(original.zone_id, original.id, zoneAccess)}
             prefetch={false}
             className={nameClass}
           >
@@ -233,38 +234,52 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
 }
 
 const recordsetColumns = buildRecordsetColumns<DesignateRecordset>();
-const projectRecordsetColumns =
-  buildRecordsetColumns<DesignateProjectRecordset>({
-    accessorKey: "zoneName",
-    header: "Zone",
-    meta: { fieldType: "string", visible: true },
-    cell: ({ row }) => (
-      <ResourceNameCell
-        href={zoneRecordsetsHref(row.original.zone_id)}
-        value={row.original.zoneName}
-      />
-    ),
-  });
+function buildProjectRecordsetColumns(zoneAccess: "owned" | "shared") {
+  return buildRecordsetColumns<DesignateProjectRecordset>(
+    {
+      accessorKey: "zoneName",
+      header: "Zone",
+      meta: { fieldType: "string", visible: true },
+      cell: ({ row }) => (
+        <ResourceNameCell
+          href={zoneRecordsetsHref(row.original.zone_id, undefined, zoneAccess)}
+          value={row.original.zoneName}
+        />
+      ),
+    },
+    zoneAccess,
+  );
+}
+const projectRecordsetColumns = buildProjectRecordsetColumns("owned");
+const sharedProjectRecordsetColumns = buildProjectRecordsetColumns("shared");
 const recordsetActionColumns = ["action"];
 
 export function DesignateProjectRecordsetsTable({
   recordsets,
   pagination,
   showAction,
+  zoneAccess = "owned",
 }: {
   recordsets: DesignateProjectRecordset[];
   pagination: ReactNode;
   showAction?: boolean;
+  zoneAccess?: "owned" | "shared";
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   return (
     <DataTable
-      columns={projectRecordsetColumns}
+      columns={
+        zoneAccess === "shared"
+          ? sharedProjectRecordsetColumns
+          : projectRecordsetColumns
+      }
       data={recordsets}
       emptyIcon={FileText}
       getRowId={({ id }) => id}
-      resourceName="project recordset"
+      resourceName={
+        zoneAccess === "shared" ? "shared zone recordset" : "project recordset"
+      }
       forceVisibleColumnIds={showAction ? recordsetActionColumns : undefined}
       serverPageNavigation={pagination}
       isRefetching={refreshing}
@@ -524,9 +539,11 @@ export function DesignateRecordsetsTable({
         </h2>
         {focusId ? (
           <ResourceLink
-            href={
-              shared ? sharedDnsZoneHref(zoneId) : zoneRecordsetsHref(zoneId)
-            }
+            href={zoneRecordsetsHref(
+              zoneId,
+              undefined,
+              shared ? "shared" : "owned",
+            )}
           >
             View all recordsets
           </ResourceLink>

@@ -1,4 +1,5 @@
 import { notFound, unstable_rethrow } from "next/navigation";
+import { z } from "zod";
 import { DesignateRecordsetsTable } from "@/components/Dns/DesignateTables";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -8,12 +9,15 @@ import { getSession } from "@/lib/session";
 
 export default async function SharedDnsZonePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ recordset?: string | string[] }>;
 }) {
-  const [{ id }, { regionId, projectId }] = await Promise.all([
+  const [{ id }, { regionId, projectId }, { recordset }] = await Promise.all([
     params,
     getSession(),
+    searchParams,
   ]);
   if (!regionId || !projectId) notFound();
 
@@ -47,6 +51,7 @@ export default async function SharedDnsZonePage({
         regionId={regionId}
         projectId={projectId}
         zone={zone}
+        focusId={z.uuid().toLowerCase().safeParse(recordset).data}
         shared
       />
     </div>
