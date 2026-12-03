@@ -1088,6 +1088,7 @@ describe("Designate project reads", () => {
       "10 5 5060 sip.example.org.",
     ],
     ["CAA", "@", '0 issue "letsencrypt.org"', "0 issue letsencrypt.org"],
+    ["NS", "child", "ns1.example.org", "ns1.example.org."],
   ])(
     "creates a %s recordset with Designate's value format",
     async (type, name, input, expected) => {
@@ -1259,7 +1260,10 @@ describe("Designate project reads", () => {
     [{ ...ownedRecord, zone_id: secondId }, "not-found"],
     [{ ...ownedRecord, id: secondId }, "not-found"],
     [{ ...ownedRecord, type: "SOA" }, "validation-failed"],
-    [{ ...ownedRecord, type: "NS" }, "validation-failed"],
+    [
+      { ...ownedRecord, type: "NS", name: zone.name.toUpperCase() },
+      "validation-failed",
+    ],
     [{ ...ownedRecord, managed: true }, "validation-failed"],
     [{ ...ownedRecord, version: 4 }, "conflict"],
     [{ ...ownedRecord, status: "PENDING" }, "conflict"],
@@ -1277,6 +1281,67 @@ describe("Designate project reads", () => {
         }),
       ).resolves.toMatchObject({ ok: false, error: { code } });
       expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["@", "EXAMPLE.TEST.", "*"])(
+    "rejects NS creation at %s",
+    async (name) => {
+      mocks.openstackRequest.mockResolvedValueOnce(zone);
+      await expect(
+        mutateDesignateRecordset(scope, firstId, {
+          operation: "create",
+          fields: { name, type: "NS", records: ["ns1.example.org."] },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      {
+        operation: "update",
+        recordsetId: recordId,
+        fields: { records: ["ns2.example.org"] },
+      },
+      "PUT",
+    ],
+    [{ operation: "delete", recordsetId: recordId }, "DELETE"],
+  ] as const)(
+    "allows %s on an owned child NS but never on the apex",
+    async (mutation, method) => {
+      const delegation = {
+        ...standardRecordset,
+        type: "NS",
+        records: ["ns1.example.org."],
+      };
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce({ ...delegation, name: zone.name });
+      await expect(
+        mutateDesignateRecordset(scope, firstId, mutation),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+
+      mocks.openstackRequest
+        .mockResolvedValueOnce(zone)
+        .mockResolvedValueOnce({ ...delegation, name: `child.${zone.name}` });
+      await expect(
+        mutateDesignateRecordset(scope, firstId, mutation),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method,
+          ...(method === "PUT" && { body: { records: ["ns2.example.org."] } }),
+        }),
+      );
     },
   );
 

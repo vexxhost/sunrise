@@ -15,14 +15,14 @@ import {
   canChangeRecordset,
   canonicalRecordsetIpv6,
   isRecordsetType,
-  isSrvRecordsetName,
+  isZoneManagedRecordset,
   normalizeRecordsetValues,
   type RecordsetLookup,
   type RecordsetPageCursor,
   type RecordsetPageMarker,
   recordsetMutationSchema,
+  recordsetOwnerError,
   resolveRecordsetName,
-  srvRecordsetNameError,
 } from "@/lib/openstack/designate-recordset-input";
 import {
   canChangePrimaryZone,
@@ -926,13 +926,13 @@ export async function mutateDesignateRecordset(
 
     if (value.operation === "create") {
       const { name, type, records, ...settings } = value.fields;
+      if (type === "NS" && zoneAccess === "shared")
+        return invalid("Create delegation records in a zone you own.");
       const fqdn = resolveRecordsetName(name, zone.name, type);
       if (!fqdn)
         return invalid("Enter a valid recordset name within this zone.");
-      if (type === "CNAME" && fqdn === resolveRecordsetName("@", zone.name))
-        return invalid("A CNAME cannot be created at the zone apex.");
-      if (type === "SRV" && !isSrvRecordsetName(fqdn))
-        return invalid(srvRecordsetNameError);
+      const nameError = recordsetOwnerError(fqdn, type, zone.name);
+      if (nameError) return invalid(nameError);
       const normalized = normalizeRecordsetValues(type, records);
       if (!normalized)
         return invalid(`Enter valid ${type} values, one per line.`);
@@ -950,8 +950,15 @@ export async function mutateDesignateRecordset(
           mutationErrorForStatus(404, actionLabel),
           active,
         );
-      if (recordset.managed === true) return invalid(managedRecordsetMessage);
-      if (!isRecordsetType(recordset.type))
+      if (
+        recordset.managed === true ||
+        isZoneManagedRecordset(recordset, zone.name)
+      )
+        return invalid(managedRecordsetMessage);
+      if (
+        !isRecordsetType(recordset.type) ||
+        (recordset.type === "NS" && zoneAccess === "shared")
+      )
         return invalid("This kind of recordset is read-only.");
       if (!canChangeRecordset(recordset, value.operation))
         return conflict(

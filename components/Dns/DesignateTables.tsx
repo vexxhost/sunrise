@@ -498,7 +498,11 @@ export function DesignateRecordsetsTable({
               enableHiding: false,
               enableSorting: false,
               cell: ({ row }) =>
-                ownsEditableRecordset(row.original, projectId) ? (
+                ownsEditableRecordset(
+                  row.original,
+                  projectId,
+                  shared ? undefined : zoneName,
+                ) ? (
                   <DesignateRecordsetActions
                     regionId={regionId}
                     projectId={projectId}
@@ -557,6 +561,7 @@ export function DesignateRecordsetsTable({
               zoneId={zoneId}
               zoneName={zoneName}
               zoneReady={zoneReady}
+              allowDelegation={!shared}
               mutate={shared ? mutateShared : undefined}
               onChanged={() => void refetch()}
             />
