@@ -10,6 +10,8 @@ import {
   readOwnedZone,
   resolveDesignate,
   type DesignateScope,
+  zoneShareSchema,
+  zoneSharesPageSchema,
 } from "@/lib/openstack/designate-server";
 import { zoneShareMutationSchema } from "@/lib/openstack/designate-share-input";
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
@@ -21,18 +23,7 @@ import {
 import { normalizeProjectId } from "@/lib/session";
 
 const uuid = z.uuid().toLowerCase();
-const shareSchema = z.object({
-  id: uuid,
-  zone_id: uuid,
-  project_id: z.string().min(1),
-  target_project_id: z.string().min(1),
-  created_at: z.string().nullish(),
-});
-const sharesPageSchema = z.object({
-  shared_zones: z.array(shareSchema),
-  links: z.object({ next: z.string().min(1).nullish() }).nullish(),
-});
-type Share = z.output<typeof shareSchema>;
+type Share = z.output<typeof zoneShareSchema>;
 export type DesignateZoneShare = Pick<
   Share,
   "id" | "target_project_id" | "created_at"
@@ -53,7 +44,7 @@ export async function listDesignateZoneShares(
   const { read } = await resolveDesignate(scope);
   await readOwnedZone(read, scope, id);
   return readDesignateCollection(read, `/v2/zones/${id}/shares`, (payload) => {
-    const data = sharesPageSchema.parse(payload);
+    const data = zoneSharesPageSchema.parse(payload);
     return {
       items: data.shared_zones
         .filter((share) => isOwnedZoneShare(share, id, scope.projectId))
@@ -114,7 +105,7 @@ export async function mutateDesignateZoneShare(
       );
     }
     if (!create) {
-      const current = shareSchema.parse(await connection.read(path));
+      const current = zoneShareSchema.parse(await connection.read(path));
       if (
         current.id !== change.shareId ||
         !isOwnedZoneShare(current, id.data, scope.projectId)
@@ -138,7 +129,7 @@ export async function mutateDesignateZoneShare(
     successMessage: create ? "Zone shared." : "Zone share revoked.",
     transform: (payload) => {
       if (create) {
-        const share = shareSchema.parse(payload);
+        const share = zoneShareSchema.parse(payload);
         if (
           !isOwnedZoneShare(share, id.data, scope.projectId) ||
           normalizeProjectId(share.target_project_id) !== change.targetProjectId

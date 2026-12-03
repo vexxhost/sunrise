@@ -28,6 +28,14 @@ import {
   listDesignateZoneShares,
   mutateDesignateZoneShare,
 } from "./designate-share-server";
+import {
+  getIncomingDesignateZone,
+  listDesignateRecordsets,
+  listIncomingDesignateZoneRecordsets,
+  listIncomingDesignateZones,
+  mutateDesignateRecordset,
+} from "./designate-server";
+import { OpenStackRequestError } from "./request";
 
 const scope = {
   projectId: "16ade46c85a1435bb86d9138d37da57e",
@@ -226,5 +234,186 @@ describe("Designate zone shares", () => {
       mutateDesignateZoneShare(scope, zoneId, revoke),
     ).resolves.toEqual(failure);
     expect(mocks.write).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("incoming Designate zone shares", () => {
+  const recipient = { ...scope, projectId: target };
+  const sharedZone = { ...zone, shared: true, email: "private@example.test" };
+  const verifyPath = `${path}?target_project_id=${target}`;
+  const recordsetId = "c86dba58-0043-4cc6-a1bb-69d5e86f3ca3";
+  const recordset = {
+    id: recordsetId,
+    zone_id: zoneId,
+    project_id: target,
+    name: "test.example.test.",
+    type: "A",
+    status: "ACTIVE",
+    action: "NONE",
+    records: ["192.0.2.10"],
+    version: 1,
+  };
+  const create = {
+    operation: "create",
+    fields: { name: "test", type: "A", records: ["192.0.2.10"] },
+  };
+  const update = {
+    operation: "update",
+    recordsetId,
+    version: 1,
+    fields: { ttl: 300 },
+  };
+  const remove = { operation: "delete", recordsetId, version: 1 };
+  const shared = { zoneAccess: "shared" } as const;
+
+  function mockVerifiedZone() {
+    mocks.read
+      .mockResolvedValueOnce(sharedZone)
+      .mockResolvedValueOnce({ shared_zones: [share] });
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.session.mockResolvedValue({
+      ...recipient,
+      keystoneProjectToken: "recipient-token",
+    });
+    mocks.policy.mockReturnValue(defaultServicePolicy);
+    mocks.endpoint.mockResolvedValue(endpoint);
+    mocks.write.mockResolvedValue({ ok: true, data: null });
+  });
+
+  it("returns only verified incoming zones and strips owner-only properties", async () => {
+    mocks.read.mockImplementation(async ({ path: requestPath }) => {
+      if (requestPath === "/zones?limit=100") {
+        return {
+          zones: [
+            sharedZone,
+            { ...sharedZone, id: otherZoneId },
+            { ...sharedZone, id: recordsetId, project_id: target },
+          ],
+        };
+      }
+      if (requestPath === verifyPath) return { shared_zones: [share] };
+      return {
+        shared_zones: [
+          {
+            ...share,
+            zone_id: otherZoneId,
+            target_project_id: "another-project",
+          },
+        ],
+      };
+    });
+    await expect(listIncomingDesignateZones(recipient)).resolves.toEqual([
+      zone,
+    ]);
+    expect(mocks.read).toHaveBeenCalledTimes(3);
+    expect(mocks.read).toHaveBeenCalledWith(
+      expect.objectContaining({ path: verifyPath }),
+    );
+  });
+
+  it("returns the summary without private attributes on the recipient route", async () => {
+    mockVerifiedZone();
+    await expect(getIncomingDesignateZone(recipient, zoneId)).resolves.toEqual(
+      zone,
+    );
+  });
+
+  it("does not mistake the active project's own zone for an incoming share", async () => {
+    mocks.read.mockResolvedValueOnce({ ...sharedZone, project_id: target });
+    await expect(
+      getIncomingDesignateZone(recipient, zoneId),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a recordset lookup in the verified shared zone", async () => {
+    mockVerifiedZone();
+    mocks.read.mockResolvedValueOnce({ recordsets: [recordset] });
+    await expect(
+      listIncomingDesignateZoneRecordsets(recipient, zoneId),
+    ).resolves.toEqual({ zone, recordsets: [recordset] });
+    expect(mocks.read).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: `/zones/${zoneId}/recordsets?limit=100`,
+      }),
+    );
+  });
+
+  it("continues to require ownership on the ordinary recordset path", async () => {
+    mocks.read.mockResolvedValueOnce(sharedZone);
+    await expect(
+      listDesignateRecordsets(recipient, zoneId),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["POST", create],
+    ["PUT", update],
+    ["DELETE", remove],
+  ])(
+    "allows %s only through the verified recipient project",
+    async (method, input) => {
+      mockVerifiedZone();
+      if (method !== "POST") mocks.read.mockResolvedValueOnce(recordset);
+      await expect(
+        mutateDesignateRecordset(recipient, zoneId, input, shared),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method,
+          scope: recipient,
+          path: `/zones/${zoneId}/recordsets${method === "POST" ? "" : `/${recordsetId}`}`,
+          invalidates: [`/dns/shared-zones/${zoneId}`],
+        }),
+      );
+    },
+  );
+
+  it.each([create, update, remove])(
+    "blocks all writes when the share was revoked",
+    async (input) => {
+      mocks.read
+        .mockResolvedValueOnce(sharedZone)
+        .mockResolvedValueOnce({ shared_zones: [] });
+      await expect(
+        mutateDesignateRecordset(recipient, zoneId, input, shared),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "not-found" },
+      });
+      expect(mocks.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([update, remove])(
+    "cannot use recipient access to change the owner's record",
+    async (input) => {
+      mockVerifiedZone();
+      mocks.read.mockResolvedValueOnce({
+        ...recordset,
+        project_id: zone.project_id,
+      });
+      await expect(
+        mutateDesignateRecordset(recipient, zoneId, input, shared),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "not-found" },
+      });
+      expect(mocks.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not list or mutate a zone merely because Designate returned shared=true", async () => {
+    mocks.read
+      .mockResolvedValueOnce(sharedZone)
+      .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(
+      listIncomingDesignateZoneRecordsets(recipient, zoneId),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(mocks.read).toHaveBeenCalledTimes(2);
   });
 });

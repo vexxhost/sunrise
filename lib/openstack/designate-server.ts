@@ -69,6 +69,21 @@ const zoneDetailsSchema = zoneSchema.extend({
   shared: z.boolean().nullish(),
 });
 
+const sharedZoneSchema = zoneSchema
+  .pick({
+    id: true,
+    name: true,
+    project_id: true,
+    status: true,
+    action: true,
+    type: true,
+  })
+  .extend({ shared: z.boolean().nullish() });
+export type IncomingDesignateZone = Omit<
+  z.output<typeof sharedZoneSchema>,
+  "shared"
+>;
+
 const nameserversSchema = z.object({
   nameservers: z.array(
     z.object({
@@ -186,6 +201,21 @@ const zonesPageSchema = z.object({
   zones: z.array(zoneSchema),
   links: linksSchema,
 });
+const incomingZonesPageSchema = z.object({
+  zones: z.array(sharedZoneSchema),
+  links: linksSchema,
+});
+export const zoneShareSchema = z.object({
+  id: uuid,
+  zone_id: uuid,
+  project_id: z.string().min(1),
+  target_project_id: z.string().min(1),
+  created_at: z.string().nullish(),
+});
+export const zoneSharesPageSchema = z.object({
+  shared_zones: z.array(zoneShareSchema),
+  links: linksSchema,
+});
 const recordsetsPageSchema = z.object({
   recordsets: z.array(recordsetSchema),
   links: linksSchema,
@@ -276,6 +306,94 @@ export async function readOwnedZone(
   return { zone, payload };
 }
 
+async function hasIncomingShare(
+  read: DesignateRead,
+  scope: Scope,
+  zone: IncomingDesignateZone,
+) {
+  const query = new URLSearchParams({ target_project_id: scope.projectId });
+  try {
+    const data = zoneSharesPageSchema.parse(
+      await read(`/v2/zones/${zone.id}/shares?${query}`),
+    );
+    return data.shared_zones.some(
+      (share) =>
+        share.zone_id === zone.id &&
+        normalizeProjectId(share.project_id) ===
+          normalizeProjectId(zone.project_id) &&
+        normalizeProjectId(share.target_project_id) ===
+          normalizeProjectId(scope.projectId),
+    );
+  } catch (error) {
+    if (
+      error instanceof OpenStackRequestError &&
+      [403, 404].includes(error.status)
+    )
+      return false;
+    throw error;
+  }
+}
+
+function incomingZoneSummary({
+  id,
+  name,
+  project_id,
+  status,
+  action,
+  type,
+}: IncomingDesignateZone): IncomingDesignateZone {
+  return { id, name, project_id, status, action, type };
+}
+
+async function readIncomingZone(read: DesignateRead, scope: Scope, id: string) {
+  const zone = sharedZoneSchema.parse(await read(`/v2/zones/${id}`));
+  if (
+    zone.id !== id ||
+    ownsZone(zone, scope) ||
+    !(await hasIncomingShare(read, scope, zone))
+  )
+    throw new OpenStackRequestError(404, "Shared DNS zone not found");
+  return incomingZoneSummary(zone);
+}
+
+export async function listIncomingDesignateZones(scope: Scope) {
+  const { read } = await resolveDesignate(scope);
+  const candidates = await readDesignateCollection(
+    read,
+    "/v2/zones",
+    (payload) => {
+      const page = incomingZonesPageSchema.parse(payload);
+      return {
+        items: page.zones.filter(
+          (zone) => zone.shared === true && !ownsZone(zone, scope),
+        ),
+        next: page.links?.next,
+      };
+    },
+  );
+  // The zone's shared flag is not an entitlement for the active project.
+  const verified: IncomingDesignateZone[] = [];
+  const batchSize = 8;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const batch = candidates.slice(index, index + batchSize);
+    const results = await Promise.all(
+      batch.map(async (zone) =>
+        (await hasIncomingShare(read, scope, zone))
+          ? incomingZoneSummary(zone)
+          : null,
+      ),
+    );
+    for (const zone of results) if (zone) verified.push(zone);
+  }
+  return verified;
+}
+
+export async function getIncomingDesignateZone(scope: Scope, zoneId: string) {
+  const id = parseZoneId(zoneId);
+  const { read } = await resolveDesignate(scope);
+  return readIncomingZone(read, scope, id);
+}
+
 function readOwnedZones(read: DesignateRead, scope: Scope) {
   return readDesignateCollection(read, "/v2/zones", (payload) => {
     const page = zonesPageSchema.parse(payload);
@@ -316,10 +434,7 @@ export async function listDesignateZoneNameservers(
   return nameservers.sort((a, b) => a.priority - b.priority);
 }
 
-export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
-  const id = parseZoneId(zoneId);
-  const { read } = await resolveDesignate(scope);
-  await readOwnedZone(read, scope, id);
+function readZoneRecordsets(read: DesignateRead, id: string) {
   return readDesignateCollection(
     read,
     `/v2/zones/${id}/recordsets`,
@@ -333,6 +448,23 @@ export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
       return { items: page.recordsets, next: page.links?.next };
     },
   );
+}
+
+export async function listDesignateRecordsets(scope: Scope, zoneId: string) {
+  const id = parseZoneId(zoneId);
+  const { read } = await resolveDesignate(scope);
+  await readOwnedZone(read, scope, id);
+  return readZoneRecordsets(read, id);
+}
+
+export async function listIncomingDesignateZoneRecordsets(
+  scope: Scope,
+  zoneId: string,
+) {
+  const id = parseZoneId(zoneId);
+  const { read } = await resolveDesignate(scope);
+  const zone = await readIncomingZone(read, scope, id);
+  return { zone, recordsets: await readZoneRecordsets(read, id) };
 }
 
 export class DesignateRecordsetCursorError extends Error {}
@@ -640,9 +772,15 @@ export async function mutateDesignateRecordset(
   scope: Scope,
   zoneId: string,
   input: unknown,
-  verifyRecordset?: (
-    recordset: DesignateRecordset,
-  ) => Promise<MutationFailure | null>,
+  {
+    zoneAccess = "owned",
+    verifyRecordset,
+  }: {
+    zoneAccess?: "owned" | "shared";
+    verifyRecordset?: (
+      recordset: DesignateRecordset,
+    ) => Promise<MutationFailure | null>;
+  } = {},
 ): Promise<MutationResult<null>> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
@@ -677,7 +815,10 @@ export async function mutateDesignateRecordset(
   let body: Record<string, unknown> | undefined;
   try {
     connection = await resolveDesignate(active);
-    const { zone } = await readOwnedZone(connection.read, active, parent.data);
+    const zone =
+      zoneAccess === "shared"
+        ? await readIncomingZone(connection.read, active, parent.data)
+        : (await readOwnedZone(connection.read, active, parent.data)).zone;
     if (zone.type !== "PRIMARY")
       return invalid("Only primary zone recordsets can be changed here.");
     if (!canChangePrimaryZone(zone, "update"))
@@ -752,7 +893,9 @@ export async function mutateDesignateRecordset(
     endpointOverride: connection.endpoint,
     path: connection.path(path),
     body,
-    invalidates: [`/dns/zones/${parent.data}`],
+    invalidates: [
+      `/dns/${zoneAccess === "shared" ? "shared-zones" : "zones"}/${parent.data}`,
+    ],
     transform: () => null,
   });
   if (
