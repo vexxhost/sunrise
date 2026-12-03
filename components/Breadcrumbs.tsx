@@ -22,6 +22,7 @@ const serviceNames: Record<string, string> = {
   dns: "DNS",
   zones: "Zones",
   "shared-zones": "Shared Zones",
+  transfers: "Transfers",
   recordsets: "Recordsets",
   imports: "Imports",
   "shared-file-systems": "Shared File System",

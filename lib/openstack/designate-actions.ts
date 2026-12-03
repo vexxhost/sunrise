@@ -25,6 +25,30 @@ import {
 } from "@/lib/openstack/designate-server";
 import type { RecordsetMutation } from "@/lib/openstack/designate-recordset-input";
 import type { PrimaryZoneMutation } from "@/lib/openstack/designate-zone-input";
+import type { ZoneTransferMutation } from "@/lib/openstack/designate-transfer-input";
+import {
+  getDesignateZoneTransferKey,
+  listDesignateZoneTransfers,
+  mutateDesignateZoneTransfer,
+} from "@/lib/openstack/designate-transfer-server";
+
+export async function listDesignateZoneTransfersAction(scope: DesignateScope) {
+  return listDesignateZoneTransfers(scope);
+}
+
+export async function getDesignateZoneTransferKeyAction(
+  scope: DesignateScope,
+  requestId: string,
+) {
+  return getDesignateZoneTransferKey(scope, requestId);
+}
+
+export async function mutateDesignateZoneTransferAction(
+  scope: DesignateScope,
+  input: ZoneTransferMutation,
+) {
+  return mutateDesignateZoneTransfer(scope, input);
+}
 
 export async function listDesignateZonesAction(
   regionId: string,
