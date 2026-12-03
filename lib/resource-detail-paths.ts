@@ -40,6 +40,10 @@ export function zoneRecordsetsHref(zoneId: string, recordsetId?: string) {
   return `${resourceDetailHref("dns-zone", zoneId)}${query}#zone-recordsets`;
 }
 
+export function sharedDnsZoneHref(zoneId: string) {
+  return `/dns/shared-zones/${encodeURIComponent(zoneId)}`;
+}
+
 export function dnsRecordsForAddressHref(address: string) {
   return `/dns/recordsets?${new URLSearchParams({ address })}`;
 }

@@ -2,7 +2,14 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { FileText, Globe, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import {
+  FileText,
+  Globe,
+  Pencil,
+  RefreshCw,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type ReactNode,
@@ -12,9 +19,11 @@ import {
   useTransition,
 } from "react";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
+import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateRecordsetActions } from "@/components/Dns/DesignateRecordsetActions";
+import { DesignateRecordsetReadOnly } from "@/components/Dns/DesignateRecordsetReadOnly";
 import {
   DesignateZoneDeleteDialog,
   DesignateZoneEditorDialog,
@@ -23,6 +32,7 @@ import { DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { ResourceLink } from "@/components/resources/ResourceLink";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
@@ -30,16 +40,24 @@ import {
   listDesignateRecordsetsAction,
   listDesignateZoneNameserversAction,
   listDesignateZonesAction,
+  listIncomingDesignateRecordsetsAction,
+  listIncomingDesignateZonesAction,
+  mutateIncomingDesignateRecordsetAction,
 } from "@/lib/openstack/designate-actions";
 import type {
   DesignateProjectRecordset,
   DesignateRecordset,
   DesignateZone,
+  IncomingDesignateZone,
 } from "@/lib/openstack/designate-server";
-import { ownsEditableRecordset } from "@/lib/openstack/designate-recordset-input";
+import {
+  ownsEditableRecordset,
+  type RecordsetMutation,
+} from "@/lib/openstack/designate-recordset-input";
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
 import {
   resourceDetailHref,
+  sharedDnsZoneHref,
   zoneRecordsetsHref,
 } from "@/lib/resource-detail-paths";
 
@@ -58,10 +76,12 @@ function pollPendingRows({
 
 function DnsLoadState({
   pending,
+  retrying,
   message,
   retry,
 }: {
   pending: boolean;
+  retrying?: boolean;
   message: string;
   retry: () => void;
 }) {
@@ -75,7 +95,13 @@ function DnsLoadState({
   ) : (
     <div className="flex flex-wrap items-center gap-2">
       <MutationAlert>{message}</MutationAlert>
-      <Button type="button" variant="outline" size="sm" onClick={retry}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        loading={retrying}
+        onClick={retry}
+      >
         <RefreshCw className="size-4" /> Retry
       </Button>
     </div>
@@ -364,28 +390,88 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
   );
 }
 
+function SharedZoneHeader({ zone }: { zone: IncomingDesignateZone }) {
+  return (
+    <header className="space-y-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <h1 className="min-w-0 text-2xl font-semibold [overflow-wrap:anywhere]">
+          {zone.name}
+        </h1>
+        <CopyButton label="Copy zone name" value={zone.name} />
+        <Badge variant="outline">Shared with this project</Badge>
+        <DesignateStatus status={zone.status} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <span>Owner project</span>
+        <code className="min-w-0 [overflow-wrap:anywhere]">
+          {zone.project_id}
+        </code>
+        <CopyButton label="Copy owner project ID" value={zone.project_id} />
+      </div>
+    </header>
+  );
+}
+
 export function DesignateRecordsetsTable({
   regionId,
   projectId,
-  zone,
+  zone: initialZone,
   focusId,
+  shared = false,
 }: Scope & {
-  zone: Pick<DesignateZone, "id" | "name" | "type" | "status" | "action">;
+  zone: IncomingDesignateZone;
   focusId?: string;
+  shared?: boolean;
 }) {
-  const { id: zoneId, name: zoneName } = zone;
+  const { id: zoneId } = initialZone;
   const query = useQuery({
-    queryKey: [regionId, projectId, "designate", "zones", zoneId, "recordsets"],
-    queryFn: () => listDesignateRecordsetsAction(regionId, projectId, zoneId),
+    queryKey: [
+      regionId,
+      projectId,
+      "designate",
+      shared ? "shared-zones" : "zones",
+      zoneId,
+      "recordsets",
+    ],
+    queryFn: async (): Promise<{
+      zone?: IncomingDesignateZone;
+      recordsets: DesignateRecordset[];
+    }> =>
+      shared
+        ? listIncomingDesignateRecordsetsAction({ regionId, projectId }, zoneId)
+        : {
+            recordsets: await listDesignateRecordsetsAction(
+              regionId,
+              projectId,
+              zoneId,
+            ),
+          },
     retry: false,
-    refetchInterval: pollPendingRows,
+    refetchInterval: ({ state }) =>
+      !state.error &&
+      (state.data?.zone?.status === "PENDING" ||
+        state.data?.recordsets?.some(({ status }) => status === "PENDING"))
+        ? 3_000
+        : false,
   });
+  const zone = query.data?.zone ?? initialZone;
+  const zoneName = zone.name;
   const primary = zone.type === "PRIMARY";
   const zoneReady = canChangePrimaryZone(zone, "update");
   const refetch = query.refetch;
+  const mutateShared = useCallback(
+    (input: RecordsetMutation) =>
+      mutateIncomingDesignateRecordsetAction(
+        { regionId, projectId },
+        zoneId,
+        input,
+      ),
+    [regionId, projectId, zoneId],
+  );
+  const recordsets = query.data?.recordsets;
   const rows = focusId
-    ? query.data?.filter(({ id }) => id === focusId)
-    : query.data;
+    ? recordsets?.filter(({ id }) => id === focusId)
+    : recordsets;
   const columns = useMemo<ColumnDef<DesignateRecordset>[]>(
     () =>
       primary
@@ -405,31 +491,48 @@ export function DesignateRecordsetsTable({
                     zoneName={zoneName}
                     zoneReady={zoneReady}
                     recordset={row.original}
+                    mutate={shared ? mutateShared : undefined}
                     onChanged={() => void refetch()}
                   />
                 ) : (
-                  <span className="text-muted-foreground">
-                    {row.original.managed === true ? "Managed" : "Read-only"}
-                  </span>
+                  <DesignateRecordsetReadOnly
+                    recordset={row.original}
+                    activeProjectId={projectId}
+                    zoneName={zoneName}
+                  />
                 ),
             },
           ]
         : recordsetColumns,
-    [primary, projectId, refetch, regionId, zoneId, zoneName, zoneReady],
+    [
+      mutateShared,
+      primary,
+      projectId,
+      refetch,
+      regionId,
+      shared,
+      zoneId,
+      zoneName,
+      zoneReady,
+    ],
   );
-  return (
+  const table = (
     <section className="space-y-3" aria-labelledby="zone-recordsets">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="zone-recordsets" className="scroll-mt-28 text-sm font-semibold">
           Recordsets
         </h2>
         {focusId ? (
-          <ResourceLink href={zoneRecordsetsHref(zoneId)}>
+          <ResourceLink
+            href={
+              shared ? sharedDnsZoneHref(zoneId) : zoneRecordsetsHref(zoneId)
+            }
+          >
             View all recordsets
           </ResourceLink>
         ) : (
           primary &&
-          query.data &&
+          recordsets &&
           !query.isError && (
             <DesignateRecordsetActions
               regionId={regionId}
@@ -437,6 +540,7 @@ export function DesignateRecordsetsTable({
               zoneId={zoneId}
               zoneName={zoneName}
               zoneReady={zoneReady}
+              mutate={shared ? mutateShared : undefined}
               onChanged={() => void refetch()}
             />
           )
@@ -445,6 +549,7 @@ export function DesignateRecordsetsTable({
       {!rows || query.isError ? (
         <DnsLoadState
           pending={query.isPending}
+          retrying={query.isFetching}
           message="Could not load recordsets in this zone."
           retry={() => void refetch()}
         />
@@ -465,6 +570,79 @@ export function DesignateRecordsetsTable({
         />
       )}
     </section>
+  );
+  if (!shared) return table;
+  return (
+    <>
+      {query.isError ? (
+        <h1 className="text-2xl font-semibold">Shared DNS Zone</h1>
+      ) : (
+        <SharedZoneHeader zone={zone} />
+      )}
+      {table}
+    </>
+  );
+}
+
+const incomingZoneColumns: ColumnDef<IncomingDesignateZone>[] = [
+  {
+    accessorKey: "name",
+    header: "Name",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row: { original: zone } }) => (
+      <ResourceNameCell href={sharedDnsZoneHref(zone.id)} value={zone.name} />
+    ),
+  },
+  {
+    accessorKey: "project_id",
+    header: "Owner Project ID",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row: { original: zone } }) => (
+      <IDCell copyLabel="Copy owner project ID" value={zone.project_id} />
+    ),
+  },
+  {
+    accessorKey: "type",
+    header: "Type",
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    accessorKey: "status",
+    header: "Status",
+    meta: { fieldType: "string", visible: true },
+    cell: ({ row: { original: zone } }) => (
+      <DesignateStatus status={zone.status} />
+    ),
+  },
+];
+
+export function IncomingDesignateZonesTable({ regionId, projectId }: Scope) {
+  const query = useQuery({
+    queryKey: [regionId, projectId, "designate", "shared-zones"],
+    queryFn: () => listIncomingDesignateZonesAction({ regionId, projectId }),
+    retry: false,
+    refetchInterval: pollPendingRows,
+  });
+  if (!query.data || query.isError) {
+    return (
+      <DnsLoadState
+        pending={query.isPending}
+        retrying={query.isFetching}
+        message="Could not load zones shared with this project."
+        retry={() => void query.refetch()}
+      />
+    );
+  }
+  return (
+    <DataTable
+      columns={incomingZoneColumns}
+      data={query.data}
+      resourceName="shared zone"
+      emptyIcon={Share2}
+      getRowId={({ id }) => id}
+      isRefetching={query.isRefetching}
+      refetch={() => void query.refetch()}
+    />
   );
 }
 

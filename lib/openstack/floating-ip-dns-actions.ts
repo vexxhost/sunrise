@@ -206,11 +206,8 @@ export async function changeInstanceFloatingIpDnsRecordAction(
     );
   }
 
-  return mutateDesignateRecordset(
-    active,
-    zoneId,
-    change.data,
-    async (recordset) => {
+  return mutateDesignateRecordset(active, zoneId, change.data, {
+    verifyRecordset: async (recordset) => {
       const binding = await verifyDnsTarget(active, parsed.data);
       if (!binding.ok) return binding;
       if (
@@ -238,7 +235,7 @@ export async function changeInstanceFloatingIpDnsRecordAction(
       }
       return null;
     },
-  );
+  });
 }
 
 async function verifyDnsTarget(

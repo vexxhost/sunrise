@@ -17,6 +17,8 @@ import {
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
+  listIncomingDesignateZoneRecordsets,
+  listIncomingDesignateZones,
   mutateDesignatePrimaryZone,
   mutateDesignateRecordset,
   type DesignateScope,
@@ -36,6 +38,27 @@ export async function listDesignateZoneSharesAction(
   zoneId: string,
 ) {
   return listDesignateZoneShares(scope, zoneId);
+}
+
+export async function listIncomingDesignateZonesAction(scope: DesignateScope) {
+  return listIncomingDesignateZones(scope);
+}
+
+export async function listIncomingDesignateRecordsetsAction(
+  scope: DesignateScope,
+  zoneId: string,
+) {
+  return listIncomingDesignateZoneRecordsets(scope, zoneId);
+}
+
+export async function mutateIncomingDesignateRecordsetAction(
+  scope: DesignateScope,
+  zoneId: string,
+  input: RecordsetMutation,
+) {
+  return mutateDesignateRecordset(scope, zoneId, input, {
+    zoneAccess: "shared",
+  });
 }
 
 export async function mutateDesignateZoneShareAction(
