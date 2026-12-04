@@ -18,6 +18,7 @@ import {
 } from "@/lib/openstack/designate-recordset-input";
 import {
   mutateDesignateRecordset,
+  resolveDesignate,
   resolveDesignateRecordsetLookup,
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
@@ -26,22 +27,35 @@ import {
   MAX_ZONE_NAME,
   MAX_ZONE_TTL,
 } from "@/lib/openstack/designate-zone-input";
-import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
+import {
+  editableFloatingIpPtrState,
+  floatingIpAllocationRecordName,
+  hasDesignatePtrWriterRole,
+  hasFloatingIpAllocationDns,
+  normalizeFloatingIpPtrName,
+} from "@/lib/openstack/floating-ip-dns";
+import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import {
   floatingIpConflict,
   floatingIpPortSchema,
 } from "@/lib/openstack/neutron-floating-ip-association.server";
 import { verifyInstancePort } from "@/lib/openstack/nova-instance-port.server";
-import { OpenStackRequestError } from "@/lib/openstack/request";
+import {
+  OpenStackPayloadError,
+  OpenStackRequestError,
+} from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
+import { getSession } from "@/lib/session";
 
 const uuid = z.uuid().toLowerCase();
 const ipv4 = z.ipv4();
 const DNS_SUMMARY_CONCURRENCY = 10;
 const instanceBindingSchema = floatingIpPortSchema.extend({ serverId: uuid });
-const targetSchema = z.strictObject({
+const addressTargetSchema = z.strictObject({
   floatingIpId: uuid,
-  expectedAddress: z.ipv4(),
+  expectedAddress: ipv4,
+});
+const targetSchema = addressTargetSchema.extend({
   instance: instanceBindingSchema.optional(),
 });
 const createSchema = targetSchema.extend({
@@ -62,6 +76,180 @@ const neutronResponse = z.object({
     dns_domain: z.string().nullish(),
   }),
 });
+
+const reverseDnsSchema = z.object({
+  id: z.string().min(1),
+  address: ipv4,
+  ptrdname: z.string().max(MAX_ZONE_NAME).nullish(),
+  ttl: z.int().nonnegative().nullish(),
+  description: z.string().nullish(),
+  status: z.string().min(1),
+  action: z.string().min(1),
+});
+
+const ptrTtl = z.int().min(0).max(MAX_ZONE_TTL).nullable();
+const ptrChangeSchema = addressTargetSchema.extend({
+  previous: z.strictObject({
+    name: z.string().max(MAX_ZONE_NAME).nullable(),
+    ttl: ptrTtl,
+    description: z.string().max(160).nullable(),
+  }),
+  change: z.discriminatedUnion("operation", [
+    z.strictObject({
+      operation: z.literal("set"),
+      name: z.string().trim().min(1).max(MAX_ZONE_NAME),
+      ttl: ptrTtl,
+    }),
+    z.strictObject({ operation: z.literal("clear") }),
+  ]),
+});
+
+function ptrPath(regionId: string, floatingIpId: string) {
+  return `/v2/reverse/floatingips/${encodeURIComponent(regionId)}:${floatingIpId}`;
+}
+
+async function readVerifiedPtr(
+  connection: Awaited<ReturnType<typeof resolveDesignate>>,
+  regionId: string,
+  floatingIpId: string,
+  address: string,
+) {
+  const ptr = reverseDnsSchema.parse(
+    await connection.read(ptrPath(regionId, floatingIpId)),
+  );
+  if (ptr.id !== `${regionId}:${floatingIpId}` || ptr.address !== address) {
+    throw new OpenStackPayloadError(
+      "Designate returned a different floating IP",
+    );
+  }
+  return {
+    name: ptr.ptrdname?.trim() || null,
+    ttl: ptr.ttl ?? null,
+    description: ptr.description ?? null,
+    status: ptr.status,
+    action: ptr.action,
+  };
+}
+
+export async function getFloatingIpReverseDnsAction(
+  scope: DesignateScope,
+  input: z.input<typeof addressTargetSchema>,
+) {
+  const { floatingIpId, expectedAddress } = addressTargetSchema.parse(input);
+  const connection = await resolveDesignate(scope);
+  const current = await readOwnedFloatingIpForDns(scope, floatingIpId);
+  if (current.floating_ip_address !== expectedAddress) {
+    throw new OpenStackRequestError(409, "Floating IP address changed");
+  }
+
+  return readVerifiedPtr(
+    connection,
+    scope.regionId,
+    floatingIpId,
+    expectedAddress,
+  );
+}
+
+export async function changeFloatingIpReverseDnsAction(
+  scope: DesignateScope,
+  input: z.input<typeof ptrChangeSchema>,
+): Promise<MutationResult<null>> {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = { ...guarded.context.scope, regionId: scope.regionId };
+  if (!hasDesignatePtrWriterRole((await getSession()).keystoneProjectRoles)) {
+    return mutationFailure(
+      mutationErrorForStatus(403, "change reverse DNS"),
+      active,
+    );
+  }
+
+  const parsed = ptrChangeSchema.safeParse(input);
+  const name =
+    parsed.success && parsed.data.change.operation === "set"
+      ? normalizeFloatingIpPtrName(parsed.data.change.name)
+      : null;
+  if (!parsed.success || (parsed.data.change.operation === "set" && !name)) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message: "Enter a valid fully qualified PTR target and TTL.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+
+  const { floatingIpId, expectedAddress, previous, change } = parsed.data;
+  let connection;
+  let latest;
+  try {
+    connection = await resolveDesignate(active);
+    const target = await verifyDnsTarget(active, {
+      floatingIpId,
+      expectedAddress,
+    });
+    if (!target.ok) return target;
+    if (hasFloatingIpAllocationDns(target.current)) {
+      return floatingIpConflict(
+        active,
+        "This Floating IP has Neutron allocation DNS settings. Its PTR cannot be changed here.",
+      );
+    }
+    latest = await readVerifiedPtr(
+      connection,
+      active.regionId,
+      floatingIpId,
+      expectedAddress,
+    );
+  } catch (error) {
+    unstable_rethrow(error);
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read reverse DNS")
+        : {
+            code: "service-error",
+            message:
+              "Could not verify the current PTR. No DNS changes were sent.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+
+  const state = editableFloatingIpPtrState(latest);
+  if (
+    !state ||
+    (change.operation === "clear" && state !== "configured") ||
+    latest.name !== previous.name ||
+    latest.ttl !== previous.ttl ||
+    latest.description !== previous.description
+  ) {
+    return floatingIpConflict(
+      active,
+      "The PTR changed or is not ready. Refresh reverse DNS before trying again.",
+    );
+  }
+
+  const clearing = change.operation === "clear";
+  return executeOpenStackMutation({
+    serviceName: "designate",
+    serviceType: "dns",
+    scope: active,
+    method: "PATCH",
+    actionLabel: clearing ? "clear the PTR" : "set the PTR",
+    successMessage: clearing
+      ? "PTR removal requested."
+      : "PTR change requested.",
+    endpointOverride: connection.endpoint,
+    path: connection.path(ptrPath(active.regionId, floatingIpId)),
+    body:
+      change.operation === "clear"
+        ? { ptrdname: null }
+        : { ptrdname: name, ttl: change.ttl, description: latest.description },
+    transform: () => null,
+  });
+}
 
 export async function listFloatingIpDnsRecordsAction(
   scope: DesignateScope,
@@ -253,14 +441,7 @@ async function verifyDnsTarget(
       );
       if (failure) return failure;
     }
-    const data = await openstackRequest({
-      serviceType: "network",
-      serviceName: "neutron",
-      regionId: active.regionId,
-      path: `/v2.0/floatingips/${floatingIpId}`,
-      errorMode: "throw",
-    });
-    current = neutronResponse.parse(data).floatingip;
+    current = await readOwnedFloatingIpForDns(active, floatingIpId);
   } catch (error) {
     unstable_rethrow(error);
     return mutationFailure(
@@ -276,16 +457,6 @@ async function verifyDnsTarget(
     );
   }
 
-  if (
-    current.id !== floatingIpId ||
-    normalizeMutationProjectId(current.project_id ?? current.tenant_id) !==
-      normalizeMutationProjectId(active.projectId)
-  ) {
-    return mutationFailure(
-      mutationErrorForStatus(404, "read this floating IP"),
-      active,
-    );
-  }
   if (current.floating_ip_address !== expectedAddress) {
     return floatingIpConflict(
       active,
@@ -303,4 +474,27 @@ async function verifyDnsTarget(
     );
   }
   return { ok: true as const, current };
+}
+
+async function readOwnedFloatingIpForDns(
+  scope: DesignateScope,
+  floatingIpId: string,
+) {
+  const data = await openstackRequest({
+    serviceType: "network",
+    serviceName: "neutron",
+    regionId: scope.regionId,
+    path: `/v2.0/floatingips/${floatingIpId}`,
+    errorMode: "throw",
+  });
+  const { floatingip } = neutronResponse.parse(data);
+  if (
+    floatingip.id !== floatingIpId ||
+    normalizeMutationProjectId(
+      floatingip.project_id ?? floatingip.tenant_id,
+    ) !== normalizeMutationProjectId(scope.projectId)
+  ) {
+    throw new OpenStackRequestError(404, "Floating IP not found");
+  }
+  return floatingip;
 }

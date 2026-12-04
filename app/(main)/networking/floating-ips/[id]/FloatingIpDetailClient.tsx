@@ -8,6 +8,7 @@ import {
   useFloatingIpDns,
 } from "@/components/Network/FloatingIpDnsSection";
 import { FloatingIpPortForwardingSection } from "@/components/Network/FloatingIpPortForwardingSection";
+import { FloatingIpReverseDnsSection } from "@/components/Network/FloatingIpReverseDnsSection";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
 import { Badge } from "@/components/ui/badge";
@@ -20,9 +21,13 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
-import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
+import {
+  floatingIpAllocationRecordName,
+  hasFloatingIpAllocationDns,
+} from "@/lib/openstack/floating-ip-dns";
 
 export function FloatingIpDetailClient({
+  canWriteReverseDns,
   designateAvailable,
   dnsIntegrationSupport,
   id,
@@ -35,6 +40,7 @@ export function FloatingIpDetailClient({
   portForwardingSupport,
   regionId,
 }: {
+  canWriteReverseDns: boolean;
   designateAvailable: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
   id: string;
@@ -220,13 +226,30 @@ export function FloatingIpDetailClient({
         </div>
       </section>
       {dns.available ? (
-        <FloatingIpDnsSection
-          scope={dnsScope}
-          floatingIpId={floatingIp.data.id}
-          address={address}
-          allocationRecordName={floatingIpAllocationRecordName(floatingIp.data)}
-          lookup={dns.query}
-        />
+        <>
+          <FloatingIpDnsSection
+            scope={dnsScope}
+            floatingIpId={floatingIp.data.id}
+            address={address}
+            allocationRecordName={floatingIpAllocationRecordName(
+              floatingIp.data,
+            )}
+            lookup={dns.query}
+          />
+          <FloatingIpReverseDnsSection
+            key={`${regionId}:${projectId}:${floatingIp.data.id}:${address}`}
+            scope={dnsScope}
+            floatingIpId={floatingIp.data.id}
+            address={address}
+            readOnlyReason={
+              hasFloatingIpAllocationDns(floatingIp.data)
+                ? "Neutron allocation DNS settings are present."
+                : !canWriteReverseDns
+                  ? "Your project role cannot change reverse DNS."
+                  : undefined
+            }
+          />
+        </>
       ) : null}
       <NeutronResourceTagsSection
         owned={owned}
