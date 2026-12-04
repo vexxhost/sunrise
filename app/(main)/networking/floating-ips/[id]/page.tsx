@@ -5,6 +5,7 @@ import {
   portsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { isDesignateAvailable } from "@/lib/openstack/designate-server";
+import { hasDesignatePtrWriterRole } from "@/lib/openstack/floating-ip-dns";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
@@ -99,6 +100,10 @@ export default async function Page({
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <FloatingIpDetailClient
         designateAvailable={designateAvailable}
+        canWriteReverseDns={
+          designateAvailable &&
+          hasDesignatePtrWriterRole(session.keystoneProjectRoles)
+        }
         dnsIntegrationSupport={dnsIntegrationSupport}
         id={id}
         projectId={session.projectId}

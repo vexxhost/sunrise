@@ -32,8 +32,10 @@ vi.mock("@/lib/openstack/mutations", () => ({
 }));
 
 import {
+  changeFloatingIpReverseDnsAction,
   changeInstanceFloatingIpDnsRecordAction,
   createFloatingIpDnsRecordAction,
+  getFloatingIpReverseDnsAction,
   listFloatingIpDnsRecordsAction,
   listFloatingIpDnsSummariesAction,
 } from "./floating-ip-dns-actions";
@@ -137,6 +139,353 @@ describe("floating IP DNS actions", () => {
       ok: true,
       data: null,
       scope,
+    });
+  });
+
+  describe("floating IP reverse DNS", () => {
+    const reverseTarget = { floatingIpId, expectedAddress };
+    const reverseId = `${scope.regionId}:${floatingIpId}`;
+    const inactive = {
+      id: reverseId,
+      address: expectedAddress,
+      ptrdname: null,
+      ttl: null,
+      description: null,
+      status: "INACTIVE",
+      action: "NONE",
+    };
+    const configured = {
+      ...inactive,
+      ptrdname: "mail.example.test.",
+      ttl: 0,
+      description: "Mail server",
+      status: "ACTIVE",
+    };
+    const initial = { name: null, ttl: null, description: null };
+    const previous = {
+      name: configured.ptrdname,
+      ttl: configured.ttl,
+      description: configured.description,
+    };
+    const set = {
+      operation: "set",
+      name: "new.example.test",
+      ttl: null,
+    } as const;
+    const clear = { operation: "clear" } as const;
+
+    function setRole(role = "member") {
+      mocks.getSession.mockResolvedValue({
+        ...scope,
+        keystoneProjectToken: "scoped-token",
+        keystoneProjectRoles: [{ id: `${role}-role`, name: role }],
+      });
+    }
+
+    function mockReverseDns(record: unknown, fip = floatingip) {
+      mocks.openstackRequest.mockReset();
+      mocks.openstackRequest
+        .mockResolvedValueOnce({ floatingip: fip })
+        .mockResolvedValueOnce(record);
+    }
+
+    it("reads the region-qualified PTR only after verifying the owned Neutron address", async () => {
+      mockReverseDns(inactive);
+      await expect(
+        getFloatingIpReverseDnsAction(scope, reverseTarget),
+      ).resolves.toEqual({
+        name: null,
+        ttl: null,
+        description: null,
+        status: "INACTIVE",
+        action: "NONE",
+      });
+      expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          serviceType: "network",
+          regionId: scope.regionId,
+          path: `/v2.0/floatingips/${floatingIpId}`,
+        }),
+      );
+      expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          serviceType: "dns",
+          regionId: scope.regionId,
+          path: `/v2/reverse/floatingips/${reverseId}`,
+        }),
+      );
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("keeps configured targets, zero TTL, and provisioning state separate from forward DNS", async () => {
+      mockReverseDns({
+        ...inactive,
+        ptrdname: "mail.example.test.",
+        ttl: 0,
+        status: "PENDING",
+        action: "UPDATE",
+      });
+      await expect(
+        getFloatingIpReverseDnsAction(scope, reverseTarget),
+      ).resolves.toEqual({
+        name: "mail.example.test.",
+        ttl: 0,
+        description: null,
+        status: "PENDING",
+        action: "UPDATE",
+      });
+    });
+
+    it.each([
+      { ...scope, projectId: "another-project" },
+      { ...scope, regionId: "RegionTwo" },
+    ])(
+      "rejects a project or region switch before reading any floating IP",
+      async (stale) => {
+        await expect(
+          getFloatingIpReverseDnsAction(stale, reverseTarget),
+        ).rejects.toMatchObject({ status: 403 });
+        expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [
+        {
+          ...floatingip,
+          project_id: "another-project",
+          tenant_id: scope.projectId,
+        },
+        404,
+      ],
+      [{ ...floatingip, id: zone.id }, 404],
+      [{ ...floatingip, floating_ip_address: "192.0.2.16" }, 409],
+    ] as const)(
+      "does not query Designate for an unowned or changed address",
+      async (fip, status) => {
+        mockReverseDns(inactive, fip);
+        await expect(
+          getFloatingIpReverseDnsAction(scope, reverseTarget),
+        ).rejects.toMatchObject({ status });
+        expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      { ...inactive, id: `RegionTwo:${floatingIpId}` },
+      { ...inactive, id: `${scope.regionId}:${zone.id}` },
+      { ...inactive, address: "192.0.2.16" },
+    ])(
+      "rejects a mismatched PTR response rather than displaying another address",
+      async (record) => {
+        mockReverseDns(record);
+        await expect(
+          getFloatingIpReverseDnsAction(scope, reverseTarget),
+        ).rejects.toThrow("Designate returned a different floating IP");
+      },
+    );
+
+    it.each([403, 404, 503])(
+      "does not report an unconfigured PTR when Designate returns %i",
+      async (status) => {
+        mocks.openstackRequest.mockReset();
+        mocks.openstackRequest
+          .mockResolvedValueOnce({ floatingip })
+          .mockRejectedValueOnce(
+            new OpenStackRequestError(status, "Could not read reverse DNS"),
+          );
+        await expect(
+          getFloatingIpReverseDnsAction(scope, reverseTarget),
+        ).rejects.toMatchObject({ status });
+      },
+    );
+
+    it("does not read or write a PTR when the region has no Designate endpoint", async () => {
+      setRole();
+      mocks.getServiceEndpoint.mockResolvedValue(undefined);
+      await expect(
+        changeFloatingIpReverseDnsAction(scope, {
+          ...reverseTarget,
+          previous: initial,
+          change: set,
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { status: 503 },
+      });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it.each(["reader", "custom"])(
+      "does not offer writes to the %s role",
+      async (role) => {
+        setRole(role);
+        await expect(
+          changeFloatingIpReverseDnsAction(scope, {
+            ...reverseTarget,
+            previous: initial,
+            change: set,
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+        expect(mocks.openstackRequest).not.toHaveBeenCalled();
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { ...scope, regionId: "RegionTwo" },
+      { ...scope, projectId: "another-project" },
+    ])("rejects writes from a stale project or region", async (stale) => {
+      setRole();
+      await expect(
+        changeFloatingIpReverseDnsAction(stale, {
+          ...reverseTarget,
+          previous: initial,
+          change: set,
+        }),
+      ).resolves.toMatchObject({ ok: false });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "192.0.2.15",
+      "2001:db8::1",
+      "www",
+      "https://example.test/",
+      "example.test\nother.test",
+    ])("rejects invalid PTR target %s", async (name) => {
+      setRole();
+      await expect(
+        changeFloatingIpReverseDnsAction(scope, {
+          ...reverseTarget,
+          previous: initial,
+          change: { ...set, name },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { ...floatingip, project_id: "another-project" },
+      { ...floatingip, floating_ip_address: "192.0.2.16" },
+      { ...floatingip, dns_name: "allocated", dns_domain: "example.test." },
+      { ...floatingip, dns_domain: "example.test." },
+    ])(
+      "does not edit a foreign, changed, or Neutron-named address",
+      async (fip) => {
+        setRole();
+        mockReverseDns(inactive, fip);
+        await expect(
+          changeFloatingIpReverseDnsAction(scope, {
+            ...reverseTarget,
+            previous: initial,
+            change: set,
+          }),
+        ).resolves.toMatchObject({ ok: false });
+        expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { ...configured, address: "192.0.2.16" },
+      { ...configured, id: `RegionTwo:${floatingIpId}` },
+      { ...configured, ttl: 60 },
+      { ...configured, ptrdname: "different.example.test." },
+      { ...configured, description: "Changed externally" },
+      { ...configured, status: "ERROR" },
+      { ...configured, action: "DELETE" },
+      { ...configured, status: "PENDING" },
+      inactive,
+    ])(
+      "does not clear a stale, pending, missing, or mismatched PTR",
+      async (record) => {
+        setRole();
+        mockReverseDns(record);
+        await expect(
+          changeFloatingIpReverseDnsAction(scope, {
+            ...reverseTarget,
+            previous,
+            change: clear,
+          }),
+        ).resolves.toMatchObject({ ok: false });
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it("sets a new PTR using a fully qualified name and the reverse zone default TTL", async () => {
+      setRole();
+      mockReverseDns(inactive);
+      await expect(
+        changeFloatingIpReverseDnsAction(scope, {
+          ...reverseTarget,
+          previous: initial,
+          change: set,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          scope,
+          method: "PATCH",
+          serviceType: "dns",
+          serviceName: "designate",
+          path: `/v2/reverse/floatingips/${reverseId}`,
+          endpointOverride: "https://dns.example.test/",
+          body: { ptrdname: "new.example.test.", ttl: null, description: null },
+        }),
+      );
+    });
+
+    it("replaces a configured PTR, preserving its description and allowing a zero TTL", async () => {
+      setRole("admin");
+      mockReverseDns(configured);
+      await expect(
+        changeFloatingIpReverseDnsAction(scope, {
+          ...reverseTarget,
+          previous,
+          change: { ...set, ttl: 0 },
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "PATCH",
+          body: {
+            ptrdname: "new.example.test.",
+            ttl: 0,
+            description: "Mail server",
+          },
+        }),
+      );
+    });
+
+    it("clears only the PTR, using a version-relative PATCH and no response body", async () => {
+      setRole();
+      mocks.getServiceEndpoint.mockResolvedValue("https://dns.example.test/v2");
+      mockReverseDns(configured);
+      await expect(
+        changeFloatingIpReverseDnsAction(scope, {
+          ...reverseTarget,
+          previous,
+          change: clear,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "PATCH",
+          path: `/reverse/floatingips/${reverseId}`,
+          body: { ptrdname: null },
+        }),
+      );
+      expect(
+        mocks.executeOpenStackMutation.mock.calls[0][0].transform(null),
+      ).toBeNull();
     });
   });
 
