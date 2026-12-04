@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState, useTransition } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -26,6 +26,7 @@ import {
 } from "@/lib/openstack/designate-zone-input";
 import {
   editableFloatingIpPtrState,
+  type FloatingIpInstanceBinding,
   type FloatingIpPtrSnapshot,
   normalizeFloatingIpPtrName,
 } from "@/lib/openstack/floating-ip-dns";
@@ -42,14 +43,14 @@ export function FloatingIpReverseDnsSection({
   scope,
   floatingIpId,
   address,
-  readOnlyReason,
+  instance,
 }: {
   scope: DesignateScope;
   floatingIpId: string;
   address: string;
-  readOnlyReason?: string;
+  instance?: FloatingIpInstanceBinding;
 }) {
-  const canWrite = !readOnlyReason;
+  const queryClient = useQueryClient();
   const formId = useId();
   const [dialog, setDialog] = useState<{
     operation: PtrChange["operation"];
@@ -59,20 +60,18 @@ export function FloatingIpReverseDnsSection({
   const [ttl, setTtl] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
+  const queryPrefix = [
+    scope.regionId,
+    scope.projectId,
+    "floating-ip-dns",
+    "reverse-dns",
+    floatingIpId,
+    address,
+  ];
+  const target = { floatingIpId, expectedAddress: address, instance };
   const query = useQuery({
-    queryKey: [
-      scope.regionId,
-      scope.projectId,
-      "floating-ip-dns",
-      "reverse-dns",
-      floatingIpId,
-      address,
-    ],
-    queryFn: () =>
-      getFloatingIpReverseDnsAction(scope, {
-        floatingIpId,
-        expectedAddress: address,
-      }),
+    queryKey: [...queryPrefix, instance ?? null],
+    queryFn: () => getFloatingIpReverseDnsAction(scope, target),
     retry: false,
     refetchInterval: ({ state }) =>
       !state.error &&
@@ -84,11 +83,15 @@ export function FloatingIpReverseDnsSection({
         : false,
   });
   const record = query.data;
-  const state =
-    canWrite && record && !query.isError
-      ? editableFloatingIpPtrState(record)
-      : null;
-  const target = normalizeFloatingIpPtrName(name);
+  const canWrite = !query.isError && record?.writeAccess === "allowed";
+  const readOnlyReason =
+    record?.writeAccess === "allocation-dns"
+      ? "Neutron allocation DNS settings are present."
+      : record?.writeAccess === "read-only-role"
+        ? "Your project role cannot change reverse DNS."
+        : undefined;
+  const state = canWrite ? editableFloatingIpPtrState(record) : null;
+  const normalizedName = normalizeFloatingIpPtrName(name);
   const ttlValue = ttl === "" ? null : Number(ttl);
   const validTtl =
     ttlValue === null ||
@@ -121,8 +124,7 @@ export function FloatingIpReverseDnsSection({
     startTransition(async () => {
       try {
         const result = await changeFloatingIpReverseDnsAction(scope, {
-          floatingIpId,
-          expectedAddress: address,
+          ...target,
           previous: dialog.previous,
           change,
         });
@@ -131,7 +133,7 @@ export function FloatingIpReverseDnsSection({
           return;
         }
         setDialog(undefined);
-        await query.refetch();
+        await queryClient.invalidateQueries({ queryKey: queryPrefix });
       } catch {
         setError(
           "Could not confirm the PTR change. Close this dialog and refresh before retrying.",
@@ -172,8 +174,12 @@ export function FloatingIpReverseDnsSection({
                 className="min-w-0 space-y-4"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (target && validTtl)
-                    submit({ operation: "set", name: target, ttl: ttlValue });
+                  if (normalizedName && validTtl)
+                    submit({
+                      operation: "set",
+                      name: normalizedName,
+                      ttl: ttlValue,
+                    });
                 }}
               >
                 <DialogHeader>
@@ -196,9 +202,9 @@ export function FloatingIpReverseDnsSection({
                     spellCheck={false}
                     required
                     disabled={pending}
-                    aria-invalid={Boolean(name.trim() && !target)}
+                    aria-invalid={Boolean(name.trim() && !normalizedName)}
                   />
-                  {name.trim() && !target && (
+                  {name.trim() && !normalizedName && (
                     <p className="text-xs text-destructive">
                       Enter a fully qualified domain name.
                     </p>
@@ -236,7 +242,7 @@ export function FloatingIpReverseDnsSection({
                   <Button
                     type="submit"
                     loading={pending}
-                    disabled={!target || !validTtl || !canWrite}
+                    disabled={!normalizedName || !validTtl || !canWrite}
                   >
                     {dialog?.previous.name ? "Save PTR" : "Set PTR"}
                   </Button>

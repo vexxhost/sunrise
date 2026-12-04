@@ -10,6 +10,7 @@ import {
   FloatingIpDnsSection,
   useFloatingIpDns,
 } from "@/components/Network/FloatingIpDnsSection";
+import { FloatingIpReverseDnsSection } from "@/components/Network/FloatingIpReverseDnsSection";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import {
@@ -139,6 +140,11 @@ export function InstanceFloatingIps({
       )
     : undefined;
   const dns = useFloatingIpDns(scope, dnsTarget?.address ?? "", !!dnsTarget);
+  const instance = dnsTarget && {
+    serverId,
+    portId: dnsTarget.portId,
+    fixedIpAddress: dnsTarget.fixedIpAddress,
+  };
   const onSuccess = (message: string) => {
     setNotice(message);
     setDialog(null);
@@ -260,20 +266,21 @@ export function InstanceFloatingIps({
           </TableBody>
         </Table>
       </div>
-      {dnsTarget && dns.available ? (
-        <div id={dnsPanelId}>
+      {dnsTarget && instance && dns.available ? (
+        <div key={dnsTarget.dnsKey} id={dnsPanelId} className="space-y-6">
           <FloatingIpDnsSection
-            key={dnsTarget.dnsKey}
             scope={scope}
             floatingIpId={dnsTarget.floatingIpId}
             address={dnsTarget.address}
             allocationRecordName={dnsTarget.allocationRecordName}
-            instance={{
-              serverId,
-              portId: dnsTarget.portId,
-              fixedIpAddress: dnsTarget.fixedIpAddress,
-            }}
+            instance={instance}
             lookup={dns.query}
+          />
+          <FloatingIpReverseDnsSection
+            scope={scope}
+            floatingIpId={dnsTarget.floatingIpId}
+            address={dnsTarget.address}
+            instance={instance}
           />
         </div>
       ) : null}

@@ -21,13 +21,9 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
-import {
-  floatingIpAllocationRecordName,
-  hasFloatingIpAllocationDns,
-} from "@/lib/openstack/floating-ip-dns";
+import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
 
 export function FloatingIpDetailClient({
-  canWriteReverseDns,
   designateAvailable,
   dnsIntegrationSupport,
   id,
@@ -40,7 +36,6 @@ export function FloatingIpDetailClient({
   portForwardingSupport,
   regionId,
 }: {
-  canWriteReverseDns: boolean;
   designateAvailable: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
   id: string;
@@ -241,13 +236,6 @@ export function FloatingIpDetailClient({
             scope={dnsScope}
             floatingIpId={floatingIp.data.id}
             address={address}
-            readOnlyReason={
-              hasFloatingIpAllocationDns(floatingIp.data)
-                ? "Neutron allocation DNS settings are present."
-                : !canWriteReverseDns
-                  ? "Your project role cannot change reverse DNS."
-                  : undefined
-            }
           />
         </>
       ) : null}
