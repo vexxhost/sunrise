@@ -88,7 +88,7 @@ const reverseDnsSchema = z.object({
 });
 
 const ptrTtl = z.int().min(0).max(MAX_ZONE_TTL).nullable();
-const ptrChangeSchema = addressTargetSchema.extend({
+const ptrChangeSchema = targetSchema.extend({
   previous: z.strictObject({
     name: z.string().max(MAX_ZONE_NAME).nullable(),
     ttl: ptrTtl,
@@ -133,21 +133,31 @@ async function readVerifiedPtr(
 
 export async function getFloatingIpReverseDnsAction(
   scope: DesignateScope,
-  input: z.input<typeof addressTargetSchema>,
+  input: z.input<typeof targetSchema>,
 ) {
-  const { floatingIpId, expectedAddress } = addressTargetSchema.parse(input);
+  const target = targetSchema.parse(input);
   const connection = await resolveDesignate(scope);
-  const current = await readOwnedFloatingIpForDns(scope, floatingIpId);
-  if (current.floating_ip_address !== expectedAddress) {
-    throw new OpenStackRequestError(409, "Floating IP address changed");
+  const verified = await verifyDnsTarget(scope, target);
+  if (!verified.ok) {
+    throw new OpenStackRequestError(
+      verified.error.status ?? (verified.error.code === "conflict" ? 409 : 503),
+      verified.error.message,
+    );
   }
 
-  return readVerifiedPtr(
+  const ptr = await readVerifiedPtr(
     connection,
     scope.regionId,
-    floatingIpId,
-    expectedAddress,
+    target.floatingIpId,
+    target.expectedAddress,
   );
+  const session = await getSession();
+  const writeAccess = hasFloatingIpAllocationDns(verified.current)
+    ? "allocation-dns"
+    : hasDesignatePtrWriterRole(session.keystoneProjectRoles)
+      ? "allowed"
+      : "read-only-role";
+  return { ...ptr, writeAccess };
 }
 
 export async function changeFloatingIpReverseDnsAction(
@@ -185,10 +195,7 @@ export async function changeFloatingIpReverseDnsAction(
   let latest;
   try {
     connection = await resolveDesignate(active);
-    const target = await verifyDnsTarget(active, {
-      floatingIpId,
-      expectedAddress,
-    });
+    const target = await verifyDnsTarget(active, parsed.data);
     if (!target.ok) return target;
     if (hasFloatingIpAllocationDns(target.current)) {
       return floatingIpConflict(

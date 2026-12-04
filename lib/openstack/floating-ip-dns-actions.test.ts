@@ -95,7 +95,7 @@ const deleteRecord = {
 } as const;
 
 function mockBindingReads(
-  fip = attached,
+  fip: unknown = attached,
   { instanceProject = scope.projectId, deviceId = instance.serverId } = {},
 ) {
   const fixed_ips = [{ ip_address: instance.fixedIpAddress }];
@@ -182,7 +182,7 @@ describe("floating IP DNS actions", () => {
       });
     }
 
-    function mockReverseDns(record: unknown, fip = floatingip) {
+    function mockReverseDns(record: unknown, fip: unknown = floatingip) {
       mocks.openstackRequest.mockReset();
       mocks.openstackRequest
         .mockResolvedValueOnce({ floatingip: fip })
@@ -190,6 +190,7 @@ describe("floating IP DNS actions", () => {
     }
 
     it("reads the region-qualified PTR only after verifying the owned Neutron address", async () => {
+      setRole();
       mockReverseDns(inactive);
       await expect(
         getFloatingIpReverseDnsAction(scope, reverseTarget),
@@ -199,6 +200,7 @@ describe("floating IP DNS actions", () => {
         description: null,
         status: "INACTIVE",
         action: "NONE",
+        writeAccess: "allowed",
       });
       expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
         1,
@@ -235,8 +237,129 @@ describe("floating IP DNS actions", () => {
         description: null,
         status: "PENDING",
         action: "UPDATE",
+        writeAccess: "read-only-role",
       });
     });
+
+    it("reports Neutron allocation DNS as read-only even for an admin", async () => {
+      setRole("admin");
+      mockReverseDns(configured, { ...floatingip, dns_name: "allocated" });
+      await expect(
+        getFloatingIpReverseDnsAction(scope, reverseTarget),
+      ).resolves.toMatchObject({
+        name: configured.ptrdname,
+        writeAccess: "allocation-dns",
+      });
+    });
+
+    it("verifies the Nova interface and Neutron binding before reading its PTR", async () => {
+      setRole();
+      mocks.openstackRequest.mockReset();
+      mockBindingReads();
+      mocks.openstackRequest.mockResolvedValueOnce(configured);
+      await expect(
+        getFloatingIpReverseDnsAction(scope, target),
+      ).resolves.toMatchObject({
+        name: configured.ptrdname,
+        writeAccess: "allowed",
+      });
+      expect(
+        mocks.openstackRequest.mock.calls.map(([{ path }]) => path),
+      ).toEqual([
+        `/servers/${instance.serverId}`,
+        `/servers/${instance.serverId}/os-interface/${instance.portId}`,
+        `/v2.0/ports/${instance.portId}`,
+        `/v2.0/floatingips/${floatingIpId}`,
+        `/v2/reverse/floatingips/${reverseId}`,
+      ]);
+    });
+
+    it.each([
+      ["detached floating IP", floatingip, {}, 409],
+      ["moved floating IP", { ...attached, port_id: zone.id }, {}, 409],
+      [
+        "changed fixed IP",
+        { ...attached, fixed_ip_address: "10.0.0.6" },
+        {},
+        409,
+      ],
+      ["reassigned port", attached, { deviceId: zone.id }, 409],
+      ["foreign instance", attached, { instanceProject: "other-project" }, 404],
+    ] as const)(
+      "refuses PTR reads and writes for a %s",
+      async (_label, binding, options, status) => {
+        setRole();
+        function mockAttachment() {
+          mocks.openstackRequest.mockReset();
+          mockBindingReads(binding, options);
+        }
+        mockAttachment();
+        await expect(
+          getFloatingIpReverseDnsAction(scope, target),
+        ).rejects.toMatchObject({ status });
+        expect(mocks.openstackRequest).not.toHaveBeenCalledWith(
+          expect.objectContaining({ serviceType: "dns" }),
+        );
+
+        mockAttachment();
+        await expect(
+          changeFloatingIpReverseDnsAction(scope, {
+            ...target,
+            previous,
+            change: clear,
+          }),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: status === 409 ? "conflict" : "not-found" },
+        });
+        expect(mocks.openstackRequest).not.toHaveBeenCalledWith(
+          expect.objectContaining({ serviceType: "dns" }),
+        );
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [
+        initial,
+        inactive,
+        set,
+        { ptrdname: "new.example.test.", ttl: null, description: null },
+      ],
+      [
+        previous,
+        configured,
+        { ...set, ttl: 600 },
+        {
+          ptrdname: "new.example.test.",
+          ttl: 600,
+          description: configured.description,
+        },
+      ],
+      [previous, configured, clear, { ptrdname: null }],
+    ] as const)(
+      "writes the verified instance Floating IP PTR",
+      async (previous, ptr, change, body) => {
+        setRole();
+        mocks.openstackRequest.mockReset();
+        mockBindingReads();
+        mocks.openstackRequest.mockResolvedValueOnce(ptr);
+        await expect(
+          changeFloatingIpReverseDnsAction(scope, {
+            ...target,
+            previous,
+            change,
+          }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            path: `/v2/reverse/floatingips/${reverseId}`,
+            method: "PATCH",
+            body,
+          }),
+        );
+      },
+    );
 
     it.each([
       { ...scope, projectId: "another-project" },
