@@ -1,5 +1,6 @@
 "use server";
 
+import { hasDesignateServiceBindingRevision } from "@/lib/openstack/capabilities-server";
 import {
   getDesignateZoneExport,
   prepareDesignateZoneExport,
@@ -21,6 +22,7 @@ import {
   listIncomingDesignateZones,
   mutateDesignatePrimaryZone,
   mutateDesignateRecordset,
+  resolveDesignate,
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import type { RecordsetMutation } from "@/lib/openstack/designate-recordset-input";
@@ -34,6 +36,13 @@ import {
 
 export async function listDesignateZoneTransfersAction(scope: DesignateScope) {
   return listDesignateZoneTransfers(scope);
+}
+
+export async function hasDesignateServiceBindingRevisionAction(
+  scope: DesignateScope,
+) {
+  const { endpoint } = await resolveDesignate(scope);
+  return hasDesignateServiceBindingRevision(scope.regionId, endpoint);
 }
 
 export async function getDesignateZoneTransferKeyAction(

@@ -11,10 +11,12 @@ export const recordsetTypes = [
   "AAAA",
   "CAA",
   "CNAME",
+  "HTTPS",
   "MX",
   "NS",
   "PTR",
   "SRV",
+  "SVCB",
   "TXT",
 ] as const;
 const recordsetType = z.enum(recordsetTypes);
@@ -25,10 +27,12 @@ export const recordsetExamples: Record<RecordsetType, string> = {
   AAAA: "2001:db8::10",
   CAA: '0 issue "letsencrypt.org"',
   CNAME: "www.example.net.",
+  HTTPS: "1 edge.example.net. alpn=h2,h3",
   MX: "10 mail.example.net.",
   NS: "ns1.example.net.\nns2.example.net.",
   PTR: "host.example.net.",
   SRV: "10 5 5060 sip.example.net.",
+  SVCB: "1 resolver.example.net. alpn=h2 dohpath=/dns-query{?dns}",
   TXT: '"v=spf1 -all"',
 };
 
@@ -358,6 +362,49 @@ function normalizeCaaProperty(tag: string, value: string) {
   return [issuer, ...normalized].join("; ");
 }
 
+function normalizeServiceBinding(value: string) {
+  if (/[\r\n\0]/.test(value)) return null;
+  const match = /^(\d{1,5})[ \t]+(\S+)(?:[ \t]+(.+))?$/.exec(value);
+  if (!match) return null;
+  const [, priorityText, target, paramText] = match;
+  const priority = Number(priorityText);
+  const bare = target.slice(0, -1);
+  if (
+    priority > 65_535 ||
+    !target.endsWith(".") ||
+    !isBareDomain(bare) ||
+    ipv4.safeParse(bare).success ||
+    (priority === 0 && paramText)
+  )
+    return null;
+
+  const keys = new Set<string>();
+  const params: string[] = [];
+  for (const token of paramText?.trim().split(/[ \t]+/) ?? []) {
+    const param = /^([a-z0-9-]{1,63})(?:=(?:"([^"\s]+)"|([^"\s]+)))?$/.exec(
+      token,
+    );
+    if (!param || keys.has(param[1])) return null;
+    const [, key, quoted, unquoted] = param;
+    const parameterValue = quoted ?? unquoted;
+    if (
+      (key === "port" &&
+        (parameterValue === undefined ||
+          !/^\d{1,5}$/.test(parameterValue) ||
+          Number(parameterValue) > 65_535)) ||
+      (key === "no-default-alpn" && parameterValue !== undefined)
+    )
+      return null;
+    keys.add(key);
+    // The zone exporter adds quotes that the recordset API's validators do not accept.
+    params.push(
+      parameterValue === undefined ? key : `${key}=${parameterValue}`,
+    );
+  }
+  if (keys.has("no-default-alpn") && !keys.has("alpn")) return null;
+  return [priority, target, ...params].join(" ");
+}
+
 export function normalizeRecordsetValues(
   type: RecordsetType,
   records: string[],
@@ -374,6 +421,8 @@ export function normalizeRecordsetValues(
         : null;
     }
     if (type === "PTR") return ptrTarget(value);
+    if (isServiceBindingRecordsetType(type))
+      return normalizeServiceBinding(value);
     if (type === "MX") {
       const match = /^(\d{1,5})[ \t]+(\S+)$/.exec(value);
       if (!match || Number(match[1]) > 65_535) return null;
@@ -407,6 +456,12 @@ export function normalizeRecordsetValues(
     return value;
   });
   if (values.some((value) => value === null)) return null;
+  if (
+    isServiceBindingRecordsetType(type) &&
+    values.length > 1 &&
+    values.some((value) => value?.startsWith("0 "))
+  )
+    return null;
   return values as string[];
 }
 
@@ -434,6 +489,10 @@ export function ownsEditableRecordset(
 
 export function isRecordsetType(value: string): value is RecordsetType {
   return recordsetType.safeParse(value).success;
+}
+
+export function isServiceBindingRecordsetType(type: RecordsetType) {
+  return type === "HTTPS" || type === "SVCB";
 }
 
 export function canChangeRecordset(

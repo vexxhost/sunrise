@@ -3,6 +3,7 @@ import "server-only";
 import { createLogger } from "@/lib/logging";
 import { getApiMicroversionPolicy } from "@/lib/deployment-config";
 import {
+  compareMicroversions,
   parseAdditiveVersionDiscovery,
   parseExtensionAliases,
   parseMicroversionDiscovery,
@@ -140,6 +141,24 @@ function unversionedRoot(endpoint: string, majorVersion: RegExp): string {
   url.search = "";
   url.hash = "";
   return url.toString();
+}
+
+export async function hasDesignateServiceBindingRevision(
+  regionId: string,
+  endpoint: string,
+) {
+  const payload = await openstackRequest<unknown>({
+    acceptedStatuses: [300],
+    endpointOverride: unversionedRoot(endpoint, /^v2(?:\.\d+)?$/i),
+    regionId,
+    serviceName: "designate",
+    serviceType: "dns",
+    path: "/",
+  });
+  const revision = parseAdditiveVersionDiscovery(payload, 2)?.microversions
+    ?.maximum;
+  // This is a release hint. Only Designate knows the effective supported_record_type list.
+  return revision != null && compareMicroversions(revision, "2.2") >= 0;
 }
 
 export async function discoverComputeCapabilities(
