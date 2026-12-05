@@ -3,11 +3,15 @@ import "server-only";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
+  mutationErrorForStatus,
   mutationFailure,
   type MutationFailure,
   type MutationResult,
 } from "@/lib/mutations";
-import { zoneImportInputError } from "@/lib/openstack/designate-import-input";
+import {
+  canRemoveZoneImport,
+  zoneImportInputError,
+} from "@/lib/openstack/designate-import-input";
 import {
   designatePreflightFailure,
   readDesignateCollection,
@@ -19,8 +23,9 @@ import { OpenStackPayloadError } from "@/lib/openstack/request";
 import { normalizeProjectId } from "@/lib/session";
 
 const taskCollection = "/v2/zones/tasks/imports";
+const importIdSchema = z.uuid().toLowerCase();
 const importSchema = z.object({
-  id: z.uuid().toLowerCase(),
+  id: importIdSchema,
   project_id: z.string().min(1),
   zone_id: z.uuid().toLowerCase().nullish(),
   status: z.string().min(1),
@@ -67,6 +72,65 @@ export async function listDesignateZoneImports(scope: DesignateScope) {
   return tasks
     .map(asZoneImport)
     .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+}
+
+export async function removeDesignateZoneImport(
+  expected: DesignateScope,
+  importId: string,
+): Promise<MutationResult<null>> {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) return guarded.result;
+  const scope = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  const id = importIdSchema.safeParse(importId);
+  if (!id.success) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message: "Select a valid zone import entry.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+
+  const actionLabel = "remove this zone import entry";
+  const path = `${taskCollection}/${id.data}`;
+  let connection;
+  try {
+    connection = await resolveDesignate(scope);
+    const task = importSchema.parse(await connection.read(path));
+    if (task.id !== id.data || !isOwnedImport(task, scope.projectId)) {
+      return mutationFailure(mutationErrorForStatus(404, actionLabel), scope);
+    }
+    if (!canRemoveZoneImport(task.status)) {
+      return mutationFailure(
+        {
+          code: "conflict",
+          message:
+            "Only completed or failed imports can be removed from history.",
+          retryable: true,
+        },
+        scope,
+      );
+    }
+  } catch (error) {
+    return designatePreflightFailure(error, actionLabel, scope);
+  }
+
+  return executeOpenStackMutation({
+    scope,
+    serviceName: "designate",
+    serviceType: "dns",
+    endpointOverride: connection.endpoint,
+    method: "DELETE",
+    actionLabel,
+    path: connection.path(path),
+    successMessage: "Zone import entry removed.",
+    transform: () => null,
+  });
 }
 
 export async function importDesignateZone(

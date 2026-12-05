@@ -8,6 +8,7 @@ import {
 import {
   importDesignateZone,
   listDesignateZoneImports,
+  removeDesignateZoneImport,
 } from "@/lib/openstack/designate-import-server";
 import type { ZoneShareMutation } from "@/lib/openstack/designate-share-input";
 import {
@@ -104,6 +105,13 @@ export async function mutateDesignateZoneShareAction(
 
 export async function listDesignateZoneImportsAction(scope: DesignateScope) {
   return listDesignateZoneImports(scope);
+}
+
+export async function removeDesignateZoneImportAction(
+  scope: DesignateScope,
+  importId: string,
+) {
+  return removeDesignateZoneImport(scope, importId);
 }
 
 export async function importDesignateZoneAction(
