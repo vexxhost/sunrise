@@ -19,6 +19,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  floatingIpReverseDnsKey,
+  floatingIpReverseDnsQueryOptions,
+  type FloatingIpReverseDnsTarget,
+} from "@/hooks/queries/useFloatingIpReverseDns";
 import type { DesignateScope } from "@/lib/openstack/designate-server";
 import {
   MAX_ZONE_NAME,
@@ -26,14 +31,10 @@ import {
 } from "@/lib/openstack/designate-zone-input";
 import {
   editableFloatingIpPtrState,
-  type FloatingIpInstanceBinding,
   type FloatingIpPtrSnapshot,
   normalizeFloatingIpPtrName,
 } from "@/lib/openstack/floating-ip-dns";
-import {
-  changeFloatingIpReverseDnsAction,
-  getFloatingIpReverseDnsAction,
-} from "@/lib/openstack/floating-ip-dns-actions";
+import { changeFloatingIpReverseDnsAction } from "@/lib/openstack/floating-ip-dns-actions";
 
 type PtrChange = Parameters<
   typeof changeFloatingIpReverseDnsAction
@@ -44,12 +45,7 @@ export function FloatingIpReverseDnsSection({
   floatingIpId,
   address,
   instance,
-}: {
-  scope: DesignateScope;
-  floatingIpId: string;
-  address: string;
-  instance?: FloatingIpInstanceBinding;
-}) {
+}: FloatingIpReverseDnsTarget & { scope: DesignateScope }) {
   const queryClient = useQueryClient();
   const formId = useId();
   const [dialog, setDialog] = useState<{
@@ -60,19 +56,9 @@ export function FloatingIpReverseDnsSection({
   const [ttl, setTtl] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
-  const queryPrefix = [
-    scope.regionId,
-    scope.projectId,
-    "floating-ip-dns",
-    "reverse-dns",
-    floatingIpId,
-    address,
-  ];
-  const target = { floatingIpId, expectedAddress: address, instance };
+  const target = { floatingIpId, address, instance };
   const query = useQuery({
-    queryKey: [...queryPrefix, instance ?? null],
-    queryFn: () => getFloatingIpReverseDnsAction(scope, target),
-    retry: false,
+    ...floatingIpReverseDnsQueryOptions(scope, target),
     refetchInterval: ({ state }) =>
       !state.error &&
       state.data &&
@@ -124,7 +110,9 @@ export function FloatingIpReverseDnsSection({
     startTransition(async () => {
       try {
         const result = await changeFloatingIpReverseDnsAction(scope, {
-          ...target,
+          floatingIpId,
+          expectedAddress: address,
+          instance,
           previous: dialog.previous,
           change,
         });
@@ -133,7 +121,9 @@ export function FloatingIpReverseDnsSection({
           return;
         }
         setDialog(undefined);
-        await queryClient.invalidateQueries({ queryKey: queryPrefix });
+        await queryClient.invalidateQueries({
+          queryKey: floatingIpReverseDnsKey(scope, target),
+        });
       } catch {
         setError(
           "Could not confirm the PTR change. Close this dialog and refresh before retrying.",

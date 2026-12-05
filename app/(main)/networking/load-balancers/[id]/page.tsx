@@ -26,6 +26,10 @@ export default async function LoadBalancerPage({
     ({ id: destinationId, status }) =>
       destinationId === "networking.networks" && status !== "unavailable",
   );
+  const designateAvailable = snapshot.services.some(
+    ({ id: serviceId, status }) =>
+      serviceId === "dns" && status === "available",
+  );
   const [capabilities, neutronCapabilities] = await Promise.all([
     discoverLoadBalancerCapabilities(regionId),
     neutronAvailable ? discoverNetworkCapabilities(regionId) : null,
@@ -49,6 +53,7 @@ export default async function LoadBalancerPage({
         id={id}
         octaviaCapabilities={capabilities}
         neutronAvailable={neutronAvailable}
+        designateAvailable={designateAvailable}
         neutronRevisionPreconditions={
           neutronCapabilities?.discoveryStatus === "available" &&
           Boolean(

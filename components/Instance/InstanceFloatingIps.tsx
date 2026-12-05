@@ -320,6 +320,18 @@ export function InstanceFloatingIps({
           projectId={projectId}
           regionId={regionId}
           address={dialog.address}
+          releasePtr={
+            designateAvailable
+              ? {
+                  floatingIpId: dialog.floatingIpId,
+                  instance: {
+                    serverId,
+                    portId: dialog.portId,
+                    fixedIpAddress: dialog.fixedIpAddress,
+                  },
+                }
+              : undefined
+          }
           releaseWarning={
             designateAvailable
               ? "Releasing this address does not remove manually created DNS records."

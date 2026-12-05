@@ -3,14 +3,17 @@
 import { useId, useRef, useState, useTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { FloatingIpReleasePtrWarning } from "@/components/Network/FloatingIpReleasePtrWarning";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import type { FloatingIpReverseDnsTarget } from "@/hooks/queries/useFloatingIpReverseDns";
 import type { MutationResult } from "@/lib/mutations";
 
 export function DisassociateFloatingIpDialog({
   projectId,
   regionId,
   address,
+  releasePtr,
   releaseWarning,
   attachment,
   onChange,
@@ -20,6 +23,7 @@ export function DisassociateFloatingIpDialog({
   projectId: string;
   regionId: string;
   address: string;
+  releasePtr?: Omit<FloatingIpReverseDnsTarget, "address">;
   releaseWarning?: string;
   attachment: React.ReactNode;
   onChange: (release: boolean) => Promise<MutationResult<null>>;
@@ -129,6 +133,12 @@ export function DisassociateFloatingIpDialog({
           </p>
         </div>
       </div>
+      {release && releasePtr ? (
+        <FloatingIpReleasePtrWarning
+          scope={{ projectId, regionId }}
+          target={{ ...releasePtr, address }}
+        />
+      ) : null}
     </MutationConfirmationDialog>
   );
 }
