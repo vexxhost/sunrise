@@ -2,16 +2,22 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, Upload } from "lucide-react";
+import { RefreshCw, Trash2, Upload } from "lucide-react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateZoneImportAction } from "@/components/Dns/DesignateZoneImportAction";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { globalSearchIndexKey } from "@/lib/global-search";
-import { listDesignateZoneImportsAction } from "@/lib/openstack/designate-actions";
+import {
+  listDesignateZoneImportsAction,
+  removeDesignateZoneImportAction,
+} from "@/lib/openstack/designate-actions";
+import { canRemoveZoneImport } from "@/lib/openstack/designate-import-input";
 import type { DesignateZoneImport } from "@/lib/openstack/designate-import-server";
 import type { DesignateScope } from "@/lib/openstack/designate-server";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
@@ -65,6 +71,7 @@ const columns: ColumnDef<DesignateZoneImport>[] = [
 
 export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
   const client = useQueryClient();
+  const [removalTarget, setRemovalTarget] = useState<DesignateZoneImport>();
   const prefix = [scope.regionId, scope.projectId, "designate"];
   const key = [...prefix, "zone-imports"];
   const query = useQuery({
@@ -76,6 +83,35 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
         : false,
     retry: false,
   });
+  const importColumns = useMemo<ColumnDef<DesignateZoneImport>[]>(
+    () => [
+      ...columns,
+      {
+        id: "actions",
+        header: () => <span className="sr-only">Actions</span>,
+        size: 56,
+        enableHiding: false,
+        enableSorting: false,
+        cell: ({ row }) =>
+          canRemoveZoneImport(row.original.status) ? (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                tone="danger"
+                size="icon-sm"
+                aria-label={`Remove import entry ${row.original.id}`}
+                title="Remove from import history"
+                onClick={() => setRemovalTarget(row.original)}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          ) : null,
+      },
+    ],
+    [],
+  );
 
   function onSubmitted(task?: DesignateZoneImport) {
     if (task)
@@ -92,6 +128,15 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
       queryKey: globalSearchIndexKey(scope.regionId, scope.projectId),
       exact: true,
     });
+  }
+
+  async function onRemoved(id: string) {
+    await client.cancelQueries({ queryKey: key, exact: true });
+    client.setQueryData<DesignateZoneImport[]>(key, (previous) =>
+      previous?.filter((task) => task.id !== id),
+    );
+    setRemovalTarget(undefined);
+    void client.invalidateQueries({ queryKey: key, exact: true });
   }
 
   return (
@@ -125,7 +170,7 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
       )}
       {query.data && (
         <DataTable
-          columns={columns}
+          columns={importColumns}
           data={query.data}
           resourceName="zone import"
           emptyIcon={Upload}
@@ -134,6 +179,80 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
           refetch={() => void query.refetch()}
         />
       )}
+      {removalTarget && (
+        <RemoveZoneImportDialog
+          key={removalTarget.id}
+          scope={scope}
+          task={removalTarget}
+          onClose={() => setRemovalTarget(undefined)}
+          onRemoved={onRemoved}
+          onRefresh={() => void query.refetch()}
+        />
+      )}
     </div>
+  );
+}
+
+function RemoveZoneImportDialog({
+  scope,
+  task,
+  onClose,
+  onRemoved,
+  onRefresh,
+}: {
+  scope: DesignateScope;
+  task: DesignateZoneImport;
+  onClose: () => void;
+  onRemoved: (id: string) => Promise<void>;
+  onRefresh: () => void;
+}) {
+  const [error, setError] = useState<string>();
+  const [pending, startTransition] = useTransition();
+  const inFlight = useRef(false);
+
+  function confirm() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setError(undefined);
+    startTransition(async () => {
+      try {
+        const result = await removeDesignateZoneImportAction(scope, task.id);
+        if (result.ok) {
+          await onRemoved(task.id);
+        } else {
+          setError(result.error.message);
+          onRefresh();
+        }
+      } catch {
+        setError(
+          "Could not confirm removal. Check the import history before retrying.",
+        );
+        onRefresh();
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  }
+
+  return (
+    <MutationConfirmationDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !inFlight.current) onClose();
+      }}
+      title="Remove import history entry?"
+      description="This removes the history entry only. The imported zone and its records are not deleted."
+      confirmLabel="Remove entry"
+      pendingLabel="Removing entry"
+      pending={pending}
+      error={error}
+      variant="destructive"
+      onConfirm={confirm}
+    >
+      <div className="space-y-1 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]">
+        {task.message && <p>{task.message}</p>}
+        <code className="text-xs text-muted-foreground">{task.id}</code>
+      </div>
+    </MutationConfirmationDialog>
   );
 }

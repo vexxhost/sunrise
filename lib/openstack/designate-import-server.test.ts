@@ -37,6 +37,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 import {
   importDesignateZone,
   listDesignateZoneImports,
+  removeDesignateZoneImport,
 } from "./designate-import-server";
 
 const scope = { projectId: "test-project", regionId: "RegionOne" };
@@ -225,5 +226,89 @@ describe("Designate zone-file import", () => {
         path: "/zones/tasks/imports?limit=100&marker=" + importId,
       }),
     );
+  });
+
+  describe("removing import history entries", () => {
+    it.each(["COMPLETE", "ERROR"])(
+      "removes a %s task without changing the imported zone",
+      async (status) => {
+        mocks.read.mockResolvedValueOnce({ ...task, status });
+        mocks.write.mockResolvedValueOnce(
+          mutationSuccess({
+            scope,
+            data: null,
+            message: "Zone import entry removed.",
+          }),
+        );
+        const path = `/zones/tasks/imports/${importId}`;
+
+        await expect(
+          removeDesignateZoneImport(scope, importId.toUpperCase()),
+        ).resolves.toMatchObject({ ok: true, data: null });
+        expect(mocks.read).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ endpointOverride: endpoint, path }),
+        );
+        expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            scope,
+            endpointOverride: endpoint,
+            method: "DELETE",
+            path,
+          }),
+        );
+        const [write] = mocks.write.mock.calls[0];
+        expect(write.body).toBeUndefined();
+        expect(write.removedResource).toBeUndefined();
+        expect(write.transform(null)).toBeNull();
+      },
+    );
+
+    it.each(["PENDING", "RUNNING", "UNRECOGNIZED"])(
+      "does not remove a %s task",
+      async (status) => {
+        mocks.read.mockResolvedValueOnce({ ...task, status });
+        await expect(
+          removeDesignateZoneImport(scope, importId),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: "conflict" },
+        });
+        expect(mocks.write).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { ...task, project_id: "foreign-project" },
+      { ...task, id: secondId },
+    ])("rejects an unrelated task response", async (response) => {
+      mocks.read.mockResolvedValueOnce(response);
+      await expect(
+        removeDesignateZoneImport(scope, importId),
+      ).resolves.toMatchObject({ ok: false, error: { status: 404 } });
+      expect(mocks.write).not.toHaveBeenCalled();
+    });
+
+    it("does not contact Designate for an invalid ID or stale project or region", async () => {
+      await expect(
+        removeDesignateZoneImport(scope, "not-an-import"),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      for (const stale of [
+        { ...scope, projectId: "previous-project" },
+        { ...scope, regionId: "RegionTwo" },
+      ]) {
+        await expect(
+          removeDesignateZoneImport(stale, importId),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: "context-changed" },
+        });
+      }
+      expect(mocks.endpoint).not.toHaveBeenCalled();
+      expect(mocks.read).not.toHaveBeenCalled();
+      expect(mocks.write).not.toHaveBeenCalled();
+    });
   });
 });
