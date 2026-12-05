@@ -187,6 +187,7 @@ export function FloatingIpDetailClient({
         </div>
         {owned ? (
           <FloatingIpDetailActions
+            checkReleasePtr={dns.available}
             dnsReleaseWarning={dnsReleaseWarning}
             onCheckDnsBeforeRelease={
               dns.available ? () => void dns.query.refetch() : undefined

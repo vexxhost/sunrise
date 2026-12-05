@@ -38,12 +38,14 @@ type Target = {
 } & FloatingIpIntent;
 
 export function LoadBalancerFloatingIps({
+  designateAvailable,
   loadBalancer,
   neutronAvailable,
   revisionPreconditions,
   regionId,
   projectId,
 }: {
+  designateAvailable: boolean;
   loadBalancer: OctaviaLoadBalancer;
   neutronAvailable: boolean;
   revisionPreconditions: boolean;
@@ -198,6 +200,12 @@ export function LoadBalancerFloatingIps({
           projectId={target.projectId}
           regionId={target.regionId}
           address={target.floatingIp.floating_ip_address}
+          releasePtr={
+            designateAvailable &&
+            detectIpVersion(target.floatingIp.floating_ip_address) === 4
+              ? { floatingIpId: target.floatingIp.id }
+              : undefined
+          }
           attachment="the load balancer"
           onChange={(release) =>
             changeOctaviaFloatingIpAssociationAction(

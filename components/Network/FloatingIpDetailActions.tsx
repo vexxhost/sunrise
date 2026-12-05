@@ -46,8 +46,10 @@ import {
 import { serversQueryOptions } from "@/hooks/queries/useServers";
 import type { FloatingIp, Port } from "@/types/openstack";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { FloatingIpReleasePtrWarning } from "@/components/Network/FloatingIpReleasePtrWarning";
 
 export function FloatingIpDetailActions({
+  checkReleasePtr,
   dnsReleaseWarning,
   floatingIp,
   onCheckDnsBeforeRelease,
@@ -57,6 +59,7 @@ export function FloatingIpDetailActions({
   qosSupport,
   regionId,
 }: {
+  checkReleasePtr: boolean;
   dnsReleaseWarning?: string;
   floatingIp: FloatingIp;
   onCheckDnsBeforeRelease?: () => void;
@@ -367,6 +370,15 @@ export function FloatingIpDetailActions({
           <MutationAlert variant="info" title="DNS records">
             {dnsReleaseWarning}
           </MutationAlert>
+        ) : null}
+        {dialog === "delete" && checkReleasePtr ? (
+          <FloatingIpReleasePtrWarning
+            scope={{ projectId, regionId }}
+            target={{
+              floatingIpId: floatingIp.id,
+              address: floatingIp.floating_ip_address,
+            }}
+          />
         ) : null}
       </MutationConfirmationDialog>
     </>

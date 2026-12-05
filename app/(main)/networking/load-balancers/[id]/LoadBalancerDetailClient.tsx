@@ -107,6 +107,7 @@ function nameOrId(name: string | undefined, id: string) {
 }
 
 export function LoadBalancerDetailClient({
+  designateAvailable,
   id,
   octaviaCapabilities,
   neutronAvailable,
@@ -115,6 +116,7 @@ export function LoadBalancerDetailClient({
   regionId,
   tagSupport,
 }: {
+  designateAvailable: boolean;
   id: string;
   octaviaCapabilities: OpenStackServiceCapabilities;
   neutronAvailable: boolean;
@@ -382,6 +384,7 @@ export function LoadBalancerDetailClient({
           <LoadBalancerFloatingIps
             key={`${regionId}/${projectId}/${loadBalancer.id}`}
             loadBalancer={loadBalancer}
+            designateAvailable={designateAvailable}
             neutronAvailable={neutronLookupAvailable}
             revisionPreconditions={neutronRevisionPreconditions}
             projectId={projectId}
