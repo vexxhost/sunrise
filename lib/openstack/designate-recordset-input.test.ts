@@ -99,7 +99,7 @@ describe("Designate project recordset filters", () => {
     expect(recordsetLookupSchema.safeParse(filters).success).toBe(false);
   });
 
-  it.each(["CERT", "HTTPS", "NAPTR", "SOA", "SPF", "SSHFP", "SVCB", "TLSA"])(
+  it.each(["CERT", "NAPTR", "SOA", "SPF", "SSHFP", "TLSA"])(
     "allows %s in lookup without enabling mutations",
     (type) => {
       expect(recordsetLookupSchema.parse({ type })).toEqual({ name: "", type });
@@ -111,6 +111,57 @@ describe("Designate project recordset filters", () => {
       ).toBe(false);
     },
   );
+});
+
+describe.each(["HTTPS", "SVCB"] as const)("%s recordset input", (type) => {
+  it("round-trips an exported parameter value without losing ECH padding", () => {
+    expect(
+      normalizeRecordsetValues(type, [
+        '0001  target.example.test.\talpn="h2,h3" port="8443" ech="YQ==" no-default-alpn',
+      ]),
+    ).toEqual([
+      "1 target.example.test. alpn=h2,h3 port=8443 ech=YQ== no-default-alpn",
+    ]);
+  });
+
+  it("accepts service-mode records with multiple priorities", () => {
+    const records = [
+      "1 primary.example.test. alpn=h2",
+      "2 edge.example.test. port=8443",
+    ];
+    expect(normalizeRecordsetValues(type, records)).toEqual(records);
+  });
+
+  it("accepts one alias but not a mixture that would silently ignore service records", () => {
+    const alias = "0 edge.example.test.";
+    expect(normalizeRecordsetValues(type, [alias])).toEqual([alias]);
+    expect(
+      normalizeRecordsetValues(type, [
+        alias,
+        "1 service.example.test. alpn=h2",
+      ]),
+    ).toBeNull();
+    expect(
+      normalizeRecordsetValues(type, [alias, "0 other.example.test."]),
+    ).toBeNull();
+  });
+
+  it.each([
+    "65536 edge.example.test. port=443",
+    "1 edge.example.test port=443",
+    "1 192.0.2.10. port=443",
+    "1 https://example.test/ port=443",
+    "1 . alpn=h2",
+    "0 edge.example.test. port=443",
+    "1 edge.example.test. alpn=h2 alpn=h3",
+    "1 edge.example.test. port=65536",
+    "1 edge.example.test. no-default-alpn",
+    "1 edge.example.test. alpn=h2 no-default-alpn=yes",
+    '1 edge.example.test. alpn="h2',
+    "1 edge.example.test. alpn=h2\nextra",
+  ])("rejects malformed or ambiguous values: %s", (value) => {
+    expect(normalizeRecordsetValues(type, [value])).toBeNull();
+  });
 });
 
 describe("Designate recordset input", () => {

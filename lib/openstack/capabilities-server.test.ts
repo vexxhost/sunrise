@@ -23,6 +23,7 @@ import {
   discoverLoadBalancerCapabilities,
   discoverNetworkCapabilities,
   discoverSharedFileSystemCapabilities,
+  hasDesignateServiceBindingRevision,
   magnumDetailApiVersion,
   manilaDetailApiVersion,
 } from "@/lib/openstack/capabilities-server";
@@ -41,6 +42,33 @@ describe("OpenStack capability discovery", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
+
+  it.each([
+    [[{ id: "v2.2", status: "CURRENT" }], true],
+    [[{ id: "v2.10", status: "SUPPORTED" }], true],
+    [[{ id: "v2.1", status: "CURRENT" }], false],
+    [[{ id: "v2.2", status: "EXPERIMENTAL" }], false],
+    [[], false],
+  ] as const)(
+    "uses advertised DNS revisions only as a service binding hint",
+    async (versions, supported) => {
+      mocks.openstackRequest.mockResolvedValue({ versions });
+      await expect(
+        hasDesignateServiceBindingRevision(
+          "RegionOne",
+          "https://dns.example.test/prefix/v2",
+        ),
+      ).resolves.toBe(supported);
+      expect(mocks.openstackRequest).toHaveBeenCalledWith({
+        acceptedStatuses: [300],
+        endpointOverride: "https://dns.example.test/prefix",
+        path: "/",
+        regionId: "RegionOne",
+        serviceName: "designate",
+        serviceType: "dns",
+      });
+    },
+  );
 
   it("discovers the Nova microversion range", async () => {
     mocks.openstackRequest.mockResolvedValue({

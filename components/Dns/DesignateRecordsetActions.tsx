@@ -1,6 +1,7 @@
 "use client";
 
 import { Plus, Trash2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState, useTransition, type FormEvent } from "react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -25,10 +26,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { mutateDesignateRecordsetAction } from "@/lib/openstack/designate-actions";
+import {
+  hasDesignateServiceBindingRevisionAction,
+  mutateDesignateRecordsetAction,
+} from "@/lib/openstack/designate-actions";
 import {
   canChangeRecordset,
   isRecordsetType,
+  isServiceBindingRecordsetType,
   recordsetExamples,
   recordsetOwnerError,
   recordsetTypes,
@@ -46,9 +51,12 @@ import type { DesignateRecordset } from "@/lib/openstack/designate-server";
 
 const valueHints: Partial<Record<RecordsetType, string>> = {
   CAA: "Flags, tag, value. IODEF URLs use mailto:, http://, or https://.",
+  HTTPS:
+    "Priority, fully qualified target name, and optional service parameters.",
   NS: "Authoritative nameserver hostnames for the child zone.",
   PTR: "Destination DNS name, not an IP address.",
   SRV: "Priority, weight, port, target hostname.",
+  SVCB: "Priority, fully qualified target name, and optional service parameters.",
 };
 
 function formValues(recordset?: DesignateRecordset) {
@@ -93,6 +101,14 @@ export function DesignateRecordsetActions({
   const [version, setVersion] = useState(recordset?.version);
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
+  const serviceBindingRevision = useQuery({
+    queryKey: [regionId, projectId, "designate", "service-binding-revision"],
+    queryFn: () =>
+      hasDesignateServiceBindingRevisionAction({ regionId, projectId }),
+    enabled: dialog === "editor" && !recordset,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
   const canEdit =
     zoneReady && (!recordset || canChangeRecordset(recordset, "update"));
   const canDelete =
@@ -111,7 +127,14 @@ export function DesignateRecordsetActions({
   const changed = (key: keyof typeof form) =>
     form[key].trim() !== initial[key].trim();
   const dirty = changed("records") || changed("ttl") || changed("description");
-  const canSubmit = canEdit && (recordset ? dirty : !!preview && !nameError);
+  const canSubmit =
+    canEdit &&
+    (recordset
+      ? dirty
+      : !!preview &&
+        !nameError &&
+        (!isServiceBindingRecordsetType(form.type) ||
+          serviceBindingRevision.data === true));
 
   function open(next: "editor" | "delete") {
     if (pending) return;
@@ -280,7 +303,12 @@ export function DesignateRecordsetActions({
                     </SelectTrigger>
                     <SelectContent>
                       {recordsetTypes
-                        .filter((type) => type !== "NS" || allowDelegation)
+                        .filter(
+                          (type) =>
+                            (type !== "NS" || allowDelegation) &&
+                            (!isServiceBindingRecordsetType(type) ||
+                              serviceBindingRevision.data === true),
+                        )
                         .map((type) => (
                           <SelectItem key={type} value={type}>
                             {type}

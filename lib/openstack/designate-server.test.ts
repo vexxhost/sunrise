@@ -1089,6 +1089,18 @@ describe("Designate project reads", () => {
     ],
     ["CAA", "@", '0 issue "letsencrypt.org"', "0 issue letsencrypt.org"],
     ["NS", "child", "ns1.example.org", "ns1.example.org."],
+    [
+      "HTTPS",
+      "@",
+      '1 edge.example.org. alpn="h2,h3" port="443"',
+      "1 edge.example.org. alpn=h2,h3 port=443",
+    ],
+    [
+      "SVCB",
+      "_dns",
+      '1 resolver.example.org. alpn="h2" dohpath="/dns-query{?dns}"',
+      "1 resolver.example.org. alpn=h2 dohpath=/dns-query{?dns}",
+    ],
   ])(
     "creates a %s recordset with Designate's value format",
     async (type, name, input, expected) => {
