@@ -70,6 +70,8 @@ interface DataTableBaseProps<TData, TValue> {
   resourceName: string;
   emptyIcon: React.ComponentType<{ className?: string }>;
   onPageRowsChange?: (rows: TData[]) => void;
+  // Use the source rows when async cell data can change without a new list.
+  paginationResetKey?: readonly unknown[];
 }
 
 type DataTableSelectionProps<TData> =
@@ -97,6 +99,7 @@ export function DataTable<TData, TValue>({
   emptyIcon,
   rowActions = [],
   onPageRowsChange,
+  paginationResetKey,
   getRowId,
 }: DataTableProps<TData, TValue>) {
   "use no memo";
@@ -158,6 +161,7 @@ export function DataTable<TData, TValue>({
     data,
     columns: tableColumns,
     getRowId,
+    autoResetPageIndex: paginationResetKey === undefined ? undefined : false,
     getCoreRowModel: getCoreRowModel(),
     manualPagination: serverPages,
     manualFiltering: serverPages,
@@ -180,6 +184,11 @@ export function DataTable<TData, TValue>({
       globalFilter,
     },
   });
+
+  const { sorting } = table.getState();
+  React.useEffect(() => {
+    if (paginationResetKey !== undefined) table.setPageIndex(0);
+  }, [globalFilter, paginationResetKey, sorting, table]);
 
   const pageRows = table.getRowModel().rows;
   const pageRowOriginals = React.useMemo(
