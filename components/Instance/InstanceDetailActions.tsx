@@ -82,7 +82,7 @@ import {
   markServerTaskStateIfStatus,
   markServersDeleting,
 } from "@/lib/openstack/server-lifecycle";
-import type { Port, Server } from "@/types/openstack";
+import type { Server } from "@/types/openstack";
 
 type MetadataEntry = { id: number; key: string; value: string };
 
@@ -90,14 +90,12 @@ interface InstanceDetailActionsProps {
   projectId?: string;
   regionId?: string;
   server: Server;
-  ports: Port[];
 }
 
 export function InstanceDetailActions({
   projectId,
   regionId,
   server,
-  ports,
 }: InstanceDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -194,11 +192,9 @@ export function InstanceDetailActions({
       queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "ports"],
       }),
-      ...ports.map((port) =>
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "port", port.id],
-        }),
-      ),
+      queryClient.invalidateQueries({
+        queryKey: [regionId, projectId, "port"],
+      }),
     ]);
   };
 
@@ -442,7 +438,7 @@ export function InstanceDetailActions({
               Attach volume
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!attachmentChangesAvailable || ports.length === 0}
+              disabled={!attachmentChangesAvailable || !regionId || !projectId}
               onClick={() => setSecurityGroupsOpen(true)}
             >
               <ShieldCheck className="size-4" />
@@ -518,7 +514,6 @@ export function InstanceDetailActions({
         open={securityGroupsOpen}
         onOpenChange={setSecurityGroupsOpen}
         onComplete={refresh}
-        ports={ports}
         projectId={projectId}
         regionId={regionId}
         server={server}

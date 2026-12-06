@@ -18,6 +18,7 @@ import {
   addressGroupsQueryOptions,
   availableNetworkZoneNames,
   isOwnedAddressGroup,
+  instanceNetworkCatalogQueryOptions,
   networkIpAvailabilityQueryOptions,
   networkAvailabilityZonesQueryOptions,
   portsQueryOptions,
@@ -82,6 +83,33 @@ describe("Neutron query options", () => {
       "project-a",
       "network-a",
     );
+  });
+
+  it("distinguishes an unavailable port catalog from a successful empty project", async () => {
+    const query = instanceNetworkCatalogQueryOptions(
+      "RegionOne",
+      "project-a",
+      "ports",
+    );
+    const read = query.queryFn as () => Promise<unknown>;
+    mockedOpenstack
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ports: [] });
+
+    await expect(read()).rejects.toThrow(
+      "Unable to read the networking catalog.",
+    );
+    await expect(read()).resolves.toEqual([]);
+    expect(query.queryKey).not.toEqual(
+      portsQueryOptions("RegionOne", "project-a").queryKey,
+    );
+    expect(mockedOpenstack).toHaveBeenLastCalledWith({
+      regionId: "RegionOne",
+      serviceType: "network",
+      serviceName: "neutron",
+      path: "/v2.0/ports?project_id=project-a",
+      errorMode: "throw",
+    });
   });
 
   it("loads the availability-zone catalog through the constrained read action", async () => {

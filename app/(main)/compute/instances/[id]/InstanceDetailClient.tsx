@@ -1,6 +1,7 @@
 "use client";
 
-import { useSuspenseQuery, useSuspenseQueries } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InstanceOverview } from "@/components/Instance/InstanceOverview";
 import { Interfaces } from "@/components/Instance/Interfaces";
@@ -14,18 +15,14 @@ import { InstanceFloatingIps } from "@/components/Instance/InstanceFloatingIps";
 import {
   flavorsQueryOptions,
   serverQueryOptions,
-  serverInterfacesQueryOptions,
 } from "@/hooks/queries/useServers";
-import {
-  networksQueryOptions,
-  portQueryOptions,
-  portsQueryOptions,
-  securityGroupsQueryOptions,
-} from "@/hooks/queries/useNetworks";
+import { instanceNetworkCatalogQueryOptions } from "@/hooks/queries/useNetworks";
+import { useInstanceInterfaces } from "@/hooks/queries/useInstanceInterfaces";
 import { usePathname } from "next/navigation";
-import { useMemo } from "react";
 import { isInstanceDetailTab, type InstanceDetailTab } from "./tabs";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import {
   formatServerActivity,
@@ -73,55 +70,35 @@ export function InstanceDetailClient({
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
-  const { data: interfaceAttachments } = useSuspenseQuery(
-    serverInterfacesQueryOptions(regionId, projectId, serverId),
-  );
   const { data: flavors } = useSuspenseQuery(
     flavorsQueryOptions(regionId, projectId),
   );
-  const { data: allPorts } = useSuspenseQuery(
-    portsQueryOptions(regionId, projectId),
-  );
-  const { data: networks } = useSuspenseQuery(
-    networksQueryOptions(regionId, projectId),
-  );
-  const { data: securityGroups } = useSuspenseQuery(
-    securityGroupsQueryOptions(regionId, projectId),
-  );
   const resolvedFlavor = resolveServerFlavor(server, flavors);
-
-  const portIds = useMemo(() => {
-    return interfaceAttachments.map((attachment) => attachment.port_id);
-  }, [interfaceAttachments]);
-
-  // Fetch all ports in parallel using useSuspenseQueries
-  const portQueries = useSuspenseQueries({
-    queries: portIds.map((id) => portQueryOptions(regionId, projectId, id)),
-  });
-
-  // Get ports data
-  const ports = useMemo(() => {
-    return portQueries.map((query) => query.data);
-  }, [portQueries]);
-
-  // Enrich ports with network names
-  const networkPorts = useMemo(() => {
-    const networksMap = new Map(
-      networks.map((network) => [network.id, network]),
-    );
-
-    return ports.map((port) => {
-      const network = networksMap.get(port.network_id);
-      return {
-        ...port,
-        network_name: network?.name || "",
-      };
-    });
-  }, [networks, ports]);
 
   const pathnameTab = pathname.split("/").filter(Boolean).at(-1);
   const selectedTab =
     pathnameTab && isInstanceDetailTab(pathnameTab) ? pathnameTab : activeTab;
+  const networkingOpen = selectedTab === "interfaces";
+  const interfaces = useInstanceInterfaces(
+    regionId,
+    projectId,
+    serverId,
+    networkingOpen,
+  );
+  const networksQuery = useQuery({
+    ...instanceNetworkCatalogQueryOptions(regionId, projectId, "networks"),
+    enabled: networkingOpen && Boolean(regionId && projectId),
+  });
+  const networks = networksQuery.isSuccess ? networksQuery.data : [];
+  const networkNames = new Map(networks.map(({ id, name }) => [id, name]));
+  const networkPorts = interfaces.ports.map((port) => ({
+    ...port,
+    network_name: networkNames.get(port.network_id) ?? "",
+  }));
+  const canModifyNetworking =
+    interfaces.complete &&
+    !interfaces.fetching &&
+    canModifyServerAttachments(server);
 
   const handleTabChange = (value: string) => {
     if (!isInstanceDetailTab(value)) return;
@@ -173,7 +150,6 @@ export function InstanceDetailClient({
         </div>
         <InstanceDetailActions
           server={server}
-          ports={networkPorts}
           projectId={projectId}
           regionId={regionId}
         />
@@ -228,19 +204,48 @@ export function InstanceDetailClient({
           value="interfaces"
           className={`${tabContentClass} space-y-6`}
         >
-          <div className="rounded-md border">
-            <Interfaces
-              allPorts={allPorts}
-              canModify={canModifyServerAttachments(server)}
-              networkPorts={networkPorts || []}
-              networks={networks}
-              projectId={projectId}
-              regionId={regionId}
-              securityGroups={securityGroups}
-              serverId={server.id}
-            />
-          </div>
-          {regionId && projectId ? (
+          {interfaces.failed || networksQuery.isError ? (
+            <MutationAlert variant="warning">
+              <p>
+                {interfaces.failed
+                  ? interfaces.unavailableIds.length > 0
+                    ? `Unavailable interfaces: ${interfaces.unavailableIds.join(", ")}`
+                    : "Instance interfaces unavailable."
+                  : "Network details unavailable. Floating IPs cannot be loaded."}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                loading={interfaces.fetching || networksQuery.isFetching}
+                onClick={() => {
+                  if (interfaces.failed) void interfaces.refetch();
+                  if (networksQuery.isError) void networksQuery.refetch();
+                }}
+              >
+                <RefreshCw />
+                Retry networking
+              </Button>
+            </MutationAlert>
+          ) : interfaces.loading ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading instance interfaces...
+            </p>
+          ) : null}
+          {interfaces.complete || networkPorts.length > 0 ? (
+            <div className="rounded-md border">
+              <Interfaces
+                canModify={canModifyNetworking}
+                networkPorts={networkPorts}
+                networks={networks}
+                projectId={projectId}
+                regionId={regionId}
+                serverId={server.id}
+              />
+            </div>
+          ) : null}
+          {interfaces.complete && regionId && projectId ? (
             <InterfaceDns
               designateAvailable={designateAvailable}
               ports={networkPorts}
@@ -248,10 +253,13 @@ export function InstanceDetailClient({
               serverId={server.id}
             />
           ) : null}
-          {regionId && projectId ? (
+          {interfaces.complete &&
+          networksQuery.isSuccess &&
+          regionId &&
+          projectId ? (
             <InstanceFloatingIps
               key={`${regionId}:${projectId}:${server.id}`}
-              canModify={canModifyServerAttachments(server)}
+              canModify={canModifyNetworking && !networksQuery.isFetching}
               designateAvailable={designateAvailable}
               externalNetworkIds={networks
                 .filter((network) => network["router:external"])

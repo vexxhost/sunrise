@@ -17,6 +17,7 @@ vi.mock("@/lib/openstack/nova-server-page-actions", () => ({
 import { openstack } from "@/lib/openstack/actions";
 import {
   instanceListQueryOptions,
+  serverInterfacesQueryOptions,
   serversQueryOptions,
 } from "@/hooks/queries/useServers";
 import { listProjectNovaServersByTags } from "@/lib/openstack/nova-tag-filter-actions";
@@ -24,6 +25,24 @@ import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-acti
 
 const mockedOpenstack = vi.mocked(openstack);
 const mockedListByTags = vi.mocked(listProjectNovaServersByTags);
+
+it("only treats a valid empty Nova interface response as no attachments", async () => {
+  mockedOpenstack
+    .mockReset()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ interfaceAttachments: [{ port_id: "" }] })
+    .mockResolvedValueOnce({ interfaceAttachments: [] });
+  const query = serverInterfacesQueryOptions(
+    "RegionOne",
+    "project-a",
+    "server-a",
+  );
+  const read = query.queryFn as () => Promise<unknown>;
+
+  await expect(read()).rejects.toThrow("Unable to read instance interfaces.");
+  await expect(read()).rejects.toThrow("Unable to read instance interfaces.");
+  await expect(read()).resolves.toEqual([]);
+});
 
 describe("serversQueryOptions", () => {
   beforeEach(() => {
