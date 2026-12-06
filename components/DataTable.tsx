@@ -28,7 +28,10 @@ import { useColumnVisibility } from "@/hooks/useColumnVisibility";
 import { useColumnOrder } from "@/hooks/useColumnOrder";
 import { useGlobalFilter, createGlobalFilterFn } from "@/hooks/useGlobalFilter";
 import { ensureRequiredDataTableColumn } from "@/lib/data-table-columns";
-import { DATA_TABLE_PAGE_SIZES } from "@/lib/data-table-pagination";
+import {
+  clampDataTablePageIndex,
+  DATA_TABLE_PAGE_SIZES,
+} from "@/lib/data-table-pagination";
 import { formatAge } from "@/lib/openstack/time";
 import {
   resourceDetailHref,
@@ -70,6 +73,8 @@ interface DataTableBaseProps<TData, TValue> {
   resourceName: string;
   emptyIcon: React.ComponentType<{ className?: string }>;
   onPageRowsChange?: (rows: TData[]) => void;
+  // Use the source rows when async cell data can change without a new list.
+  paginationResetKey?: readonly unknown[];
 }
 
 type DataTableSelectionProps<TData> =
@@ -97,6 +102,7 @@ export function DataTable<TData, TValue>({
   emptyIcon,
   rowActions = [],
   onPageRowsChange,
+  paginationResetKey,
   getRowId,
 }: DataTableProps<TData, TValue>) {
   "use no memo";
@@ -105,6 +111,7 @@ export function DataTable<TData, TValue>({
   const { globalFilter, setGlobalFilter } = useGlobalFilter();
   // A server page is already filtered and sorted.
   const serverPages = serverPageNavigation !== undefined;
+  const preserveClientPage = !serverPages && paginationResetKey !== undefined;
 
   // Build columns array conditionally including checkbox column
   const tableColumns = React.useMemo(() => {
@@ -158,6 +165,7 @@ export function DataTable<TData, TValue>({
     data,
     columns: tableColumns,
     getRowId,
+    autoResetPageIndex: preserveClientPage ? false : undefined,
     getCoreRowModel: getCoreRowModel(),
     manualPagination: serverPages,
     manualFiltering: serverPages,
@@ -180,6 +188,25 @@ export function DataTable<TData, TValue>({
       globalFilter,
     },
   });
+
+  const {
+    pagination: { pageIndex },
+    sorting,
+  } = table.getState();
+  const pageCount = preserveClientPage ? table.getPageCount() : 0;
+  React.useEffect(() => {
+    if (preserveClientPage) table.setPageIndex(0);
+  }, [globalFilter, paginationResetKey, preserveClientPage, sorting, table]);
+
+  React.useEffect(() => {
+    if (
+      preserveClientPage &&
+      clampDataTablePageIndex(pageIndex, pageCount) !== pageIndex
+    ) {
+      // Use the latest index so a simultaneous filter or sort reset wins.
+      table.setPageIndex((index) => clampDataTablePageIndex(index, pageCount));
+    }
+  }, [pageCount, pageIndex, preserveClientPage, table]);
 
   const pageRows = table.getRowModel().rows;
   const pageRowOriginals = React.useMemo(

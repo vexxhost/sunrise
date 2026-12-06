@@ -11,8 +11,7 @@ import {
   InstanceLifecycleDialog,
   type InstanceMutationKind,
 } from "@/components/Instance/InstanceLifecycleDialog";
-import { Volume } from "@/types/openstack";
-import { Image, Server } from "@/types/openstack";
+import type { Server } from "@/types/openstack";
 import {
   CircleStop,
   Play,
@@ -27,7 +26,10 @@ import {
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
-import { imagesQueryOptions } from "@/hooks/queries/useImages";
+import {
+  imageQueryOptions,
+  imagesQueryOptions,
+} from "@/hooks/queries/useImages";
 import { Badge } from "@/components/ui/badge";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ColumnDef } from "@tanstack/react-table";
@@ -51,6 +53,10 @@ import {
 } from "@/lib/openstack/server-lifecycle";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
 import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
+import {
+  getServerImageId,
+  getServerImageLookupTargets,
+} from "@/lib/openstack/server-images";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
@@ -98,20 +104,9 @@ interface InstancesClientProps {
   tagFilterError?: string;
 }
 
-function getServerImageId(
-  server: Server,
-  volumeImageIds: Record<string, string>,
-) {
-  if (server.image && typeof server.image === "object" && server.image.id) {
-    return server.image.id;
-  }
-
-  const attachedVolumes = server["os-extended-volumes:volumes_attached"];
-  return volumeImageIds[attachedVolumes?.[0]?.id];
-}
-
 type ServerTableRow = Server & {
   imageId?: string;
+  imageUnavailable: boolean;
   imageOsLabel: string;
   imageOsSlug: string;
   imageOsText?: string;
@@ -289,47 +284,98 @@ export function InstancesClient({
     flavorsQueryOptions(regionId, projectId),
   );
 
-  // Process volume image IDs
-  const volumeImageIds = useMemo(() => {
-    return volumesData.reduce(
-      (acc: { [key: string]: string }, volume: Volume) => {
-        if (volume.volume_image_metadata) {
-          acc[volume.id] = volume.volume_image_metadata.image_id;
-        }
-        return acc;
-      },
-      {},
-    );
-  }, [volumesData]);
+  const imageIdsByServer = useMemo(() => {
+    const volumeImageIds = new Map<string, string>();
+    for (const volume of volumesData) {
+      const imageId = volume.volume_image_metadata?.image_id;
+      if (imageId) volumeImageIds.set(volume.id, imageId);
+    }
+    const ids = new Map<string, string>();
+    for (const server of serversData) {
+      const id = getServerImageId(server, volumeImageIds);
+      if (id) ids.set(server.id, id);
+    }
+    return ids;
+  }, [serversData, volumesData]);
+  const imagesById = useMemo(
+    () => new Map(imagesData.map((image) => [image.id, image])),
+    [imagesData],
+  );
+  const imageLookupTargets = useMemo(
+    () =>
+      getServerImageLookupTargets(
+        imageIdsByServer,
+        imagesById,
+        new Set(visiblePageServers.map(({ id }) => id)),
+      ),
+    [imageIdsByServer, imagesById, visiblePageServers],
+  );
+  const { detailsById, isRefetching: isRefetchingImageDetails } = useQueries({
+    queries: imageLookupTargets.map(({ imageId, visible }) => ({
+      ...imageQueryOptions(regionId, projectId, imageId),
+      enabled: !!regionId && !!projectId && visible,
+      retry: false,
+      refetchOnReconnect: false,
+    })),
+    combine: (results) => ({
+      detailsById: Object.fromEntries(
+        results.map(({ data, isError }, index) => {
+          const { imageId } = imageLookupTargets[index];
+          return [
+            imageId,
+            {
+              image: !isError && data?.id === imageId ? data : undefined,
+              unavailable:
+                isError || (data !== undefined && data.id !== imageId),
+            },
+          ];
+        }),
+      ),
+      isRefetching: results.some((result) => result.isRefetching),
+    }),
+  });
 
-  // Process images map by ID. Glance image names are not unique.
-  const imagesById = useMemo(() => {
-    const imagesMap: { [key: string]: Image } = {};
-    imagesData.forEach((image: Image) => {
-      imagesMap[image.id] = image;
-    });
-    return imagesMap;
-  }, [imagesData]);
+  const refreshInstances = () =>
+    Promise.all([
+      refetchServers(),
+      queryClient.refetchQueries({
+        queryKey: [regionId, projectId, "image"],
+        type: "active",
+      }),
+    ]);
 
   const servers = useMemo<ServerTableRow[]>(() => {
     return serversData.map((server) => {
       const visibleServer = pendingDeletionIds.has(server.id)
         ? markServersDeleting([server], pendingDeletionIds)[0]
         : server;
-      const imageId = getServerImageId(visibleServer, volumeImageIds);
-      const image = imageId ? imagesById[imageId] : undefined;
+      const imageId = imageIdsByServer.get(server.id);
+      const detail = imageId ? detailsById[imageId] : undefined;
+      const image = imageId
+        ? (imagesById.get(imageId) ?? detail?.image)
+        : undefined;
       const imageOs = imageOperatingSystemMetadata(image);
 
       return {
         ...visibleServer,
         imageId,
-        imageName: image?.name || "",
+        imageName: image ? image.name || "Unnamed image" : "",
+        imageUnavailable:
+          !!imageId && (!regionId || !projectId || !!detail?.unavailable),
         imageOsLabel: imageOs?.label ?? "VM",
         imageOsSlug: imageOs?.slug ?? "vm",
         imageOsText: imageOs?.known ? imageOs.version : imageOs?.label,
       };
     });
-  }, [imagesById, pendingDeletionIds, serversData, volumeImageIds]);
+  }, [
+    detailsById,
+    imageIdsByServer,
+    imagesById,
+    pendingDeletionIds,
+    projectId,
+    regionId,
+    serversData,
+  ]);
 
   const columns = useMemo(
     (): ColumnDef<ServerTableRow>[] => [
@@ -360,12 +406,27 @@ export function InstancesClient({
         accessorKey: "imageName",
         header: "Image Name",
         cell: ({ row }) => {
+          const { imageId, imageName, imageUnavailable } = row.original;
+          if (!imageName) {
+            return (
+              <span
+                className="flex min-h-9 items-center text-muted-foreground"
+                title={imageId}
+              >
+                {!imageId
+                  ? "-"
+                  : imageUnavailable
+                    ? "Image unavailable"
+                    : "Loading image..."}
+              </span>
+            );
+          }
           const content = (
             <div
               className="flex w-64 max-w-64 min-w-0 flex-col gap-0.5"
-              title={`${row.original.imageName || "-"}\n${row.original.imageOsLabel}`}
+              title={`${imageName}\n${row.original.imageOsLabel}`}
             >
-              <FadedTableText value={row.original.imageName || "-"} />
+              <FadedTableText value={imageName} />
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 <OsIcon
                   className="size-3.5"
@@ -381,9 +442,9 @@ export function InstancesClient({
             </div>
           );
 
-          return row.original.imageId ? (
+          return imageId ? (
             <ResourceLink
-              href={`/compute/images/${encodeURIComponent(row.original.imageId)}`}
+              href={resourceDetailHref("image", imageId)}
               className="block w-fit max-w-full"
             >
               {content}
@@ -540,8 +601,9 @@ export function InstancesClient({
         }
         data={servers}
         getRowId={(server) => server.id}
-        isRefetching={isRefetchingServers}
-        refetch={refetchServers}
+        isRefetching={isRefetchingServers || isRefetchingImageDetails}
+        refetch={refreshInstances}
+        paginationResetKey={serversData}
         columns={columns}
         resourceName="instance"
         emptyIcon={ServerIcon}
