@@ -21,13 +21,13 @@ import {
   listDesignateZones,
   listIncomingDesignateZoneRecordsets,
   listIncomingDesignateZones,
-  mutateDesignatePrimaryZone,
+  mutateDesignateZone,
   mutateDesignateRecordset,
   resolveDesignate,
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import type { RecordsetMutation } from "@/lib/openstack/designate-recordset-input";
-import type { PrimaryZoneMutation } from "@/lib/openstack/designate-zone-input";
+import type { ZoneMutation } from "@/lib/openstack/designate-zone-input";
 import type { ZoneTransferMutation } from "@/lib/openstack/designate-transfer-input";
 import {
   getDesignateZoneTransferKey,
@@ -137,11 +137,11 @@ export async function listDesignateRecordsetsAction(
   return listDesignateRecordsets({ regionId, projectId }, zoneId);
 }
 
-export async function mutateDesignatePrimaryZoneAction(
+export async function mutateDesignateZoneAction(
   scope: { regionId: string; projectId: string },
-  input: PrimaryZoneMutation,
+  input: ZoneMutation,
 ) {
-  return mutateDesignatePrimaryZone(scope, input);
+  return mutateDesignateZone(scope, input);
 }
 
 export async function mutateDesignateRecordsetAction(

@@ -1,13 +1,14 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
   type ReactNode,
   useEffect,
   useId,
+  useRef,
   useState,
   useTransition,
 } from "react";
@@ -26,16 +27,26 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { globalSearchIndexKey } from "@/lib/global-search";
-import { mutateDesignatePrimaryZoneAction } from "@/lib/openstack/designate-actions";
+import { mutateDesignateZoneAction } from "@/lib/openstack/designate-actions";
 import type { DesignateZone } from "@/lib/openstack/designate-server";
 import {
   canChangePrimaryZone,
+  canDeleteZone,
+  canRefreshSecondaryZone,
   MAX_ZONE_DESCRIPTION,
   MAX_ZONE_NAME,
   MAX_ZONE_TTL,
-  type PrimaryZoneMutation,
+  secondaryZonePrimaryServersSchema,
+  type ZoneMutation,
 } from "@/lib/openstack/designate-zone-input";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
@@ -103,10 +114,13 @@ export function DesignateZoneEditorDialog({
   const [initial, setInitial] = useState(() => zoneFormFields(zone));
   const [form, setForm] = useState(initial);
   const [version, setVersion] = useState(zone?.version);
+  const [type, setType] = useState<"PRIMARY" | "SECONDARY">("PRIMARY");
+  const [primaryServers, setPrimaryServers] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
   const edit = Boolean(zone);
-  const title = edit ? "Edit zone" : "Create primary zone";
+  const title = edit ? "Edit zone" : "Create DNS zone";
+  const secondary = !edit && type === "SECONDARY";
   const changed = (key: keyof typeof form) =>
     form[key].trim() !== initial[key].trim();
   const dirty = changed("email") || changed("description") || changed("ttl");
@@ -119,6 +133,8 @@ export function DesignateZoneEditorDialog({
       setInitial(current);
       setForm(current);
       setVersion(zone?.version);
+      setType("PRIMARY");
+      setPrimaryServers("");
       setError(undefined);
     }
     onOpenChange(next);
@@ -128,7 +144,22 @@ export function DesignateZoneEditorDialog({
     event.preventDefault();
     if (pending || !editable || (edit && !dirty)) return;
     const ttl = form.ttl === "" ? undefined : Number(form.ttl);
-    const input: PrimaryZoneMutation = zone
+    const masters = secondary
+      ? secondaryZonePrimaryServersSchema.safeParse(
+          primaryServers
+            .split(/\r?\n/)
+            .map((server) => server.trim())
+            .filter(Boolean),
+        )
+      : undefined;
+    if (masters && !masters.success) {
+      setError(
+        masters.error.issues[0]?.message ?? "Review the primary servers.",
+      );
+      return;
+    }
+    setError(undefined);
+    const input: ZoneMutation = zone
       ? {
           operation: "update",
           zoneId: zone.id,
@@ -139,10 +170,19 @@ export function DesignateZoneEditorDialog({
             ttl: changed("ttl") ? ttl : undefined,
           },
         }
-      : { operation: "create", fields: { ...form, ttl } };
+      : masters
+        ? {
+            operation: "create-secondary",
+            fields: {
+              name: form.name,
+              description: form.description,
+              masters: masters.data,
+            },
+          }
+        : { operation: "create", fields: { ...form, ttl } };
     startTransition(async () => {
       try {
-        const result = await mutateDesignatePrimaryZoneAction(scope, input);
+        const result = await mutateDesignateZoneAction(scope, input);
         if (!result.ok) {
           setError(result.error.message);
           if (result.error.code === "conflict" && zone) {
@@ -183,61 +223,111 @@ export function DesignateZoneEditorDialog({
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription className="[overflow-wrap:anywhere]">
-              {zone?.name ?? "Primary DNS zone in the active project."}
+              {zone?.name ?? "DNS zone in the active project."}
             </DialogDescription>
           </DialogHeader>
           {!edit && (
+            <>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-type`}>Zone type</Label>
+                <Select
+                  value={type}
+                  disabled={pending}
+                  onValueChange={(value) => {
+                    if (value !== "PRIMARY" && value !== "SECONDARY") return;
+                    setType(value);
+                    setError(undefined);
+                  }}
+                >
+                  <SelectTrigger id={`${formId}-type`} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="PRIMARY">Primary</SelectItem>
+                    <SelectItem value="SECONDARY">Secondary</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-name`}>Zone name</Label>
+                <Input
+                  id={`${formId}-name`}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="example.org."
+                  maxLength={MAX_ZONE_NAME}
+                  required
+                  disabled={pending}
+                  value={form.name}
+                  onChange={(event) =>
+                    setForm({ ...form, name: event.target.value })
+                  }
+                />
+              </div>
+            </>
+          )}
+          {secondary ? (
             <div className="space-y-1.5">
-              <Label htmlFor={`${formId}-name`}>Zone name</Label>
-              <Input
-                id={`${formId}-name`}
+              <Label htmlFor={`${formId}-primary-servers`}>
+                Primary servers
+              </Label>
+              <Textarea
+                id={`${formId}-primary-servers`}
+                aria-describedby={`${formId}-primary-servers-help`}
+                className="resize-y font-mono"
+                placeholder={"192.0.2.10\n192.0.2.11:5300"}
+                rows={3}
+                required
+                disabled={pending}
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="example.org."
-                maxLength={MAX_ZONE_NAME}
-                required
-                disabled={pending}
-                value={form.name}
-                onChange={(event) =>
-                  setForm({ ...form, name: event.target.value })
-                }
+                value={primaryServers}
+                onChange={(event) => setPrimaryServers(event.target.value)}
               />
+              <p
+                id={`${formId}-primary-servers-help`}
+                className="text-sm text-muted-foreground"
+              >
+                One IPv4 address per line. Port 53 is used unless a port is
+                specified.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-email`}>SOA email</Label>
+                <Input
+                  id={`${formId}-email`}
+                  type="email"
+                  placeholder="dns-admin@example.org"
+                  maxLength={255}
+                  required
+                  disabled={pending}
+                  value={form.email}
+                  onChange={(event) =>
+                    setForm({ ...form, email: event.target.value })
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${formId}-ttl`}>Default TTL (seconds)</Label>
+                <Input
+                  id={`${formId}-ttl`}
+                  type="number"
+                  min={0}
+                  max={MAX_ZONE_TTL}
+                  step={1}
+                  placeholder={edit ? undefined : "Cloud default"}
+                  required={edit && initial.ttl !== ""}
+                  disabled={pending}
+                  value={form.ttl}
+                  onChange={(event) =>
+                    setForm({ ...form, ttl: event.target.value })
+                  }
+                />
+              </div>
             </div>
           )}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formId}-email`}>SOA email</Label>
-              <Input
-                id={`${formId}-email`}
-                type="email"
-                placeholder="dns-admin@example.org"
-                maxLength={255}
-                required
-                disabled={pending}
-                value={form.email}
-                onChange={(event) =>
-                  setForm({ ...form, email: event.target.value })
-                }
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formId}-ttl`}>Default TTL (seconds)</Label>
-              <Input
-                id={`${formId}-ttl`}
-                type="number"
-                min={0}
-                max={MAX_ZONE_TTL}
-                step={1}
-                placeholder={edit ? undefined : "Cloud default"}
-                required={edit && initial.ttl !== ""}
-                disabled={pending}
-                value={form.ttl}
-                onChange={(event) =>
-                  setForm({ ...form, ttl: event.target.value })
-                }
-              />
-            </div>
-          </div>
           <div className="space-y-1.5">
             <Label htmlFor={`${formId}-description`}>Description</Label>
             <Textarea
@@ -293,15 +383,17 @@ export function DesignateZoneDetailActions({
     return () => window.clearInterval(timer);
   }, [router, provisioning]);
 
-  if (zone.type !== "PRIMARY") return null;
+  if (zone.type !== "PRIMARY" && zone.type !== "SECONDARY") return null;
 
   return (
     <div className="flex flex-wrap gap-2">
-      <DesignateZoneEditor scope={scope} zone={zone} />
+      {zone.type === "PRIMARY" && (
+        <DesignateZoneEditor scope={scope} zone={zone} />
+      )}
       <Button
         variant="outline"
         tone="danger"
-        disabled={!canChangePrimaryZone(zone, "delete")}
+        disabled={!canDeleteZone(zone)}
         onClick={() => setDeleteOpen(true)}
       >
         <Trash2 /> Delete
@@ -314,6 +406,99 @@ export function DesignateZoneDetailActions({
           onDeleted={() => router.replace("/dns/zones")}
         />
       )}
+    </div>
+  );
+}
+
+export function DesignateSecondaryZoneRefresh({
+  scope,
+  zone,
+  hasPrimaryServers,
+  transferredAt,
+}: {
+  scope: Scope;
+  zone: DesignateZone;
+  hasPrimaryServers: boolean;
+  transferredAt?: string | null;
+}) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { regionId, projectId } = scope;
+  const { id } = zone;
+  const lastTransfer = useRef(transferredAt);
+  const [request, setRequest] = useState<{ before?: string | null }>();
+  const [expired, setExpired] = useState(false);
+  const [error, setError] = useState<string>();
+  const [pending, startTransition] = useTransition();
+  const observed = Boolean(
+    request && transferredAt && transferredAt !== request.before,
+  );
+  const waiting = Boolean(request && !observed && !expired);
+  const allowed = hasPrimaryServers && canRefreshSecondaryZone(zone);
+
+  useEffect(() => {
+    if (lastTransfer.current === transferredAt) return;
+    lastTransfer.current = transferredAt;
+    void queryClient.invalidateQueries({
+      queryKey: [regionId, projectId, "designate", "zones", id, "recordsets"],
+      exact: true,
+    });
+  }, [queryClient, regionId, projectId, id, transferredAt]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") router.refresh();
+    }, 3_000);
+    const timeout = window.setTimeout(() => setExpired(true), 45_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(timeout);
+    };
+  }, [router, waiting]);
+
+  function refresh() {
+    if (!allowed || pending || waiting) return;
+    setRequest(undefined);
+    setExpired(false);
+    setError(undefined);
+    startTransition(async () => {
+      try {
+        const result = await mutateDesignateZoneAction(scope, {
+          operation: "refresh-secondary",
+          zoneId: id,
+        });
+        if (result.ok) setRequest({ before: transferredAt });
+        else setError(result.error.message);
+        router.refresh();
+      } catch {
+        setError("Could not confirm the transfer check request.");
+      }
+    });
+  }
+
+  return (
+    <div className="space-y-2">
+      <Button
+        variant="outline"
+        size="sm"
+        loading={pending}
+        disabled={!allowed || waiting}
+        onClick={refresh}
+      >
+        <RefreshCw /> Check for updates
+      </Button>
+      {error ? (
+        <MutationAlert>{error}</MutationAlert>
+      ) : request ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {observed
+            ? "New transfer received."
+            : expired
+              ? "No new transfer observed. The zone may already be current."
+              : "Transfer check requested."}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -335,15 +520,14 @@ export function DesignateZoneDeleteDialog({
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
-  const canDelete =
-    confirmation === zone.name && canChangePrimaryZone(zone, "delete");
+  const canDelete = confirmation === zone.name && canDeleteZone(zone);
 
   function confirmDelete() {
     if (pending || !canDelete) return;
     setError(undefined);
     startTransition(async () => {
       try {
-        const result = await mutateDesignatePrimaryZoneAction(scope, {
+        const result = await mutateDesignateZoneAction(scope, {
           operation: "delete",
           zoneId: zone.id,
           confirmation,
@@ -384,8 +568,10 @@ export function DesignateZoneDeleteDialog({
       description={
         <>
           Delete{" "}
-          <strong className="[overflow-wrap:anywhere]">{zone.name}</strong> and
-          all of its recordsets? This cannot be undone.
+          <strong className="[overflow-wrap:anywhere]">{zone.name}</strong>
+          {zone.type === "SECONDARY"
+            ? " and its transferred records from Designate? The upstream zone will not be changed."
+            : " and all of its recordsets? This cannot be undone."}
         </>
       }
       variant="destructive"

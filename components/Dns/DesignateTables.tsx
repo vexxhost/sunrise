@@ -54,7 +54,10 @@ import {
   ownsEditableRecordset,
   type RecordsetMutation,
 } from "@/lib/openstack/designate-recordset-input";
-import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
+import {
+  canChangePrimaryZone,
+  canDeleteZone,
+} from "@/lib/openstack/designate-zone-input";
 import {
   resourceDetailHref,
   sharedDnsZoneHref,
@@ -300,7 +303,11 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
     zoneId: string;
   } | null>(null);
   const openAction = useCallback((action: ZoneAction, zone: DesignateZone) => {
-    if (canChangePrimaryZone(zone, action))
+    if (
+      action === "delete"
+        ? canDeleteZone(zone)
+        : canChangePrimaryZone(zone, "update")
+    )
       setTarget({ action, zoneId: zone.id });
   }, []);
   const columns = useMemo<ColumnDef<DesignateZone>[]>(
@@ -325,7 +332,7 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
               size="icon-sm"
               variant="ghost"
               tone="danger"
-              disabled={!canChangePrimaryZone(zone, "delete")}
+              disabled={!canDeleteZone(zone)}
               onClick={() => openAction("delete", zone)}
             >
               <Trash2 className="size-4" />
@@ -351,8 +358,7 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
         label: "Delete",
         icon: Trash2,
         variant: "destructive",
-        isDisabled: (rows) =>
-          rows.length !== 1 || !canChangePrimaryZone(rows[0], "delete"),
+        isDisabled: (rows) => rows.length !== 1 || !canDeleteZone(rows[0]),
         onClick: (rows) => {
           if (rows.length === 1) openAction("delete", rows[0]);
         },

@@ -26,7 +26,9 @@ import {
 } from "@/lib/openstack/designate-recordset-input";
 import {
   canChangePrimaryZone,
-  primaryZoneMutationSchema,
+  canDeleteZone,
+  canRefreshSecondaryZone,
+  zoneMutationSchema,
 } from "@/lib/openstack/designate-zone-input";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import {
@@ -733,11 +735,21 @@ export async function lookupSharedDesignateRecordsets(
 
 const zoneOperations = {
   create: ["POST", "create this DNS zone", "Zone creation requested."],
+  "create-secondary": [
+    "POST",
+    "create this secondary DNS zone",
+    "Secondary zone creation requested.",
+  ],
   update: ["PATCH", "update this DNS zone", "Zone update requested."],
   delete: ["DELETE", "delete this DNS zone", "Zone deletion requested."],
+  "refresh-secondary": [
+    "POST",
+    "check for an upstream DNS zone transfer",
+    "Transfer check requested.",
+  ],
 } as const;
 
-export async function mutateDesignatePrimaryZone(
+export async function mutateDesignateZone(
   scope: Scope,
   input: unknown,
 ): Promise<MutationResult<{ id: string } | null>> {
@@ -747,7 +759,7 @@ export async function mutateDesignatePrimaryZone(
     ...guarded.context.scope,
     regionId: guarded.context.scope.regionId!,
   };
-  const parsed = primaryZoneMutationSchema.safeParse(input);
+  const parsed = zoneMutationSchema.safeParse(input);
   if (!parsed.success) {
     return mutationFailure(
       {
@@ -760,6 +772,8 @@ export async function mutateDesignatePrimaryZone(
     );
   }
   const value = parsed.data;
+  const creating =
+    value.operation === "create" || value.operation === "create-secondary";
   const [method, actionLabel, successMessage] = zoneOperations[value.operation];
   const id = "zoneId" in value ? value.zoneId : undefined;
   const conflict = (message: string) =>
@@ -767,23 +781,40 @@ export async function mutateDesignatePrimaryZone(
   let connection;
   try {
     connection = await resolveDesignate(active);
-    if (value.operation !== "create") {
-      const { zone } = await readOwnedZone(
+    if (id) {
+      const { zone, payload } = await readOwnedZone(
         connection.read,
         active,
-        value.zoneId,
+        id,
       );
-      if (zone.type !== "PRIMARY") {
+      if (
+        (value.operation === "update" && zone.type !== "PRIMARY") ||
+        (value.operation === "delete" &&
+          zone.type !== "PRIMARY" &&
+          zone.type !== "SECONDARY") ||
+        (value.operation === "refresh-secondary" &&
+          (zone.type !== "SECONDARY" ||
+            !zoneDetailsSchema.parse(payload).masters?.length))
+      ) {
         return mutationFailure(
           {
             code: "validation-failed",
-            message: "Only primary zones can be changed here.",
+            message:
+              value.operation === "refresh-secondary"
+                ? "Only secondary zones with configured primary servers can be refreshed."
+                : "This action is not available for this zone type.",
             retryable: false,
           },
           active,
         );
       }
-      if (!canChangePrimaryZone(zone, value.operation)) {
+      const ready =
+        value.operation === "delete"
+          ? canDeleteZone(zone)
+          : value.operation === "refresh-secondary"
+            ? canRefreshSecondaryZone(zone)
+            : canChangePrimaryZone(zone, "update");
+      if (!ready) {
         return conflict(
           "This zone is not ready for that action. Refresh and try again.",
         );
@@ -813,12 +844,14 @@ export async function mutateDesignatePrimaryZone(
     return designatePreflightFailure(error, actionLabel, active);
   }
 
-  const body =
-    value.operation === "create"
-      ? { ...value.fields, type: "PRIMARY" }
-      : value.operation === "update"
-        ? value.fields
-        : undefined;
+  const body = creating
+    ? {
+        ...value.fields,
+        type: value.operation === "create" ? "PRIMARY" : "SECONDARY",
+      }
+    : value.operation === "update"
+      ? value.fields
+      : undefined;
   return executeOpenStackMutation({
     ...service,
     scope: active,
@@ -826,19 +859,32 @@ export async function mutateDesignatePrimaryZone(
     actionLabel,
     successMessage,
     endpointOverride: connection.endpoint,
-    path: connection.path(id ? `/v2/zones/${id}` : "/v2/zones"),
+    path: connection.path(
+      id
+        ? `/v2/zones/${id}${value.operation === "refresh-secondary" ? "/tasks/xfr" : ""}`
+        : "/v2/zones",
+    ),
     body,
     invalidates: ["/dns", "/dns/zones", ...(id ? [`/dns/zones/${id}`] : [])],
     ...(value.operation === "delete"
       ? { removedResource: { kind: "dns-zone", id: value.zoneId } as const }
       : {}),
     transform: (payload) => {
-      if (value.operation !== "create") return null;
+      if (!creating) return null;
       const zone = zoneSchema.parse(payload);
       if (!ownsZone(zone, active))
         throw new OpenStackPayloadError(
           "Designate returned a zone owned by another project",
         );
+      if (
+        value.operation === "create-secondary" &&
+        (zone.type !== "SECONDARY" ||
+          zone.name.toLowerCase() !== value.fields.name.toLowerCase())
+      ) {
+        throw new OpenStackPayloadError(
+          "Designate did not return the requested secondary zone",
+        );
+      }
       return { id: zone.id };
     },
   });

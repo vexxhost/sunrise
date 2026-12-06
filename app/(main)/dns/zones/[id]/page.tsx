@@ -1,7 +1,10 @@
 import { notFound, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
-import { DesignateZoneDetailActions } from "@/components/Dns/DesignateZoneActions";
+import {
+  DesignateSecondaryZoneRefresh,
+  DesignateZoneDetailActions,
+} from "@/components/Dns/DesignateZoneActions";
 import { DesignateZoneExportAction } from "@/components/Dns/DesignateZoneExportAction";
 import { DesignateZoneTransferOffer } from "@/components/Dns/DesignateZoneTransfers";
 import { DesignateZoneShares } from "@/components/Dns/DesignateZoneShares";
@@ -133,8 +136,21 @@ export default async function DesignateZonePage({
                 ) : null}
               </DetailField>
               <DetailField label="Last transferred">
-                {formatUtcTimestamp(zone.transferred_at)}
+                {zone.transferred_at
+                  ? formatUtcTimestamp(zone.transferred_at)
+                  : "Not yet transferred"}
               </DetailField>
+              {zone.type === "SECONDARY" && (
+                <DetailField label="Transfer check">
+                  <DesignateSecondaryZoneRefresh
+                    key={zoneKey}
+                    scope={{ regionId, projectId }}
+                    zone={zone}
+                    hasPrimaryServers={primaryServers.length > 0}
+                    transferredAt={zone.transferred_at}
+                  />
+                </DetailField>
+              )}
             </DetailSection>
           )}
           {attributes.length > 0 && (
