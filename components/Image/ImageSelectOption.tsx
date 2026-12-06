@@ -21,6 +21,7 @@ import {
 import { imageOperatingSystemMetadata } from "@/lib/openstack/image-metadata";
 import { cn } from "@/lib/utils";
 import type { Image } from "@/types/openstack";
+import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 
 export function formatImageSelectionSize(
   size: number | null | undefined,
@@ -32,7 +33,7 @@ export function formatImageSelectionSize(
   return bytes(size, { unitSeparator: " " }) ?? "Size unavailable";
 }
 
-export function ImageSelectOption({ image }: { image: Image }) {
+export function ImageSelectOption({ image }: { image: GlanceImageChoice }) {
   const metadata = imageOperatingSystemMetadata(image);
   const size = formatImageSelectionSize(image.size);
   const details = [

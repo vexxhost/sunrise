@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { ImagePicker } from "@/components/Image/ImageSelectOption";
+import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,6 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { imagesQueryOptions } from "@/hooks/queries/useImages";
 import {
   networksQueryOptions,
   securityGroupsQueryOptions,
@@ -63,6 +62,7 @@ import {
   quotaQueryUnavailableMessage,
 } from "@/hooks/queries/useQuotas";
 import { formatFlavorCapacity } from "@/lib/openstack/flavor";
+import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import {
   cinderVolumeQuotaImpacts,
   novaQuotaImpacts,
@@ -83,7 +83,6 @@ import {
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import type {
   Flavor,
-  Image,
   Keypair,
   Network,
   SecurityGroup,
@@ -105,7 +104,7 @@ interface LaunchFormState {
   description: string;
   count: string;
   bootSource: BootSource;
-  imageRef: string;
+  sourceImage: GlanceImageChoice | null;
   volumeRef: string;
   bootVolumeSize: string;
   bootVolumeType: string;
@@ -126,7 +125,7 @@ const INITIAL_FORM: LaunchFormState = {
   description: "",
   count: "1",
   bootSource: "image",
-  imageRef: "",
+  sourceImage: null,
   volumeRef: "",
   bootVolumeSize: "1",
   bootVolumeType: "default",
@@ -144,7 +143,7 @@ const INITIAL_FORM: LaunchFormState = {
 
 const SCHEDULER_DEFAULT_ZONE = "scheduler-default";
 
-function minimumBootVolumeSize(image: Image | undefined) {
+function minimumBootVolumeSize(image: GlanceImageChoice | null) {
   if (!image) return 1;
   const virtualSizeGiB = image.virtual_size
     ? Math.ceil(image.virtual_size / 1024 ** 3)
@@ -209,7 +208,6 @@ export function InstanceActions({
   const [form, setForm] = useState<LaunchFormState>(INITIAL_FORM);
   const [nextMetadataId, setNextMetadataId] = useState(1);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [images, setImages] = useState<Image[]>([]);
   const [flavors, setFlavors] = useState<Flavor[]>([]);
   const [networks, setNetworks] = useState<Network[]>([]);
   const [securityGroups, setSecurityGroups] = useState<SecurityGroup[]>([]);
@@ -262,7 +260,7 @@ export function InstanceActions({
       ]),
     );
   }, [visibleSecurityGroups]);
-  const selectedImage = images.find(({ id }) => id === form.imageRef);
+  const selectedImage = form.sourceImage;
   const selectedVolumeType = (volumeTypes.data ?? []).find(
     ({ id }) => id === form.bootVolumeType,
   );
@@ -383,7 +381,7 @@ export function InstanceActions({
       if (count !== 1) {
         issues.push("An existing boot volume can launch only one instance.");
       }
-    } else if (!form.imageRef) {
+    } else if (!form.sourceImage) {
       issues.push("Select a source image.");
     }
     if (
@@ -424,7 +422,7 @@ export function InstanceActions({
     count,
     form.bootSource,
     form.flavorRef,
-    form.imageRef,
+    form.sourceImage,
     form.name,
     form.networkIds.length,
     form.networkMode,
@@ -438,14 +436,12 @@ export function InstanceActions({
   const loadOptions = useCallback(async () => {
     try {
       const [
-        nextImages,
         nextFlavors,
         nextNetworks,
         nextSecurityGroups,
         nextKeypairs,
         nextAvailabilityZones,
       ] = await Promise.all([
-        queryClient.fetchQuery(imagesQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(flavorsQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(networksQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(securityGroupsQueryOptions(regionId, projectId)),
@@ -456,7 +452,6 @@ export function InstanceActions({
       ]);
       const scopedNetworks = projectNetworks(nextNetworks, projectId);
 
-      setImages(nextImages);
       setFlavors(nextFlavors);
       setNetworks(nextNetworks);
       setSecurityGroups(nextSecurityGroups);
@@ -523,22 +518,18 @@ export function InstanceActions({
           ? String(
               Math.max(
                 Number(current.bootVolumeSize) || 0,
-                minimumBootVolumeSize(
-                  images.find(({ id }) => id === current.imageRef),
-                ),
+                minimumBootVolumeSize(current.sourceImage),
               ),
             )
           : current.bootVolumeSize,
     }));
   };
 
-  const setImageRef = (imageRef: string) => {
-    const minimumSize = minimumBootVolumeSize(
-      images.find(({ id }) => id === imageRef),
-    );
+  const setSourceImage = (sourceImage: GlanceImageChoice) => {
+    const minimumSize = minimumBootVolumeSize(sourceImage);
     setForm((current) => ({
       ...current,
-      imageRef,
+      sourceImage,
       bootVolumeSize:
         current.bootSource === "image-volume"
           ? String(Math.max(Number(current.bootVolumeSize) || 0, minimumSize))
@@ -574,6 +565,8 @@ export function InstanceActions({
     if (activeTab !== "review") return;
     if (reviewIssues.length || optionsLoading || !projectId || !regionId)
       return;
+    const imageRef = form.sourceImage?.id ?? "";
+    if (form.bootSource !== "volume" && !imageRef) return;
 
     startTransition(async () => {
       setErrorMessage(null);
@@ -581,12 +574,12 @@ export function InstanceActions({
         form.bootSource === "image"
           ? {
               bootSource: "image" as const,
-              imageRef: form.imageRef,
+              imageRef,
             }
           : form.bootSource === "image-volume"
             ? {
                 bootSource: "image-volume" as const,
-                imageRef: form.imageRef,
+                imageRef,
                 volumeSize: Number(form.bootVolumeSize),
                 volumeType:
                   form.bootVolumeType === "default"
@@ -953,17 +946,13 @@ export function InstanceActions({
                     ) : (
                       <div className="space-y-1.5">
                         <Label htmlFor="launch-image">Image</Label>
-                        <ImagePicker
+                        <GlanceImagePicker
                           disabled={optionsLoading || isPending}
                           id="launch-image"
-                          images={images}
-                          onValueChange={setImageRef}
-                          placeholder={
-                            optionsLoading
-                              ? "Loading images"
-                              : "Choose an image"
-                          }
-                          value={form.imageRef}
+                          projectId={projectId}
+                          regionId={regionId}
+                          onSelect={setSourceImage}
+                          value={selectedImage}
                         />
                       </div>
                     )}
@@ -1461,7 +1450,7 @@ export function InstanceActions({
                     ) : (
                       <WizardReviewRow
                         label="Image"
-                        value={selectedImage?.name || form.imageRef || "-"}
+                        value={selectedImage?.name || selectedImage?.id || "-"}
                       />
                     )}
                     {form.bootSource === "image-volume" ? (
