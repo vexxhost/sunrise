@@ -166,6 +166,51 @@ describe("Designate project reads", () => {
     );
   });
 
+  it("uses a native name fragment and keeps results literal and project-owned", async () => {
+    const owned = {
+      ...recordset,
+      project_id: zone.project_id,
+      name: "_sip._tcp.example.test.",
+      type: "SRV",
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        recordsets: [
+          owned,
+          { ...owned, name: "xsip._tcp.example.test." },
+          { ...owned, project_id: "another-project" },
+          { ...owned, zone_id: secondId },
+        ],
+      })
+      .mockResolvedValueOnce({ zones: [zone] });
+    const result = await lookupDesignateRecordsets(scope, {
+      name: "_sip",
+      nameMatch: "contains",
+      type: "SRV",
+    });
+    expect(result.recordsets).toEqual([{ ...owned, zoneName: zone.name }]);
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: `${projectRecordsetsPath}&sort_dir=asc&name=*_sip*&type=SRV`,
+      }),
+    );
+  });
+
+  it("drops a partial-search cursor when its record no longer matches", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ zones: [zone] })
+      .mockResolvedValueOnce({ ...recordset, project_id: zone.project_id });
+    await expect(
+      lookupDesignateRecordsets(
+        scope,
+        { name: "api", nameMatch: "contains", type: "all" },
+        { direction: "after", marker: { zoneId: firstId, id: recordId } },
+      ),
+    ).rejects.toBeInstanceOf(DesignateRecordsetCursorError);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+  });
+
   it("does not fetch zones if the recordset lookup has no matches", async () => {
     mocks.openstackRequest.mockResolvedValueOnce({ recordsets: [] });
     await expect(
