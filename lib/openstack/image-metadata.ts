@@ -8,7 +8,10 @@ export interface ImageOperatingSystemMetadata {
   version?: string;
 }
 
-function imageProperty(image: Image | undefined, key: string) {
+function imageProperty(
+  image: Record<string, unknown> | undefined,
+  key: string,
+) {
   const value = image?.[key];
   if (typeof value === "number") {
     return String(value);
@@ -17,7 +20,7 @@ function imageProperty(image: Image | undefined, key: string) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function imageOsVersion(image: Image | undefined) {
+function imageOsVersion(image: Record<string, unknown> | undefined) {
   const version =
     imageProperty(image, "os_version") ?? imageProperty(image, "os_versions");
 
@@ -61,7 +64,8 @@ function osSlug(value: string) {
 
   if (compact.includes("ubuntu")) return "ubuntu";
   if (compact.includes("debian")) return "debian";
-  if (compact.includes("archlinux") || normalized === "arch") return "archlinux";
+  if (compact.includes("archlinux") || normalized === "arch")
+    return "archlinux";
   if (compact.includes("fedora")) return "fedora";
   if (compact.includes("nixos")) return "nixos";
   if (compact.includes("opensuse")) return "opensuse";
@@ -80,12 +84,14 @@ function osSlug(value: string) {
   if (compact.includes("gentoo")) return "gentoo";
   if (compact.includes("kali")) return "kalilinux";
   if (compact.includes("manjaro")) return "manjaro";
-  if (compact.includes("linuxmint") || normalized === "mint") return "linuxmint";
+  if (compact.includes("linuxmint") || normalized === "mint")
+    return "linuxmint";
   if (compact.includes("popos") || compact.includes("poplinux")) return "popos";
   if (compact.includes("zorin")) return "zorin";
   if (compact.includes("freebsd")) return "freebsd";
   if (normalized === "bsd" || compact.endsWith("bsd")) return "bsd";
-  if (compact.includes("windows") || compact.startsWith("win")) return "windows";
+  if (compact.includes("windows") || compact.startsWith("win"))
+    return "windows";
   if (normalized === "linux" || compact.endsWith("linux")) return "linux";
 
   return "unknown";
@@ -96,7 +102,7 @@ function formatOsVersion(version: string | undefined) {
 }
 
 export function imageOperatingSystemMetadata(
-  image: Image | undefined,
+  image: Record<string, unknown> | undefined,
 ): ImageOperatingSystemMetadata | undefined {
   const version = imageOsVersion(image);
   const distro = imageProperty(image, "os_distro");

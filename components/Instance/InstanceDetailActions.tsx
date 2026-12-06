@@ -26,7 +26,7 @@ import {
   InstanceLifecycleDialog,
   type InstanceMutationKind,
 } from "@/components/Instance/InstanceLifecycleDialog";
-import { ImagePicker } from "@/components/Image/ImageSelectOption";
+import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
 import { InstanceResizeDialog } from "@/components/Instance/InstanceResizeDialog";
 import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecurityGroupsDialog";
@@ -61,7 +61,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { imagesQueryOptions } from "@/hooks/queries/useImages";
+import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
+import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import { keypairsQueryOptions } from "@/hooks/queries/useServers";
 import {
   confirmResizeServerAction,
@@ -111,7 +112,8 @@ export function InstanceDetailActions({
   const [resizeDecision, setResizeDecision] = useState<
     "confirm" | "revert" | null
   >(null);
-  const [imageRef, setImageRef] = useState("");
+  const [replacementImage, setReplacementImage] =
+    useState<GlanceImageChoice | null>(null);
   const [keyName, setKeyName] = useState("preserve");
   const [preserveEphemeral, setPreserveEphemeral] = useState(false);
   const [metadata, setMetadata] = useState<MetadataEntry[]>([]);
@@ -123,19 +125,32 @@ export function InstanceDetailActions({
   );
   const [resizeDecisionPending, startResizeDecision] = useTransition();
 
-  const { data: images = [], isFetching: imagesLoading } = useQuery({
-    ...imagesQueryOptions(regionId, projectId),
-    enabled: rebuildOpen && Boolean(regionId),
+  const originalImageId =
+    typeof server.image === "object" ? server.image?.id : undefined;
+  const originalImage = useQuery({
+    queryKey: [regionId, projectId, "glance-image-choice", originalImageId],
+    queryFn: () =>
+      getGlanceImageChoice(
+        { regionId: regionId!, projectId: projectId! },
+        originalImageId!,
+      ),
+    enabled:
+      rebuildOpen &&
+      Boolean(regionId && projectId && originalImageId) &&
+      !replacementImage,
+    retry: false,
   });
+  const rebuildImage =
+    replacementImage ??
+    (originalImage.isError ? null : (originalImage.data ?? null));
+  const imageRef = rebuildImage?.id;
   const { data: keypairs = [] } = useQuery({
     ...keypairsQueryOptions(regionId, projectId),
     enabled: rebuildOpen && Boolean(regionId),
   });
 
   const openRebuildDialog = () => {
-    const currentImage =
-      server.image && typeof server.image === "object" ? server.image.id : "";
-    setImageRef(currentImage);
+    setReplacementImage(null);
     setKeyName("preserve");
     setPreserveEphemeral(false);
     setError(null);
@@ -651,15 +666,20 @@ export function InstanceDetailActions({
           <div className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="rebuild-image">Image</Label>
-              <ImagePicker
-                disabled={imagesLoading || isPending}
+              <GlanceImagePicker
+                disabled={isPending}
                 id="rebuild-image"
-                images={images}
-                onValueChange={setImageRef}
+                projectId={projectId}
+                regionId={regionId}
+                onSelect={setReplacementImage}
                 placeholder={
-                  imagesLoading ? "Loading images" : "Choose an image"
+                  originalImageId
+                    ? originalImage.isPending
+                      ? "Loading original image..."
+                      : "Original image unavailable"
+                    : "Choose an image"
                 }
-                value={imageRef}
+                value={rebuildImage}
               />
             </div>
             <div className="space-y-1.5">
