@@ -35,7 +35,7 @@ import {
   listDesignateZoneNameservers,
   listDesignateZones,
   lookupDesignateRecordsets,
-  mutateDesignatePrimaryZone,
+  mutateDesignateZone,
   mutateDesignateRecordset,
 } from "./designate-server";
 import { OpenStackRequestError } from "./request";
@@ -830,7 +830,7 @@ describe("Designate project reads", () => {
   it("creates a primary zone on the scoped endpoint and leaves the TTL to Designate when omitted", async () => {
     const versioned = `${endpoint}v2/`;
     mocks.getServiceEndpoint.mockResolvedValueOnce(versioned);
-    await mutateDesignatePrimaryZone(scope, {
+    await mutateDesignateZone(scope, {
       operation: "create",
       fields: { name: " example.test ", email: "dns@example.test" },
     });
@@ -902,9 +902,7 @@ describe("Designate project reads", () => {
   ])(
     "rejects invalid mutation payload %# before contacting Designate",
     async (input) => {
-      await expect(
-        mutateDesignatePrimaryZone(scope, input),
-      ).resolves.toMatchObject({
+      await expect(mutateDesignateZone(scope, input)).resolves.toMatchObject({
         ok: false,
         error: { code: "validation-failed" },
       });
@@ -920,7 +918,7 @@ describe("Designate project reads", () => {
     "rejects a stale session scope before requesting a write",
     async (requested) => {
       await expect(
-        mutateDesignatePrimaryZone(requested, {
+        mutateDesignateZone(requested, {
           operation: "delete",
           zoneId: firstId,
           confirmation: zone.name,
@@ -940,7 +938,7 @@ describe("Designate project reads", () => {
       disabledServices: ["dns"],
     });
     await expect(
-      mutateDesignatePrimaryZone(scope, {
+      mutateDesignateZone(scope, {
         operation: "create",
         fields: { name: "example.test.", email: "dns@example.test" },
       }),
@@ -951,7 +949,7 @@ describe("Designate project reads", () => {
 
   it("updates only submitted settings, preserving zero TTL and clearing the description", async () => {
     mocks.openstackRequest.mockResolvedValueOnce({ ...zone, version: 3 });
-    await mutateDesignatePrimaryZone(scope, {
+    await mutateDesignateZone(scope, {
       operation: "update",
       zoneId: firstId,
       version: 3,
@@ -978,7 +976,7 @@ describe("Designate project reads", () => {
     async (current, code) => {
       mocks.openstackRequest.mockResolvedValueOnce(current);
       await expect(
-        mutateDesignatePrimaryZone(scope, {
+        mutateDesignateZone(scope, {
           operation: "update",
           zoneId: firstId,
           version: 3,
@@ -999,20 +997,16 @@ describe("Designate project reads", () => {
       .mockResolvedValueOnce({ ...zone, project_id: "another-project" })
       .mockResolvedValueOnce({ ...zone, status: "PENDING", action: "UPDATE" })
       .mockResolvedValueOnce(zone);
-    await expect(
-      mutateDesignatePrimaryZone(scope, input),
-    ).resolves.toMatchObject({
+    await expect(mutateDesignateZone(scope, input)).resolves.toMatchObject({
       ok: false,
       error: { code: "not-found" },
     });
-    await expect(
-      mutateDesignatePrimaryZone(scope, input),
-    ).resolves.toMatchObject({
+    await expect(mutateDesignateZone(scope, input)).resolves.toMatchObject({
       ok: false,
       error: { code: "conflict" },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
-    await mutateDesignatePrimaryZone(scope, input);
+    await mutateDesignateZone(scope, input);
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         method: "DELETE",
@@ -1029,7 +1023,7 @@ describe("Designate project reads", () => {
     async (confirmation) => {
       mocks.openstackRequest.mockResolvedValueOnce(zone);
       await expect(
-        mutateDesignatePrimaryZone(scope, {
+        mutateDesignateZone(scope, {
           operation: "delete",
           zoneId: firstId,
           confirmation,
@@ -1041,6 +1035,147 @@ describe("Designate project reads", () => {
       expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     },
   );
+
+  const secondary = {
+    ...zone,
+    type: "SECONDARY",
+    masters: ["192.0.2.10:5300"],
+  };
+
+  it("creates a secondary without SOA settings and verifies the returned zone", async () => {
+    await mutateDesignateZone(scope, {
+      operation: "create-secondary",
+      fields: {
+        name: "example.test",
+        masters: [" 192.0.2.10:5300 ", "192.0.2.11:53"],
+      },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: "/v2/zones",
+        body: {
+          name: "example.test.",
+          type: "SECONDARY",
+          masters: ["192.0.2.10:5300", "192.0.2.11"],
+        },
+      }),
+    );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform(secondary)).toEqual({ id: firstId });
+    expect(() => transform(zone)).toThrow();
+    expect(() => transform({ ...secondary, name: "other.test." })).toThrow();
+    expect(() => transform({ ...secondary, project_id: "another" })).toThrow();
+  });
+
+  it.each(
+    [
+      [],
+      ["192.0.2.10", "192.0.2.10:53"],
+      ["192.0.2.10:65536"],
+      ["192.0.2.10:0"],
+      ["192.0.2.10:"],
+      ["192.0.2.10:5300:53"],
+      ["192.0.2.10/24"],
+      ["[2001:db8::1]:5300"],
+      ["https://192.0.2.10"],
+    ].map((masters) => ({ masters })),
+  )(
+    "rejects malformed or duplicate primary servers: %j",
+    async ({ masters }) => {
+      await expect(
+        mutateDesignateZone(scope, {
+          operation: "create-secondary",
+          fields: { name: zone.name, masters },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.getServiceEndpoint).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ email: "dns@example.test" }, { ttl: 300 }])(
+    "rejects primary-only fields on secondary creation: %j",
+    async (fields) => {
+      await expect(
+        mutateDesignateZone(scope, {
+          operation: "create-secondary",
+          fields: { ...fields, name: zone.name, masters: secondary.masters },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requests a refresh without sending a payload or reporting transfer success", async () => {
+    const versioned = `${endpoint}v2/`;
+    mocks.getServiceEndpoint.mockResolvedValueOnce(versioned);
+    mocks.openstackRequest.mockResolvedValueOnce(secondary);
+    await mutateDesignateZone(scope, {
+      operation: "refresh-secondary",
+      zoneId: firstId,
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ path: `/zones/${firstId}` }),
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        endpointOverride: versioned,
+        path: `/zones/${firstId}/tasks/xfr`,
+        body: undefined,
+        successMessage: "Transfer check requested.",
+      }),
+    );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform(null)).toBeNull();
+  });
+
+  it.each([
+    [zone, "validation-failed"],
+    [{ ...secondary, masters: [] }, "validation-failed"],
+    [{ ...secondary, project_id: "foreign" }, "not-found"],
+    [{ ...secondary, id: secondId }, "not-found"],
+    [{ ...secondary, status: "PENDING", action: "DELETE" }, "conflict"],
+  ] as const)(
+    "rejects an invalid or inaccessible refresh target %#",
+    async (current, code) => {
+      mocks.openstackRequest.mockResolvedValueOnce(current);
+      await expect(
+        mutateDesignateZone(scope, {
+          operation: "refresh-secondary",
+          zoneId: firstId,
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires the exact name when deleting the secondary copy", async () => {
+    mocks.openstackRequest.mockResolvedValue(secondary);
+    const input = { operation: "delete", zoneId: firstId };
+    await expect(
+      mutateDesignateZone(scope, { ...input, confirmation: "example.test" }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    await mutateDesignateZone(scope, { ...input, confirmation: zone.name });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "DELETE",
+        path: `/v2/zones/${firstId}`,
+        body: undefined,
+      }),
+    );
+  });
 
   const standardRecordset = {
     ...recordset,
