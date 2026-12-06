@@ -4,6 +4,7 @@ import { useSuspenseQuery, useSuspenseQueries } from "@tanstack/react-query";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InstanceOverview } from "@/components/Instance/InstanceOverview";
 import { Interfaces } from "@/components/Instance/Interfaces";
+import { InterfaceDns } from "@/components/Instance/InterfaceDns";
 import { ActionLog } from "@/components/Instance/ActionLog";
 import { Console } from "@/components/Instance/Console";
 import { ConsoleLog } from "@/components/Instance/ConsoleLog";
@@ -239,6 +240,14 @@ export function InstanceDetailClient({
               serverId={server.id}
             />
           </div>
+          {regionId && projectId ? (
+            <InterfaceDns
+              designateAvailable={designateAvailable}
+              ports={networkPorts}
+              scope={{ projectId, regionId }}
+              serverId={server.id}
+            />
+          ) : null}
           {regionId && projectId ? (
             <InstanceFloatingIps
               key={`${regionId}:${projectId}:${server.id}`}
