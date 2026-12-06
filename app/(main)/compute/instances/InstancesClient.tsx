@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  useMutation,
   useQueries,
   useQueryClient,
   useSuspenseQuery,
@@ -14,6 +15,7 @@ import {
 import type { Server } from "@/types/openstack";
 import {
   CircleStop,
+  ListPlus,
   Play,
   RotateCw,
   Server as ServerIcon,
@@ -22,7 +24,7 @@ import {
 } from "lucide-react";
 import {
   serverQueryOptions,
-  serversQueryOptions,
+  instanceListQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
@@ -31,6 +33,7 @@ import {
   imagesQueryOptions,
 } from "@/hooks/queries/useImages";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ColumnDef } from "@tanstack/react-table";
 import { OsIcon } from "@/components/icons/OsIcon";
@@ -66,6 +69,11 @@ import {
   serverMatchesNovaTagFilter,
   type NovaTagFilter,
 } from "@/lib/openstack/nova-tag-filters";
+import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
+import {
+  appendNovaServerPage,
+  type NovaServerCollection,
+} from "@/lib/openstack/nova-server-pages";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
@@ -82,7 +90,7 @@ const IpAddress = ({
     }[];
   };
 }) => {
-  return Object.keys(addresses).map((key: string) => {
+  return Object.keys(addresses ?? {}).map((key: string) => {
     return (
       <div className="flex items-start gap-2 pb-1" key={key}>
         <small className="shrink-0 font-bold">{key}</small>
@@ -156,15 +164,46 @@ export function InstancesClient({
 }: InstancesClientProps) {
   const queryClient = useQueryClient();
   const listOptions = useMemo(
-    () => serversQueryOptions(regionId, projectId, tagFilter),
+    () => instanceListQueryOptions(regionId, projectId, tagFilter),
     [projectId, regionId, tagFilter],
   );
-  // Fetch servers
   const {
-    data: serversData,
+    data: collection,
     isRefetching: isRefetchingServers,
     refetch: refetchServers,
   } = useSuspenseQuery(listOptions);
+  const {
+    servers: serversData,
+    generation,
+    nextCursor,
+    loadedCursors,
+  } = collection;
+  const loadMore = useMutation({
+    mutationFn: async (request: {
+      cursor: string;
+      generation: string;
+      loadedCursors: string[];
+    }) => {
+      const page = await listProjectNovaServerPage(
+        regionId,
+        projectId,
+        request.cursor,
+      );
+      if (page.nextCursor && request.loadedCursors.includes(page.nextCursor)) {
+        throw new Error("Repeated Compute page cursor.");
+      }
+      return page;
+    },
+    onSuccess: (page, request) => {
+      queryClient.setQueryData<NovaServerCollection>(
+        listOptions.queryKey,
+        (current) => appendNovaServerPage(current, request, page),
+      );
+    },
+  });
+  const isCurrentLoad =
+    loadMore.variables?.generation === generation &&
+    loadMore.variables.cursor === nextCursor;
   const [visiblePageServers, setVisiblePageServers] = useState<Server[]>([]);
   const [pendingAction, setPendingAction] =
     useState<InstanceMutationKind | null>(null);
@@ -208,14 +247,23 @@ export function InstancesClient({
       void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
     }
     if (transitioningUpdates.updates.size) {
-      queryClient.setQueryData<Server[]>(listOptions.queryKey, (current) =>
-        current
-          ? mergeServerUpdates(current, transitioningUpdates.updates).filter(
-              (server) =>
-                !tagFilter ||
-                serverMatchesNovaTagFilter(server.tags ?? [], tagFilter),
-            )
-          : current,
+      queryClient.setQueryData<NovaServerCollection>(
+        listOptions.queryKey,
+        (current) => {
+          if (!current) return current;
+          const updated = mergeServerUpdates(
+            current.servers,
+            transitioningUpdates.updates,
+          );
+          return {
+            ...current,
+            servers: tagFilter
+              ? updated.filter((server) =>
+                  serverMatchesNovaTagFilter(server.tags ?? [], tagFilter),
+                )
+              : updated,
+          };
+        },
       );
     }
   }, [listOptions.queryKey, queryClient, tagFilter, transitioningUpdates]);
@@ -244,8 +292,13 @@ export function InstancesClient({
         setPendingDeletionIds(
           (current) => new Set([...current, ...deletingIds]),
         );
-        queryClient.setQueryData<Server[]>(listOptions.queryKey, (current) =>
-          current ? markServersDeleting(current, deletingIds) : current,
+        queryClient.setQueryData<NovaServerCollection>(
+          listOptions.queryKey,
+          (current) =>
+            current && {
+              ...current,
+              servers: markServersDeleting(current.servers, deletingIds),
+            },
         );
         for (const server of completedInstances) {
           queryClient.setQueryData<Server>(
@@ -594,16 +647,47 @@ export function InstancesClient({
     <>
       <DataTable
         additionalFilters={
-          <InstanceTagFilterControl
-            filter={tagFilter}
-            initialError={tagFilterError}
-          />
+          <>
+            <InstanceTagFilterControl
+              filter={tagFilter}
+              initialError={tagFilterError}
+            />
+            {nextCursor && (
+              <Button
+                size="lg"
+                variant="outline"
+                loading={isCurrentLoad && loadMore.isPending}
+                disabled={isRefetchingServers}
+                onClick={() =>
+                  loadMore.mutate({
+                    cursor: nextCursor,
+                    generation,
+                    loadedCursors,
+                  })
+                }
+              >
+                <ListPlus />
+                Load more instances
+              </Button>
+            )}
+            {(nextCursor || loadedCursors.length > 0) && (
+              <span role="status" className="text-sm text-muted-foreground">
+                {nextCursor ? "Filter and sort: " : ""}
+                {serversData.length} loaded instances
+              </span>
+            )}
+            {isCurrentLoad && loadMore.isError && (
+              <span role="alert" className="text-sm text-destructive">
+                Could not load more instances. Retry or refresh the list.
+              </span>
+            )}
+          </>
         }
         data={servers}
         getRowId={(server) => server.id}
         isRefetching={isRefetchingServers || isRefetchingImageDetails}
         refetch={refreshInstances}
-        paginationResetKey={serversData}
+        paginationResetKey={generation}
         columns={columns}
         resourceName="instance"
         emptyIcon={ServerIcon}
