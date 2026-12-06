@@ -137,23 +137,10 @@ export const recordsetLookupStatuses = [
 
 export const recordsetLookupSchema = z
   .object({
-    name: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .default("")
-      .transform((value) =>
-        !value || value.endsWith(".") ? value : `${value}.`,
-      )
-      .refine((value) => {
-        if (!value) return true;
-        const labels = value.slice(0, -1).split(".");
-        return (
-          value.length <= MAX_ZONE_NAME &&
-          labels.length >= 2 &&
-          validOwnerLabels(labels)
-        );
-      }, "Enter a full record name such as www.example.org."),
+    name: z.string().trim().toLowerCase().default(""),
+    nameMatch: z
+      .enum(["exact", "contains"], { error: "Select a valid name match." })
+      .optional(),
     type: z
       .enum(recordsetLookupTypes, { error: "Select a valid record type." })
       .default("all"),
@@ -175,6 +162,36 @@ export const recordsetLookupSchema = z
         value ? (canonicalRecordsetIpv6(value) ?? value) : undefined,
       )
       .optional(),
+  })
+  .transform((filters, ctx) => {
+    const { name, nameMatch } = filters;
+    if (!name) return filters;
+    if (nameMatch === "contains") {
+      if (name.length <= MAX_ZONE_NAME && /^[a-z0-9._-]+$/.test(name))
+        return filters;
+      ctx.addIssue({
+        code: "custom",
+        path: ["name"],
+        message: "Enter part of a record name without wildcards.",
+      });
+      return z.NEVER;
+    }
+
+    const fqdn = name.endsWith(".") ? name : `${name}.`;
+    const labels = fqdn.slice(0, -1).split(".");
+    if (
+      fqdn.length <= MAX_ZONE_NAME &&
+      labels.length >= 2 &&
+      validOwnerLabels(labels)
+    ) {
+      return { ...filters, name: fqdn };
+    }
+    ctx.addIssue({
+      code: "custom",
+      path: ["name"],
+      message: "Enter a full record name such as www.example.org.",
+    });
+    return z.NEVER;
   })
   .refine(
     ({ address, type }) =>

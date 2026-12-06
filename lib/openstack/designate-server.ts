@@ -497,6 +497,7 @@ export async function lookupDesignateRecordsets(
 
 function recordsetSearch(filters: RecordsetLookup, backwards: boolean) {
   const { address, name, type } = filters;
+  const contains = filters.nameMatch === "contains";
   const status = filters.status === "all" ? undefined : filters.status;
   const ipv6Lookup = address?.includes(":") ?? false;
   const recordType = address ? (ipv6Lookup ? "AAAA" : "A") : type;
@@ -513,15 +514,19 @@ function recordsetSearch(filters: RecordsetLookup, backwards: boolean) {
     sort_key: "name",
     sort_dir: backwards ? "desc" : "asc",
   });
-  if (name) query.set("name", name);
+  if (name) query.set("name", contains ? `*${name}*` : name);
   if (recordType !== "all") query.set("type", recordType);
   // Designate filters on stored text. Equivalent IPv6 spellings require comparing AAAA values locally.
   if (nativeAddress) query.set("data", nativeAddress);
   if (nativeStatus) query.set("status", nativeStatus);
 
-  // The upstream status query filters individual records, not the recordset's overall state.
+  // Treat name fragments literally even when a backend's LIKE filter treats
+  // underscores as wildcards. Status is evaluated at the recordset level.
   const matches = (recordset: DesignateRecordset) =>
-    (!name || recordset.name.toLowerCase() === name) &&
+    (!name ||
+      (contains
+        ? recordset.name.toLowerCase().includes(name)
+        : recordset.name.toLowerCase() === name)) &&
     (recordType === "all" || recordset.type === recordType) &&
     (!status || recordset.status.toUpperCase() === status) &&
     (!address ||
@@ -681,7 +686,12 @@ export async function lookupSharedDesignateRecordsets(
   const backwards = cursor?.direction === "before";
   const search = recordsetSearch(filters, backwards);
   const zones = (await readIncomingZoneCandidates(read, scope))
-    .filter((zone) => !filters.name || nameInZone(filters.name, zone.name))
+    .filter(
+      (zone) =>
+        !filters.name ||
+        filters.nameMatch === "contains" ||
+        nameInZone(filters.name, zone.name),
+    )
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   if (backwards) zones.reverse();
   const start = cursor

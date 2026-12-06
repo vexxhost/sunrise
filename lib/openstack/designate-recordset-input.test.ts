@@ -80,10 +80,34 @@ describe("Designate project recordset filters", () => {
   });
 
   it.each([
+    [" API ", "api"],
+    [" ACME-Challenge. ", "acme-challenge."],
+    ["_SIP._TCP", "_sip._tcp"],
+    [" ", ""],
+  ])(
+    "normalizes a literal name fragment %s without appending a dot",
+    (name, expected) => {
+      expect(
+        recordsetLookupSchema.parse({ name, nameMatch: "contains" }),
+      ).toEqual({
+        name: expected,
+        nameMatch: "contains",
+        type: "all",
+      });
+    },
+  );
+
+  it.each([
     { name: "%" },
     { name: "www" },
     { name: ["www.example.org", "other.example.org"] },
     { name: "a".repeat(64) + ".example.org" },
+    { name: "*api*", nameMatch: "contains" },
+    { name: "api%prod", nameMatch: "contains" },
+    { name: "api prod", nameMatch: "contains" },
+    { name: "a".repeat(255), nameMatch: "contains" },
+    { nameMatch: ["contains", "exact"] },
+    { nameMatch: "regex" },
     { type: ["A", "AAAA"] },
     { type: "unknown" },
     { status: "DELETED" },

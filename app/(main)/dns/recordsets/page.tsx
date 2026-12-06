@@ -55,6 +55,7 @@ function recordsetsHref(
   const query = new URLSearchParams();
   if (zoneAccess === "shared") query.set("zoneAccess", zoneAccess);
   if (filters.name) query.set("name", filters.name);
+  if (filters.nameMatch === "contains") query.set("nameMatch", "contains");
   if (filters.type !== "all") query.set("type", filters.type);
   if (filters.address) query.set("address", filters.address);
   if (filters.status && filters.status !== "all")
@@ -219,6 +220,7 @@ export default async function ProjectRecordsetsPage({
   searchParams: Promise<{
     zoneAccess?: string | string[];
     name?: string | string[];
+    nameMatch?: string | string[];
     type?: string | string[];
     address?: string | string[];
     status?: string | string[];
@@ -228,7 +230,7 @@ export default async function ProjectRecordsetsPage({
 }) {
   const [
     { snapshot },
-    { zoneAccess, name, type, address, status, after, before },
+    { zoneAccess, name, nameMatch, type, address, status, after, before },
   ] = await Promise.all([loadCloudContext(), searchParams]);
   const { id: regionId } = snapshot.region;
   const { id: projectId } = snapshot.project;
@@ -247,6 +249,7 @@ export default async function ProjectRecordsetsPage({
 
   const result = recordsetLookupSchema.safeParse({
     name,
+    nameMatch,
     type,
     address,
     status,
@@ -256,6 +259,7 @@ export default async function ProjectRecordsetsPage({
   const selectedZoneAccess = access.data ?? "owned";
   const recordName =
     typeof name === "string" ? name.slice(0, MAX_ZONE_NAME) : "";
+  const selectedNameMatch = nameMatch === "contains" ? "contains" : "exact";
   const recordAddress =
     typeof address === "string"
       ? address.slice(0, MAX_RECORDSET_ADDRESS_LENGTH)
@@ -275,6 +279,7 @@ export default async function ProjectRecordsetsPage({
           regionId,
           projectId,
           recordName,
+          selectedNameMatch,
           selectedType,
           recordAddress,
           selectedStatus,
@@ -294,16 +299,29 @@ export default async function ProjectRecordsetsPage({
           </Select>
         </div>
         <div className="grid w-full min-w-0 gap-1.5 sm:w-80">
-          <Label htmlFor="record-name">Full record name</Label>
-          <Input
-            id="record-name"
-            name="name"
-            defaultValue={recordName}
-            placeholder="www.example.org."
-            maxLength={MAX_ZONE_NAME}
-            autoCapitalize="none"
-            spellCheck={false}
-          />
+          <Label htmlFor="record-name">Record name</Label>
+          <div className="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2">
+            <Select name="nameMatch" defaultValue={selectedNameMatch}>
+              <SelectTrigger aria-label="Name match" className="h-9 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="exact">Exact</SelectItem>
+                <SelectItem value="contains">Contains</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              id="record-name"
+              name="name"
+              defaultValue={recordName}
+              placeholder={
+                selectedNameMatch === "contains" ? "www" : "www.example.org."
+              }
+              maxLength={MAX_ZONE_NAME}
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </div>
         </div>
         <div className="grid w-36 max-w-full gap-1.5">
           <Label htmlFor="record-type">Type</Label>

@@ -417,6 +417,40 @@ describe("incoming Designate zone shares", () => {
     expect(mocks.read).toHaveBeenCalledTimes(4);
   });
 
+  it("searches a fragment in the record label without querying ungranted zones", async () => {
+    const record = { ...recordset, name: "uat-metrics.example.test." };
+    const ungranted = { ...sharedZone, id: otherZoneId, name: "other.test." };
+    mocks.read.mockImplementation(async ({ path: requestPath }) => {
+      if (requestPath === "/zones?limit=100")
+        return { zones: [sharedZone, ungranted] };
+      if (requestPath === verifyPath) return { shared_zones: [share] };
+      if (requestPath.startsWith(`/zones/${otherZoneId}/shares?`))
+        return { shared_zones: [] };
+      if (
+        requestPath ===
+        `/zones/${zoneId}/recordsets?limit=11&sort_key=name&sort_dir=asc&name=*metrics*&type=A`
+      ) {
+        return {
+          recordsets: [
+            record,
+            { ...record, id: shareId, name: "unrelated.example.test." },
+          ],
+        };
+      }
+      throw new Error(`Unexpected request: ${requestPath}`);
+    });
+    const result = await lookupSharedDesignateRecordsets(
+      recipient,
+      recordsetLookupSchema.parse({
+        name: "Metrics",
+        nameMatch: "contains",
+        type: "A",
+      }),
+    );
+    expect(result.recordsets).toEqual([{ ...record, zoneName: zone.name }]);
+    expect(mocks.read).toHaveBeenCalledTimes(4);
+  });
+
   it("pages forward and back across zones without using a marker in the wrong zone", async () => {
     const secondZone = { ...sharedZone, id: otherZoneId, name: "second.test." };
     const records = (
