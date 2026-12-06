@@ -39,6 +39,8 @@ import {
   mutateDesignateRecordset,
 } from "./designate-server";
 import { OpenStackRequestError } from "./request";
+import { listDesignateAddressMatchesAction } from "./designate-address-match-actions";
+import { MAX_DESIGNATE_ADDRESS_MATCHES } from "./designate-address-matches";
 
 const endpoint = "https://dns.example.test/prefix/";
 const scope = {
@@ -120,6 +122,90 @@ describe("Designate project reads", () => {
       "designate",
       "scoped-token",
     );
+  });
+
+  it("returns only exact address matches with an owned zone link and keeps failures separate", async () => {
+    const owned = {
+      ...recordset,
+      project_id: zone.project_id,
+      name: "host.example.test.",
+      type: "A",
+      records: ["192.0.2.1"],
+    };
+    mocks.openstackRequest.mockImplementation(async ({ path }) => {
+      const { pathname, searchParams } = new URL(path, endpoint);
+      if (pathname === "/v2/zones") return { zones: [zone] };
+      if (searchParams.get("type") === "AAAA") {
+        expect(searchParams.has("data")).toBe(false);
+        return {
+          recordsets: [
+            { ...owned, type: "AAAA", records: ["2001:0db8:0:0:0:0:0:1"] },
+          ],
+        };
+      }
+      if (searchParams.get("data") === "192.0.2.3")
+        throw new Error("Unavailable");
+      return {
+        recordsets: [
+          owned,
+          { ...owned, id: secondId, project_id: "another-project" },
+          { ...owned, id: secondId, zone_id: secondId },
+          { ...owned, id: secondId, name: "other.example.test." },
+          { ...owned, id: secondId, records: ["192.0.2.4"] },
+        ],
+      };
+    });
+    const address = (value: string) => ({
+      name: "Host.Example.Test",
+      address: value,
+    });
+    const match = {
+      id: recordId,
+      status: "ACTIVE",
+      zoneId: zone.id,
+      zoneName: zone.name,
+    };
+    await expect(
+      listDesignateAddressMatchesAction(scope, [
+        address("192.0.2.1"),
+        address("192.0.2.2"),
+        address("192.0.2.3"),
+        address("2001:db8::1"),
+        address("2001:0db8:0:0:0:0:0:1"),
+      ]),
+    ).resolves.toEqual({
+      "host.example.test./192.0.2.1": { recordsets: [match], more: false },
+      "host.example.test./192.0.2.2": { recordsets: [], more: false },
+      "host.example.test./192.0.2.3": null,
+      "host.example.test./2001:db8::1": { recordsets: [match], more: false },
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(5);
+    expect(mocks.getServiceEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects invalid batches and active scope mismatches before querying Designate", async () => {
+    const valid = { name: "host.example.test.", address: "192.0.2.1" };
+    for (const pairs of [
+      [],
+      [{ ...valid, name: "" }],
+      [{ ...valid, name: "*.example.test." }],
+      [{ ...valid, address: "" }],
+      Array(MAX_DESIGNATE_ADDRESS_MATCHES + 1).fill(valid),
+    ]) {
+      await expect(
+        listDesignateAddressMatchesAction(scope, pairs),
+      ).rejects.toThrow();
+    }
+    for (const otherScope of [
+      { ...scope, regionId: "RegionTwo" },
+      { ...scope, projectId: "another-project" },
+    ]) {
+      await expect(
+        listDesignateAddressMatchesAction(otherScope, [valid]),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.getServiceEndpoint).not.toHaveBeenCalled();
   });
 
   it("searches on the project endpoint and checks both record and zone ownership", async () => {
