@@ -74,7 +74,7 @@ interface DataTableBaseProps<TData, TValue> {
   emptyIcon: React.ComponentType<{ className?: string }>;
   onPageRowsChange?: (rows: TData[]) => void;
   // Use the source rows when async cell data can change without a new list.
-  paginationResetKey?: readonly unknown[];
+  paginationResetKey?: string | readonly unknown[];
 }
 
 type DataTableSelectionProps<TData> =

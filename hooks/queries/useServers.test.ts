@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 
 vi.mock("@/lib/openstack/actions", () => ({
   openstack: vi.fn(),
@@ -9,10 +10,17 @@ vi.mock("@/lib/openstack/nova-actions", () => ({
 vi.mock("@/lib/openstack/nova-tag-filter-actions", () => ({
   listProjectNovaServersByTags: vi.fn(),
 }));
+vi.mock("@/lib/openstack/nova-server-page-actions", () => ({
+  listProjectNovaServerPage: vi.fn(),
+}));
 
 import { openstack } from "@/lib/openstack/actions";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
+import {
+  instanceListQueryOptions,
+  serversQueryOptions,
+} from "@/hooks/queries/useServers";
 import { listProjectNovaServersByTags } from "@/lib/openstack/nova-tag-filter-actions";
+import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
 
 const mockedOpenstack = vi.mocked(openstack);
 const mockedListByTags = vi.mocked(listProjectNovaServersByTags);
@@ -56,5 +64,54 @@ describe("serversQueryOptions", () => {
       filter,
     );
     expect(mockedOpenstack).not.toHaveBeenCalled();
+  });
+});
+
+describe("instanceListQueryOptions", () => {
+  it("loads one page, uses a scoped list key, and starts a fresh generation on refresh", async () => {
+    const page = { servers: [], nextCursor: "next" };
+    const readPage = vi.mocked(listProjectNovaServerPage);
+    readPage.mockReset().mockResolvedValue(page);
+    const query = instanceListQueryOptions("RegionOne", "project-id");
+    const queryClient = new QueryClient();
+    const run = () => queryClient.fetchQuery({ ...query, staleTime: 0 });
+
+    expect(query.queryKey).toEqual([
+      "RegionOne",
+      "project-id",
+      "servers",
+      "instance-list",
+    ]);
+    const initial = await run();
+    expect(initial).toMatchObject({ ...page, loadedCursors: [] });
+    expect(readPage).toHaveBeenCalledExactlyOnceWith("RegionOne", "project-id");
+    expect((await run()).generation).not.toBe(initial.generation);
+  });
+
+  it("uses the complete tag-filter request with no unfiltered continuation", async () => {
+    const filter = { mode: "all", tags: ["env:test"] } as const;
+    mockedListByTags.mockReset().mockResolvedValue([]);
+    const query = instanceListQueryOptions("RegionOne", "project-id", filter);
+
+    expect(query.queryKey).toEqual([
+      "RegionOne",
+      "project-id",
+      "servers",
+      "instance-list",
+      "all",
+      "env:test",
+    ]);
+    await expect(
+      (query.queryFn as () => Promise<unknown>)(),
+    ).resolves.toMatchObject({
+      servers: [],
+      nextCursor: null,
+      loadedCursors: [],
+    });
+    expect(mockedListByTags).toHaveBeenCalledExactlyOnceWith(
+      "RegionOne",
+      "project-id",
+      filter,
+    );
   });
 });

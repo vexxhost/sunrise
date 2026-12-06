@@ -2,7 +2,7 @@ import { getSession } from "@/lib/session";
 import { InstancesClient } from "./InstancesClient";
 import {
   flavorsQueryOptions,
-  serversQueryOptions,
+  instanceListQueryOptions,
 } from "@/hooks/queries/useServers";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
 import { imagesQueryOptions } from "@/hooks/queries/useImages";
@@ -46,7 +46,11 @@ export default async function Page({
         />
       }
       queries={[
-        serversQueryOptions(session.regionId, session.projectId, tagFilter),
+        instanceListQueryOptions(
+          session.regionId,
+          session.projectId,
+          tagFilter,
+        ),
         volumesQueryOptions(session.regionId, session.projectId),
         imagesQueryOptions(session.regionId, session.projectId),
         flavorsQueryOptions(session.regionId, session.projectId),

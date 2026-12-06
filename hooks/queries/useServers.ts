@@ -5,6 +5,8 @@
 import { queryOptions } from "@tanstack/react-query";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
+import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
+import type { NovaServerCollection } from "@/lib/openstack/nova-server-pages";
 import { listProjectNovaServersByTags } from "@/lib/openstack/nova-tag-filter-actions";
 import {
   novaTagFilterQueryKey,
@@ -80,6 +82,37 @@ export function serversQueryOptions(
       }
 
       return data.servers;
+    },
+    enabled: !!regionId && !!projectId,
+  });
+}
+
+export function instanceListQueryOptions(
+  regionId: string | undefined,
+  projectId: string | undefined,
+  tagFilter?: NovaTagFilter,
+) {
+  return queryOptions({
+    queryKey: [
+      regionId,
+      projectId,
+      "servers",
+      "instance-list",
+      ...novaTagFilterQueryKey(tagFilter),
+    ],
+    queryFn: async (): Promise<NovaServerCollection> => {
+      const page = tagFilter
+        ? {
+            servers: await listProjectNovaServersByTags(
+              regionId,
+              projectId,
+              tagFilter,
+            ),
+            nextCursor: null,
+          }
+        : await listProjectNovaServerPage(regionId, projectId);
+
+      return { ...page, generation: crypto.randomUUID(), loadedCursors: [] };
     },
     enabled: !!regionId && !!projectId,
   });
