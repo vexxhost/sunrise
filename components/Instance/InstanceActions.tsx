@@ -71,6 +71,15 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { createServerAction } from "@/lib/openstack/nova-actions";
+import {
+  MAX_NOVA_LAUNCH_NETWORKS,
+  MAX_NOVA_LAUNCH_SECURITY_GROUPS,
+  novaLaunchNetworkLabels,
+  novaLaunchNetworkModes,
+  novaUserDataFits,
+  novaUserDataSizeError,
+  type NovaLaunchNetworkMode,
+} from "@/lib/openstack/nova-launch";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import type {
   Flavor,
@@ -103,8 +112,9 @@ interface LaunchFormState {
   deleteOnTermination: boolean;
   flavorRef: string;
   keyName: string;
+  networkMode: NovaLaunchNetworkMode;
   networkIds: string[];
-  securityGroupNames: string[];
+  securityGroupIds: string[];
   availabilityZone: string;
   metadata: MetadataEntry[];
   userData: string;
@@ -123,8 +133,9 @@ const INITIAL_FORM: LaunchFormState = {
   deleteOnTermination: false,
   flavorRef: "",
   keyName: "none",
+  networkMode: "selected",
   networkIds: [],
-  securityGroupNames: [],
+  securityGroupIds: [],
   availabilityZone: "",
   metadata: [],
   userData: "",
@@ -235,6 +246,22 @@ export function InstanceActions({
     () => projectSecurityGroups(securityGroups, projectId),
     [projectId, securityGroups],
   );
+  const securityGroupLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { name } of visibleSecurityGroups) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return new Map(
+      visibleSecurityGroups.map(({ name, id }) => [
+        id,
+        !name
+          ? id
+          : (counts.get(name) ?? 0) > 1
+            ? `${name} (${id.slice(0, 8)})`
+            : name,
+      ]),
+    );
+  }, [visibleSecurityGroups]);
   const selectedImage = images.find(({ id }) => id === form.imageRef);
   const selectedVolumeType = (volumeTypes.data ?? []).find(
     ({ id }) => id === form.bootVolumeType,
@@ -250,6 +277,7 @@ export function InstanceActions({
     ({ id }) => String(id) === form.flavorRef,
   );
   const count = Number(form.count);
+  const userDataTooLarge = !novaUserDataFits(form.userData);
   const bootVolumeSize = Number(form.bootVolumeSize);
   const minimumVolumeSize = minimumBootVolumeSize(selectedImage);
   const configuredMetadata = form.metadata.filter(({ key }) => key.trim());
@@ -370,6 +398,24 @@ export function InstanceActions({
     if (!Number.isInteger(count) || count < 1) {
       issues.push("Enter an instance count of at least 1.");
     }
+    if (form.networkMode === "selected") {
+      if (form.networkIds.length === 0)
+        issues.push("Select at least one network.");
+      if (form.networkIds.length > MAX_NOVA_LAUNCH_NETWORKS) {
+        issues.push(
+          `Select no more than ${MAX_NOVA_LAUNCH_NETWORKS} networks.`,
+        );
+      }
+    }
+    if (
+      form.networkMode !== "none" &&
+      form.securityGroupIds.length > MAX_NOVA_LAUNCH_SECURITY_GROUPS
+    ) {
+      issues.push(
+        `Select no more than ${MAX_NOVA_LAUNCH_SECURITY_GROUPS} security groups.`,
+      );
+    }
+    if (userDataTooLarge) issues.push(novaUserDataSizeError);
     issues.push(...computeQuotaIssues, ...storageQuotaIssues);
     return issues;
   }, [
@@ -380,9 +426,13 @@ export function InstanceActions({
     form.flavorRef,
     form.imageRef,
     form.name,
+    form.networkIds.length,
+    form.networkMode,
+    form.securityGroupIds.length,
     form.volumeRef,
     minimumVolumeSize,
     storageQuotaIssues,
+    userDataTooLarge,
   ]);
 
   const loadOptions = useCallback(async () => {
@@ -405,13 +455,6 @@ export function InstanceActions({
         ),
       ]);
       const scopedNetworks = projectNetworks(nextNetworks, projectId);
-      const scopedSecurityGroups = projectSecurityGroups(
-        nextSecurityGroups,
-        projectId,
-      );
-      const defaultSecurityGroup = scopedSecurityGroups.find(
-        ({ name }) => name === "default",
-      );
 
       setImages(nextImages);
       setFlavors(nextFlavors);
@@ -421,10 +464,7 @@ export function InstanceActions({
       setAvailabilityZones(nextAvailabilityZones);
       setForm((current) => ({
         ...current,
-        networkIds: scopedNetworks[0]?.id ? [scopedNetworks[0].id] : [],
-        securityGroupNames: defaultSecurityGroup
-          ? [defaultSecurityGroup.name]
-          : [],
+        networkIds: scopedNetworks.length === 1 ? [scopedNetworks[0].id] : [],
       }));
     } catch {
       setErrorMessage("Unable to load launch options. Refresh and try again.");
@@ -532,7 +572,8 @@ export function InstanceActions({
 
   const createInstance = () => {
     if (activeTab !== "review") return;
-    if (reviewIssues.length || !projectId || !regionId) return;
+    if (reviewIssues.length || optionsLoading || !projectId || !regionId)
+      return;
 
     startTransition(async () => {
       setErrorMessage(null);
@@ -566,8 +607,12 @@ export function InstanceActions({
           count: Number(form.count),
           flavorRef: form.flavorRef,
           keyName: form.keyName === "none" ? undefined : form.keyName,
-          networkIds: form.networkIds,
-          securityGroupNames: form.securityGroupNames,
+          networks:
+            form.networkMode === "selected"
+              ? { mode: "selected", ids: form.networkIds }
+              : { mode: form.networkMode },
+          securityGroupIds:
+            form.networkMode === "none" ? [] : form.securityGroupIds,
           availabilityZone: form.availabilityZone || undefined,
           metadata: metadataRecord(form.metadata),
           userData: form.userData || undefined,
@@ -610,6 +655,9 @@ export function InstanceActions({
   const selectedNetworkNames = visibleNetworks
     .filter(({ id }) => form.networkIds.includes(id))
     .map(({ id, name }) => name || id);
+  const selectedSecurityGroupNames = form.securityGroupIds.map(
+    (id) => securityGroupLabels.get(id) ?? id,
+  );
 
   return (
     <>
@@ -1104,6 +1152,39 @@ export function InstanceActions({
                         choose the SSH key installed at boot.
                       </p>
                     </div>
+                    <fieldset className="min-w-0 space-y-2">
+                      <legend className="text-sm font-medium">
+                        Network attachment
+                      </legend>
+                      <RadioGroup
+                        aria-label="Network attachment"
+                        value={form.networkMode}
+                        onValueChange={(mode: NovaLaunchNetworkMode) =>
+                          setForm((current) => ({
+                            ...current,
+                            networkMode: mode,
+                          }))
+                        }
+                        disabled={optionsLoading || isPending}
+                        className="flex flex-wrap gap-x-5 gap-y-2"
+                      >
+                        {novaLaunchNetworkModes.map((mode) => (
+                          <label
+                            key={mode}
+                            className="flex min-h-8 cursor-pointer items-center gap-2 text-sm"
+                          >
+                            <RadioGroupItem value={mode} />
+                            {novaLaunchNetworkLabels[mode]}
+                          </label>
+                        ))}
+                      </RadioGroup>
+                      {form.networkMode === "auto" ? (
+                        <p className="text-xs text-muted-foreground">
+                          Nova may create a project network if no suitable
+                          network exists.
+                        </p>
+                      ) : null}
+                    </fieldset>
                     <div className="space-y-1.5">
                       <Label htmlFor="launch-keypair">Key pair</Label>
                       <Select
@@ -1126,83 +1207,93 @@ export function InstanceActions({
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="grid gap-5 md:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label>Networks</Label>
-                        <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
-                          {optionsLoading ? (
-                            <p className="px-2 py-1 text-sm text-muted-foreground">
-                              Loading networks.
-                            </p>
-                          ) : visibleNetworks.length ? (
-                            visibleNetworks.map((network) => (
-                              <label
-                                key={network.id}
-                                className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
-                              >
-                                <Checkbox
-                                  checked={form.networkIds.includes(network.id)}
-                                  onCheckedChange={() =>
-                                    setForm((current) => ({
-                                      ...current,
-                                      networkIds: toggleString(
-                                        current.networkIds,
-                                        network.id,
-                                      ),
-                                    }))
-                                  }
-                                  disabled={isPending}
-                                />
-                                <span className="truncate">
-                                  {network.name || network.id}
-                                </span>
-                              </label>
-                            ))
-                          ) : (
-                            <p className="px-2 py-1 text-sm text-muted-foreground">
-                              No project networks are available.
-                            </p>
-                          )}
+                    <div
+                      className={`grid gap-5 ${form.networkMode === "selected" ? "md:grid-cols-2" : ""}`}
+                    >
+                      {form.networkMode === "selected" ? (
+                        <div className="space-y-2">
+                          <Label>Networks</Label>
+                          <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
+                            {optionsLoading ? (
+                              <p className="px-2 py-1 text-sm text-muted-foreground">
+                                Loading networks.
+                              </p>
+                            ) : visibleNetworks.length ? (
+                              visibleNetworks.map((network) => (
+                                <label
+                                  key={network.id}
+                                  className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
+                                >
+                                  <Checkbox
+                                    checked={form.networkIds.includes(
+                                      network.id,
+                                    )}
+                                    onCheckedChange={() =>
+                                      setForm((current) => ({
+                                        ...current,
+                                        networkIds: toggleString(
+                                          current.networkIds,
+                                          network.id,
+                                        ),
+                                      }))
+                                    }
+                                    disabled={isPending}
+                                  />
+                                  <span className="truncate">
+                                    {network.name || network.id}
+                                  </span>
+                                </label>
+                              ))
+                            ) : (
+                              <p className="px-2 py-1 text-sm text-muted-foreground">
+                                No project networks are available.
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Security groups</Label>
-                        <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
-                          {optionsLoading ? (
-                            <p className="px-2 py-1 text-sm text-muted-foreground">
-                              Loading security groups.
-                            </p>
-                          ) : visibleSecurityGroups.length ? (
-                            visibleSecurityGroups.map((group) => (
-                              <label
-                                key={group.id}
-                                className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
-                              >
-                                <Checkbox
-                                  checked={form.securityGroupNames.includes(
-                                    group.name,
-                                  )}
-                                  onCheckedChange={() =>
-                                    setForm((current) => ({
-                                      ...current,
-                                      securityGroupNames: toggleString(
-                                        current.securityGroupNames,
-                                        group.name,
-                                      ),
-                                    }))
-                                  }
-                                  disabled={isPending}
-                                />
-                                <span className="truncate">{group.name}</span>
-                              </label>
-                            ))
-                          ) : (
-                            <p className="px-2 py-1 text-sm text-muted-foreground">
-                              No security groups are available.
-                            </p>
-                          )}
+                      ) : null}
+                      {form.networkMode !== "none" ? (
+                        <div className="space-y-2">
+                          <Label>Security groups</Label>
+                          <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
+                            {optionsLoading ? (
+                              <p className="px-2 py-1 text-sm text-muted-foreground">
+                                Loading security groups.
+                              </p>
+                            ) : visibleSecurityGroups.length ? (
+                              visibleSecurityGroups.map((group) => (
+                                <label
+                                  key={group.id}
+                                  className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
+                                >
+                                  <Checkbox
+                                    checked={form.securityGroupIds.includes(
+                                      group.id,
+                                    )}
+                                    onCheckedChange={() =>
+                                      setForm((current) => ({
+                                        ...current,
+                                        securityGroupIds: toggleString(
+                                          current.securityGroupIds,
+                                          group.id,
+                                        ),
+                                      }))
+                                    }
+                                    disabled={isPending}
+                                  />
+                                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                                    {securityGroupLabels.get(group.id)}
+                                  </span>
+                                </label>
+                              ))
+                            ) : (
+                              <p className="px-2 py-1 text-sm text-muted-foreground">
+                                No security groups are available.
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      ) : null}
                     </div>
                   </section>
                 </TabsContent>
@@ -1294,6 +1385,8 @@ export function InstanceActions({
                       <Label htmlFor="launch-userdata">User data</Label>
                       <Textarea
                         id="launch-userdata"
+                        aria-invalid={userDataTooLarge || undefined}
+                        aria-describedby="launch-userdata-limit"
                         className="min-h-36 font-mono text-xs"
                         value={form.userData}
                         onChange={(event) =>
@@ -1305,9 +1398,13 @@ export function InstanceActions({
                         disabled={isPending}
                         placeholder="#cloud-config"
                       />
-                      <p className="text-xs text-muted-foreground">
-                        Sunrise encodes this value for Nova after server-side
-                        validation.
+                      <p
+                        id="launch-userdata-limit"
+                        className={`text-xs ${userDataTooLarge ? "text-destructive" : "text-muted-foreground"}`}
+                      >
+                        {userDataTooLarge
+                          ? novaUserDataSizeError
+                          : "Maximum 49,149 UTF-8 bytes."}
                       </p>
                     </div>
 
@@ -1402,11 +1499,20 @@ export function InstanceActions({
                     />
                     <WizardReviewRow
                       label="Networks"
-                      value={selectedNetworkNames.join(", ") || "None"}
+                      value={
+                        form.networkMode === "selected"
+                          ? selectedNetworkNames.join(", ") || "None selected"
+                          : novaLaunchNetworkLabels[form.networkMode]
+                      }
                     />
                     <WizardReviewRow
                       label="Security groups"
-                      value={form.securityGroupNames.join(", ") || "None"}
+                      value={
+                        form.networkMode === "none"
+                          ? "Not applicable"
+                          : selectedSecurityGroupNames.join(", ") ||
+                            "Project default"
+                      }
                     />
                     <WizardReviewRow
                       label="Key pair"
@@ -1468,7 +1574,9 @@ export function InstanceActions({
               {activeTab === "review" ? (
                 <Button
                   type="button"
-                  disabled={reviewIssues.length > 0 || isPending}
+                  disabled={
+                    reviewIssues.length > 0 || optionsLoading || isPending
+                  }
                   onClick={createInstance}
                 >
                   {isPending ? "Creating" : "Create instance"}

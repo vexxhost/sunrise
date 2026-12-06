@@ -9,6 +9,12 @@ import {
   type MutationScope,
 } from "@/lib/mutations";
 import { z } from "zod";
+import {
+  MAX_NOVA_LAUNCH_NETWORKS,
+  MAX_NOVA_LAUNCH_SECURITY_GROUPS,
+  novaUserDataFits,
+  novaUserDataSizeError,
+} from "./nova-launch";
 import type {
   CreateServerImageRequest,
   InterfaceAttachment,
@@ -33,6 +39,31 @@ const metadataSchema = z
   .refine((value) => Object.keys(value).length <= 128, {
     message: "Metadata cannot contain more than 128 entries.",
   });
+const userDataSchema = z
+  .string()
+  .refine(novaUserDataFits, novaUserDataSizeError);
+
+function uniqueResourceIds(max: number) {
+  return z
+    .array(z.uuid().toLowerCase())
+    .max(max)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "Select each resource at most once.",
+    );
+}
+
+const launchNetworksSchema = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("selected"),
+    ids: uniqueResourceIds(MAX_NOVA_LAUNCH_NETWORKS).refine(
+      (ids) => ids.length > 0,
+      "Select at least one network.",
+    ),
+  }),
+  z.strictObject({ mode: z.literal("auto") }),
+  z.strictObject({ mode: z.literal("none") }),
+]);
 
 const launchServerBaseSchema = z.object({
   name: serverNameSchema,
@@ -40,14 +71,13 @@ const launchServerBaseSchema = z.object({
   count: z.number().int().min(1).default(1),
   flavorRef: resourceIdSchema,
   keyName: z.string().trim().max(255).optional(),
-  networkIds: z.array(resourceIdSchema).max(32).default([]),
-  securityGroupNames: z
-    .array(z.string().trim().min(1).max(255))
-    .max(32)
-    .default([]),
+  networks: launchNetworksSchema,
+  securityGroupIds: uniqueResourceIds(MAX_NOVA_LAUNCH_SECURITY_GROUPS).default(
+    [],
+  ),
   availabilityZone: z.string().trim().max(255).optional(),
   metadata: metadataSchema.default({}),
-  userData: z.string().max(65_535).optional(),
+  userData: userDataSchema.optional(),
   configDrive: z.boolean().default(false),
 });
 
@@ -73,6 +103,13 @@ const launchServerSourceSchema = z.discriminatedUnion("bootSource", [
 const launchServerSchema = launchServerBaseSchema
   .and(launchServerSourceSchema)
   .superRefine((value, context) => {
+    if (value.networks.mode === "none" && value.securityGroupIds.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["securityGroupIds"],
+        message: "Security groups require a network connection.",
+      });
+    }
     if (value.bootSource === "volume" && value.count !== 1) {
       context.addIssue({
         code: "custom",
@@ -87,7 +124,7 @@ const rebuildServerSchema = z.object({
   keyName: z.string().trim().max(255).nullable().optional(),
   metadata: metadataSchema.optional(),
   preserveEphemeral: z.boolean().default(false),
-  userData: z.string().max(65_535).nullable().optional(),
+  userData: userDataSchema.nullable().optional(),
 });
 
 const keypairSchema = z.object({
@@ -250,11 +287,12 @@ export async function createServerAction(
         flavorRef: payload.flavorRef,
         ...bootSource,
         key_name: payload.keyName || undefined,
-        networks: payload.networkIds.length
-          ? payload.networkIds.map((uuid) => ({ uuid }))
-          : undefined,
-        security_groups: payload.securityGroupNames.length
-          ? payload.securityGroupNames.map((name) => ({ name }))
+        networks:
+          payload.networks.mode === "selected"
+            ? payload.networks.ids.map((uuid) => ({ uuid }))
+            : payload.networks.mode,
+        security_groups: payload.securityGroupIds.length
+          ? payload.securityGroupIds.map((id) => ({ name: id }))
           : undefined,
         availability_zone: payload.availabilityZone || undefined,
         metadata: Object.keys(payload.metadata).length

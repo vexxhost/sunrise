@@ -23,14 +23,24 @@ import {
   deleteKeypairAction,
   detachPortAction,
   getServerConsoleOutputAction,
+  rebuildServerAction,
   replaceServerMetadataAction,
   removeServerSecurityGroupAction,
   resizeServerAction,
   revertResizeServerAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
+import { MAX_NOVA_USER_DATA_BYTES } from "@/lib/openstack/nova-launch";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
+const networkId = "00000000-0000-4000-8000-000000000001";
+const securityGroupId = "00000000-0000-4000-8000-000000000002";
+const imageLaunch = {
+  name: "launch-test",
+  flavorRef: "m1.small",
+  bootSource: "image" as const,
+  imageRef: "image-a",
+};
 
 describe("Nova mutation actions", () => {
   beforeEach(() => {
@@ -53,8 +63,8 @@ describe("Nova mutation actions", () => {
       flavorRef: "m1.small",
       bootSource: "image",
       imageRef: "image-a",
-      networkIds: ["network-a"],
-      securityGroupNames: ["default"],
+      networks: { mode: "selected", ids: [networkId] },
+      securityGroupIds: [securityGroupId],
       metadata: { role: "web" },
       userData: "#cloud-config\npackages: []",
       configDrive: true,
@@ -69,8 +79,8 @@ describe("Nova mutation actions", () => {
             description: "Frontend workload",
             flavorRef: "m1.small",
             imageRef: "image-a",
-            networks: [{ uuid: "network-a" }],
-            security_groups: [{ name: "default" }],
+            networks: [{ uuid: networkId }],
+            security_groups: [{ name: securityGroupId }],
             metadata: { role: "web" },
             user_data: Buffer.from(
               "#cloud-config\npackages: []",
@@ -93,9 +103,68 @@ describe("Nova mutation actions", () => {
     );
   });
 
+  it.each(["auto", "none"] as const)(
+    "sends the explicit Nova %s network value",
+    async (mode) => {
+      await createServerAction(scope, { ...imageLaunch, networks: { mode } });
+      const body = mocks.executeOpenStackMutation.mock.calls[0][0].body.server;
+      expect(body.networks).toBe(mode);
+      expect(body.security_groups).toBeUndefined();
+    },
+  );
+
+  it.each([
+    {},
+    { networks: { mode: "selected", ids: [] } },
+    { networks: { mode: "selected", ids: [networkId, networkId] } },
+    { networks: { mode: "selected", ids: ["not-a-uuid"] } },
+    { networks: { mode: "auto", ids: [networkId] } },
+    { networks: { mode: "none" }, securityGroupIds: [securityGroupId] },
+    { networks: { mode: "auto" }, securityGroupIds: ["default"] },
+  ])(
+    "rejects invalid network and security group combinations: %j",
+    async (input) => {
+      expect(
+        await createServerAction(scope, { ...imageLaunch, ...input } as never),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts the exact UTF-8 limit and rejects an overlong Base64 result before launch or rebuild", async () => {
+    const userData = "\u20ac".repeat(MAX_NOVA_USER_DATA_BYTES / 3);
+    const input = { ...imageLaunch, networks: { mode: "none" as const } };
+    const accepted = await createServerAction(scope, { ...input, userData });
+    expect(accepted.ok).toBe(true);
+    expect(
+      mocks.executeOpenStackMutation.mock.calls[0][0].body.server.user_data,
+    ).toHaveLength(65_532);
+    mocks.executeOpenStackMutation.mockClear();
+    for (const result of [
+      await createServerAction(scope, { ...input, userData: `${userData}a` }),
+      await rebuildServerAction(scope, "server-id", {
+        imageRef: "image-a",
+        userData: `${userData}a`,
+      }),
+    ]) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "validation-failed",
+          message: expect.stringContaining("49,149 UTF-8 bytes"),
+        },
+      });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("creates an image-backed boot volume through Nova block device mapping", async () => {
     await createServerAction(scope, {
       name: "database-1",
+      networks: { mode: "none" },
       count: 2,
       flavorRef: "m1.small",
       bootSource: "image-volume",
@@ -135,6 +204,7 @@ describe("Nova mutation actions", () => {
   it("boots one instance from an existing volume without creating storage", async () => {
     await createServerAction(scope, {
       name: "recovered-server",
+      networks: { mode: "none" },
       count: 1,
       flavorRef: "m1.small",
       bootSource: "volume",
@@ -168,6 +238,7 @@ describe("Nova mutation actions", () => {
   it("rejects launching multiple instances from one existing volume", async () => {
     const result = await createServerAction(scope, {
       name: "invalid-group",
+      networks: { mode: "none" },
       count: 2,
       flavorRef: "m1.small",
       bootSource: "volume",
@@ -186,6 +257,7 @@ describe("Nova mutation actions", () => {
 
   it("rejects a launch count below one before contacting Nova", async () => {
     const result = await createServerAction(scope, {
+      networks: { mode: "none" },
       name: "web-1",
       count: 0,
       flavorRef: "m1.small",
