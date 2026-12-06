@@ -19,6 +19,7 @@ import {
   updateVolumeAttachmentAction,
 } from "@/lib/openstack/cinder-actions";
 import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
+import { identifyServerVolumes } from "@/lib/openstack/server-volumes";
 import {
   canDetachVolume,
   isVolumeTransitioning,
@@ -104,11 +105,10 @@ export default function VolumeInfo({
   const serverVolumeAttachments = (server[
     "os-extended-volumes:volumes_attached"
   ] ?? []) as TrackedServerVolumeAttachment[];
-  const serverVolumeKeys = serverVolumeAttachments.map((volume) => volume.id);
   const canRead = Boolean(regionId && projectId);
 
   const volumeQueries = useQueries({
-    queries: serverVolumeKeys.map((id) => ({
+    queries: serverVolumeAttachments.map(({ id }) => ({
       ...volumeQueryOptions(regionId, projectId, id),
       enabled: canRead,
       retry: false,
@@ -170,29 +170,25 @@ export default function VolumeInfo({
     imageQuery.isSuccess && imageQuery.data?.id === directImageId
       ? imageQuery.data
       : undefined;
-  // Don't select another volume's metadata just because an earlier read failed.
+  const volumesById = new Map<string, Volume>();
+  for (const { volume } of volumeReads) {
+    if (volume) volumesById.set(volume.id, volume);
+  }
+  const { rootVolumeId, attachmentsById, rolesById } = identifyServerVolumes(
+    server,
+    volumesById,
+  );
   const volumeImage =
-    !server.image && volumeReads.every(({ volume }) => volume)
-      ? volumeReads.find(({ volume }) => volume?.volume_image_metadata)?.volume
-          ?.volume_image_metadata
+    !directImageId && rootVolumeId
+      ? volumesById.get(rootVolumeId)?.volume_image_metadata
       : undefined;
   const imageId = directImageId || volumeImage?.image_id;
   const imageName = image?.name || volumeImage?.image_name;
 
-  const attachmentForServer = (volume: Volume) =>
-    volume.attachments.find((attachment) => attachment.server_id === server.id);
-
-  const isRootVolume = (volume: Volume) => {
-    const device = attachmentForServer(volume)?.device;
-    const rootDevice = server["OS-EXT-SRV-ATTR:root_device_name"];
-    if (rootDevice && device) return rootDevice === device;
-    return !server.image && serverVolumeKeys[0] === volume.id;
-  };
+  const canEditAttachment = (id: string) =>
+    rolesById.get(id) === "data" && canModifyServerAttachments(server);
   const canDetachAttachedVolume = (volume: Volume) =>
-    Boolean(attachmentForServer(volume)) &&
-    !isRootVolume(volume) &&
-    canDetachVolume(volume) &&
-    canModifyServerAttachments(server);
+    canEditAttachment(volume.id) && canDetachVolume(volume);
 
   const confirmDetach = () => {
     if (!detachTarget || !projectId || !regionId) return;
@@ -254,13 +250,7 @@ export default function VolumeInfo({
     volume: Volume,
     deleteOnTermination: boolean,
   ) => {
-    if (
-      !projectId ||
-      !regionId ||
-      !attachmentForServer(volume) ||
-      isRootVolume(volume)
-    )
-      return;
+    if (!projectId || !regionId || !canEditAttachment(volume.id)) return;
     setAttachmentPolicyTarget(volume.id);
     startAttachmentPolicyUpdate(async () => {
       setAttachmentPolicyError(null);
@@ -349,6 +339,19 @@ export default function VolumeInfo({
                 </ResourceLink>
               </p>
             </div>
+          ) : imageName ? (
+            imageName
+          ) : rootVolumeId ? (
+            "Source image not recorded"
+          ) : volumeReads.length > 0 ? (
+            volumeQueries.some(
+              (query) =>
+                query.isPending && query.isFetching && !query.errorUpdatedAt,
+            ) ? (
+              "Loading boot volume..."
+            ) : (
+              "Boot volume not identifiable"
+            )
           ) : (
             "Unknown"
           )}
@@ -368,8 +371,8 @@ export default function VolumeInfo({
                 </DetailField>
               );
             }
-            const rootVolume = isRootVolume(volume);
-            const attachment = attachmentForServer(volume);
+            const role = rolesById.get(volume.id) ?? "unknown";
+            const attachment = attachmentsById.get(volume.id);
             const updatingPolicy =
               attachmentPolicyPending && attachmentPolicyTarget === volume.id;
             const detaching = Boolean(serverAttachment?.sunrise_detaching);
@@ -389,13 +392,17 @@ export default function VolumeInfo({
                           {` on ${attachment.device}`}
                         </span>
                       ) : null}
-                      {rootVolume ? (
+                      {role === "root" ? (
                         <p className="text-xs text-muted-foreground">
                           Root volume
                         </p>
                       ) : detaching ? (
                         <p className="text-xs text-muted-foreground">
                           Detaching
+                        </p>
+                      ) : role === "unknown" ? (
+                        <p className="text-xs text-muted-foreground">
+                          Volume role unknown
                         </p>
                       ) : null}
                     </div>
@@ -406,9 +413,11 @@ export default function VolumeInfo({
                       className="shrink-0"
                       aria-label={`Detach ${volume.name || volume.id}`}
                       title={
-                        rootVolume
+                        role === "root"
                           ? "The root volume cannot be detached"
-                          : "Detach volume"
+                          : role === "unknown"
+                            ? "Volume role could not be verified"
+                            : "Detach volume"
                       }
                       disabled={detaching || !canDetachAttachedVolume(volume)}
                       onClick={() => {
@@ -419,7 +428,7 @@ export default function VolumeInfo({
                       <Link2Off className="size-4" />
                     </Button>
                   </div>
-                  {!rootVolume && !detaching ? (
+                  {role !== "root" && !detaching ? (
                     <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
                         checked={Boolean(
@@ -427,8 +436,7 @@ export default function VolumeInfo({
                         )}
                         disabled={
                           attachmentPolicyPending ||
-                          !attachment ||
-                          !canModifyServerAttachments(server) ||
+                          !canEditAttachment(volume.id) ||
                           attachmentPolicySupport.status === "unsupported"
                         }
                         onCheckedChange={(checked) =>

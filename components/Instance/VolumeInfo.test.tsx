@@ -26,12 +26,12 @@ function server(attachments: string[], image: Server["image"] = "") {
   } as Server;
 }
 
-function volume(id: string, owner = "server-a") {
+function volume(id: string, owner = "server-a", device = "/dev/vdb") {
   return {
     id,
     name: id,
     status: "in-use",
-    attachments: [{ server_id: owner, device: "/dev/vdb" }],
+    attachments: [{ volume_id: id, server_id: owner, device }],
     volume_image_metadata: {
       image_id: "data-disk-image-id",
       image_name: "Wrong image from data disk",
@@ -128,8 +128,63 @@ describe("Instance Overview storage reads", () => {
 
     expect(markup).toContain("Volume unavailable");
     expect(markup).toContain('href="/compute/volumes/data-volume"');
+    expect(markup).toContain("Boot volume not identifiable");
     expect(markup).not.toContain("data-disk-image-id");
     expect(markup).not.toContain("Wrong image from data disk");
+  });
+
+  it("uses the verified root's source when a differently sourced data disk comes first", () => {
+    const client = new QueryClient();
+    const root = volume("root-volume", "server-a", "/dev/vda");
+    client.setQueryData(
+      volumeQueryOptions(region, projectId, "root-volume").queryKey,
+      {
+        ...root,
+        volume_image_metadata: {
+          ...root.volume_image_metadata!,
+          image_id: "root-image-id",
+          image_name: "Verified root image",
+        },
+      },
+    );
+    client.setQueryData(
+      volumeQueryOptions(region, projectId, "data-volume").queryKey,
+      volume("data-volume"),
+    );
+
+    const markup = render(client, server(["data-volume", "root-volume"]));
+
+    expect(markup).toContain('href="/compute/images/root-image-id"');
+    expect(markup).not.toContain('href="/compute/images/data-disk-image-id"');
+    expect(markup).toMatch(
+      /<button[^>]*disabled[^>]*aria-label="Detach root-volume"/,
+    );
+    expect(markup).not.toMatch(
+      /<button[^>]*disabled[^>]*aria-label="Detach data-volume"/,
+    );
+    expect(markup).toContain("Delete with instance");
+  });
+
+  it("keeps attachment controls read-only when the root device is not visible", () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      volumeQueryOptions(region, projectId, "root-volume").queryKey,
+      volume("root-volume", "server-a", "/dev/vda"),
+    );
+    const markup = render(client, {
+      ...server(["root-volume"]),
+      "OS-EXT-SRV-ATTR:root_device_name": null,
+    });
+
+    expect(markup).toContain("Boot volume not identifiable");
+    expect(markup).toContain("Volume role unknown");
+    expect(markup).not.toContain("Root volume");
+    expect(markup).toMatch(
+      /<button[^>]*disabled[^>]*aria-label="Detach root-volume"/,
+    );
+    expect(markup).toMatch(
+      /<button[^>]*disabled[^>]*role="checkbox"|<button[^>]*role="checkbox"[^>]*disabled/,
+    );
   });
 
   it("does not display another server's device or offer an active detach when Cinder lacks this attachment", () => {

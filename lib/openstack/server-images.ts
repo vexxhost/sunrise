@@ -1,13 +1,19 @@
-import type { Server } from "@/types/openstack";
+import type { Volume } from "@/types/openstack";
+import { identifyServerVolumes, type ServerStorage } from "./server-volumes";
 
 export function getServerImageId(
-  server: Pick<Server, "image" | "os-extended-volumes:volumes_attached">,
-  volumeImageIds: ReadonlyMap<string, string>,
+  server: ServerStorage,
+  volumesById: ReadonlyMap<
+    string,
+    Pick<Volume, "id" | "attachments" | "volume_image_metadata">
+  >,
 ) {
   if (server.image && server.image.id) return server.image.id;
 
-  const firstVolumeId = server["os-extended-volumes:volumes_attached"]?.[0]?.id;
-  return firstVolumeId ? volumeImageIds.get(firstVolumeId) : undefined;
+  const { rootVolumeId } = identifyServerVolumes(server, volumesById);
+  return rootVolumeId
+    ? volumesById.get(rootVolumeId)?.volume_image_metadata?.image_id
+    : undefined;
 }
 
 export function getServerImageLookupTargets(
