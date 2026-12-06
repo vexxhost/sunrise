@@ -1,33 +1,70 @@
 import { describe, expect, it } from "vitest";
+import type {
+  Volume,
+  VolumeAttachment,
+  VolumeImageMetadata,
+} from "@/types/openstack";
 import { getServerImageId, getServerImageLookupTargets } from "./server-images";
 
-const attachedVolumes = [{ id: "root-volume" }];
-const volumeImageIds = new Map([["root-volume", "volume-source"]]);
+const attachedVolumes = [{ id: "data-volume" }, { id: "root-volume" }];
+const bootServer = {
+  id: "our-server",
+  image: "" as const,
+  "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+  "os-extended-volumes:volumes_attached": attachedVolumes,
+};
+
+function volume(id: string, device: string, source?: string) {
+  return {
+    id,
+    attachments: [
+      { volume_id: id, server_id: bootServer.id, device } as VolumeAttachment,
+    ],
+    ...(source
+      ? { volume_image_metadata: { image_id: source } as VolumeImageMetadata }
+      : {}),
+  } satisfies Pick<Volume, "id" | "attachments" | "volume_image_metadata">;
+}
+
+const volumesById = new Map([
+  ["data-volume", volume("data-volume", "/dev/vdb", "wrong-source")],
+  ["root-volume", volume("root-volume", "/dev/vda", "volume-source")],
+]);
 
 describe("instance image references", () => {
   it("prefers Nova's image ID over an attached volume's source image", () => {
     expect(
       getServerImageId(
-        {
-          image: { id: "nova-image" },
-          "os-extended-volumes:volumes_attached": attachedVolumes,
-        },
-        volumeImageIds,
+        { ...bootServer, image: { id: "nova-image" } },
+        volumesById,
       ),
     ).toBe("nova-image");
   });
 
-  it("preserves boot-volume metadata and returns no reference if none exists", () => {
-    const server = {
-      image: "" as const,
-      "os-extended-volumes:volumes_attached": attachedVolumes,
-    };
-    expect(getServerImageId(server, volumeImageIds)).toBe("volume-source");
-    expect(getServerImageId(server, new Map())).toBeUndefined();
+  it("reads only the verified root volume even when a sourced data volume comes first", () => {
+    expect(getServerImageId(bootServer, volumesById)).toBe("volume-source");
+    const volumesWithoutRootSource = new Map(volumesById);
+    volumesWithoutRootSource.set(
+      "root-volume",
+      volume("root-volume", "/dev/vda"),
+    );
+    expect(
+      getServerImageId(bootServer, volumesWithoutRootSource),
+    ).toBeUndefined();
+  });
+
+  it("returns no guessed image when root identity or details are unavailable", () => {
+    expect(getServerImageId(bootServer, new Map())).toBeUndefined();
     expect(
       getServerImageId(
-        { ...server, "os-extended-volumes:volumes_attached": [] },
-        volumeImageIds,
+        { ...bootServer, "OS-EXT-SRV-ATTR:root_device_name": undefined },
+        volumesById,
+      ),
+    ).toBeUndefined();
+    expect(
+      getServerImageId(
+        { ...bootServer, "os-extended-volumes:volumes_attached": [] },
+        volumesById,
       ),
     ).toBeUndefined();
   });

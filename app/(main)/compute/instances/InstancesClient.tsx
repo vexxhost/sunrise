@@ -338,14 +338,12 @@ export function InstancesClient({
   );
 
   const imageIdsByServer = useMemo(() => {
-    const volumeImageIds = new Map<string, string>();
-    for (const volume of volumesData) {
-      const imageId = volume.volume_image_metadata?.image_id;
-      if (imageId) volumeImageIds.set(volume.id, imageId);
-    }
+    const volumesById = new Map(
+      volumesData.map((volume) => [volume.id, volume]),
+    );
     const ids = new Map<string, string>();
     for (const server of serversData) {
-      const id = getServerImageId(server, volumeImageIds);
+      const id = getServerImageId(server, volumesById);
       if (id) ids.set(server.id, id);
     }
     return ids;
@@ -461,13 +459,18 @@ export function InstancesClient({
         cell: ({ row }) => {
           const { imageId, imageName, imageUnavailable } = row.original;
           if (!imageName) {
+            const hasVolumes =
+              (row.original["os-extended-volumes:volumes_attached"]?.length ??
+                0) > 0;
             return (
               <span
                 className="flex min-h-9 items-center text-muted-foreground"
                 title={imageId}
               >
                 {!imageId
-                  ? "-"
+                  ? hasVolumes
+                    ? "Unknown"
+                    : "-"
                   : imageUnavailable
                     ? "Image unavailable"
                     : "Loading image..."}
