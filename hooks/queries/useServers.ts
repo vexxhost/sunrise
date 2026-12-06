@@ -228,8 +228,16 @@ export function serverInterfacesQueryOptions(
         errorMode: "throw",
       });
 
-      if (!data) {
-        return [];
+      if (
+        !Array.isArray(data?.interfaceAttachments) ||
+        data.interfaceAttachments.some(
+          (attachment) =>
+            !attachment ||
+            typeof attachment.port_id !== "string" ||
+            !attachment.port_id,
+        )
+      ) {
+        throw new Error("Unable to read instance interfaces.");
       }
 
       return data.interfaceAttachments;

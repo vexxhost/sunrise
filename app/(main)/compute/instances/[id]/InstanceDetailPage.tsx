@@ -3,17 +3,10 @@ import { InstanceDetailClient } from "./InstanceDetailClient";
 import { PrefetchHydrationBoundary } from "@/components/PrefetchHydrationBoundary";
 import {
   serverQueryOptions,
-  serverInterfacesQueryOptions,
   serverActionsQueryOptions,
   serverConsoleOutputQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
-import {
-  networksQueryOptions,
-  portQueryOptions,
-  portsQueryOptions,
-  securityGroupsQueryOptions,
-} from "@/hooks/queries/useNetworks";
 import { makeQueryClient } from "@/lib/query-client";
 import type { InstanceDetailTab } from "./tabs";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
@@ -62,28 +55,18 @@ export async function InstanceDetailPage({
 
   const queryClient = makeQueryClient();
   const serverQuery = serverQueryOptions(regionId, projectId, id);
-  const interfacesQuery = serverInterfacesQueryOptions(regionId, projectId, id);
   await fetchOpenStackResourceOrRecover(queryClient.fetchQuery(serverQuery), {
     kind: "instance",
     id,
   });
-  const interfaceAttachments = await fetchOpenStackResourceOrRecover(
-    queryClient.fetchQuery(interfacesQuery),
-    { kind: "instance", id },
-  );
-
-  const portIds = interfaceAttachments.map((attachment) => attachment.port_id);
   const queries: Array<any> = [
     serverQuery,
-    interfacesQuery,
-    securityGroupsQueryOptions(regionId, projectId),
-    portsQueryOptions(regionId, projectId),
-    networksQueryOptions(regionId, projectId),
     flavorsQueryOptions(regionId, projectId),
-    serverActionsQueryOptions(regionId, projectId, id) as any,
-    ...portIds.map((portId) => portQueryOptions(regionId, projectId, portId)),
   ];
 
+  if (activeTab === "action-log") {
+    queries.push(serverActionsQueryOptions(regionId, projectId, id));
+  }
   if (activeTab === "log") {
     queries.push(
       serverConsoleOutputQueryOptions(regionId, projectId, id, 35) as any,

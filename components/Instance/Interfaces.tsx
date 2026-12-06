@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { instanceNetworkCatalogQueryOptions } from "@/hooks/queries/useNetworks";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -23,13 +24,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type {
-  Network as NetworkResource,
-  Port,
-  SecurityGroup,
-} from "@/types/openstack";
+import type { Network as NetworkResource, Port } from "@/types/openstack";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Link2, Link2Off, Network, ShieldCheck } from "lucide-react";
+import { Link2, Link2Off, Network, RefreshCw, ShieldCheck } from "lucide-react";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   attachPortAction,
@@ -124,26 +121,22 @@ export const columns: ColumnDef<Port>[] = [
 ];
 
 interface InterfacesProps {
-  allPorts: Port[];
   canModify: boolean;
   networkPorts: Port[];
   networks: NetworkResource[];
   projectId?: string;
   regionId?: string;
-  securityGroups: SecurityGroup[];
   serverId: string;
 }
 
 type InterfaceDialog = "attach" | "detach" | "security-groups" | null;
 
 export function Interfaces({
-  allPorts,
   canModify,
   networkPorts,
   networks,
   projectId,
   regionId,
-  securityGroups,
   serverId,
 }: InterfacesProps) {
   const queryClient = useQueryClient();
@@ -153,30 +146,53 @@ export function Interfaces({
   const [securityGroupIds, setSecurityGroupIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const portsQuery = useQuery({
+    ...instanceNetworkCatalogQueryOptions(regionId, projectId, "ports"),
+    enabled: dialog === "attach" && Boolean(regionId && projectId),
+  });
+  const groupsQuery = useQuery({
+    ...instanceNetworkCatalogQueryOptions(
+      regionId,
+      projectId,
+      "security-groups",
+    ),
+    enabled: dialog === "security-groups" && Boolean(regionId && projectId),
+  });
   const networkNames = useMemo(
     () => new Map(networks.map((network) => [network.id, network.name])),
     [networks],
   );
   const attachablePorts = useMemo(
     () =>
-      allPorts
+      (portsQuery.isSuccess ? portsQuery.data : [])
         .filter((port) => !port.device_id && !port.device_owner)
         .sort((left, right) =>
           (left.name || left.id).localeCompare(right.name || right.id),
         ),
-    [allPorts],
+    [portsQuery.data, portsQuery.isSuccess],
   );
   const groups = useMemo(
     () =>
-      securityGroups
+      (groupsQuery.isSuccess ? groupsQuery.data : [])
         .filter(
           (group) =>
             normalizeMutationProjectId(group.project_id) ===
             normalizeMutationProjectId(projectId),
         )
         .sort((left, right) => left.name.localeCompare(right.name)),
-    [projectId, securityGroups],
+    [projectId, groupsQuery.data, groupsQuery.isSuccess],
   );
+  const currentTarget = networkPorts.find((port) => port.id === targets[0]?.id);
+  const canAttachPort =
+    canModify &&
+    portsQuery.isSuccess &&
+    !portsQuery.isFetching &&
+    attachablePorts.some(({ id }) => id === portId);
+  const canSavePortPolicy =
+    canModify &&
+    groupsQuery.isSuccess &&
+    !groupsQuery.isFetching &&
+    Boolean(currentTarget?.port_security_enabled);
   const securityGroupSelectionChanged = useMemo(() => {
     const original = [...(targets[0]?.security_groups ?? [])].sort();
     const selected = [...securityGroupIds].sort();
@@ -246,7 +262,7 @@ export function Interfaces({
 
   const submitAttach = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId || !portId) return;
+    if (!projectId || !regionId || !canAttachPort) return;
     startTransition(async () => {
       setError(null);
       const result = await attachPortAction(
@@ -264,8 +280,8 @@ export function Interfaces({
 
   const submitSecurityGroups = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const port = targets[0];
-    if (!projectId || !regionId || !port) return;
+    const port = currentTarget;
+    if (!projectId || !regionId || !port || !canSavePortPolicy) return;
     startTransition(async () => {
       setError(null);
       const result = await updatePortAction({ projectId, regionId }, port.id, {
@@ -285,7 +301,14 @@ export function Interfaces({
   };
 
   const confirmDetach = () => {
-    if (!projectId || !regionId || !targets.length) return;
+    if (
+      !projectId ||
+      !regionId ||
+      !canModify ||
+      !targets.length ||
+      !targets.every(({ id }) => networkPorts.some((port) => port.id === id))
+    )
+      return;
     startTransition(async () => {
       setError(null);
       for (const port of targets) {
@@ -358,7 +381,7 @@ export function Interfaces({
               <Select
                 value={portId}
                 onValueChange={setPortId}
-                disabled={pending}
+                disabled={pending || !portsQuery.isSuccess || !canModify}
               >
                 <SelectTrigger id="instance-port">
                   <SelectValue placeholder="Choose an available port" />
@@ -375,7 +398,26 @@ export function Interfaces({
                   ))}
                 </SelectContent>
               </Select>
-              {attachablePorts.length === 0 ? (
+              {portsQuery.isError ? (
+                <MutationAlert>
+                  <p>Unbound ports unavailable.</p>
+                  <Button
+                    type="button"
+                    className="mt-2"
+                    size="sm"
+                    variant="outline"
+                    loading={portsQuery.isFetching}
+                    onClick={() => void portsQuery.refetch()}
+                  >
+                    <RefreshCw />
+                    Retry ports
+                  </Button>
+                </MutationAlert>
+              ) : portsQuery.isPending ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Loading ports...
+                </p>
+              ) : attachablePorts.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   No unbound project ports are available.{" "}
                   <ResourceLink href="/networking/ports">
@@ -395,7 +437,11 @@ export function Interfaces({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={pending || !portId} loading={pending}>
+              <Button
+                type="submit"
+                disabled={pending || !canAttachPort}
+                loading={pending}
+              >
                 {pending ? "Attaching" : "Attach interface"}
               </Button>
             </DialogFooter>
@@ -420,29 +466,50 @@ export function Interfaces({
               This does not change the instance&apos;s other interfaces. Neutron
               replaces the complete security-group set on this port.
             </MutationAlert>
-            <div className="grid max-h-64 min-w-0 gap-2 overflow-y-auto rounded-md border p-3">
-              {groups.map((group) => (
-                <label
-                  key={group.id}
-                  className="flex min-w-0 items-start gap-2 text-sm"
+            {groupsQuery.isError ? (
+              <MutationAlert>
+                <p>Security groups unavailable.</p>
+                <Button
+                  type="button"
+                  className="mt-2"
+                  size="sm"
+                  variant="outline"
+                  loading={groupsQuery.isFetching}
+                  onClick={() => void groupsQuery.refetch()}
                 >
-                  <Checkbox
-                    checked={securityGroupIds.includes(group.id)}
-                    disabled={pending}
-                    onCheckedChange={(checked) =>
-                      setSecurityGroupIds((current) =>
-                        checked === true
-                          ? [...current, group.id]
-                          : current.filter((id) => id !== group.id),
-                      )
-                    }
-                  />
-                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                    {group.name || group.id}
-                  </span>
-                </label>
-              ))}
-            </div>
+                  <RefreshCw />
+                  Retry security groups
+                </Button>
+              </MutationAlert>
+            ) : groupsQuery.isPending ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Loading security groups...
+              </p>
+            ) : (
+              <div className="grid max-h-64 min-w-0 gap-2 overflow-y-auto rounded-md border p-3">
+                {groups.map((group) => (
+                  <label
+                    key={group.id}
+                    className="flex min-w-0 items-start gap-2 text-sm"
+                  >
+                    <Checkbox
+                      checked={securityGroupIds.includes(group.id)}
+                      disabled={pending || !canSavePortPolicy}
+                      onCheckedChange={(checked) =>
+                        setSecurityGroupIds((current) =>
+                          checked === true
+                            ? [...current, group.id]
+                            : current.filter((id) => id !== group.id),
+                        )
+                      }
+                    />
+                    <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                      {group.name || group.id}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button
@@ -455,7 +522,11 @@ export function Interfaces({
               </Button>
               <Button
                 type="submit"
-                disabled={pending || !securityGroupSelectionChanged}
+                disabled={
+                  pending ||
+                  !canSavePortPolicy ||
+                  !securityGroupSelectionChanged
+                }
                 loading={pending}
               >
                 {pending ? "Saving" : "Save port policy"}
