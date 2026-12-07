@@ -12,7 +12,10 @@ import {
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
-import { discoverComputeCapabilities } from "./capabilities-server";
+import {
+  CINDER_BASELINE_MICROVERSION,
+  discoverComputeCapabilities,
+} from "./capabilities-server";
 import { microversionSupport } from "./capabilities";
 import { getServiceEndpoint } from "./catalog";
 import { executeOpenStackMutation } from "./mutations";
@@ -21,6 +24,9 @@ import {
   novaSnapshotName,
   NOVA_SNAPSHOT_IMAGE_ID_MICROVERSION,
   snapshotImageStatus,
+  unconfirmedInstanceSnapshotMessage,
+  unconfirmedVolumeBackedSnapshotMessage,
+  type InstanceSnapshotStatus,
 } from "./nova-instance-snapshot";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -28,6 +34,11 @@ import { normalizeServerDeviceName } from "./server-volumes";
 
 const nova = { serviceType: "compute", serviceName: "nova" } as const;
 const glance = { serviceType: "image", serviceName: "glance" } as const;
+const cinder = {
+  serviceType: "volumev3",
+  serviceName: "cinder",
+  apiVersion: `volume ${CINDER_BASELINE_MICROVERSION}`,
+} as const;
 const uuid = z.uuid().toLowerCase();
 const instanceResponse = z.object({
   server: z.object({
@@ -57,7 +68,68 @@ const imageResponse = z.object({
   id: uuid,
   owner: z.string(),
   status: snapshotImageStatus,
+  block_device_mapping: z.unknown().optional(),
 });
+const volumeResponse = z.object({
+  volume: z.object({
+    id: uuid,
+    status: z.string(),
+    multiattach: z.boolean(),
+    "os-vol-tenant-attr:tenant_id": z.string().optional(),
+    attachments: z.array(
+      z.object({
+        volume_id: uuid,
+        server_id: uuid,
+        device: z.string().nullish(),
+      }),
+    ),
+  }),
+});
+const cinderSnapshotResponse = z.object({
+  snapshot: z.object({
+    id: uuid,
+    volume_id: uuid,
+    status: z.string().regex(/^[a-z][a-z0-9_]*$/),
+    "os-extended-snapshot-attributes:project_id": z.string().optional(),
+  }),
+});
+const imageDevices = z.array(
+  z.object({
+    source_type: z.string(),
+    destination_type: z.enum(["local", "volume"]),
+    snapshot_id: z.unknown().optional(),
+    boot_index: z.number().nullish(),
+  }),
+);
+
+function bootSnapshotId(mapping: unknown) {
+  // Nova serializes block_device_mapping as a Glance image property.
+  const parsed = imageDevices.safeParse(
+    typeof mapping === "string" ? JSON.parse(mapping) : mapping,
+  );
+  if (!parsed.success) return null;
+  const [root, ...others] = parsed.data.filter(
+    (device) => device.destination_type === "volume",
+  );
+  if (
+    others.length ||
+    root?.source_type !== "snapshot" ||
+    root.boot_index !== 0
+  ) {
+    return null;
+  }
+  const id = uuid.safeParse(root.snapshot_id);
+  return id.success ? id.data : null;
+}
+
+function ownerMatches(owner: string | undefined, scope: MutationScope) {
+  // Cinder can omit the owner fields for non-admin readers.
+  return (
+    owner === undefined ||
+    normalizeMutationProjectId(owner) ===
+      normalizeMutationProjectId(scope.projectId)
+  );
+}
 
 function serviceUnavailable(scope: MutationScope, message: string) {
   return mutationFailure(
@@ -122,7 +194,7 @@ export async function createInstanceSnapshotAction(
   scope: MutationScope,
   id: unknown,
   inputName: unknown,
-): Promise<MutationResult<{ imageId: string }>> {
+): Promise<MutationResult<{ imageId: string; bootVolumeId: string | null }>> {
   const parsedId = uuid.safeParse(id);
   const name = novaSnapshotName.safeParse(inputName);
   if (!parsedId.success || !name.success) {
@@ -165,6 +237,7 @@ export async function createInstanceSnapshotAction(
   const apiVersion = `compute ${support.requestedMicroversion ?? NOVA_SNAPSHOT_IMAGE_ID_MICROVERSION}`;
 
   const path = `/servers/${parsedId.data}`;
+  let bootVolumeId: string | null = null;
   try {
     const { server } = instanceResponse.parse(
       await openstackRequest({
@@ -202,7 +275,62 @@ export async function createInstanceSnapshotAction(
           errorMode: "throw",
         }),
       );
-      if (!verifiedDataVolumes(server, volumeAttachments)) {
+      if (server.image === "") {
+        const [attachment] = volumeAttachments;
+        const root = normalizeServerDeviceName(
+          server["OS-EXT-SRV-ATTR:root_device_name"],
+        );
+        const [reported] = server["os-extended-volumes:volumes_attached"];
+        const conflict = () =>
+          mutationFailure(
+            {
+              code: "conflict",
+              message:
+                "Could not verify a single, exclusively attached boot volume. Refresh the instance before trying again.",
+              retryable: true,
+            },
+            active,
+          );
+        if (
+          volumeAttachments.length !== 1 ||
+          !root ||
+          !reported ||
+          !attachment ||
+          attachment.serverId !== server.id ||
+          attachment.volumeId !== reported.id ||
+          normalizeServerDeviceName(attachment.device) !== root
+        )
+          return conflict();
+
+        if (!isServiceEnabled(getServicePolicy(), "volume", regionId)) {
+          return serviceUnavailable(
+            active,
+            "Block Storage is unavailable in this region.",
+          );
+        }
+        const { volume } = volumeResponse.parse(
+          await openstackRequest({
+            ...cinder,
+            regionId,
+            path: `/volumes/${reported.id}`,
+            errorMode: "throw",
+          }),
+        );
+        const [cinderAttachment] = volume.attachments;
+        if (
+          volume.id !== reported.id ||
+          volume.status !== "in-use" ||
+          volume.multiattach ||
+          !ownerMatches(volume["os-vol-tenant-attr:tenant_id"], active) ||
+          volume.attachments.length !== 1 ||
+          !cinderAttachment ||
+          cinderAttachment.volume_id !== reported.id ||
+          cinderAttachment.server_id !== server.id ||
+          normalizeServerDeviceName(cinderAttachment.device) !== root
+        )
+          return conflict();
+        bootVolumeId = reported.id;
+      } else if (!verifiedDataVolumes(server, volumeAttachments)) {
         return mutationFailure(
           {
             code: "conflict",
@@ -226,23 +354,34 @@ export async function createInstanceSnapshotAction(
     method: "POST",
     path: `${path}/action`,
     body: { createImage: { name: name.data } },
-    invalidates: ["/compute/images", "/compute/instances"],
+    invalidates: [
+      "/compute/images",
+      "/compute/instances",
+      ...(bootVolumeId ? ["/compute/snapshots"] : []),
+    ],
     successMessage: "Instance snapshot requested.",
     transform: (payload) => ({
       imageId: createResponse.parse(payload).image_id,
+      bootVolumeId,
     }),
   });
   if (
     !result.ok &&
-    ["network-error", "invalid-response", "service-error"].includes(
-      result.error.code,
-    )
+    ((bootVolumeId && result.error.status !== undefined) ||
+      ["network-error", "invalid-response", "service-error"].includes(
+        result.error.code,
+      ))
   ) {
+    // Nova can fail after Cinder has accepted a snapshot but before Glance creates the image.
     return mutationFailure(
       {
         ...result.error,
-        message:
-          "Nova did not confirm the snapshot request. Check Images before submitting it again.",
+        code: bootVolumeId ? "service-error" : result.error.code,
+        message: bootVolumeId
+          ? result.error.status === undefined
+            ? unconfirmedVolumeBackedSnapshotMessage
+            : `${result.error.message} ${unconfirmedVolumeBackedSnapshotMessage}`
+          : unconfirmedInstanceSnapshotMessage,
         retryable: false,
       },
       active,
@@ -254,13 +393,15 @@ export async function createInstanceSnapshotAction(
 export async function getInstanceSnapshotStatusAction(
   scope: MutationScope,
   id: unknown,
-): Promise<MutationResult<z.output<typeof snapshotImageStatus>>> {
+  expectedBootVolume: unknown,
+): Promise<MutationResult<InstanceSnapshotStatus>> {
   const parsed = uuid.safeParse(id);
-  if (!parsed.success) {
+  const expectedVolume = uuid.nullable().safeParse(expectedBootVolume);
+  if (!parsed.success || !expectedVolume.success) {
     return mutationFailure(
       {
         code: "validation-failed",
-        message: "Invalid snapshot image ID.",
+        message: "Invalid snapshot image or boot volume ID.",
         retryable: false,
       },
       scope,
@@ -292,12 +433,68 @@ export async function getInstanceSnapshotStatusAction(
         active,
       );
     }
+    const data: InstanceSnapshotStatus = { imageStatus: image.status };
+    if (expectedVolume.data && image.status === "active") {
+      data.bootSnapshot = await readBootSnapshot(
+        active,
+        regionId,
+        image.block_device_mapping,
+        expectedVolume.data,
+      );
+    }
     return mutationSuccess({
-      data: image.status,
+      data,
       message: "Snapshot status loaded.",
       scope: active,
     });
   } catch (error) {
     return readFailure(active, error, "the snapshot image");
   }
+}
+
+async function readBootSnapshot(
+  scope: MutationScope,
+  regionId: string,
+  mapping: unknown,
+  volumeId: string,
+): Promise<NonNullable<InstanceSnapshotStatus["bootSnapshot"]>> {
+  let id;
+  try {
+    id = bootSnapshotId(mapping);
+  } catch {
+    id = null;
+  }
+  if (!id)
+    return {
+      issue: "The image does not identify a single boot volume snapshot.",
+    };
+  if (!isServiceEnabled(getServicePolicy(), "volume", regionId)) {
+    return { issue: "Block Storage is unavailable in this region." };
+  }
+  try {
+    const { snapshot } = cinderSnapshotResponse.parse(
+      await openstackRequest({
+        ...cinder,
+        regionId,
+        path: `/snapshots/${id}`,
+        errorMode: "throw",
+      }),
+    );
+    if (
+      snapshot.id === id &&
+      snapshot.volume_id === volumeId &&
+      ownerMatches(
+        snapshot["os-extended-snapshot-attributes:project_id"],
+        scope,
+      )
+    ) {
+      return { id, status: snapshot.status };
+    }
+  } catch (error) {
+    const result = readFailure(scope, error, "the boot volume snapshot");
+    return { issue: result.error.message };
+  }
+  return {
+    issue: "The snapshot does not match the instance's boot volume or project.",
+  };
 }

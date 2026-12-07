@@ -25,12 +25,13 @@ import {
   instanceSnapshotBlocker,
   instanceSnapshotProgress,
   novaSnapshotName,
+  unconfirmedInstanceSnapshotMessage,
+  unconfirmedVolumeBackedSnapshotMessage,
 } from "@/lib/openstack/nova-instance-snapshot";
 import { NOVA_INSTANCE_IDENTITY_LIMIT } from "@/lib/openstack/nova-instance-identity";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { Server } from "@/types/openstack";
 
-const noConfirmation =
-  "Nova did not confirm the snapshot request. Check Images before submitting it again.";
 const automaticCheckLimitMs = 10 * 60_000;
 
 export function InstanceSnapshotDialog({
@@ -52,6 +53,7 @@ export function InstanceSnapshotDialog({
   const [name, setName] = useState("");
   const [snapshot, setSnapshot] = useState<{
     imageId: string;
+    bootVolumeId: string | null;
     name: string;
     startedAt: number;
   }>();
@@ -61,6 +63,7 @@ export function InstanceSnapshotDialog({
   const inFlight = useRef(false);
   const scope = { projectId, regionId };
   const blocker = instanceSnapshotBlocker(server);
+  const volumeBacked = server.image === "";
   const parsedName = novaSnapshotName.safeParse(name);
   const statusQuery = useQuery({
     queryKey: [
@@ -68,36 +71,54 @@ export function InstanceSnapshotDialog({
       projectId,
       "instance-snapshot-status",
       snapshot?.imageId,
+      snapshot?.bootVolumeId,
     ],
-    queryFn: () => getInstanceSnapshotStatusAction(scope, snapshot!.imageId),
+    queryFn: () =>
+      getInstanceSnapshotStatusAction(
+        scope,
+        snapshot!.imageId,
+        snapshot!.bootVolumeId,
+      ),
     enabled: open && Boolean(snapshot),
     retry: false,
     refetchInterval: ({ state }) =>
       snapshot &&
       state.status === "success" &&
       state.data?.ok &&
-      instanceSnapshotProgress(state.data.data) === "pending" &&
+      instanceSnapshotProgress(
+        state.data.data,
+        Boolean(snapshot.bootVolumeId),
+      ) === "pending" &&
       state.dataUpdatedAt - snapshot.startedAt < automaticCheckLimitMs
         ? 5_000
         : false,
     refetchOnWindowFocus: false,
   });
   const status = statusQuery.data?.ok ? statusQuery.data.data : undefined;
-  const progress = status ? instanceSnapshotProgress(status) : undefined;
+  const progress = status
+    ? instanceSnapshotProgress(status, Boolean(snapshot?.bootVolumeId))
+    : undefined;
+  const bootSnapshot = status?.bootSnapshot;
+  const verifiedBootSnapshot =
+    bootSnapshot && "id" in bootSnapshot ? bootSnapshot : undefined;
   const pollingPaused = Boolean(
     snapshot &&
     progress === "pending" &&
     statusQuery.dataUpdatedAt - snapshot.startedAt >= automaticCheckLimitMs,
   );
   const imageHref =
-    snapshot && status && status !== "deleted"
-      ? `/compute/images/${snapshot.imageId}`
+    snapshot && status && status.imageStatus !== "deleted"
+      ? resourceDetailHref("image", snapshot.imageId)
       : null;
   const statusError = statusQuery.isError
     ? "The snapshot status could not be loaded."
     : statusQuery.data && !statusQuery.data.ok
       ? statusQuery.data.error.message
-      : undefined;
+      : bootSnapshot && "issue" in bootSnapshot
+        ? bootSnapshot.issue
+        : progress === "unverified"
+          ? "The boot volume snapshot could not be verified."
+          : undefined;
   const canSubmit = !snapshot && !blocker && !unconfirmed && parsedName.success;
   const close = () => {
     if (!inFlight.current) onOpenChange(false);
@@ -126,7 +147,7 @@ export function InstanceSnapshotDialog({
           return;
         }
         setSnapshot({
-          imageId: result.data.imageId,
+          ...result.data,
           name: parsedName.data,
           startedAt: Date.now(),
         });
@@ -134,7 +155,11 @@ export function InstanceSnapshotDialog({
         onRequested();
       } catch {
         setUnconfirmed(true);
-        setError(noConfirmation);
+        setError(
+          volumeBacked
+            ? unconfirmedVolumeBackedSnapshotMessage
+            : unconfirmedInstanceSnapshotMessage,
+        );
       } finally {
         inFlight.current = false;
       }
@@ -160,7 +185,9 @@ export function InstanceSnapshotDialog({
               <MutationAlert variant="success">Snapshot ready.</MutationAlert>
             ) : progress === "unavailable" ? (
               <MutationAlert variant="warning">
-                Snapshot image is {status?.replaceAll("_", " ")}.
+                {verifiedBootSnapshot
+                  ? `Boot volume snapshot is ${verifiedBootSnapshot.status.replaceAll("_", " ")}.`
+                  : `Snapshot image is ${status?.imageStatus.replaceAll("_", " ")}.`}
               </MutationAlert>
             ) : pollingPaused ? (
               <MutationAlert variant="info">
@@ -177,7 +204,41 @@ export function InstanceSnapshotDialog({
                 />
               </div>
             )}
-            <DialogFooter>
+            {snapshot.bootVolumeId ? (
+              <div className="space-y-2 text-sm">
+                <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
+                  <dt className="text-muted-foreground">Snapshot image</dt>
+                  <dd className="capitalize">
+                    {status?.imageStatus.replaceAll("_", " ") ?? "Checking"}
+                  </dd>
+                  <dt className="text-muted-foreground">
+                    {verifiedBootSnapshot ? (
+                      <Link
+                        className="text-foreground underline underline-offset-4"
+                        href={resourceDetailHref(
+                          "instance-snapshot",
+                          verifiedBootSnapshot.id,
+                        )}
+                      >
+                        Boot volume snapshot
+                      </Link>
+                    ) : (
+                      "Boot volume snapshot"
+                    )}
+                  </dt>
+                  <dd className="capitalize">
+                    {verifiedBootSnapshot?.status.replaceAll("_", " ") ??
+                      (statusError || progress === "unavailable"
+                        ? "Unverified"
+                        : "Checking")}
+                  </dd>
+                </dl>
+                <p className="text-muted-foreground">
+                  Deleting the image does not delete the boot volume snapshot.
+                </p>
+              </div>
+            ) : null}
+            <DialogFooter className="sm:flex-wrap">
               <Button type="button" variant="outline" onClick={close}>
                 Close
               </Button>
@@ -214,7 +275,9 @@ export function InstanceSnapshotDialog({
               <DialogTitle>Create instance snapshot</DialogTitle>
               <DialogDescription>
                 {blocker ??
-                  "Create a private image from the instance's boot disk. Memory and attached volumes are not captured."}
+                  (volumeBacked
+                    ? "Create a boot volume snapshot and a private image that points to it. The image does not contain disk data."
+                    : "Create a private image from the instance's boot disk. Memory and attached volumes are not captured.")}
               </DialogDescription>
             </DialogHeader>
             {!blocker && !unconfirmed ? (
@@ -253,9 +316,19 @@ export function InstanceSnapshotDialog({
                 {blocker || unconfirmed ? "Close" : "Cancel"}
               </Button>
               {unconfirmed ? (
-                <Link className={buttonVariants()} href="/compute/images">
-                  View images
-                </Link>
+                <>
+                  {volumeBacked ? (
+                    <Link
+                      className={buttonVariants({ variant: "outline" })}
+                      href="/compute/snapshots"
+                    >
+                      View volume snapshots
+                    </Link>
+                  ) : null}
+                  <Link className={buttonVariants()} href="/compute/images">
+                    View images
+                  </Link>
+                </>
               ) : null}
               {!blocker && !unconfirmed ? (
                 <Button type="submit" disabled={!canSubmit} loading={pending}>

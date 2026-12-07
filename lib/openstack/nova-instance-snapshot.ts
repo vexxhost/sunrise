@@ -8,6 +8,15 @@ export const novaSnapshotName = novaSingleLineText.min(
   1,
   "Enter a snapshot name.",
 );
+export const unconfirmedInstanceSnapshotMessage =
+  "Nova did not confirm the snapshot request. Check Images before submitting it again.";
+export const unconfirmedVolumeBackedSnapshotMessage =
+  "Nova did not confirm the snapshot request. Check Images and Volume Snapshots before submitting it again.";
+
+export type InstanceSnapshotStatus = {
+  imageStatus: ImageStatus;
+  bootSnapshot?: { id: string; status: string } | { issue: string };
+};
 
 type SnapshotSource = Pick<
   Server,
@@ -19,14 +28,21 @@ type SnapshotSource = Pick<
 >;
 
 export function instanceSnapshotBlocker(server: SnapshotSource): string | null {
-  if (server.image === "") {
-    return "Volume-backed instance snapshots are not available in Sunrise yet. Individual volumes can be snapshotted from Volumes.";
-  }
-  if (
-    !server.image?.id ||
-    !Array.isArray(server["os-extended-volumes:volumes_attached"])
-  ) {
+  const attached = server["os-extended-volumes:volumes_attached"];
+  if (!Array.isArray(attached) || (server.image !== "" && !server.image?.id)) {
     return "The instance boot source could not be verified.";
+  }
+  const root = normalizeServerDeviceName(
+    server["OS-EXT-SRV-ATTR:root_device_name"],
+  );
+  if (server.image === "") {
+    if (server.status !== "SHUTOFF" || server["OS-EXT-STS:task_state"]) {
+      return "Stop the volume-backed instance before creating a snapshot.";
+    }
+    if (attached.length !== 1 || !root) {
+      return "A volume-backed instance must have one verified boot volume and no other attached volumes.";
+    }
+    return null;
   }
   if (
     server["OS-EXT-STS:task_state"] ||
@@ -34,10 +50,7 @@ export function instanceSnapshotBlocker(server: SnapshotSource): string | null {
   ) {
     return "Wait for an idle running, stopped, paused, or suspended instance before creating a snapshot.";
   }
-  if (
-    server["os-extended-volumes:volumes_attached"].length > 0 &&
-    !normalizeServerDeviceName(server["OS-EXT-SRV-ATTR:root_device_name"])
-  ) {
+  if (attached.length > 0 && !root) {
     return "Nova did not report the root device, so the attached volumes cannot be verified as data disks.";
   }
   return null;
@@ -55,16 +68,19 @@ export const snapshotImageStatus = z.enum([
   "importing",
 ] satisfies ImageStatus[]);
 
-export function instanceSnapshotProgress(status: ImageStatus) {
-  switch (status) {
-    case "active":
-      return "ready";
-    case "queued":
-    case "saving":
-    case "uploading":
-    case "importing":
-      return "pending";
-    default:
-      return "unavailable";
+export function instanceSnapshotProgress(
+  { imageStatus, bootSnapshot }: InstanceSnapshotStatus,
+  volumeBacked: boolean,
+) {
+  if (["queued", "saving", "uploading", "importing"].includes(imageStatus)) {
+    return "pending";
   }
+  if (imageStatus !== "active") return "unavailable";
+  if (!volumeBacked) return "ready";
+  if (bootSnapshot && "status" in bootSnapshot) {
+    if (bootSnapshot.status === "available") return "ready";
+    if (bootSnapshot.status === "creating") return "pending";
+    return "unavailable";
+  }
+  return "unverified";
 }
