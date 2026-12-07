@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNow, parseISO } from "date-fns";
 import bytes from "bytes";
 import type { ReactNode } from "react";
@@ -19,6 +20,10 @@ import type { AddressItem, Server } from "@/types/openstack";
 import type { ResolvedServerFlavor } from "@/lib/openstack/server-flavor";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { imageQueryOptions } from "@/hooks/queries/useImages";
+import { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { cn } from "@/lib/utils";
 
 interface InstanceOverviewProps {
   projectId?: string;
@@ -32,7 +37,7 @@ interface SummaryItemProps {
   icon: LucideIcon;
   label: string;
   value: ReactNode;
-  detail: string;
+  detail: ReactNode;
 }
 
 function SummaryItem({ icon: Icon, label, value, detail }: SummaryItemProps) {
@@ -43,7 +48,13 @@ function SummaryItem({ icon: Icon, label, value, detail }: SummaryItemProps) {
         {label}
       </div>
       <div className="mt-2 truncate text-base font-semibold">{value}</div>
-      <p className="mt-1 truncate text-xs text-muted-foreground" title={detail}>
+      <p
+        className={cn(
+          "mt-1 text-xs text-muted-foreground",
+          typeof detail === "string" ? "truncate" : "[overflow-wrap:anywhere]",
+        )}
+        title={typeof detail === "string" ? detail : undefined}
+      >
         {detail}
       </p>
     </div>
@@ -119,13 +130,67 @@ export function InstanceOverview({
 }: InstanceOverviewProps) {
   const addresses = flattenAddresses(server);
   const address = primaryAddress(server);
-  const volumeCount = server["os-extended-volumes:volumes_attached"].length;
+  const storage = useInstanceVolumeReads(server, regionId, projectId);
+  const volumeCount = storage.volumeReads.length;
   const flavor = server.flavor;
-  const bootSource = server.image
-    ? "Image-backed"
-    : volumeCount
-      ? "Volume-backed"
-      : "Unknown";
+  const imageId = server.image ? server.image.id : undefined;
+  const canReadImage = Boolean(imageId && regionId && projectId);
+  const imageQuery = useQuery({
+    ...imageQueryOptions(regionId, projectId, imageId ?? ""),
+    enabled: canReadImage,
+    retry: false,
+  });
+  const image =
+    canReadImage && imageQuery.isSuccess && imageQuery.data?.id === imageId
+      ? imageQuery.data
+      : undefined;
+  const bootImage = imageId
+    ? {
+        id: imageId,
+        name: image ? image.name || "Unnamed image" : undefined,
+        loading:
+          canReadImage && imageQuery.isPending && !imageQuery.errorUpdatedAt,
+        retrying: imageQuery.isFetching,
+        onRetry: canReadImage ? () => void imageQuery.refetch() : undefined,
+      }
+    : undefined;
+  let bootSource: ReactNode = volumeCount ? "Volume-backed" : "Unknown";
+  const attachedVolumes = `${volumeCount} attached ${volumeCount === 1 ? "volume" : "volumes"}`;
+  let bootDetail: ReactNode = attachedVolumes;
+  if (bootImage) {
+    bootDetail = `Image-backed · ${attachedVolumes}`;
+    bootSource = bootImage.name ? (
+      <ResourceLink
+        href={resourceDetailHref("image", bootImage.id)}
+        title={bootImage.name}
+      >
+        {bootImage.name}
+      </ResourceLink>
+    ) : bootImage.loading ? (
+      "Loading image..."
+    ) : (
+      "Image unavailable"
+    );
+  } else {
+    const source = storage.rootVolumeImage;
+    if (source?.image_id) {
+      const name = source.image_name || source.image_id;
+      bootDetail = (
+        <>
+          Source image:{" "}
+          <ResourceLink
+            href={resourceDetailHref("image", source.image_id)}
+            className="text-foreground"
+            title={name}
+          >
+            {name}
+          </ResourceLink>
+        </>
+      );
+    } else if (source?.image_name) {
+      bootDetail = `Source image: ${source.image_name}`;
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -162,7 +227,7 @@ export function InstanceOverview({
             icon={HardDrive}
             label="Boot source"
             value={bootSource}
-            detail={`${volumeCount} attached ${volumeCount === 1 ? "volume" : "volumes"}`}
+            detail={bootDetail}
           />
           <SummaryItem
             icon={MapPin}
@@ -184,6 +249,8 @@ export function InstanceOverview({
             regionId={regionId}
             projectId={projectId}
             attachmentPolicySupport={attachmentPolicySupport}
+            bootImage={bootImage}
+            storage={storage}
           />
           <SecurityGroupListByNames
             server={server}
