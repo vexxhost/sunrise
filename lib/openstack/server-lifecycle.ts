@@ -3,6 +3,13 @@ import type { Server } from "@/types/openstack";
 export type ServerLifecycleAction =
   "start" | "stop" | "pause" | "unpause" | "soft-reboot" | "hard-reboot";
 
+export const SERVER_POWER_READBACK_TIMEOUT_MS = 45_000;
+
+export type ServerPowerReadback = {
+  expectedStatus: "ACTIVE" | "PAUSED";
+  acceptedAt: number;
+};
+
 const TRANSITIONAL_STATUSES = new Set([
   "BUILD",
   "DELETING",
@@ -51,14 +58,21 @@ export function canRunServerLifecycleAction(
   }
 }
 
-export function hasSettledServerPowerAction(
-  server: Pick<Server, "status" | "OS-EXT-STS:task_state">,
-  expectedStatus: "ACTIVE" | "PAUSED",
+export function isServerPowerReadbackPending(
+  target: ServerPowerReadback,
+  now: number,
+  observation?: {
+    server: Pick<Server, "status" | "OS-EXT-STS:task_state">;
+    updatedAt: number;
+  },
 ) {
+  if (now >= target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS) return false;
+  if (!observation || observation.updatedAt < target.acceptedAt) return true;
+  const { server } = observation;
   const status = normalizedStatus(server);
   return (
-    !isServerTransitioning(server) &&
-    (status === expectedStatus || status === "ERROR")
+    isServerTransitioning(server) ||
+    (status !== target.expectedStatus && status !== "ERROR")
   );
 }
 
@@ -188,6 +202,13 @@ export function selectServerPollingTargets<T extends Server>(
   }
 
   return [...targets.values()];
+}
+
+export function serverPollingIds(
+  transitioningIds: Iterable<string>,
+  acceptedIds: Iterable<string>,
+) {
+  return [...new Set([...transitioningIds, ...acceptedIds])];
 }
 
 export function markServersDeleting<T extends Server>(

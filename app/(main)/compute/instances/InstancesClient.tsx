@@ -24,10 +24,10 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  serverQueryOptions,
   instanceListQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
+import { useServerStatusPolling } from "@/hooks/queries/useServerStatusPolling";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   imageQueryOptions,
@@ -50,13 +50,11 @@ import { cn } from "@/lib/utils";
 import {
   canDeleteServer,
   canRunServerLifecycleAction,
-  hasSettledServerPowerAction,
   isServerTransitioning,
   markServersDeleting,
   mergeServerUpdates,
   selectServerPollingTargets,
 } from "@/lib/openstack/server-lifecycle";
-import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
 import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
 import {
   getServerImageId,
@@ -77,14 +75,7 @@ import {
   type NovaServerCollection,
 } from "@/lib/openstack/nova-server-pages";
 
-const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
-const POWER_ACTION_MAX_WAIT_MS = 45_000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
-
-type AcceptedPowerTarget = {
-  expectedStatus: "ACTIVE" | "PAUSED";
-  acceptedAt: number;
-};
 
 const IpAddress = ({
   addresses,
@@ -219,9 +210,6 @@ export function InstancesClient({
   const [pendingDeletionIds, setPendingDeletionIds] = useState(
     () => new Set(initialPendingDeletionIds),
   );
-  const [acceptedPowerTargets, setAcceptedPowerTargets] = useState(
-    () => new Map<string, AcceptedPowerTarget>(),
-  );
   const hasPendingServers = serversData.some(({ id }) =>
     pendingDeletionIds.has(id),
   );
@@ -234,45 +222,33 @@ export function InstancesClient({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }, [hasPendingServers]);
 
-  const pollingTargets = useMemo(() => {
-    const pendingIds = new Set([
-      ...pendingDeletionIds,
-      ...acceptedPowerTargets.keys(),
-    ]);
-    return selectServerPollingTargets(
-      serversData,
-      visiblePageServers,
-      pendingIds,
-    );
-  }, [
+  const transitioningIds = useMemo(
+    () =>
+      selectServerPollingTargets(
+        serversData,
+        visiblePageServers,
+        pendingDeletionIds,
+      ).map(({ id }) => id),
+    [pendingDeletionIds, serversData, visiblePageServers],
+  );
+  const {
     acceptedPowerTargets,
-    pendingDeletionIds,
-    serversData,
-    visiblePageServers,
-  ]);
-  const transitioningUpdates = useQueries({
-    queries: pollingTargets.map((server) => ({
-      ...serverQueryOptions(regionId, projectId, server.id),
-      refetchInterval: TRANSITION_REFETCH_INTERVAL_MS,
-      refetchOnReconnect: false,
-      refetchOnWindowFocus: false,
-    })),
-    combine: collectTransitionUpdates<Server>,
-  });
+    hasErrors: serverPollingFailed,
+    updates: polledServers,
+    trackAcceptedPowerAction,
+  } = useServerStatusPolling(regionId, projectId, transitioningIds);
 
   useEffect(() => {
-    if (transitioningUpdates.hasErrors) {
+    if (serverPollingFailed) {
       void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
     }
-    if (transitioningUpdates.updates.size) {
+    if (polledServers.size) {
       queryClient.setQueryData<NovaServerCollection>(
         listOptions.queryKey,
         (current) => {
           if (!current) return current;
-          const updated = mergeServerUpdates(
-            current.servers,
-            transitioningUpdates.updates,
-          );
+          const updated = mergeServerUpdates(current.servers, polledServers);
+          if (updated === current.servers) return current;
           return {
             ...current,
             servers: tagFilter
@@ -284,56 +260,12 @@ export function InstancesClient({
         },
       );
     }
-  }, [listOptions.queryKey, queryClient, tagFilter, transitioningUpdates]);
-
-  useEffect(() => {
-    if (!acceptedPowerTargets.size) return;
-    const settled = new Map<string, AcceptedPowerTarget>();
-    let deadline = Infinity;
-    for (const [id, target] of acceptedPowerTargets) {
-      const observed = transitioningUpdates.updates.get(id);
-      const observedAt = queryClient.getQueryState([
-        regionId,
-        projectId,
-        "server",
-        id,
-      ])?.dataUpdatedAt;
-      if (
-        observed &&
-        observedAt &&
-        observedAt >= target.acceptedAt &&
-        hasSettledServerPowerAction(observed, target.expectedStatus)
-      ) {
-        settled.set(id, target);
-      } else {
-        deadline = Math.min(
-          deadline,
-          target.acceptedAt + POWER_ACTION_MAX_WAIT_MS,
-        );
-      }
-    }
-    const timer = window.setTimeout(
-      () => {
-        const cutoff = Date.now() - POWER_ACTION_MAX_WAIT_MS;
-        setAcceptedPowerTargets(
-          (current) =>
-            new Map(
-              [...current].filter(
-                ([id, target]) =>
-                  settled.get(id) !== target && target.acceptedAt > cutoff,
-              ),
-            ),
-        );
-      },
-      settled.size ? 0 : Math.max(0, deadline - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
   }, [
-    acceptedPowerTargets,
-    projectId,
+    listOptions.queryKey,
+    polledServers,
     queryClient,
-    regionId,
-    transitioningUpdates,
+    serverPollingFailed,
+    tagFilter,
   ]);
 
   const handlePageRowsChange = useCallback((rows: ServerTableRow[]) => {
@@ -380,21 +312,10 @@ export function InstancesClient({
         return;
       }
 
-      if (
-        acceptedInstances.length &&
-        (action === "pause" || action === "unpause")
-      ) {
-        // A 202 can reach the list before Nova exposes a new task or status.
-        const target: AcceptedPowerTarget = {
-          expectedStatus: action === "pause" ? "PAUSED" : "ACTIVE",
-          acceptedAt: Date.now(),
-        };
-        setAcceptedPowerTargets((current) => {
-          const next = new Map(current);
-          for (const { id } of acceptedInstances) next.set(id, target);
-          return next;
-        });
-      }
+      trackAcceptedPowerAction(
+        action,
+        acceptedInstances.map(({ id }) => id),
+      );
 
       await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
       await Promise.all(
@@ -405,7 +326,13 @@ export function InstancesClient({
         ),
       );
     },
-    [listOptions.queryKey, projectId, queryClient, regionId],
+    [
+      listOptions.queryKey,
+      projectId,
+      queryClient,
+      regionId,
+      trackAcceptedPowerAction,
+    ],
   );
 
   // Fetch volumes

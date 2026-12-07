@@ -107,12 +107,19 @@ interface InstanceDetailActionsProps {
   projectId?: string;
   regionId?: string;
   server: Server;
+  powerReadbackPending: boolean;
+  onPowerActionAccepted: (
+    action: InstanceMutationKind,
+    ids: readonly string[],
+  ) => void;
 }
 
 export function InstanceDetailActions({
   projectId,
   regionId,
   server,
+  powerReadbackPending,
+  onPowerActionAccepted,
 }: InstanceDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -315,10 +322,15 @@ export function InstanceDetailActions({
       return;
     }
 
+    onPowerActionAccepted(
+      action,
+      acceptedInstances.map(({ id }) => id),
+    );
     await refresh();
   };
 
   const primaryAction = useMemo(() => {
+    if (powerReadbackPending) return null;
     if (canRunServerLifecycleAction(server, "unpause")) {
       return { kind: "unpause" as const, label: "Unpause", icon: Play };
     }
@@ -329,7 +341,7 @@ export function InstanceDetailActions({
       return { kind: "stop" as const, label: "Stop", icon: CircleStop };
     }
     return null;
-  }, [server]);
+  }, [powerReadbackPending, server]);
 
   const saveMetadata = () => {
     if (!projectId || !regionId) return;
@@ -510,21 +522,30 @@ export function InstanceDetailActions({
               Power
             </DropdownMenuLabel>
             <DropdownMenuItem
-              disabled={!canRunServerLifecycleAction(server, "pause")}
+              disabled={
+                powerReadbackPending ||
+                !canRunServerLifecycleAction(server, "pause")
+              }
               onClick={() => setLifecycleAction("pause")}
             >
               <Pause className="size-4" />
               Pause
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!canRunServerLifecycleAction(server, "soft-reboot")}
+              disabled={
+                powerReadbackPending ||
+                !canRunServerLifecycleAction(server, "soft-reboot")
+              }
               onClick={() => setLifecycleAction("soft-reboot")}
             >
               <RotateCw className="size-4" />
               Reboot
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!canRunServerLifecycleAction(server, "hard-reboot")}
+              disabled={
+                powerReadbackPending ||
+                !canRunServerLifecycleAction(server, "hard-reboot")
+              }
               onClick={() => setLifecycleAction("hard-reboot")}
             >
               <Zap className="size-4" />

@@ -7,13 +7,15 @@ import {
   canResizeServer,
   canResolveServerResize,
   canRunServerLifecycleAction,
-  hasSettledServerPowerAction,
+  isServerPowerReadbackPending,
   isServerTransitioning,
   markServersTaskStateIfStatus,
   markServerTaskStateIfStatus,
   markServersDeleting,
   mergeServerUpdates,
   selectServerPollingTargets,
+  serverPollingIds,
+  SERVER_POWER_READBACK_TIMEOUT_MS,
 } from "@/lib/openstack/server-lifecycle";
 import { formatServerActivity } from "@/lib/openstack/server-state";
 import type { Server } from "@/types/openstack";
@@ -157,21 +159,70 @@ describe("server polling updates", () => {
   const first = { id: "server-a", status: "ACTIVE" };
   const second = { id: "server-b", status: "ACTIVE" };
 
-  it("keeps accepted power targets in the poll even before Nova reports a task", () => {
-    const active = { ...server("ACTIVE"), id: first.id } as Server;
+  it("polls accepted IDs even when the first-page refresh loses their rows", () => {
+    const firstPageServer = { ...server("ACTIVE"), id: first.id } as Server;
+    const firstPage = [firstPageServer];
+    const regular = selectServerPollingTargets(firstPage, firstPage, new Set());
+    expect(regular).toEqual([]);
     expect(
-      selectServerPollingTargets([active], [], new Set([active.id])),
-    ).toEqual([active]);
-    expect(hasSettledServerPowerAction(active, "PAUSED")).toBe(false);
-    expect(
-      hasSettledServerPowerAction(
-        server("PAUSED", { "OS-EXT-STS:task_state": "pausing" }),
-        "PAUSED",
+      serverPollingIds(
+        regular.map(({ id }) => id),
+        [second.id],
       ),
-    ).toBe(false);
-    expect(hasSettledServerPowerAction(server("PAUSED"), "PAUSED")).toBe(true);
-    expect(hasSettledServerPowerAction(server("ERROR"), "PAUSED")).toBe(true);
+    ).toEqual([second.id]);
+    expect(serverPollingIds([first.id, second.id], [second.id])).toEqual([
+      first.id,
+      second.id,
+    ]);
   });
+
+  it.each([
+    ["ACTIVE", "PAUSED", "pausing"],
+    ["PAUSED", "ACTIVE", "unpausing"],
+  ] as const)(
+    "keeps reading back from %s until Nova reports stable %s",
+    (before, expectedStatus, task) => {
+      const target = { expectedStatus, acceptedAt: 100 };
+      const now = 110;
+      expect(isServerPowerReadbackPending(target, now)).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(before),
+          updatedAt: 105,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus),
+          updatedAt: 99,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus, { "OS-EXT-STS:task_state": task }),
+          updatedAt: 105,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus),
+          updatedAt: 105,
+        }),
+      ).toBe(false);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server("ERROR"),
+          updatedAt: 105,
+        }),
+      ).toBe(false);
+      expect(
+        isServerPowerReadbackPending(
+          target,
+          target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS,
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("does not keep polling a server that has finished entering rescue mode", () => {
     const rescued = { ...server("RESCUE"), id: first.id } as Server;
