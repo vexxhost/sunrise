@@ -18,6 +18,7 @@ vi.mock("@/lib/service-policy", () => ({
 vi.mock("./request-server", () => ({ openstackRequest: mocks.request }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.mutate }));
 vi.mock("./capabilities-server", () => ({
+  CINDER_BASELINE_MICROVERSION: "3.0",
   discoverComputeCapabilities: mocks.computeCapabilities,
 }));
 vi.mock("./catalog", () => ({ getServiceEndpoint: mocks.endpoint }));
@@ -33,6 +34,7 @@ const serverId = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const originalImage = "0c202a0a-6255-4db4-8608-20bf66f8fe27";
 const imageId = "20c140ce-c19d-4c33-84ac-3dac59ec42d0";
 const dataVolumeId = "683228b6-9aa3-4f20-bc39-06638b852f0f";
+const bootSnapshotId = "73a7450a-6c47-45bf-91ab-feee6396a69e";
 const scope = { projectId: "demo", regionId: "RegionOne" };
 const instance = (fields: Record<string, unknown> = {}) => ({
   server: {
@@ -50,6 +52,41 @@ const withDataVolume = {
   "os-extended-volumes:volumes_attached": [{ id: dataVolumeId }],
 };
 const dataAttachment = { volumeId: dataVolumeId, serverId, device: "vdb" };
+const bootAttachment = { ...dataAttachment, device: "vda" };
+const volumeBacked = { ...withDataVolume, image: "", status: "SHUTOFF" };
+const bootVolume = {
+  id: dataVolumeId,
+  status: "in-use",
+  multiattach: false,
+  "os-vol-tenant-attr:tenant_id": scope.projectId,
+  attachments: [
+    { volume_id: dataVolumeId, server_id: serverId, device: "/dev/vda" },
+  ],
+};
+const snapshotDevice = {
+  boot_index: 0,
+  source_type: "snapshot",
+  destination_type: "volume",
+  snapshot_id: bootSnapshotId,
+};
+const snapshotImage = {
+  id: imageId,
+  owner: scope.projectId,
+  status: "active",
+  block_device_mapping: JSON.stringify([snapshotDevice]),
+};
+const cinderSnapshot = {
+  id: bootSnapshotId,
+  volume_id: dataVolumeId,
+  status: "available",
+};
+
+function verifiedVolumeSource(volume = bootVolume) {
+  mocks.request
+    .mockResolvedValueOnce(instance(volumeBacked))
+    .mockResolvedValueOnce({ volumeAttachments: [bootAttachment] })
+    .mockResolvedValueOnce({ volume });
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -74,7 +111,10 @@ describe("createInstanceSnapshotAction", () => {
   it("returns the Glance ID from Nova's microversioned response", async () => {
     await expect(
       createInstanceSnapshotAction(scope, serverId, " My snapshot "),
-    ).resolves.toMatchObject({ ok: true, data: { imageId } });
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { imageId, bootVolumeId: null },
+    });
     expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         scope,
@@ -192,6 +232,100 @@ describe("createInstanceSnapshotAction", () => {
     expect(mocks.mutate).not.toHaveBeenCalled();
   });
 
+  it("creates a snapshot of a stopped instance with a verified single boot volume", async () => {
+    verifiedVolumeSource();
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Boot snapshot"),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { imageId, bootVolumeId: dataVolumeId },
+    });
+    expect(mocks.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        serviceType: "volumev3",
+        apiVersion: "volume 3.0",
+        path: `/volumes/${dataVolumeId}`,
+      }),
+    );
+    expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        body: { createImage: { name: "Boot snapshot" } },
+        invalidates: expect.arrayContaining(["/compute/snapshots"]),
+      }),
+    );
+  });
+
+  it.each([
+    { status: "ACTIVE" },
+    { "OS-EXT-STS:task_state": "powering-on" },
+    { "OS-EXT-SRV-ATTR:root_device_name": null },
+    { "os-extended-volumes:volumes_attached": [] },
+    {
+      "os-extended-volumes:volumes_attached": [
+        { id: dataVolumeId },
+        { id: imageId },
+      ],
+    },
+  ])("rejects unsafe volume-backed source: %j", async (fields) => {
+    mocks.request.mockResolvedValueOnce(
+      instance({ ...volumeBacked, ...fields }),
+    );
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("does not proceed when the sole Nova volume is not the root disk", async () => {
+    mocks.request
+      .mockResolvedValueOnce(instance(volumeBacked))
+      .mockResolvedValueOnce({ volumeAttachments: [dataAttachment] });
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.request).toHaveBeenCalledTimes(2);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: "available" },
+    { multiattach: true },
+    { "os-vol-tenant-attr:tenant_id": "different-project" },
+    { attachments: [{ ...bootVolume.attachments[0], server_id: imageId }] },
+    { attachments: [{ ...bootVolume.attachments[0], device: "/dev/vdb" }] },
+  ])("rejects inconsistent Cinder boot volume: %j", async (change) => {
+    verifiedVolumeSource({ ...bootVolume, ...change });
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("warns that a failed Nova response may still leave a boot snapshot", async () => {
+    verifiedVolumeSource();
+    mocks.mutate.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "validation-failed",
+        status: 400,
+        message: "Glance rejected the image.",
+      },
+    });
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "service-error",
+        retryable: false,
+        message: expect.stringMatching(
+          /^Glance rejected.*Images and Volume Snapshots/,
+        ),
+      },
+    });
+  });
+
   it("does not query the cloud after a context switch or for a malformed request", async () => {
     const error = { code: "context-changed" };
     mocks.guard.mockResolvedValue({ ok: false, result: { ok: false, error } });
@@ -238,9 +372,11 @@ describe("getInstanceSnapshotStatusAction", () => {
       owner: scope.projectId,
       status,
     });
-    const result = await getInstanceSnapshotStatusAction(scope, imageId);
-    expect(result).toMatchObject({ ok: true, data: status });
-    expect(instanceSnapshotProgress(status)).toBe(progress);
+    const result = await getInstanceSnapshotStatusAction(scope, imageId, null);
+    expect(result).toMatchObject({ ok: true, data: { imageStatus: status } });
+    expect(instanceSnapshotProgress({ imageStatus: status }, false)).toBe(
+      progress,
+    );
     expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         serviceType: "image",
@@ -262,12 +398,13 @@ describe("getInstanceSnapshotStatusAction", () => {
     });
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(
-        getInstanceSnapshotStatusAction(scope, imageId),
+        getInstanceSnapshotStatusAction(scope, imageId, dataVolumeId),
       ).resolves.toMatchObject({
         ok: false,
         error: { code: "permission-denied" },
       });
     }
+    expect(mocks.request).toHaveBeenCalledTimes(2);
   });
 
   it("reports a failed status read without claiming snapshot completion", async () => {
@@ -275,7 +412,116 @@ describe("getInstanceSnapshotStatusAction", () => {
       new OpenStackRequestError(404, "Not Found"),
     );
     await expect(
-      getInstanceSnapshotStatusAction(scope, imageId),
+      getInstanceSnapshotStatusAction(scope, imageId, null),
     ).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+  });
+
+  it.each([
+    ["creating", "pending"],
+    ["available", "ready"],
+    ["error", "unavailable"],
+    ["deleting", "unavailable"],
+  ])(
+    "tracks active Glance image with Cinder %s as %s",
+    async (status, progress) => {
+      mocks.request.mockResolvedValueOnce(snapshotImage).mockResolvedValueOnce({
+        snapshot: { ...cinderSnapshot, status },
+      });
+      const result = await getInstanceSnapshotStatusAction(
+        scope,
+        imageId,
+        dataVolumeId,
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        data: {
+          imageStatus: "active",
+          bootSnapshot: { id: bootSnapshotId, status },
+        },
+      });
+      if (result.ok)
+        expect(instanceSnapshotProgress(result.data, true)).toBe(progress);
+      expect(mocks.request).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          serviceType: "volumev3",
+          path: `/snapshots/${bootSnapshotId}`,
+        }),
+      );
+    },
+  );
+
+  it.each(
+    [
+      undefined,
+      "{",
+      [],
+      [{ ...snapshotDevice, boot_index: -1 }],
+      [{ ...snapshotDevice, snapshot_id: "not-a-uuid" }],
+      [snapshotDevice, { ...snapshotDevice, boot_index: 1 }],
+    ].map((block_device_mapping) => ({ block_device_mapping })),
+  )(
+    "does not read Cinder without a verified mapping: %j",
+    async ({ block_device_mapping }) => {
+      mocks.request.mockResolvedValueOnce({
+        ...snapshotImage,
+        block_device_mapping,
+      });
+      const result = await getInstanceSnapshotStatusAction(
+        scope,
+        imageId,
+        dataVolumeId,
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        data: {
+          imageStatus: "active",
+          bootSnapshot: { issue: expect.any(String) },
+        },
+      });
+      if (result.ok)
+        expect(instanceSnapshotProgress(result.data, true)).toBe("unverified");
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { id: originalImage },
+    { volume_id: originalImage },
+    { "os-extended-snapshot-attributes:project_id": "another-project" },
+  ])("does not expose mismatched Cinder snapshots: %j", async (change) => {
+    mocks.request
+      .mockResolvedValueOnce(snapshotImage)
+      .mockResolvedValueOnce({ snapshot: { ...cinderSnapshot, ...change } });
+    const result = await getInstanceSnapshotStatusAction(
+      scope,
+      imageId,
+      dataVolumeId,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        imageStatus: "active",
+        bootSnapshot: { issue: expect.any(String) },
+      },
+    });
+    if (result.ok) expect(result.data.bootSnapshot).not.toHaveProperty("id");
+  });
+
+  it("retains the Glance result when Cinder status cannot be read", async () => {
+    mocks.request
+      .mockResolvedValueOnce(snapshotImage)
+      .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    const result = await getInstanceSnapshotStatusAction(
+      scope,
+      imageId,
+      dataVolumeId,
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        imageStatus: "active",
+        bootSnapshot: { issue: expect.any(String) },
+      },
+    });
   });
 });
