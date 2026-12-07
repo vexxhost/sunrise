@@ -897,7 +897,7 @@ export async function createKeypairAction(
         public_key: parsed.value.publicKey,
       },
     },
-    invalidates: ["/compute", "/compute/key-pairs"],
+    invalidates: ["/compute", "/compute/key-pairs", "/quotas"],
     successMessage: parsed.value.publicKey
       ? `Key pair ${parsed.value.name} imported.`
       : `Key pair ${parsed.value.name} created.`,
@@ -931,7 +931,7 @@ export async function deleteKeypairAction(
     path: `/os-keypairs/${encodeURIComponent(parsed.value)}`,
     method: "DELETE",
     apiVersion: API_VERSION,
-    invalidates: ["/compute", "/compute/key-pairs"],
+    invalidates: ["/compute", "/compute/key-pairs", "/quotas"],
     successMessage: `Key pair ${parsed.value} deleted.`,
   });
 }
