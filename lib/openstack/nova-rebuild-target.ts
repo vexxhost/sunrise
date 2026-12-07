@@ -141,7 +141,11 @@ export async function readNovaRebuildTarget(
       );
     const volumeBacked = server.image === "";
     const attached = server["os-extended-volumes:volumes_attached"];
-    if (!volumeBacked && attached.length === 0)
+    const root = normalizeServerDeviceName(
+      server["OS-EXT-SRV-ATTR:root_device_name"],
+    );
+    // The root device is an admin-only attribute under Nova's default policy.
+    if (!volumeBacked && (!root || attached.length === 0))
       return checked({
         instanceName: server.name,
         apiVersion: nova.apiVersion,
@@ -151,10 +155,6 @@ export async function readNovaRebuildTarget(
       conflict(
         "Could not verify the instance's boot disk. Refresh the instance before trying again.",
       );
-    const root = normalizeServerDeviceName(
-      server["OS-EXT-SRV-ATTR:root_device_name"],
-    );
-    if (!root) return unknownRoot();
     let apiVersion: string = nova.apiVersion;
     if (volumeBacked) {
       if (server.status !== "SHUTOFF")
@@ -220,7 +220,7 @@ export async function readNovaRebuildTarget(
         return unknownRoot();
       devices.add(device);
     }
-    if (devices.has(root) !== volumeBacked) return unknownRoot();
+    if (root && devices.has(root) !== volumeBacked) return unknownRoot();
     if (!volumeBacked)
       return checked({
         instanceName: server.name,
@@ -228,6 +228,7 @@ export async function readNovaRebuildTarget(
       });
 
     const [{ volumeId, attachment_id: novaAttachmentId }] = volumeAttachments;
+    const [novaDevice] = devices;
     // Nova replaces the existing Cinder attachment; legacy or mismatched IDs cannot be reimaged safely.
     if (!novaAttachmentId)
       return conflict(
@@ -254,7 +255,7 @@ export async function readNovaRebuildTarget(
       attachment?.server_id !== server.id ||
       attachment.volume_id !== volumeId ||
       attachment.attachment_id !== novaAttachmentId ||
-      normalizeServerDeviceName(attachment.device) !== root
+      normalizeServerDeviceName(attachment.device) !== novaDevice
     )
       return conflict(
         "Could not verify that this instance has exclusive access to its boot volume.",

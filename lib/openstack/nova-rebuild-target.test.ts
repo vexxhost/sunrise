@@ -38,7 +38,6 @@ const server = {
   locked: false,
   image: "",
   "OS-EXT-STS:task_state": null,
-  "OS-EXT-SRV-ATTR:root_device_name": "/dev/sda",
   "os-extended-volumes:volumes_attached": [{ id: volumeId }],
 };
 const volume = {
@@ -88,7 +87,7 @@ beforeEach(() => {
 });
 
 describe("checking the instance rebuild target", () => {
-  it("negotiates newer Nova only for the verified, stopped volume-backed target", async () => {
+  it("verifies a stopped volume-backed target without admin-only attributes", async () => {
     prepare();
     await expect(readNovaRebuildTarget(scope, serverId)).resolves.toMatchObject(
       {
@@ -108,10 +107,30 @@ describe("checking the instance rebuild target", () => {
     expect(mocks.request.mock.calls[1][0].apiVersion).toBe("compute 2.93");
   });
 
-  it("keeps image-backed rebuild on its existing Nova version with verified data volumes", async () => {
-    prepare({ image: { id: imageId }, status: "ACTIVE" }, [
-      { ...attachments[0], device: "sdb" },
-    ]);
+  it("keeps image-backed rebuild with data volumes when the root device is hidden", async () => {
+    mocks.request.mockResolvedValueOnce({
+      server: { ...server, image: { id: imageId }, status: "ACTIVE" },
+    });
+    await expect(readNovaRebuildTarget(scope, serverId)).resolves.toEqual(
+      expect.objectContaining({
+        ok: true,
+        data: { apiVersion: "compute 2.79", instanceName: server.name },
+      }),
+    );
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.compute).not.toHaveBeenCalled();
+    expect(mocks.storage).not.toHaveBeenCalled();
+  });
+
+  it("keeps image-backed rebuild when the reported data device is not the root", async () => {
+    prepare(
+      {
+        image: { id: imageId },
+        status: "ACTIVE",
+        "OS-EXT-SRV-ATTR:root_device_name": "/dev/sda",
+      },
+      [{ ...attachments[0], device: "sdb" }],
+    );
     await expect(readNovaRebuildTarget(scope, serverId)).resolves.toMatchObject(
       { ok: true, data: { apiVersion: "compute 2.79" } },
     );
@@ -124,7 +143,7 @@ describe("checking the instance rebuild target", () => {
     { status: "ACTIVE" },
     { locked: true },
     { "OS-EXT-STS:task_state": "powering-on" },
-    { "OS-EXT-SRV-ATTR:root_device_name": null },
+    { "os-extended-volumes:volumes_attached": [] },
     {
       "os-extended-volumes:volumes_attached": [
         { id: volumeId },
@@ -143,11 +162,42 @@ describe("checking the instance rebuild target", () => {
   );
 
   it("does not fall back to a legacy rebuild when Nova reports an image and a root volume", async () => {
-    prepare({ image: { id: imageId } });
+    prepare({
+      image: { id: imageId },
+      "OS-EXT-SRV-ATTR:root_device_name": "/dev/sda",
+    });
     await expect(readNovaRebuildTarget(scope, serverId)).resolves.toMatchObject(
       { ok: false, error: { code: "conflict" } },
     );
   });
+
+  it("does not reimage when Nova exposes a root device that is not the attached volume", async () => {
+    prepare({ "OS-EXT-SRV-ATTR:root_device_name": "/dev/sdb" });
+    await expect(readNovaRebuildTarget(scope, serverId)).resolves.toMatchObject(
+      { ok: false, error: { code: "conflict" } },
+    );
+    expect(mocks.request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(
+    [
+      [],
+      [{ ...attachments[0], device: null }],
+      [{ ...attachments[0], volumeId: imageId }],
+      [...attachments, { ...attachments[0], volumeId: imageId, device: "sdb" }],
+    ].map((attachmentList) => ({ attachmentList })),
+  )(
+    "rejects an incomplete or contradictory Nova attachment list: $attachmentList",
+    async ({ attachmentList }) => {
+      mocks.request
+        .mockResolvedValueOnce({ server })
+        .mockResolvedValueOnce({ volumeAttachments: attachmentList });
+      await expect(
+        readNovaRebuildTarget(scope, serverId),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.request).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each([
     { multiattach: true },
