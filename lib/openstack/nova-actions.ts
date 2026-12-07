@@ -570,6 +570,16 @@ export async function runServerLifecycleAction(
       body: { unpause: null },
       message: "Instance unpause requested.",
     },
+    suspend: {
+      actionLabel: "suspend this instance",
+      body: { suspend: null },
+      message: "Instance suspend requested.",
+    },
+    resume: {
+      actionLabel: "resume this instance",
+      body: { resume: null },
+      message: "Instance resume requested.",
+    },
     "soft-reboot": {
       actionLabel: "reboot this instance",
       body: { reboot: { type: "SOFT" } },
@@ -680,20 +690,6 @@ export async function runServerLifecycleAction(
     ],
     successMessage: config.message,
   });
-}
-
-export async function suspendServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { suspend: null }, regionId);
-}
-
-export async function resumeServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { resume: null }, regionId);
 }
 
 export async function shelveServerAction(

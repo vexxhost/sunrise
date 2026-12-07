@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import {
+  createServerPowerReadback,
   isServerPowerReadbackPending,
   serverPollingIds,
-  SERVER_POWER_READBACK_TIMEOUT_MS,
   type ServerLifecycleAction,
   type ServerPowerReadback,
 } from "@/lib/openstack/server-lifecycle";
@@ -57,10 +57,7 @@ export function useServerStatusPolling(
     for (const [id, target] of acceptedPowerTargets) {
       const observation = observations.get(id);
       const pending = isServerPowerReadbackPending(target, now, observation);
-      deadline = Math.min(
-        deadline,
-        pending ? target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS : now,
-      );
+      deadline = Math.min(deadline, pending ? target.expiresAt : now);
     }
     const timer = window.setTimeout(
       () => {
@@ -88,17 +85,9 @@ export function useServerStatusPolling(
 
   const trackAcceptedPowerAction = useCallback(
     (action: ServerLifecycleAction | "delete", ids: readonly string[]) => {
-      if (
-        !regionId ||
-        !projectId ||
-        !ids.length ||
-        (action !== "pause" && action !== "unpause")
-      )
-        return;
-      const target: ServerPowerReadback = {
-        expectedStatus: action === "pause" ? "PAUSED" : "ACTIVE",
-        acceptedAt: Date.now(),
-      };
+      if (!regionId || !projectId || !ids.length) return;
+      const target = createServerPowerReadback(action, Date.now());
+      if (!target) return;
       setAcceptedPowerTargets((current) => {
         const next = new Map(current);
         for (const id of ids) next.set(id, target);

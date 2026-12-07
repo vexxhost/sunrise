@@ -137,11 +137,8 @@ export function InstanceDetailClient({
               <ProgressStatusBadge
                 className="text-sm"
                 label={
-                  transitioning
-                    ? formatServerActivity(server.status, taskState)
-                    : pendingPowerTarget?.expectedStatus === "PAUSED"
-                      ? "Pause requested"
-                      : "Unpause requested"
+                  (!transitioning ? pendingPowerTarget?.label : undefined) ??
+                  formatServerActivity(server.status, taskState)
                 }
                 title={`Nova status: ${statusLabel}`}
               />

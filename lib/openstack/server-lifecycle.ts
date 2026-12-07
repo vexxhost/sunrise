@@ -1,13 +1,23 @@
 import type { Server } from "@/types/openstack";
 
 export type ServerLifecycleAction =
-  "start" | "stop" | "pause" | "unpause" | "soft-reboot" | "hard-reboot";
+  | "start"
+  | "stop"
+  | "pause"
+  | "unpause"
+  | "suspend"
+  | "resume"
+  | "soft-reboot"
+  | "hard-reboot";
 
-export const SERVER_POWER_READBACK_TIMEOUT_MS = 45_000;
+const PAUSE_READBACK_TIMEOUT_MS = 45_000;
+const SUSPEND_READBACK_TIMEOUT_MS = 120_000;
 
 export type ServerPowerReadback = {
-  expectedStatus: "ACTIVE" | "PAUSED";
+  expectedStatus: "ACTIVE" | "PAUSED" | "SUSPENDED";
+  label: string;
   acceptedAt: number;
+  expiresAt: number;
 };
 
 const TRANSITIONAL_STATUSES = new Set([
@@ -50,11 +60,54 @@ export function canRunServerLifecycleAction(
       return status === "SHUTOFF";
     case "unpause":
       return status === "PAUSED";
+    case "resume":
+      return status === "SUSPENDED";
     case "stop":
     case "pause":
+    case "suspend":
     case "soft-reboot":
     case "hard-reboot":
       return status === "ACTIVE";
+  }
+}
+
+export function createServerPowerReadback(
+  action: ServerLifecycleAction | "delete",
+  acceptedAt: number,
+): ServerPowerReadback | null {
+  const pauseExpiresAt = acceptedAt + PAUSE_READBACK_TIMEOUT_MS;
+  const suspendExpiresAt = acceptedAt + SUSPEND_READBACK_TIMEOUT_MS;
+  switch (action) {
+    case "pause":
+      return {
+        expectedStatus: "PAUSED",
+        label: "Pause requested",
+        acceptedAt,
+        expiresAt: pauseExpiresAt,
+      };
+    case "unpause":
+      return {
+        expectedStatus: "ACTIVE",
+        label: "Unpause requested",
+        acceptedAt,
+        expiresAt: pauseExpiresAt,
+      };
+    case "suspend":
+      return {
+        expectedStatus: "SUSPENDED",
+        label: "Suspend requested",
+        acceptedAt,
+        expiresAt: suspendExpiresAt,
+      };
+    case "resume":
+      return {
+        expectedStatus: "ACTIVE",
+        label: "Resume requested",
+        acceptedAt,
+        expiresAt: suspendExpiresAt,
+      };
+    default:
+      return null;
   }
 }
 
@@ -66,7 +119,7 @@ export function isServerPowerReadbackPending(
     updatedAt: number;
   },
 ) {
-  if (now >= target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS) return false;
+  if (now >= target.expiresAt) return false;
   if (!observation || observation.updatedAt < target.acceptedAt) return true;
   const { server } = observation;
   const status = normalizedStatus(server);

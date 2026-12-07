@@ -48,6 +48,20 @@ const ACTION_COPY: Record<
     confirmLabel: "Unpause",
     pendingLabel: "Unpausing",
   },
+  suspend: {
+    title: "Suspend instances?",
+    description:
+      "Nova saves guest memory to disk and stops the selected instances. Their resources remain allocated.",
+    confirmLabel: "Suspend",
+    pendingLabel: "Suspending",
+  },
+  resume: {
+    title: "Resume instances?",
+    description:
+      "Nova restores the saved guest state and resumes the suspended instances.",
+    confirmLabel: "Resume",
+    pendingLabel: "Resuming",
+  },
   "soft-reboot": {
     title: "Reboot instances?",
     description:

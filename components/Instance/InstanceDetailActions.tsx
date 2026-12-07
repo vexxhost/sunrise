@@ -9,6 +9,7 @@ import {
   Check,
   CircleStop,
   HardDrive,
+  Moon,
   MoreHorizontal,
   Monitor,
   Pause,
@@ -331,6 +332,9 @@ export function InstanceDetailActions({
 
   const primaryAction = useMemo(() => {
     if (powerReadbackPending) return null;
+    if (canRunServerLifecycleAction(server, "resume")) {
+      return { kind: "resume" as const, label: "Resume", icon: Play };
+    }
     if (canRunServerLifecycleAction(server, "unpause")) {
       return { kind: "unpause" as const, label: "Unpause", icon: Play };
     }
@@ -530,6 +534,16 @@ export function InstanceDetailActions({
             >
               <Pause className="size-4" />
               Pause
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={
+                powerReadbackPending ||
+                !canRunServerLifecycleAction(server, "suspend")
+              }
+              onClick={() => setLifecycleAction("suspend")}
+            >
+              <Moon className="size-4" />
+              Suspend
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
