@@ -1,7 +1,10 @@
+import type { NovaImageSource } from "./nova-image-source";
+
 export const GLANCE_IMAGE_SEARCH_LIMIT = 255;
 
 export type GlanceImageChoice = {
   id: string;
+  source?: NovaImageSource;
   name?: string | null;
   disk_format?: string | null;
   visibility?: string | null;

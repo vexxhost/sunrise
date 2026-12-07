@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { ImageSelectOption } from "@/components/Image/ImageSelectOption";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -27,6 +28,8 @@ import {
   GLANCE_IMAGE_SEARCH_LIMIT,
   type GlanceImageChoice,
 } from "@/lib/openstack/glance-image-picker";
+import { novaDiskImageBlocker } from "@/lib/openstack/nova-image-source";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export function GlanceImagePicker({
   id,
@@ -77,6 +80,10 @@ export function GlanceImagePicker({
   const page = !pending && !catalog.isError ? catalog.data : undefined;
   const next = page?.nextMarker;
   const repeatedMarker = Boolean(next && markers.includes(next));
+  const matchedSnapshot =
+    page?.images.length === 1 && page.images[0].source === "volume-snapshot"
+      ? page.images[0]
+      : null;
 
   const changeOpen = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -100,7 +107,7 @@ export function GlanceImagePicker({
           variant="outline"
         >
           {value ? (
-            <ImageSelectOption image={value} />
+            <ImageSelectOption image={value} source={value.source} />
           ) : (
             <span className="text-muted-foreground">{placeholder}</span>
           )}
@@ -122,7 +129,8 @@ export function GlanceImagePicker({
           <CommandList className="overscroll-contain">
             {page?.images.map((image) => (
               <CommandItem
-                className="items-start gap-3 py-2"
+                className="items-start gap-3 py-2 data-[disabled=true]:opacity-100"
+                disabled={Boolean(novaDiskImageBlocker(image.source))}
                 key={image.id}
                 value={image.id}
                 onSelect={() => {
@@ -130,7 +138,7 @@ export function GlanceImagePicker({
                   changeOpen(false);
                 }}
               >
-                <ImageSelectOption image={image} />
+                <ImageSelectOption image={image} source={image.source} />
                 {value?.id === image.id ? (
                   <Check
                     className="mt-2 size-4 shrink-0"
@@ -141,6 +149,16 @@ export function GlanceImagePicker({
             ))}
           </CommandList>
         </Command>
+        {matchedSnapshot ? (
+          <div className="border-t px-3 py-2 text-sm">
+            <ResourceLink
+              href={resourceDetailHref("image", matchedSnapshot.id)}
+              className="underline underline-offset-4"
+            >
+              View snapshot image
+            </ResourceLink>
+          </div>
+        ) : null}
         {pending ||
         catalog.isError ||
         repeatedMarker ||

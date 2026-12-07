@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { OpenStackPayloadError, isOpenStackNotFoundError } from "./request";
+import { novaImageSource } from "./nova-image-source";
 import {
   glanceImageId as uuid,
   glanceImageRead,
@@ -26,6 +27,8 @@ const imageSchema = z.object({
   size: z.number().nullish(),
   virtual_size: z.number().nullish(),
   min_disk: z.number().nullish(),
+  image_type: z.unknown().optional(),
+  block_device_mapping: z.unknown().optional(),
   os_distro: osProperty,
   os_type: osProperty,
   os_version: osProperty,
@@ -47,7 +50,14 @@ const searchPageBudget = 2;
 function imageChoice(
   image: z.output<typeof imageSchema>,
 ): GlanceImageChoice | null {
-  const { status, os_hidden, container_format, ...choice } = image;
+  const {
+    status,
+    os_hidden,
+    container_format,
+    image_type,
+    block_device_mapping,
+    ...choice
+  } = image;
   if (
     status !== "active" ||
     os_hidden === true ||
@@ -56,7 +66,12 @@ function imageChoice(
     )
   )
     return null;
-  return choice;
+  const source = novaImageSource({
+    image_type,
+    block_device_mapping,
+    size: choice.size,
+  });
+  return source ? { ...choice, source } : choice;
 }
 
 async function readChoice(

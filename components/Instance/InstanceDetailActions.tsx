@@ -66,6 +66,7 @@ import {
 } from "@/components/ui/select";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
+import { novaDiskImageBlocker } from "@/lib/openstack/nova-image-source";
 import { keypairsQueryOptions } from "@/hooks/queries/useServers";
 import { getAppQueryClient } from "@/components/Providers/Client";
 import {
@@ -152,7 +153,7 @@ export function InstanceDetailActions({
   const rebuildImage =
     replacementImage ??
     (originalImage.isError ? null : (originalImage.data ?? null));
-  const imageRef = rebuildImage?.id;
+  const imageRef = novaDiskImageBlocker(rebuildImage?.source) ? undefined : rebuildImage?.id;
   const { data: keypairs = [] } = useQuery({
     ...keypairsQueryOptions(regionId, projectId),
     enabled: rebuildOpen && Boolean(regionId),

@@ -3,7 +3,11 @@
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import { getSession } from "@/lib/session";
+import { getServicePolicy } from "@/lib/deployment-config";
+import { guardMutationContext } from "@/lib/mutation-context";
+import { isServiceEnabled } from "@/lib/service-policy";
 import {
+  mutationErrorForStatus,
   mutationFailure,
   type MutationResult,
   type MutationScope,
@@ -16,6 +20,9 @@ import {
   novaUserDataSizeError,
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
+import { getGlanceImageChoice } from "./glance-image-picker-actions";
+import { novaDiskImageBlocker } from "./nova-image-source";
+import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import type {
   InterfaceAttachment,
   Keypair,
@@ -33,6 +40,7 @@ const SERVICE_NAME = "nova";
 const API_VERSION = "compute 2.79";
 
 const resourceIdSchema = z.string().trim().min(1).max(255);
+const imageRefSchema = z.uuid().toLowerCase();
 const serverNameSchema = z.string().trim().min(1).max(255);
 const metadataSchema = z
   .record(z.string().trim().min(1).max(255), z.string().max(255))
@@ -84,11 +92,11 @@ const launchServerBaseSchema = z.object({
 const launchServerSourceSchema = z.discriminatedUnion("bootSource", [
   z.object({
     bootSource: z.literal("image"),
-    imageRef: resourceIdSchema,
+    imageRef: imageRefSchema,
   }),
   z.object({
     bootSource: z.literal("image-volume"),
-    imageRef: resourceIdSchema,
+    imageRef: imageRefSchema,
     volumeSize: z.number().int().min(1),
     volumeType: resourceIdSchema.optional(),
     deleteOnTermination: z.boolean().default(false),
@@ -126,7 +134,7 @@ const launchServerSchema = launchServerBaseSchema
   });
 
 const rebuildServerSchema = z.object({
-  imageRef: resourceIdSchema,
+  imageRef: imageRefSchema,
   keyName: z.string().trim().max(255).nullable().optional(),
   metadata: metadataSchema.optional(),
   preserveEphemeral: z.boolean().default(false),
@@ -246,6 +254,51 @@ async function performInstanceAction(
   });
 }
 
+async function checkNovaDiskImage(scope: MutationScope, imageId: string) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  if (!isServiceEnabled(getServicePolicy(), "image", active.regionId!)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "Images are unavailable in this region.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+  try {
+    const image = await getGlanceImageChoice(
+      { projectId: active.projectId, regionId: active.regionId! },
+      imageId,
+    );
+    const blocker = image
+      ? novaDiskImageBlocker(image.source)
+      : "The selected image is no longer available as a boot source.";
+    return blocker
+      ? mutationFailure(
+          { code: "conflict", message: blocker, retryable: false },
+          active,
+        )
+      : null;
+  } catch (error) {
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read the selected image")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "invalid-response",
+            message: "Could not verify the selected image.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+}
+
 export async function createServerAction(
   scope: MutationScope,
   input: LaunchServerInput,
@@ -254,6 +307,10 @@ export async function createServerAction(
   if (!parsed.ok) return parsed.result;
 
   const payload = parsed.value;
+  if (payload.bootSource === "image" || payload.bootSource === "image-volume") {
+    const failure = await checkNovaDiskImage(scope, payload.imageRef);
+    if (failure) return failure;
+  }
   if (payload.bootSource === "volume-snapshot") {
     const snapshot = await getNovaBootSnapshotAction(
       scope,
@@ -586,6 +643,8 @@ export async function rebuildServerAction(
   const parsed = parseInput(rebuildServerSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const payload = parsed.value;
+  const failure = await checkNovaDiskImage(scope, payload.imageRef);
+  if (failure) return failure;
 
   return executeOpenStackMutation<Server>({
     actionLabel: "rebuild this instance",

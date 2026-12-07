@@ -10,10 +10,14 @@ import type { Image } from "@/types/openstack";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
+import { ResourceLink } from "@/components/resources/ResourceLink";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ImageResourceTag } from "@/components/Image/ImageResourceTag";
 import { Badge } from "@/components/ui/badge";
 import { imageOperatingSystem } from "@/lib/openstack/image-metadata";
+import { novaImageSource, soleNovaBootSnapshotId } from "@/lib/openstack/nova-image-source";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { Button } from "@/components/ui/button";
 import {
   ImageMutationDialog,
@@ -113,6 +117,8 @@ export function ImageDetailClient({
       .filter(([key]) => !CORE_IMAGE_FIELDS.has(key))
       .sort(([left], [right]) => left.localeCompare(right));
   }, [image]);
+  const source = novaImageSource(image);
+  const bootSnapshotId = source === "volume-snapshot" ? soleNovaBootSnapshotId(image.block_device_mapping) : null;
 
   return (
     <div className="max-w-screen-xl space-y-4">
@@ -149,6 +155,18 @@ export function ImageDetailClient({
         </div>
       </div>
 
+      {source === "volume-snapshot" ? (
+        <MutationAlert variant="info" title="Volume-backed instance snapshot">
+          <p>This Glance record references Cinder volume snapshots and does not provide a standalone boot disk.</p>
+          <ResourceLink
+            href={bootSnapshotId ? resourceDetailHref("instance-snapshot", bootSnapshotId) : "/compute/snapshots"}
+            className="mt-1 underline underline-offset-4"
+          >
+            {bootSnapshotId ? "View boot volume snapshot" : "View volume snapshots"}
+          </ResourceLink>
+        </MutationAlert>
+      ) : null}
+
       <div className="space-y-6 rounded-md border bg-card p-4 text-card-foreground">
         <DetailSection title="Image">
           <DetailField label="Name">{image.name}</DetailField>
@@ -165,6 +183,7 @@ export function ImageDetailClient({
             )}
           </DetailField>
           <DetailField label="Visibility">{image.visibility}</DetailField>
+          {source === "disk-snapshot" ? <DetailField label="Source">Instance snapshot</DetailField> : null}
           <DetailField label="Operating System">{imageOperatingSystem(image)}</DetailField>
           <DetailField label="Owner" className="font-mono text-xs">
             {image.owner}
