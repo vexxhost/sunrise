@@ -16,7 +16,6 @@ import {
   novaUserDataSizeError,
 } from "./nova-launch";
 import type {
-  CreateServerImageRequest,
   InterfaceAttachment,
   Keypair,
   LiveMigrateServerRequest,
@@ -869,14 +868,6 @@ export async function unrescueServerAction(
   regionId?: string,
 ): Promise<void> {
   await performInstanceAction(id, { unrescue: null }, regionId);
-}
-
-export async function createServerImageAction(
-  id: string,
-  payload: CreateServerImageRequest,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { createImage: payload }, regionId);
 }
 
 export async function getVncConsoleAction(
