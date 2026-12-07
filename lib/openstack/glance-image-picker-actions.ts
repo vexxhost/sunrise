@@ -1,18 +1,19 @@
 "use server";
 
 import { z } from "zod";
-import { getServicePolicy } from "@/lib/deployment-config";
-import { isServiceEnabled } from "@/lib/service-policy";
-import { getSession, normalizeProjectId } from "@/lib/session";
 import { OpenStackPayloadError, isOpenStackNotFoundError } from "./request";
-import { openstackRequest } from "./request-server";
+import {
+  glanceImageId as uuid,
+  glanceImageRead,
+  glanceNextImageMarker,
+  type GlanceImageReadScope,
+} from "./glance-image-read";
 import {
   GLANCE_IMAGE_SEARCH_LIMIT,
   type GlanceImageChoice,
   type GlanceImageChoicePage,
 } from "./glance-image-picker";
 
-const uuid = z.uuid().toLowerCase();
 const osProperty = z.union([z.string(), z.number()]).nullish().catch(undefined);
 const imageSchema = z.object({
   id: uuid,
@@ -43,36 +44,6 @@ const browsePageSize = 25;
 const searchPageSize = 50;
 const searchPageBudget = 2;
 
-type Scope = { projectId: string; regionId: string };
-
-async function glanceRead(scope: Scope) {
-  const session = await getSession();
-  if (
-    !session.regionId ||
-    session.regionId !== scope?.regionId ||
-    typeof scope.projectId !== "string" ||
-    !session.projectId ||
-    normalizeProjectId(session.projectId) !==
-      normalizeProjectId(scope.projectId)
-  ) {
-    throw new Error(
-      "Image lookup does not match the active project and region.",
-    );
-  }
-  if (!isServiceEnabled(getServicePolicy(), "image", session.regionId)) {
-    throw new Error("Images are unavailable in this region.");
-  }
-  const regionId = session.regionId;
-  return (path: string) =>
-    openstackRequest<unknown>({
-      regionId,
-      serviceName: "glance",
-      serviceType: "image",
-      path,
-      errorMode: "throw",
-    });
-}
-
 function imageChoice(
   image: z.output<typeof imageSchema>,
 ): GlanceImageChoice | null {
@@ -89,7 +60,7 @@ function imageChoice(
 }
 
 async function readChoice(
-  read: Awaited<ReturnType<typeof glanceRead>>,
+  read: Awaited<ReturnType<typeof glanceImageRead>>,
   id: string,
 ) {
   try {
@@ -103,35 +74,22 @@ async function readChoice(
   }
 }
 
-function nextImageMarker(next: string, lastId: string | undefined) {
-  // Only accept the marker, never the upstream link's host or query filters.
-  const link = URL.parse(next, "https://glance.invalid/v2/images");
-  const markers = link?.searchParams.getAll("marker") ?? [];
-  const marker = uuid.safeParse(markers[0]);
-  if (
-    !link?.pathname.endsWith("/v2/images") ||
-    markers.length !== 1 ||
-    !marker.success ||
-    marker.data !== lastId
-  ) {
-    throw new OpenStackPayloadError("Invalid Glance image pagination link");
-  }
-  return marker.data;
-}
-
-export async function getGlanceImageChoice(scope: Scope, imageId: string) {
+export async function getGlanceImageChoice(
+  scope: GlanceImageReadScope,
+  imageId: string,
+) {
   const id = uuid.parse(imageId);
-  return readChoice(await glanceRead(scope), id);
+  return readChoice(await glanceImageRead(scope), id);
 }
 
 export async function listGlanceImageChoices(
-  scope: Scope,
+  scope: GlanceImageReadScope,
   search: string,
   pageMarker?: string | null,
 ): Promise<GlanceImageChoicePage> {
   const term = searchSchema.parse(search);
   let marker = uuid.nullish().parse(pageMarker) ?? null;
-  const read = await glanceRead(scope);
+  const read = await glanceImageRead(scope);
   const imageId = uuid.safeParse(term);
   if (imageId.success) {
     const image = await readChoice(read, imageId.data);
@@ -160,7 +118,7 @@ export async function listGlanceImageChoices(
       }
     }
     marker = page.next
-      ? nextImageMarker(page.next, page.images.at(-1)?.id)
+      ? glanceNextImageMarker(page.next, page.images.at(-1)?.id)
       : null;
     if (!marker) break;
     if (visited.has(marker))

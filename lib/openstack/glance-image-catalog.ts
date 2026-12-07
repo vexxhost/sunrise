@@ -1,0 +1,38 @@
+import type { Image } from "@/types/openstack";
+
+export type GlanceImageCatalogPage = {
+  images: Image[];
+  nextMarker: string | null;
+};
+
+export type GlanceImageCatalog = GlanceImageCatalogPage & {
+  generation: string;
+  loadedMarkers: string[];
+};
+
+export function appendGlanceImageCatalogPage(
+  catalog: GlanceImageCatalog | undefined,
+  request: { generation: string; marker: string },
+  page: GlanceImageCatalogPage,
+) {
+  if (
+    !catalog ||
+    catalog.generation !== request.generation ||
+    catalog.nextMarker !== request.marker
+  )
+    return catalog;
+
+  const images = new Map(
+    catalog.images.map((image) => [image.id.toLowerCase(), image]),
+  );
+  for (const image of page.images) {
+    const id = image.id.toLowerCase();
+    if (!images.has(id)) images.set(id, image);
+  }
+  return {
+    ...catalog,
+    images: [...images.values()],
+    nextMarker: page.nextMarker,
+    loadedMarkers: [...catalog.loadedMarkers, request.marker],
+  };
+}

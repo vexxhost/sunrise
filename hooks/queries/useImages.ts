@@ -5,6 +5,8 @@
 import { queryOptions } from '@tanstack/react-query';
 import { openstack } from '@/lib/openstack/actions';
 import type { Image, ImageListResponse } from '@/types/openstack';
+import { listGlanceImageCatalogPage } from '@/lib/openstack/glance-image-catalog-actions';
+import type { GlanceImageCatalog } from '@/lib/openstack/glance-image-catalog';
 import {
   glanceTagFilterApiPath,
   glanceTagFilterQueryKey,
@@ -48,6 +50,30 @@ export function imagesQueryOptions(
       );
     },
     enabled: !!regionId,
+  });
+}
+
+export function imageCatalogQueryOptions(
+  regionId: string | undefined,
+  projectId: string | undefined,
+  tagFilter?: GlanceTagFilter,
+) {
+  return queryOptions({
+    queryKey: [
+      regionId,
+      projectId,
+      'images',
+      { catalog: true },
+      ...glanceTagFilterQueryKey(tagFilter),
+    ],
+    queryFn: async (): Promise<GlanceImageCatalog> => {
+      const generation = crypto.randomUUID();
+      const page =
+        regionId && projectId
+          ? await listGlanceImageCatalogPage({ regionId, projectId }, tagFilter)
+          : { images: [], nextMarker: null };
+      return { ...page, generation, loadedMarkers: [] };
+    },
   });
 }
 
