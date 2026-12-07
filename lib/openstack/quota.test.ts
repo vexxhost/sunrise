@@ -11,7 +11,7 @@ import {
 } from "@/lib/openstack/quota";
 
 describe("OpenStack quota parsing", () => {
-  it("maps detailed Nova quotas, reservations, and MiB values", () => {
+  it("maps detailed Nova quotas without treating key pairs as project usage", () => {
     const metrics = parseNovaQuotaDetails({
       quota_set: {
         instances: { in_use: 3, limit: 10, reserved: 1 },
@@ -35,7 +35,6 @@ describe("OpenStack quota parsing", () => {
       { id: "cores", used: 6, limit: 20, reserved: 2, unit: undefined },
       { id: "ram", used: 6, limit: 50, reserved: 1, unit: "GiB" },
       { id: "server_groups", used: 2, limit: 10, reserved: 0, unit: undefined },
-      { id: "key_pairs", used: 0, limit: 100, reserved: 0, unit: undefined },
     ]);
   });
 

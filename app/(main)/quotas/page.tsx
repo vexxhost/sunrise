@@ -1,27 +1,62 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { Suspense } from 'react';
 import { OverviewRefreshButton } from '@/components/overview/OverviewRefreshButton';
 import { ProjectContextHeader } from '@/components/overview/ProjectContextHeader';
 import { QuotaExplorer } from '@/components/quotas/QuotaExplorer';
 import { QuotaSkeleton } from '@/components/quotas/QuotaSkeleton';
-import { loadCloudContext } from '@/lib/cloud-context';
+import { loadCloudContext, type CloudContext } from '@/lib/cloud-context';
+import { loadCurrentUserKeyPairCount } from '@/lib/openstack/nova-key-pair-count';
 import { loadProjectOverview } from '@/lib/openstack/overview';
 
 export const metadata: Metadata = {
   title: 'Quotas',
 };
 
-async function QuotaData({
-  token,
-  regionId,
-  projectId,
-}: {
-  token?: string;
-  regionId?: string;
-  projectId?: string;
-}) {
-  const services = await loadProjectOverview({ token, regionId, projectId });
-  return <QuotaExplorer services={services} />;
+async function QuotaData({ cloud }: { cloud: CloudContext }) {
+  const { snapshot } = cloud;
+  const keyPairsAvailable = snapshot.destinations.some(
+    ({ id }) => id === 'compute.key-pairs',
+  );
+  const scope = {
+    token: cloud.keystoneToken,
+    regionId: snapshot.region.id ?? undefined,
+    projectId: snapshot.project.id ?? undefined,
+    catalog: cloud.catalog,
+  };
+  const [services, keyPairCount] = await Promise.all([
+    loadProjectOverview(scope),
+    keyPairsAvailable ? loadCurrentUserKeyPairCount(scope) : null,
+  ]);
+  return (
+    <>
+      {keyPairsAvailable ? (
+        <section aria-labelledby="current-user-heading" className="space-y-3">
+          <h2 id="current-user-heading" className="text-sm font-semibold">
+            Current user
+          </h2>
+          <dl className="max-w-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-y px-3 py-2 text-sm">
+              <dt>
+                <Link
+                  href="/compute/key-pairs"
+                  className="font-medium underline-offset-4 hover:underline"
+                >
+                  Key pairs
+                </Link>
+              </dt>
+              <dd className="tabular-nums">
+                {keyPairCount === null
+                  ? 'Count unavailable'
+                  : new Intl.NumberFormat('en').format(keyPairCount)}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
+      <QuotaExplorer services={services} />
+    </>
+  );
 }
 
 export default async function QuotasPage() {
@@ -41,11 +76,7 @@ export default async function QuotasPage() {
         key={`${snapshot.project.id ?? 'none'}:${snapshot.region.id ?? 'none'}`}
         fallback={<QuotaSkeleton />}
       >
-        <QuotaData
-          token={cloud.keystoneToken}
-          regionId={snapshot.region.id ?? undefined}
-          projectId={snapshot.project.id ?? undefined}
-        />
+        <QuotaData cloud={cloud} />
       </Suspense>
     </div>
   );

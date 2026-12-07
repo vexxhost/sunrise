@@ -177,13 +177,6 @@ export function parseNovaQuotaDetails(payload: unknown): QuotaMetric[] {
     ...optionalDetailedMetric(
       quotaSet,
       "Nova",
-      "key_pairs",
-      "Key pairs",
-      "/compute/key-pairs",
-    ),
-    ...optionalDetailedMetric(
-      quotaSet,
-      "Nova",
       "metadata_items",
       "Metadata items per instance",
       "/compute/instances",

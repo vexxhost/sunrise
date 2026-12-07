@@ -16,6 +16,7 @@ import {
 import { CreateResourceMenu } from "@/components/resources/CreateResourceMenu";
 import { createActionsForService } from "@/lib/create-actions";
 import { loadCloudContext } from "@/lib/cloud-context";
+import { loadCurrentUserKeyPairCount } from "@/lib/openstack/nova-key-pair-count";
 import {
   loadProjectOverview,
   type OverviewService,
@@ -72,30 +73,37 @@ export default async function ComputePage() {
     ...snapshot.personalResources.pinned,
     ...snapshot.personalResources.recent,
   ];
-  const services = await loadProjectOverview({
+  const destinationIds = new Set(snapshot.destinations.map(({ id }) => id));
+  const novaAvailable = destinationIds.has("compute.instances");
+  const keyPairsAvailable = destinationIds.has("compute.key-pairs");
+  const imagesAvailable = destinationIds.has("compute.images");
+  const volumesAvailable = destinationIds.has("compute.volumes");
+  const scope = {
     token: cloud.keystoneToken,
     regionId: snapshot.region.id ?? undefined,
     projectId: snapshot.project.id ?? undefined,
     catalog: cloud.catalog,
-    serviceIds: ["compute", "storage"],
-  });
+  };
+  const [services, keyPairCount] = await Promise.all([
+    loadProjectOverview({ ...scope, serviceIds: ["compute", "storage"] }),
+    keyPairsAvailable ? loadCurrentUserKeyPairCount(scope) : null,
+  ]);
   const serviceById = new Map(services.map((service) => [service.id, service]));
   const compute = serviceById.get("compute");
   const storage = serviceById.get("storage");
   const instances = metricSummary(compute, "instances");
   const volumes = metricSummary(storage, "volumes");
-  const keyPairs = metricSummary(compute, "key_pairs");
   const snapshots = metricSummary(storage, "snapshots");
-  const destinationIds = new Set(snapshot.destinations.map(({ id }) => id));
-  const novaAvailable = destinationIds.has("compute.instances");
-  const imagesAvailable = destinationIds.has("compute.images");
-  const volumesAvailable = destinationIds.has("compute.volumes");
+  const keyPairs =
+    keyPairCount === null
+      ? { value: "-", detail: "Current user: count unavailable" }
+      : { value: numberFormatter.format(keyPairCount), detail: "Current user" };
   const metrics: ServiceLandingMetric[] = [
     ...(novaAvailable
-      ? [
-          { label: "Instances", icon: Server, ...instances },
-          { label: "Key pairs", icon: KeyRound, ...keyPairs },
-        ]
+      ? [{ label: "Instances", icon: Server, ...instances }]
+      : []),
+    ...(keyPairsAvailable
+      ? [{ label: "Key pairs", icon: KeyRound, ...keyPairs }]
       : []),
     ...(volumesAvailable
       ? [
@@ -130,12 +138,19 @@ export default async function ComputePage() {
             description: "Compare virtual CPU, memory, and disk profiles.",
             meta: "Nova flavor catalog",
           },
+        ]
+      : []),
+    ...(keyPairsAvailable
+      ? [
           {
             name: "Key pairs",
             href: "/compute/key-pairs",
             icon: KeyRound,
             description: "Review SSH public keys registered with Nova.",
-            meta: currentMeta(keyPairs),
+            meta:
+              keyPairCount === null
+                ? "Count unavailable"
+                : `${keyPairs.value} for current user`,
             createAction: createById.get("key-pair"),
           },
         ]

@@ -932,6 +932,7 @@ describe("Nova mutation actions", () => {
 
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
+        invalidates: expect.arrayContaining(["/compute", "/quotas"]),
         body: {
           keypair: {
             name: "operator-key",
@@ -948,6 +949,7 @@ describe("Nova mutation actions", () => {
 
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
+        invalidates: expect.arrayContaining(["/compute", "/quotas"]),
         method: "DELETE",
         path: "/os-keypairs/operator.key",
       }),
