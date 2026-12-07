@@ -16,6 +16,7 @@ import type { Server } from "@/types/openstack";
 import {
   CircleStop,
   ListPlus,
+  Pause,
   Play,
   RotateCw,
   Server as ServerIcon,
@@ -49,6 +50,7 @@ import { cn } from "@/lib/utils";
 import {
   canDeleteServer,
   canRunServerLifecycleAction,
+  hasSettledServerPowerAction,
   isServerTransitioning,
   markServersDeleting,
   mergeServerUpdates,
@@ -76,7 +78,13 @@ import {
 } from "@/lib/openstack/nova-server-pages";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
+const POWER_ACTION_MAX_WAIT_MS = 45_000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
+
+type AcceptedPowerTarget = {
+  expectedStatus: "ACTIVE" | "PAUSED";
+  acceptedAt: number;
+};
 
 const IpAddress = ({
   addresses,
@@ -211,6 +219,9 @@ export function InstancesClient({
   const [pendingDeletionIds, setPendingDeletionIds] = useState(
     () => new Set(initialPendingDeletionIds),
   );
+  const [acceptedPowerTargets, setAcceptedPowerTargets] = useState(
+    () => new Map<string, AcceptedPowerTarget>(),
+  );
   const hasPendingServers = serversData.some(({ id }) =>
     pendingDeletionIds.has(id),
   );
@@ -223,15 +234,22 @@ export function InstancesClient({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }, [hasPendingServers]);
 
-  const pollingTargets = useMemo(
-    () =>
-      selectServerPollingTargets(
-        serversData,
-        visiblePageServers,
-        pendingDeletionIds,
-      ),
-    [pendingDeletionIds, serversData, visiblePageServers],
-  );
+  const pollingTargets = useMemo(() => {
+    const pendingIds = new Set([
+      ...pendingDeletionIds,
+      ...acceptedPowerTargets.keys(),
+    ]);
+    return selectServerPollingTargets(
+      serversData,
+      visiblePageServers,
+      pendingIds,
+    );
+  }, [
+    acceptedPowerTargets,
+    pendingDeletionIds,
+    serversData,
+    visiblePageServers,
+  ]);
   const transitioningUpdates = useQueries({
     queries: pollingTargets.map((server) => ({
       ...serverQueryOptions(regionId, projectId, server.id),
@@ -268,6 +286,56 @@ export function InstancesClient({
     }
   }, [listOptions.queryKey, queryClient, tagFilter, transitioningUpdates]);
 
+  useEffect(() => {
+    if (!acceptedPowerTargets.size) return;
+    const settled = new Map<string, AcceptedPowerTarget>();
+    let deadline = Infinity;
+    for (const [id, target] of acceptedPowerTargets) {
+      const observed = transitioningUpdates.updates.get(id);
+      const observedAt = queryClient.getQueryState([
+        regionId,
+        projectId,
+        "server",
+        id,
+      ])?.dataUpdatedAt;
+      if (
+        observed &&
+        observedAt &&
+        observedAt >= target.acceptedAt &&
+        hasSettledServerPowerAction(observed, target.expectedStatus)
+      ) {
+        settled.set(id, target);
+      } else {
+        deadline = Math.min(
+          deadline,
+          target.acceptedAt + POWER_ACTION_MAX_WAIT_MS,
+        );
+      }
+    }
+    const timer = window.setTimeout(
+      () => {
+        const cutoff = Date.now() - POWER_ACTION_MAX_WAIT_MS;
+        setAcceptedPowerTargets(
+          (current) =>
+            new Map(
+              [...current].filter(
+                ([id, target]) =>
+                  settled.get(id) !== target && target.acceptedAt > cutoff,
+              ),
+            ),
+        );
+      },
+      settled.size ? 0 : Math.max(0, deadline - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [
+    acceptedPowerTargets,
+    projectId,
+    queryClient,
+    regionId,
+    transitioningUpdates,
+  ]);
+
   const handlePageRowsChange = useCallback((rows: ServerTableRow[]) => {
     setVisiblePageServers(rows);
   }, []);
@@ -286,9 +354,9 @@ export function InstancesClient({
   }, []);
 
   const refreshAfterAction = useCallback(
-    async (action: InstanceMutationKind, completedInstances: Server[]) => {
-      if (action === "delete" && completedInstances.length) {
-        const deletingIds = new Set(completedInstances.map(({ id }) => id));
+    async (action: InstanceMutationKind, acceptedInstances: Server[]) => {
+      if (action === "delete" && acceptedInstances.length) {
+        const deletingIds = new Set(acceptedInstances.map(({ id }) => id));
         setPendingDeletionIds(
           (current) => new Set([...current, ...deletingIds]),
         );
@@ -300,7 +368,7 @@ export function InstancesClient({
               servers: markServersDeleting(current.servers, deletingIds),
             },
         );
-        for (const server of completedInstances) {
+        for (const server of acceptedInstances) {
           queryClient.setQueryData<Server>(
             [regionId, projectId, "server", server.id],
             (current) =>
@@ -312,12 +380,30 @@ export function InstancesClient({
         return;
       }
 
-      await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
-      for (const server of completedInstances) {
-        await queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "server", server.id],
+      if (
+        acceptedInstances.length &&
+        (action === "pause" || action === "unpause")
+      ) {
+        // A 202 can reach the list before Nova exposes a new task or status.
+        const target: AcceptedPowerTarget = {
+          expectedStatus: action === "pause" ? "PAUSED" : "ACTIVE",
+          acceptedAt: Date.now(),
+        };
+        setAcceptedPowerTargets((current) => {
+          const next = new Map(current);
+          for (const { id } of acceptedInstances) next.set(id, target);
+          return next;
         });
       }
+
+      await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
+      await Promise.all(
+        acceptedInstances.map((server) =>
+          queryClient.invalidateQueries({
+            queryKey: [regionId, projectId, "server", server.id],
+          }),
+        ),
+      );
     },
     [listOptions.queryKey, projectId, queryClient, regionId],
   );
@@ -572,30 +658,32 @@ export function InstancesClient({
           const status = row.getValue("status");
           const taskState = row.original["OS-EXT-STS:task_state"];
           const transitioning = isServerTransitioning(row.original);
+          const statusLabel = formatServerStatus(status);
+          const powerLabel = formatServerPowerState(
+            row.original["OS-EXT-STS:power_state"],
+          );
           return (
             <div className="space-y-1">
               {transitioning ? (
                 <ProgressStatusBadge
                   label={formatServerActivity(status, taskState)}
-                  title={`Nova status: ${formatServerStatus(status)}`}
+                  title={`Nova status: ${statusLabel}`}
                 />
               ) : (
                 <Badge
                   className="text-xs"
                   variant={serverStatusBadgeVariant(status)}
                 >
-                  <span className="font-bold">
-                    {formatServerStatus(status)}
-                  </span>
+                  <span className="font-bold">{statusLabel}</span>
                 </Badge>
               )}
-              <p className="whitespace-nowrap text-xs text-muted-foreground">
-                {transitioning
-                  ? `${formatServerStatus(status)} · ${formatServerPowerState(row.original["OS-EXT-STS:power_state"])}`
-                  : formatServerPowerState(
-                      row.original["OS-EXT-STS:power_state"],
-                    )}
-              </p>
+              {transitioning || powerLabel !== statusLabel ? (
+                <p className="whitespace-nowrap text-xs text-muted-foreground">
+                  {transitioning && powerLabel !== statusLabel
+                    ? `${statusLabel} · ${powerLabel}`
+                    : powerLabel}
+                </p>
+              ) : null}
             </div>
           );
         },
@@ -715,6 +803,28 @@ export function InstancesClient({
             isDisabled: (rows) =>
               rows.some(
                 (server) => !canRunServerLifecycleAction(server, "stop"),
+              ),
+          },
+          {
+            label: "Pause",
+            icon: Pause,
+            onClick: (rows) => openAction("pause", rows),
+            isDisabled: (rows) =>
+              rows.some(
+                (server) =>
+                  acceptedPowerTargets.has(server.id) ||
+                  !canRunServerLifecycleAction(server, "pause"),
+              ),
+          },
+          {
+            label: "Unpause",
+            icon: Play,
+            onClick: (rows) => openAction("unpause", rows),
+            isDisabled: (rows) =>
+              rows.some(
+                (server) =>
+                  acceptedPowerTargets.has(server.id) ||
+                  !canRunServerLifecycleAction(server, "unpause"),
               ),
           },
           {

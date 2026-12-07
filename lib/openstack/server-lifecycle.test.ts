@@ -7,6 +7,7 @@ import {
   canResizeServer,
   canResolveServerResize,
   canRunServerLifecycleAction,
+  hasSettledServerPowerAction,
   isServerTransitioning,
   markServersTaskStateIfStatus,
   markServerTaskStateIfStatus,
@@ -48,6 +49,27 @@ describe("server lifecycle availability", () => {
       canRunServerLifecycleAction(
         server("ACTIVE", { "OS-EXT-STS:task_state": "image_uploading" }),
         "hard-reboot",
+      ),
+    ).toBe(false);
+  });
+
+  it("only pauses active instances and unpauses paused instances", () => {
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "pause")).toBe(true);
+    expect(canRunServerLifecycleAction(server("PAUSED"), "pause")).toBe(false);
+    expect(canRunServerLifecycleAction(server("PAUSED"), "unpause")).toBe(true);
+    expect(canRunServerLifecycleAction(server("SUSPENDED"), "unpause")).toBe(
+      false,
+    );
+    expect(
+      canRunServerLifecycleAction(
+        server("PAUSED", { locked: true }),
+        "unpause",
+      ),
+    ).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("PAUSED", { "OS-EXT-STS:task_state": "unpausing" }),
+        "unpause",
       ),
     ).toBe(false);
   });
@@ -134,6 +156,37 @@ describe("server lifecycle availability", () => {
 describe("server polling updates", () => {
   const first = { id: "server-a", status: "ACTIVE" };
   const second = { id: "server-b", status: "ACTIVE" };
+
+  it("keeps accepted power targets in the poll even before Nova reports a task", () => {
+    const active = { ...server("ACTIVE"), id: first.id } as Server;
+    expect(
+      selectServerPollingTargets([active], [], new Set([active.id])),
+    ).toEqual([active]);
+    expect(hasSettledServerPowerAction(active, "PAUSED")).toBe(false);
+    expect(
+      hasSettledServerPowerAction(
+        server("PAUSED", { "OS-EXT-STS:task_state": "pausing" }),
+        "PAUSED",
+      ),
+    ).toBe(false);
+    expect(hasSettledServerPowerAction(server("PAUSED"), "PAUSED")).toBe(true);
+    expect(hasSettledServerPowerAction(server("ERROR"), "PAUSED")).toBe(true);
+  });
+
+  it("does not keep polling a server that has finished entering rescue mode", () => {
+    const rescued = { ...server("RESCUE"), id: first.id } as Server;
+    const rescuing = {
+      ...server("RESCUE", { "OS-EXT-STS:task_state": "rescuing" }),
+      id: second.id,
+    } as Server;
+    expect(
+      selectServerPollingTargets(
+        [rescued, rescuing],
+        [rescued, rescuing],
+        new Set(),
+      ),
+    ).toEqual([rescuing]);
+  });
 
   it("preserves the list reference when poll data is unchanged", () => {
     const existing = [first, second];

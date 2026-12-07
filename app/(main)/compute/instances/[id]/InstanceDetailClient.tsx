@@ -112,6 +112,8 @@ export function InstanceDetailClient({
 
   const transitioning = isServerTransitioning(server);
   const taskState = server["OS-EXT-STS:task_state"];
+  const statusLabel = formatServerStatus(server.status);
+  const powerLabel = formatServerPowerState(server["OS-EXT-STS:power_state"]);
 
   return (
     <div className="max-w-screen-xl space-y-4">
@@ -128,16 +130,16 @@ export function InstanceDetailClient({
               <ProgressStatusBadge
                 className="text-sm"
                 label={formatServerActivity(server.status, taskState)}
-                title={`Nova status: ${formatServerStatus(server.status)}`}
+                title={`Nova status: ${statusLabel}`}
               />
             ) : (
               <Badge variant={serverStatusBadgeVariant(server.status)}>
-                {formatServerStatus(server.status)}
+                {statusLabel}
               </Badge>
             )}
-            <Badge variant="secondary">
-              {formatServerPowerState(server["OS-EXT-STS:power_state"])}
-            </Badge>
+            {transitioning || powerLabel !== statusLabel ? (
+              <Badge variant="secondary">{powerLabel}</Badge>
+            ) : null}
             {transitioning &&
             Number.isFinite(server.progress) &&
             server.progress > 0 ? (

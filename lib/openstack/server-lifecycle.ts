@@ -1,7 +1,7 @@
 import type { Server } from "@/types/openstack";
 
 export type ServerLifecycleAction =
-  "start" | "stop" | "soft-reboot" | "hard-reboot";
+  "start" | "stop" | "pause" | "unpause" | "soft-reboot" | "hard-reboot";
 
 const TRANSITIONAL_STATUSES = new Set([
   "BUILD",
@@ -11,7 +11,6 @@ const TRANSITIONAL_STATUSES = new Set([
   "PASSWORD",
   "REBOOT",
   "REBUILD",
-  "RESCUE",
   "RESIZE",
   "REVERT_RESIZE",
 ]);
@@ -42,12 +41,25 @@ export function canRunServerLifecycleAction(
   switch (action) {
     case "start":
       return status === "SHUTOFF";
+    case "unpause":
+      return status === "PAUSED";
     case "stop":
-      return status === "ACTIVE";
+    case "pause":
     case "soft-reboot":
     case "hard-reboot":
       return status === "ACTIVE";
   }
+}
+
+export function hasSettledServerPowerAction(
+  server: Pick<Server, "status" | "OS-EXT-STS:task_state">,
+  expectedStatus: "ACTIVE" | "PAUSED",
+) {
+  const status = normalizedStatus(server);
+  return (
+    !isServerTransitioning(server) &&
+    (status === expectedStatus || status === "ERROR")
+  );
 }
 
 export function canDeleteServer(
@@ -159,7 +171,7 @@ export function markServersTaskStateIfStatus<
 export function selectServerPollingTargets<T extends Server>(
   allServers: T[],
   visibleServers: T[],
-  pendingDeletionIds: ReadonlySet<string>,
+  pendingServerIds: ReadonlySet<string>,
 ) {
   const targets = new Map<string, T>();
 
@@ -170,7 +182,7 @@ export function selectServerPollingTargets<T extends Server>(
   }
 
   for (const server of allServers) {
-    if (pendingDeletionIds.has(server.id)) {
+    if (pendingServerIds.has(server.id)) {
       targets.set(server.id, server);
     }
   }

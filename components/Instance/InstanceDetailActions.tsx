@@ -11,6 +11,7 @@ import {
   HardDrive,
   MoreHorizontal,
   Monitor,
+  Pause,
   Pencil,
   Play,
   RefreshCw,
@@ -296,11 +297,11 @@ export function InstanceDetailActions({
 
   const completeLifecycleAction = async (
     action: InstanceMutationKind,
-    completedInstances: Server[],
+    acceptedInstances: Server[],
   ) => {
     if (
       action === "delete" &&
-      completedInstances.some(({ id }) => id === server.id)
+      acceptedInstances.some(({ id }) => id === server.id)
     ) {
       const deletingIds = new Set([server.id]);
       queryClient.setQueryData<Server[]>(
@@ -318,6 +319,9 @@ export function InstanceDetailActions({
   };
 
   const primaryAction = useMemo(() => {
+    if (canRunServerLifecycleAction(server, "unpause")) {
+      return { kind: "unpause" as const, label: "Unpause", icon: Play };
+    }
     if (canRunServerLifecycleAction(server, "start")) {
       return { kind: "start" as const, label: "Start", icon: Play };
     }
@@ -407,7 +411,8 @@ export function InstanceDetailActions({
     });
   };
 
-  const transitioning = isServerTransitioning(server);
+  const configurationUnavailable =
+    isServerTransitioning(server) || server.status === "RESCUE";
   const onIdentitySaved = (identity: InstanceIdentity) => {
     queryClient.setQueryData<Server>(
       [regionId, projectId, "server", server.id],
@@ -505,6 +510,13 @@ export function InstanceDetailActions({
               Power
             </DropdownMenuLabel>
             <DropdownMenuItem
+              disabled={!canRunServerLifecycleAction(server, "pause")}
+              onClick={() => setLifecycleAction("pause")}
+            >
+              <Pause className="size-4" />
+              Pause
+            </DropdownMenuItem>
+            <DropdownMenuItem
               disabled={!canRunServerLifecycleAction(server, "soft-reboot")}
               onClick={() => setLifecycleAction("soft-reboot")}
             >
@@ -523,7 +535,7 @@ export function InstanceDetailActions({
               Configuration
             </DropdownMenuLabel>
             <DropdownMenuItem
-              disabled={transitioning || !regionId || !projectId}
+              disabled={configurationUnavailable || !regionId || !projectId}
               onClick={() => setIdentityOpen(true)}
             >
               <Pencil className="size-4" />
@@ -565,7 +577,7 @@ export function InstanceDetailActions({
               Create snapshot
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={transitioning}
+              disabled={configurationUnavailable}
               onClick={openMetadataDialog}
             >
               <Pencil className="size-4" />

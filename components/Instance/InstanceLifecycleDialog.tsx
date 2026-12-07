@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import {
@@ -35,6 +35,19 @@ const ACTION_COPY: Record<
     confirmLabel: "Stop",
     pendingLabel: "Stopping",
   },
+  pause: {
+    title: "Pause instances?",
+    description:
+      "The guests stop responding until unpaused. Their state stays in memory and resources remain allocated.",
+    confirmLabel: "Pause",
+    pendingLabel: "Pausing",
+  },
+  unpause: {
+    title: "Unpause instances?",
+    description: "The paused guests continue from their in-memory state.",
+    confirmLabel: "Unpause",
+    pendingLabel: "Unpausing",
+  },
   "soft-reboot": {
     title: "Reboot instances?",
     description:
@@ -65,7 +78,7 @@ interface InstanceLifecycleDialogProps {
   instances: Server[];
   onComplete: (
     action: InstanceMutationKind,
-    completedInstances: Server[],
+    acceptedInstances: Server[],
   ) => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   projectId?: string;
@@ -82,52 +95,59 @@ export function InstanceLifecycleDialog({
 }: InstanceLifecycleDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const inFlight = useRef(false);
 
   if (!action) return null;
   const copy = ACTION_COPY[action];
 
   const handleConfirm = () => {
+    if (inFlight.current || error) return;
     if (!projectId || !regionId) {
       setError("Select a project and region before changing instances.");
       return;
     }
 
+    inFlight.current = true;
     startTransition(async () => {
-      setError(null);
-      const results = await Promise.all(
-        instances.map(async (instance) => {
-          const result =
-            action === "delete"
-              ? await deleteServerAction({ projectId, regionId }, instance.id)
-              : await runServerLifecycleAction(
-                  { projectId, regionId },
-                  instance.id,
-                  action,
-                );
-          return { instance, result };
-        }),
+      const results = await Promise.allSettled(
+        instances.map(async (instance) =>
+          action === "delete"
+            ? deleteServerAction({ projectId, regionId }, instance.id)
+            : runServerLifecycleAction(
+                { projectId, regionId },
+                instance.id,
+                action,
+              ),
+        ),
       );
-      const failures = results.flatMap(({ instance, result }) =>
-        result.ok
-          ? []
-          : [`${instance.name || instance.id}: ${result.error.message}`],
-      );
-      const completedInstances = results.flatMap(({ instance, result }) =>
-        result.ok ? [instance] : [],
-      );
-
-      if (failures.length) {
-        void onComplete(action, completedInstances);
-        setError(
-          failures.length === instances.length
-            ? failures[0]
-            : `${instances.length - failures.length} completed. ${failures.join(" ")}`,
-        );
-        return;
+      const failures: string[] = [];
+      const acceptedInstances = instances.filter((instance, index) => {
+        const request = results[index];
+        const label = instance.name || instance.id;
+        if (request.status === "fulfilled") {
+          const result = request.value;
+          if (result.ok) return true;
+          failures.push(`${label}: ${result.error.message}`);
+        } else {
+          failures.push(
+            `${label}: The request could not be confirmed. Check instance Activity before trying again.`,
+          );
+        }
+        return false;
+      });
+      const accepted = acceptedInstances.length;
+      try {
+        if (failures.length) {
+          setError(
+            `${accepted ? `${accepted} of ${instances.length} requests accepted. ` : ""}${failures.join(" ")}`,
+          );
+        } else {
+          onOpenChange(false);
+        }
+        await onComplete(action, acceptedInstances);
+      } finally {
+        inFlight.current = false;
       }
-
-      onOpenChange(false);
-      void onComplete(action, completedInstances);
     });
   };
 
@@ -135,7 +155,7 @@ export function InstanceLifecycleDialog({
     <MutationConfirmationDialog
       open
       onOpenChange={(open) => {
-        if (!open) {
+        if (!open && !inFlight.current) {
           setError(null);
           onOpenChange(false);
         }
@@ -143,9 +163,15 @@ export function InstanceLifecycleDialog({
       title={copy.title}
       description={copy.description}
       confirmLabel={copy.confirmLabel}
+      confirmDisabled={Boolean(error) || !instances.length}
+      cancelLabel={error ? "Close" : "Cancel"}
       pendingLabel={copy.pendingLabel}
       pending={isPending}
-      error={error}
+      error={
+        error ? (
+          <div className="max-h-36 overflow-y-auto wrap-anywhere">{error}</div>
+        ) : null
+      }
       variant={copy.destructive ? "destructive" : "default"}
       onConfirm={handleConfirm}
     >

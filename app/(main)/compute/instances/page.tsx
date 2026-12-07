@@ -63,6 +63,7 @@ export default async function Page({
       ]}
     >
       <InstancesClient
+        key={`${session.regionId}:${session.projectId}`}
         regionId={session.regionId}
         projectId={session.projectId}
         initialPendingDeletionIds={pendingDeletionIds}
