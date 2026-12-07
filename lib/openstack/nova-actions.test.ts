@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   openstackRequest: vi.fn(),
   getNovaBootSnapshot: vi.fn(),
+  guard: vi.fn(),
+  getGlanceImageChoice: vi.fn(),
+  imageEnabled: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -13,6 +16,16 @@ vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
 vi.mock("@/lib/session", () => ({ getSession: vi.fn() }));
+vi.mock("@/lib/mutation-context", () => ({
+  guardMutationContext: mocks.guard,
+}));
+vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
+vi.mock("@/lib/service-policy", () => ({
+  isServiceEnabled: mocks.imageEnabled,
+}));
+vi.mock("@/lib/openstack/glance-image-picker-actions", () => ({
+  getGlanceImageChoice: mocks.getGlanceImageChoice,
+}));
 vi.mock("@/lib/openstack/nova-launch-snapshot-actions", () => ({
   getNovaBootSnapshotAction: mocks.getNovaBootSnapshot,
 }));
@@ -35,11 +48,13 @@ import {
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
 import { MAX_NOVA_USER_DATA_BYTES } from "@/lib/openstack/nova-launch";
+import { OpenStackRequestError } from "@/lib/openstack/request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const networkId = "00000000-0000-4000-8000-000000000001";
 const securityGroupId = "00000000-0000-4000-8000-000000000002";
 const snapshotId = "00000000-0000-4000-8000-000000000003";
+const imageId = "00000000-0000-4000-8000-00000000000a";
 const snapshotLaunch = {
   name: "recovered-server",
   networks: { mode: "none" as const },
@@ -52,7 +67,7 @@ const imageLaunch = {
   name: "launch-test",
   flavorRef: "m1.small",
   bootSource: "image" as const,
-  imageRef: "image-a",
+  imageRef: imageId,
 };
 
 describe("Nova mutation actions", () => {
@@ -66,6 +81,9 @@ describe("Nova mutation actions", () => {
       scope,
     }));
     mocks.openstackRequest.mockResolvedValue({ output: "boot complete" });
+    mocks.guard.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.imageEnabled.mockReturnValue(true);
+    mocks.getGlanceImageChoice.mockResolvedValue({ id: imageId });
     mocks.getNovaBootSnapshot.mockResolvedValue({
       ok: true,
       data: { id: snapshotId, size: 8 },
@@ -79,7 +97,7 @@ describe("Nova mutation actions", () => {
       count: 3,
       flavorRef: "m1.small",
       bootSource: "image",
-      imageRef: "image-a",
+      imageRef: imageId,
       networks: { mode: "selected", ids: [networkId] },
       securityGroupIds: [securityGroupId],
       metadata: { role: "web" },
@@ -95,7 +113,7 @@ describe("Nova mutation actions", () => {
             name: "web-1",
             description: "Frontend workload",
             flavorRef: "m1.small",
-            imageRef: "image-a",
+            imageRef: imageId,
             networks: [{ uuid: networkId }],
             security_groups: [{ name: securityGroupId }],
             metadata: { role: "web" },
@@ -163,7 +181,7 @@ describe("Nova mutation actions", () => {
     for (const result of [
       await createServerAction(scope, { ...input, userData: `${userData}a` }),
       await rebuildServerAction(scope, "server-id", {
-        imageRef: "image-a",
+        imageRef: imageId,
         userData: `${userData}a`,
       }),
     ]) {
@@ -185,7 +203,7 @@ describe("Nova mutation actions", () => {
       count: 2,
       flavorRef: "m1.small",
       bootSource: "image-volume",
-      imageRef: "image-a",
+      imageRef: imageId,
       volumeSize: 40,
       volumeType: "fast-type-id",
       deleteOnTermination: true,
@@ -198,7 +216,7 @@ describe("Nova mutation actions", () => {
             block_device_mapping_v2: [
               {
                 boot_index: 0,
-                uuid: "image-a",
+                uuid: imageId,
                 source_type: "image",
                 destination_type: "volume",
                 volume_size: 40,
@@ -338,7 +356,7 @@ describe("Nova mutation actions", () => {
       count: 0,
       flavorRef: "m1.small",
       bootSource: "image",
-      imageRef: "image-a",
+      imageRef: imageId,
     });
 
     expect(result).toMatchObject({
@@ -357,6 +375,82 @@ describe("Nova mutation actions", () => {
       ok: false,
       error: { code: "validation-failed" },
     });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects metadata-only volume snapshots for both image launch paths and rebuild", async () => {
+    mocks.getGlanceImageChoice.mockResolvedValue({
+      id: imageId,
+      source: "volume-snapshot",
+    });
+    const networks = { mode: "none" as const };
+    const results = [
+      await createServerAction(scope, { ...imageLaunch, networks }),
+      await createServerAction(scope, {
+        ...imageLaunch,
+        networks,
+        bootSource: "image-volume",
+        volumeSize: 1,
+      }),
+      await rebuildServerAction(scope, "server-id", { imageRef: imageId }),
+    ];
+    for (const result of results) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "conflict",
+          message: "Restore from a Cinder volume snapshot instead.",
+        },
+      });
+    }
+    expect(mocks.getGlanceImageChoice).toHaveBeenCalledTimes(3);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("uses the verified image ID for an image-backed instance snapshot", async () => {
+    mocks.getGlanceImageChoice.mockResolvedValue({
+      id: imageId,
+      source: "disk-snapshot",
+    });
+    await expect(
+      rebuildServerAction(scope, "server-id", {
+        imageRef: imageId.toUpperCase(),
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.getGlanceImageChoice).toHaveBeenCalledExactlyOnceWith(
+      scope,
+      imageId,
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { rebuild: expect.objectContaining({ imageRef: imageId }) },
+      }),
+    );
+  });
+
+  it("does not submit a write for a stale selection or forbidden Glance read", async () => {
+    mocks.getGlanceImageChoice
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(
+      createServerAction(scope, { ...imageLaunch, networks: { mode: "none" } }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    await expect(
+      rebuildServerAction(scope, "server-id", { imageRef: imageId }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not read Glance after the project changes", async () => {
+    const failure = { ok: false, error: { code: "context-changed" } };
+    mocks.guard.mockResolvedValueOnce({ ok: false, result: failure });
+    await expect(
+      createServerAction(scope, { ...imageLaunch, networks: { mode: "none" } }),
+    ).resolves.toEqual(failure);
+    expect(mocks.getGlanceImageChoice).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

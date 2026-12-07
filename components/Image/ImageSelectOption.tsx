@@ -19,6 +19,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { imageOperatingSystemMetadata } from "@/lib/openstack/image-metadata";
+import {
+  novaDiskImageBlocker,
+  type NovaImageSource,
+} from "@/lib/openstack/nova-image-source";
 import { cn } from "@/lib/utils";
 import type { Image } from "@/types/openstack";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
@@ -33,13 +37,25 @@ export function formatImageSelectionSize(
   return bytes(size, { unitSeparator: " " }) ?? "Size unavailable";
 }
 
-export function ImageSelectOption({ image }: { image: GlanceImageChoice }) {
+export function ImageSelectOption({
+  image,
+  source,
+}: {
+  image: GlanceImageChoice;
+  source?: NovaImageSource;
+}) {
   const metadata = imageOperatingSystemMetadata(image);
-  const size = formatImageSelectionSize(image.size);
+  const blocker = novaDiskImageBlocker(source);
+  const sourceLabel =
+    source === "disk-snapshot"
+      ? "Instance snapshot"
+      : source === "volume-snapshot"
+        ? "Volume-backed snapshot"
+        : undefined;
   const details = [
     metadata?.label ?? "OS metadata unavailable",
     image.disk_format?.toUpperCase(),
-    size,
+    blocker ? undefined : formatImageSelectionSize(image.size),
     image.visibility,
   ].filter(Boolean);
 
@@ -59,6 +75,12 @@ export function ImageSelectOption({ image }: { image: GlanceImageChoice }) {
         <span className="block truncate font-medium">
           {image.name || "Unnamed image"}
         </span>
+        {sourceLabel ? (
+          <span className="block text-xs font-medium">{sourceLabel}</span>
+        ) : null}
+        {blocker ? (
+          <span className="block text-xs text-muted-foreground">{blocker}</span>
+        ) : null}
         <span className="block truncate text-xs text-muted-foreground">
           {details.join(" · ")}
         </span>

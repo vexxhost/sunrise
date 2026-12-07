@@ -29,6 +29,7 @@ import {
   type InstanceSnapshotStatus,
 } from "./nova-instance-snapshot";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+import { soleNovaBootSnapshotId } from "./nova-image-source";
 import { openstackRequest } from "./request-server";
 import { normalizeServerDeviceName } from "./server-volumes";
 
@@ -93,35 +94,6 @@ const cinderSnapshotResponse = z.object({
     "os-extended-snapshot-attributes:project_id": z.string().optional(),
   }),
 });
-const imageDevices = z.array(
-  z.object({
-    source_type: z.string(),
-    destination_type: z.enum(["local", "volume"]),
-    snapshot_id: z.unknown().optional(),
-    boot_index: z.number().nullish(),
-  }),
-);
-
-function bootSnapshotId(mapping: unknown) {
-  // Nova serializes block_device_mapping as a Glance image property.
-  const parsed = imageDevices.safeParse(
-    typeof mapping === "string" ? JSON.parse(mapping) : mapping,
-  );
-  if (!parsed.success) return null;
-  const [root, ...others] = parsed.data.filter(
-    (device) => device.destination_type === "volume",
-  );
-  if (
-    others.length ||
-    root?.source_type !== "snapshot" ||
-    root.boot_index !== 0
-  ) {
-    return null;
-  }
-  const id = uuid.safeParse(root.snapshot_id);
-  return id.success ? id.data : null;
-}
-
 function ownerMatches(owner: string | undefined, scope: MutationScope) {
   // Cinder can omit the owner fields for non-admin readers.
   return (
@@ -458,12 +430,7 @@ async function readBootSnapshot(
   mapping: unknown,
   volumeId: string,
 ): Promise<NonNullable<InstanceSnapshotStatus["bootSnapshot"]>> {
-  let id;
-  try {
-    id = bootSnapshotId(mapping);
-  } catch {
-    id = null;
-  }
+  const id = soleNovaBootSnapshotId(mapping);
   if (!id)
     return {
       issue: "The image does not identify a single boot volume snapshot.",

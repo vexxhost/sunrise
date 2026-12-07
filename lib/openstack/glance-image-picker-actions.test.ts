@@ -149,6 +149,36 @@ describe("Glance image picker reads", () => {
     await expect(getGlanceImageChoice(scope, id(9))).resolves.toBeNull();
   });
 
+  it("classifies Nova snapshots alike on browse and UUID lookup without returning raw mappings", async () => {
+    const volumeSnapshot = {
+      ...image(10, "volume-based"),
+      size: 0,
+      block_device_mapping: JSON.stringify([
+        {
+          source_type: "snapshot",
+          destination_type: "volume",
+          snapshot_id: id(12),
+        },
+      ]),
+    };
+    const diskSnapshot = {
+      ...image(11, "image-based"),
+      image_type: "snapshot",
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ images: [volumeSnapshot, diskSnapshot] })
+      .mockResolvedValueOnce(volumeSnapshot);
+    const page = await listGlanceImageChoices(scope, "");
+    expect(page.images.map(({ source }) => source)).toEqual([
+      "volume-snapshot",
+      "disk-snapshot",
+    ]);
+    expect(page.images[0]).not.toHaveProperty("block_device_mapping");
+    await expect(getGlanceImageChoice(scope, id(10))).resolves.toEqual(
+      page.images[0],
+    );
+  });
+
   it("rejects malformed or repeated cursors and prevents a cross-scope lookup", async () => {
     await expect(
       listGlanceImageChoices({ ...scope, regionId: "RegionTwo" }, ""),
