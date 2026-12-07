@@ -1,10 +1,9 @@
 "use client";
 
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Volume } from "@/types/openstack";
 import { Server } from "@/types/openstack";
-import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
-import { imageQueryOptions } from "@/hooks/queries/useImages";
+import type { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { useEffect, useState, useTransition } from "react";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -19,10 +18,8 @@ import {
   updateVolumeAttachmentAction,
 } from "@/lib/openstack/cinder-actions";
 import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
-import { identifyServerVolumes } from "@/lib/openstack/server-volumes";
 import {
   canDetachVolume,
-  isVolumeTransitioning,
   volumeDetachPollState,
 } from "@/lib/openstack/storage-lifecycle";
 import { Link2Off, RefreshCw } from "lucide-react";
@@ -33,13 +30,15 @@ interface VolumeInfoProps {
   regionId?: string;
   projectId?: string;
   attachmentPolicySupport: OpenStackFeatureSupport;
-}
-
-const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
-type TrackedServerVolumeAttachment =
-  Server["os-extended-volumes:volumes_attached"][number] & {
-    sunrise_detaching?: boolean;
+  storage: ReturnType<typeof useInstanceVolumeReads>;
+  bootImage?: {
+    id: string;
+    name?: string;
+    loading: boolean;
+    retrying: boolean;
+    onRetry?: () => void;
   };
+}
 
 function StorageReadStatus({
   kind,
@@ -89,6 +88,8 @@ export default function VolumeInfo({
   regionId,
   projectId,
   attachmentPolicySupport,
+  bootImage,
+  storage,
 }: VolumeInfoProps) {
   const queryClient = useQueryClient();
   const [detachTarget, setDetachTarget] = useState<Volume | null>(null);
@@ -102,41 +103,8 @@ export default function VolumeInfo({
   >(null);
   const [attachmentPolicyPending, startAttachmentPolicyUpdate] =
     useTransition();
-  const serverVolumeAttachments = (server[
-    "os-extended-volumes:volumes_attached"
-  ] ?? []) as TrackedServerVolumeAttachment[];
   const canRead = Boolean(regionId && projectId);
-
-  const volumeQueries = useQueries({
-    queries: serverVolumeAttachments.map(({ id }) => ({
-      ...volumeQueryOptions(regionId, projectId, id),
-      enabled: canRead,
-      retry: false,
-      refetchInterval: (query: { state: { data?: Volume } }) => {
-        const detaching = serverVolumeAttachments.some(
-          (attachment) => attachment.id === id && attachment.sunrise_detaching,
-        );
-        return (query.state.data && isVolumeTransitioning(query.state.data)) ||
-          detaching
-          ? TRANSITION_REFETCH_INTERVAL_MS
-          : false;
-      },
-      refetchOnReconnect: false,
-      refetchOnWindowFocus: false,
-    })),
-  });
-
-  const volumeReads = serverVolumeAttachments.map((attachment, index) => {
-    const query = volumeQueries[index];
-    const volume =
-      query.isSuccess &&
-      query.data?.id === attachment.id &&
-      Array.isArray(query.data.attachments) &&
-      typeof query.data.status === "string"
-        ? query.data
-        : undefined;
-    return { attachment, query, volume };
-  });
+  const { volumeReads, rootVolumeId, attachmentsById, rolesById } = storage;
   const settledDetachmentKey = volumeReads
     .filter(
       ({ attachment, query, volume }) =>
@@ -160,30 +128,9 @@ export default function VolumeInfo({
     ]);
   }, [projectId, queryClient, regionId, server.id, settledDetachmentKey]);
 
-  const directImageId = server.image ? server.image.id : undefined;
-  const imageQuery = useQuery({
-    ...imageQueryOptions(regionId, projectId, directImageId ?? ""),
-    enabled: canRead && Boolean(directImageId),
-    retry: false,
-  });
-  const image =
-    imageQuery.isSuccess && imageQuery.data?.id === directImageId
-      ? imageQuery.data
-      : undefined;
-  const volumesById = new Map<string, Volume>();
-  for (const { volume } of volumeReads) {
-    if (volume) volumesById.set(volume.id, volume);
-  }
-  const { rootVolumeId, attachmentsById, rolesById } = identifyServerVolumes(
-    server,
-    volumesById,
-  );
-  const volumeImage =
-    !directImageId && rootVolumeId
-      ? volumesById.get(rootVolumeId)?.volume_image_metadata
-      : undefined;
-  const imageId = directImageId || volumeImage?.image_id;
-  const imageName = image?.name || volumeImage?.image_name;
+  const volumeImage = bootImage ? undefined : storage.rootVolumeImage;
+  const imageId = bootImage?.id || volumeImage?.image_id;
+  const imageName = bootImage?.name || volumeImage?.image_name;
 
   const canEditAttachment = (id: string) =>
     rolesById.get(id) === "data" && canModifyServerAttachments(server);
@@ -312,13 +259,13 @@ export default function VolumeInfo({
     <>
       <DetailSection title="Storage and boot">
         <DetailField label="Boot source">
-          {directImageId && !image ? (
+          {bootImage && !bootImage.name ? (
             <StorageReadStatus
               kind="Image"
-              id={directImageId}
-              loading={imageQuery.isFetching && !imageQuery.errorUpdatedAt}
-              retrying={imageQuery.isFetching}
-              onRetry={canRead ? () => void imageQuery.refetch() : undefined}
+              id={bootImage.id}
+              loading={bootImage.loading}
+              retrying={bootImage.retrying}
+              onRetry={bootImage.onRetry}
             />
           ) : imageId ? (
             <div className="min-w-0">
@@ -344,8 +291,8 @@ export default function VolumeInfo({
           ) : rootVolumeId ? (
             "Source image not recorded"
           ) : volumeReads.length > 0 ? (
-            volumeQueries.some(
-              (query) =>
+            volumeReads.some(
+              ({ query }) =>
                 query.isPending && query.isFetching && !query.errorUpdatedAt,
             ) ? (
               "Loading boot volume..."

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { imageQueryOptions } from "@/hooks/queries/useImages";
 import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
 import type { Image, Server, Volume } from "@/types/openstack";
-import VolumeInfo from "./VolumeInfo";
+import { InstanceOverview } from "./InstanceOverview";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
 vi.mock("@/lib/openstack/cinder-actions", () => ({
@@ -19,7 +19,9 @@ function server(attachments: string[], image: Server["image"] = "") {
   return {
     id: "server-a",
     status: "ACTIVE",
-    flavor: { disk: 4 },
+    flavor: { disk: 4, vcpus: 1, ram: 512 },
+    created: "2026-01-01T00:00:00Z",
+    addresses: {},
     image,
     "os-extended-volumes:volumes_attached": attachments.map((id) => ({ id })),
     "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
@@ -42,13 +44,22 @@ function volume(id: string, owner = "server-a", device = "/dev/vdb") {
 function render(client: QueryClient, instance: Server) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
-      <VolumeInfo
+      <InstanceOverview
         server={instance}
+        flavor={{ name: "m1.tiny" }}
         regionId={region}
         projectId={projectId}
         attachmentPolicySupport={{ status: "supported", message: "" }}
       />
     </QueryClientProvider>,
+  );
+}
+
+function summary(markup: string) {
+  return (
+    markup.match(
+      /<section aria-labelledby="instance-summary-title">[\s\S]*?<\/section>/,
+    )?.[0] ?? ""
   );
 }
 
@@ -65,6 +76,36 @@ async function cacheFailure(client: QueryClient, queryKey: readonly unknown[]) {
 }
 
 describe("Instance Overview storage reads", () => {
+  it("links the named Glance image directly in the boot source summary", () => {
+    const client = new QueryClient();
+    const imageId = "original-image-id";
+    client.setQueryData(
+      imageQueryOptions(region, projectId, imageId).queryKey,
+      { id: imageId, name: "cirros" } as Image,
+    );
+
+    const header = summary(render(client, server([], { id: imageId })));
+    expect(header).toContain("Boot source");
+    expect(header).toContain("Image-backed");
+    expect(header).toContain(`href="/compute/images/${imageId}">cirros</a>`);
+  });
+
+  it("links an unnamed boot image without requiring optional Glance metadata", () => {
+    const client = new QueryClient();
+    const imageId = "original-image-id";
+    client.setQueryData(
+      imageQueryOptions(region, projectId, imageId).queryKey,
+      {
+        id: imageId,
+        name: null,
+      } as Image,
+    );
+    const header = summary(render(client, server([], { id: imageId })));
+    expect(header).toContain(
+      `href="/compute/images/${imageId}">Unnamed image</a>`,
+    );
+  });
+
   it("keeps the original image ID when Glance fails instead of substituting a data disk image", async () => {
     const client = new QueryClient();
     const imageId = "original-image-id";
@@ -80,6 +121,7 @@ describe("Instance Overview storage reads", () => {
     const markup = render(client, server(["data-volume"], { id: imageId }));
 
     expect(markup).toContain("Image unavailable");
+    expect(summary(markup)).toContain("Image unavailable");
     expect(markup).toContain('aria-label="Copy image ID"');
     expect(markup).toContain(`aria-label="Retry loading image ${imageId}"`);
     expect(markup).toContain('href="/compute/volumes/data-volume"');
@@ -131,6 +173,7 @@ describe("Instance Overview storage reads", () => {
     expect(markup).toContain("Boot volume not identifiable");
     expect(markup).not.toContain("data-disk-image-id");
     expect(markup).not.toContain("Wrong image from data disk");
+    expect(summary(markup)).not.toContain("Source image:");
   });
 
   it("uses the verified root's source when a differently sourced data disk comes first", () => {
@@ -155,6 +198,12 @@ describe("Instance Overview storage reads", () => {
     const markup = render(client, server(["data-volume", "root-volume"]));
 
     expect(markup).toContain('href="/compute/images/root-image-id"');
+    const header = summary(markup);
+    expect(header).toContain("Volume-backed");
+    expect(header).toContain("Source image:");
+    expect(header).toContain(
+      'href="/compute/images/root-image-id">Verified root image</a>',
+    );
     expect(markup).not.toContain('href="/compute/images/data-disk-image-id"');
     expect(markup).toMatch(
       /<button[^>]*disabled[^>]*aria-label="Detach root-volume"/,
