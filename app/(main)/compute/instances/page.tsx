@@ -1,4 +1,5 @@
 import { getSession } from "@/lib/session";
+import { z } from "zod";
 import { InstancesClient } from "./InstancesClient";
 import {
   flavorsQueryOptions,
@@ -20,6 +21,7 @@ export default async function Page({
   searchParams: Promise<
     NovaTagFilterSearchParams & {
       create?: string | string[];
+      bootSnapshot?: string | string[];
       deleting?: string | string[];
     }
   >;
@@ -30,6 +32,9 @@ export default async function Page({
     parseNovaTagFilterSearchParams(params);
   const deleting = params.deleting;
   const createRequested = isCreateActionRequested(params.create, "instance");
+  const bootSnapshot = createRequested
+    ? z.uuid().toLowerCase().safeParse(params.bootSnapshot).data
+    : undefined;
   const pendingDeletionIds = (Array.isArray(deleting) ? deleting : [deleting])
     .filter((id): id is string => Boolean(id))
     .slice(0, 32);
@@ -39,10 +44,11 @@ export default async function Page({
       resourceName="instance"
       actions={
         <InstanceActions
-          key={createRequested ? "create" : "idle"}
+          key={`${session.regionId}:${session.projectId}:${createRequested ? (bootSnapshot ?? "create") : "idle"}`}
           regionId={session.regionId}
           projectId={session.projectId}
           initiallyOpen={createRequested}
+          initialSnapshotId={bootSnapshot}
         />
       }
       queries={[

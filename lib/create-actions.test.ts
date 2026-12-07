@@ -238,5 +238,10 @@ describe("create action availability", () => {
     expect(
       createActionIntentClearedHref("/compute/instances?filter=active#servers"),
     ).toBeNull();
+    expect(
+      createActionIntentClearedHref(
+        "/compute/instances?create=instance&bootSnapshot=abc&filter=active",
+      ),
+    ).toBe("/compute/instances?filter=active");
   });
 });

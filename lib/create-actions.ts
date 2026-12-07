@@ -470,6 +470,12 @@ export function isCreateActionRequested(
 export function createActionIntentClearedHref(href: string) {
   const url = new URL(href, "http://localhost");
   if (!url.searchParams.has("create")) return null;
+  if (
+    url.pathname === "/compute/instances" &&
+    url.searchParams.get("create") === "instance"
+  ) {
+    url.searchParams.delete("bootSnapshot");
+  }
   url.searchParams.delete("create");
   return `${url.pathname}${url.search}${url.hash}`;
 }
