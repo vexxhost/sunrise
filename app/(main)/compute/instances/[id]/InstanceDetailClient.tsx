@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { Lock, RefreshCw } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InstanceOverview } from "@/components/Instance/InstanceOverview";
 import { Interfaces } from "@/components/Instance/Interfaces";
@@ -63,13 +63,15 @@ export function InstanceDetailClient({
   neutronRevisionPreconditions,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
-  const { acceptedPowerTargets, trackAcceptedPowerAction } =
-    useServerStatusPolling(regionId, projectId);
-  const pendingPowerTarget = acceptedPowerTargets.get(serverId);
+  const { acceptedTargets, trackAcceptedAction } = useServerStatusPolling(
+    regionId,
+    projectId,
+  );
+  const pendingTarget = acceptedTargets.get(serverId);
   const { data: server } = useSuspenseQuery({
     ...serverQueryOptions(regionId, projectId, serverId),
     refetchInterval: (query) =>
-      !pendingPowerTarget &&
+      !pendingTarget &&
       query.state.data &&
       isServerTransitioning(query.state.data)
         ? SERVER_STATUS_POLL_INTERVAL_MS
@@ -133,11 +135,11 @@ export function InstanceDetailClient({
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-semibold">{server.name}</h1>
-            {transitioning || pendingPowerTarget ? (
+            {transitioning || pendingTarget ? (
               <ProgressStatusBadge
                 className="text-sm"
                 label={
-                  (!transitioning ? pendingPowerTarget?.label : undefined) ??
+                  (!transitioning ? pendingTarget?.label : undefined) ??
                   formatServerActivity(server.status, taskState)
                 }
                 title={`Nova status: ${statusLabel}`}
@@ -149,6 +151,12 @@ export function InstanceDetailClient({
             )}
             {transitioning || powerLabel !== statusLabel ? (
               <Badge variant="secondary">{powerLabel}</Badge>
+            ) : null}
+            {server.locked ? (
+              <Badge variant="outline">
+                <Lock />
+                Locked
+              </Badge>
             ) : null}
             {transitioning &&
             Number.isFinite(server.progress) &&
@@ -164,8 +172,8 @@ export function InstanceDetailClient({
           server={server}
           projectId={projectId}
           regionId={regionId}
-          powerReadbackPending={Boolean(pendingPowerTarget)}
-          onPowerActionAccepted={trackAcceptedPowerAction}
+          lifecycleReadbackPending={Boolean(pendingTarget)}
+          onLifecycleActionAccepted={trackAcceptedAction}
         />
       </div>
       <Tabs

@@ -595,13 +595,15 @@ describe("Nova mutation actions", () => {
     ["shelve", "SHUTOFF", { shelve: null }],
     ["unshelve", "SHELVED", { unshelve: null }],
     ["unshelve", "SHELVED_OFFLOADED", { unshelve: null }],
+    ["lock", "ACTIVE", { lock: null }],
+    ["unlock", "ACTIVE", { unlock: null }],
     ["soft-reboot", "ACTIVE", { reboot: { type: "SOFT" } }],
     ["hard-reboot", "ACTIVE", { reboot: { type: "HARD" } }],
   ] as const)(
     "checks current state before sending %s",
     async (action, status, body) => {
       mocks.openstackRequest.mockResolvedValueOnce({
-        server: { ...lifecycleTarget, status },
+        server: { ...lifecycleTarget, status, locked: action === "unlock" },
       });
       await expect(
         runServerLifecycleAction(scope, serverId, action),
@@ -668,6 +670,101 @@ describe("Nova mutation actions", () => {
       await expect(
         runServerLifecycleAction(scope, serverId, action),
       ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sets the optional lock reason on the scoped Nova request", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ server: lifecycleTarget });
+    await expect(
+      runServerLifecycleAction(scope, serverId, "lock", {
+        lockReason: "  Planned maintenance  ",
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { lock: { locked_reason: "Planned maintenance" } },
+        apiVersion: "compute 2.79",
+      }),
+    );
+  });
+
+  it.each([
+    ["lock", { locked: true }],
+    ["unlock", { locked: false }],
+    ["unlock", { locked: true, "OS-EXT-STS:task_state": "pausing" }],
+  ] as const)(
+    "rejects %s if the live lock or task state prevents it: %j",
+    async (action, fields) => {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...lifecycleTarget, ...fields },
+      });
+      await expect(
+        runServerLifecycleAction(scope, serverId, action),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["Old reason", "New reason"],
+    [null, "New reason"],
+    ["Old reason", null],
+  ] as const)(
+    "refuses to unlock after the displayed reason changes: %j to %j",
+    async (expectedLockReason, locked_reason) => {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...lifecycleTarget, locked: true, locked_reason },
+      });
+      await expect(
+        runServerLifecycleAction(scope, serverId, "unlock", {
+          expectedLockReason,
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: {
+          code: "conflict",
+          message: expect.stringContaining("The lock reason changed"),
+        },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets Nova decide whether the caller can remove the unchanged lock", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      server: {
+        ...lifecycleTarget,
+        locked: true,
+        locked_reason: "Maintenance",
+      },
+    });
+    const refusal = { ok: false, error: { code: "permission-denied" }, scope };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(refusal);
+    await expect(
+      runServerLifecycleAction(scope, serverId, "unlock", {
+        expectedLockReason: "Maintenance",
+      }),
+    ).resolves.toBe(refusal);
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ body: { unlock: null } }),
+    );
+  });
+
+  it.each([
+    ["lock", { lockReason: "x".repeat(256) }],
+    ["pause", { lockReason: "Not a lock" }],
+    ["lock", { expectedLockReason: "Not an unlock" }],
+  ] as const)(
+    "rejects invalid lock options for %s before contacting Nova",
+    async (action, options) => {
+      await expect(
+        runServerLifecycleAction(scope, serverId, action, options),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
       expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     },
   );

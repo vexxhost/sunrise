@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import {
-  createServerPowerReadback,
-  isServerPowerReadbackPending,
+  createServerLifecycleReadback,
+  isServerLifecycleReadbackPending,
   serverPollingIds,
   type ServerLifecycleAction,
-  type ServerPowerReadback,
+  type ServerLifecycleReadback,
 } from "@/lib/openstack/server-lifecycle";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
 import type { Server } from "@/types/openstack";
@@ -33,13 +33,10 @@ export function useServerStatusPolling(
   projectId?: string,
   transitioningIds: readonly string[] = [],
 ) {
-  const [acceptedPowerTargets, setAcceptedPowerTargets] = useState(
-    () => new Map<string, ServerPowerReadback>(),
+  const [acceptedTargets, setAcceptedTargets] = useState(
+    () => new Map<string, ServerLifecycleReadback>(),
   );
-  const pollIds = serverPollingIds(
-    transitioningIds,
-    acceptedPowerTargets.keys(),
-  );
+  const pollIds = serverPollingIds(transitioningIds, acceptedTargets.keys());
   const { observations, ...updates } = useQueries({
     queries: pollIds.map((id) => ({
       ...serverQueryOptions(regionId, projectId, id),
@@ -51,22 +48,26 @@ export function useServerStatusPolling(
   });
 
   useEffect(() => {
-    if (!acceptedPowerTargets.size) return;
+    if (!acceptedTargets.size) return;
     const now = Date.now();
     let deadline = Infinity;
-    for (const [id, target] of acceptedPowerTargets) {
+    for (const [id, target] of acceptedTargets) {
       const observation = observations.get(id);
-      const pending = isServerPowerReadbackPending(target, now, observation);
+      const pending = isServerLifecycleReadbackPending(
+        target,
+        now,
+        observation,
+      );
       deadline = Math.min(deadline, pending ? target.expiresAt : now);
     }
     const timer = window.setTimeout(
       () => {
         const observedAt = Date.now();
-        setAcceptedPowerTargets((current) => {
+        setAcceptedTargets((current) => {
           const remaining = new Map(current);
           for (const [id, target] of current) {
             if (
-              !isServerPowerReadbackPending(
+              !isServerLifecycleReadbackPending(
                 target,
                 observedAt,
                 observations.get(id),
@@ -81,21 +82,21 @@ export function useServerStatusPolling(
       Math.max(0, deadline - now),
     );
     return () => window.clearTimeout(timer);
-  }, [acceptedPowerTargets, observations]);
+  }, [acceptedTargets, observations]);
 
-  const trackAcceptedPowerAction = useCallback(
+  const trackAcceptedAction = useCallback(
     (action: ServerLifecycleAction | "delete", ids: readonly string[]) => {
       if (!regionId || !projectId || !ids.length) return;
-      const target = createServerPowerReadback(action, Date.now());
+      const target = createServerLifecycleReadback(action, Date.now());
       if (!target) return;
-      setAcceptedPowerTargets((current) => {
+      setAcceptedTargets((current) => {
         const next = new Map(current);
         for (const id of ids) next.set(id, target);
         return next;
       });
     },
-    [projectId, regionId, setAcceptedPowerTargets],
+    [projectId, regionId, setAcceptedTargets],
   );
 
-  return { ...updates, acceptedPowerTargets, trackAcceptedPowerAction };
+  return { ...updates, acceptedTargets, trackAcceptedAction };
 }

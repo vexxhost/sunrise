@@ -9,25 +9,31 @@ export type ServerLifecycleAction =
   | "resume"
   | "shelve"
   | "unshelve"
+  | "lock"
+  | "unlock"
   | "soft-reboot"
   | "hard-reboot";
 
-type PowerReadbackStatus =
+export const MAX_SERVER_LOCK_REASON_LENGTH = 255;
+
+type LifecycleReadbackStatus =
   "ACTIVE" | "PAUSED" | "SUSPENDED" | "SHELVED" | "SHELVED_OFFLOADED";
 
-export type ServerPowerReadback = {
-  expectedStatuses: readonly PowerReadbackStatus[];
+type LifecycleReadbackExpectation =
+  | { expectedStatuses: readonly LifecycleReadbackStatus[] }
+  | { expectedLocked: boolean };
+
+export type ServerLifecycleReadback = LifecycleReadbackExpectation & {
   label: string;
   acceptedAt: number;
   expiresAt: number;
 };
 
 const SHELVED_STATUSES = ["SHELVED", "SHELVED_OFFLOADED"] as const;
-const POWER_READBACKS: Partial<
+const LIFECYCLE_READBACKS: Partial<
   Record<
     ServerLifecycleAction,
-    {
-      expectedStatuses: readonly PowerReadbackStatus[];
+    LifecycleReadbackExpectation & {
       label: string;
       timeout: number;
     }
@@ -63,6 +69,8 @@ const POWER_READBACKS: Partial<
     label: "Unshelve requested",
     timeout: 300_000,
   },
+  lock: { expectedLocked: true, label: "Lock requested", timeout: 45_000 },
+  unlock: { expectedLocked: false, label: "Unlock requested", timeout: 45_000 },
 };
 
 const TRANSITIONAL_STATUSES = new Set([
@@ -94,11 +102,15 @@ export function canRunServerLifecycleAction(
   server: Pick<Server, "status" | "locked" | "OS-EXT-STS:task_state">,
   action: ServerLifecycleAction,
 ) {
-  if (server.locked || isServerTransitioning(server)) {
-    return false;
-  }
-
+  if (isServerTransitioning(server)) return false;
   const status = normalizedStatus(server);
+  if (action === "lock" || action === "unlock") {
+    return (
+      !["DELETED", "SOFT_DELETED"].includes(status) &&
+      server.locked === (action === "unlock")
+    );
+  }
+  if (server.locked) return false;
 
   switch (action) {
     case "start":
@@ -120,32 +132,33 @@ export function canRunServerLifecycleAction(
   }
 }
 
-export function createServerPowerReadback(
+export function createServerLifecycleReadback(
   action: ServerLifecycleAction | "delete",
   acceptedAt: number,
-): ServerPowerReadback | null {
-  const config = action === "delete" ? undefined : POWER_READBACKS[action];
+): ServerLifecycleReadback | null {
+  const config = action === "delete" ? undefined : LIFECYCLE_READBACKS[action];
   if (!config) return null;
-  const { expectedStatuses, label, timeout } = config;
+  const { timeout, ...expectation } = config;
   return {
-    expectedStatuses,
-    label,
+    ...expectation,
     acceptedAt,
     expiresAt: acceptedAt + timeout,
   };
 }
 
-export function isServerPowerReadbackPending(
-  target: ServerPowerReadback,
+export function isServerLifecycleReadbackPending(
+  target: ServerLifecycleReadback,
   now: number,
   observation?: {
-    server: Pick<Server, "status" | "OS-EXT-STS:task_state">;
+    server: Pick<Server, "status" | "locked" | "OS-EXT-STS:task_state">;
     updatedAt: number;
   },
 ) {
   if (now >= target.expiresAt) return false;
   if (!observation || observation.updatedAt < target.acceptedAt) return true;
   const { server } = observation;
+  if ("expectedLocked" in target)
+    return server.locked !== target.expectedLocked;
   const status = normalizedStatus(server);
   return (
     isServerTransitioning(server) ||

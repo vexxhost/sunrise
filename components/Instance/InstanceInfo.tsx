@@ -19,6 +19,9 @@ export function InstanceInfo({ server }: { server: Server }) {
         {server.description ? (
           <DetailField label="Description">{server.description}</DetailField>
         ) : null}
+        {server.locked && server.locked_reason ? (
+          <DetailField label="Lock reason">{server.locked_reason}</DetailField>
+        ) : null}
         <DetailField label="Availability Zone">
           {server["OS-EXT-AZ:availability_zone"]}
         </DetailField>

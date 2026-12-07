@@ -7,8 +7,8 @@ import {
   canResizeServer,
   canResolveServerResize,
   canRunServerLifecycleAction,
-  createServerPowerReadback,
-  isServerPowerReadbackPending,
+  createServerLifecycleReadback,
+  isServerLifecycleReadbackPending,
   isServerTransitioning,
   markServersTaskStateIfStatus,
   markServerTaskStateIfStatus,
@@ -145,6 +145,28 @@ describe("server lifecycle availability", () => {
     expect(canRebuildServer(locked)).toBe(false);
   });
 
+  it("locks only unlocked, idle instances and unlocks only locked, idle instances", () => {
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "lock")).toBe(true);
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "unlock")).toBe(false);
+    const locked = server("ACTIVE", { locked: true });
+    expect(canRunServerLifecycleAction(locked, "lock")).toBe(false);
+    expect(canRunServerLifecycleAction(locked, "unlock")).toBe(true);
+    expect(canRunServerLifecycleAction(locked, "stop")).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("SOFT_DELETED", { locked: true }),
+        "unlock",
+      ),
+    ).toBe(false);
+    expect(canRunServerLifecycleAction(server("DELETED"), "lock")).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("ACTIVE", { "OS-EXT-STS:task_state": "pausing" }),
+        "lock",
+      ),
+    ).toBe(false);
+  });
+
   it("allows rebuild only from stable recoverable states", () => {
     expect(canRebuildServer(server("ACTIVE"))).toBe(true);
     expect(canRebuildServer(server("SHUTOFF"))).toBe(true);
@@ -252,7 +274,7 @@ describe("server polling updates", () => {
   ] as const)(
     "keeps reading back %s until Nova confirms a stable state or the deadline",
     (action, before, expectedStatus, task, label, timeout) => {
-      const target = createServerPowerReadback(action, 100);
+      const target = createServerLifecycleReadback(action, 100);
       if (!target)
         throw new Error("An accepted power action must have a readback target");
       expect(target).toEqual({
@@ -262,45 +284,45 @@ describe("server polling updates", () => {
         expiresAt: 100 + timeout,
       });
       const now = 110;
-      expect(isServerPowerReadbackPending(target, now)).toBe(true);
+      expect(isServerLifecycleReadbackPending(target, now)).toBe(true);
       expect(
-        isServerPowerReadbackPending(target, now, {
+        isServerLifecycleReadbackPending(target, now, {
           server: server(before),
           updatedAt: 105,
         }),
       ).toBe(true);
       expect(
-        isServerPowerReadbackPending(target, now, {
+        isServerLifecycleReadbackPending(target, now, {
           server: server(expectedStatus),
           updatedAt: 99,
         }),
       ).toBe(true);
       expect(
-        isServerPowerReadbackPending(target, now, {
+        isServerLifecycleReadbackPending(target, now, {
           server: server(expectedStatus, { "OS-EXT-STS:task_state": task }),
           updatedAt: 105,
         }),
       ).toBe(true);
       expect(
-        isServerPowerReadbackPending(target, now, {
+        isServerLifecycleReadbackPending(target, now, {
           server: server(expectedStatus),
           updatedAt: 105,
         }),
       ).toBe(false);
       expect(
-        isServerPowerReadbackPending(target, now, {
+        isServerLifecycleReadbackPending(target, now, {
           server: server("ERROR"),
           updatedAt: 105,
         }),
       ).toBe(false);
-      expect(isServerPowerReadbackPending(target, target.expiresAt)).toBe(
+      expect(isServerLifecycleReadbackPending(target, target.expiresAt)).toBe(
         false,
       );
     },
   );
 
   it("tracks shelving through automatic offload and accepts either completed state", () => {
-    const target = createServerPowerReadback("shelve", 100);
+    const target = createServerLifecycleReadback("shelve", 100);
     if (!target) throw new Error("Shelve must have a readback target");
     expect(target).toEqual({
       expectedStatuses: ["SHELVED", "SHELVED_OFFLOADED"],
@@ -309,13 +331,13 @@ describe("server polling updates", () => {
       expiresAt: 300_100,
     });
     expect(
-      isServerPowerReadbackPending(target, 110, {
+      isServerLifecycleReadbackPending(target, 110, {
         server: server("ACTIVE"),
         updatedAt: 110,
       }),
     ).toBe(true);
     expect(
-      isServerPowerReadbackPending(target, 110, {
+      isServerLifecycleReadbackPending(target, 110, {
         server: server("SHELVED", {
           "OS-EXT-STS:task_state": "shelving_offloading",
         }),
@@ -324,19 +346,55 @@ describe("server polling updates", () => {
     ).toBe(true);
     for (const status of ["SHELVED", "SHELVED_OFFLOADED"]) {
       expect(
-        isServerPowerReadbackPending(target, 110, {
+        isServerLifecycleReadbackPending(target, 110, {
           server: server(status),
           updatedAt: 110,
         }),
       ).toBe(false);
     }
-    expect(isServerPowerReadbackPending(target, target.expiresAt)).toBe(false);
+    expect(isServerLifecycleReadbackPending(target, target.expiresAt)).toBe(
+      false,
+    );
   });
 
   it("does not assign readback targets to actions that do not use this watcher", () => {
-    expect(createServerPowerReadback("start", 100)).toBeNull();
-    expect(createServerPowerReadback("delete", 100)).toBeNull();
+    expect(createServerLifecycleReadback("start", 100)).toBeNull();
+    expect(createServerLifecycleReadback("delete", 100)).toBeNull();
   });
+
+  it.each([
+    ["lock", true],
+    ["unlock", false],
+  ] as const)(
+    "tracks %s from a fresh lock observation regardless of power state",
+    (action, expectedLocked) => {
+      const target = createServerLifecycleReadback(action, 100);
+      if (!target)
+        throw new Error("An accepted lock action must have a readback target");
+      expect(target).toMatchObject({ expectedLocked, expiresAt: 45_100 });
+      expect(
+        isServerLifecycleReadbackPending(target, 110, {
+          server: server("ACTIVE", { locked: !expectedLocked }),
+          updatedAt: 105,
+        }),
+      ).toBe(true);
+      expect(
+        isServerLifecycleReadbackPending(target, 110, {
+          server: server("ACTIVE", { locked: expectedLocked }),
+          updatedAt: 99,
+        }),
+      ).toBe(true);
+      expect(
+        isServerLifecycleReadbackPending(target, 110, {
+          server: server("ACTIVE", { locked: expectedLocked }),
+          updatedAt: 105,
+        }),
+      ).toBe(false);
+      expect(isServerLifecycleReadbackPending(target, target.expiresAt)).toBe(
+        false,
+      );
+    },
+  );
 
   it("does not keep polling a server that has finished entering rescue mode", () => {
     const rescued = { ...server("RESCUE"), id: first.id } as Server;

@@ -3,11 +3,16 @@
 import { useRef, useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   deleteServerAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
-import type { ServerLifecycleAction } from "@/lib/openstack/server-lifecycle";
+import {
+  MAX_SERVER_LOCK_REASON_LENGTH,
+  type ServerLifecycleAction,
+} from "@/lib/openstack/server-lifecycle";
 import type { Server } from "@/types/openstack";
 
 export type InstanceMutationKind = ServerLifecycleAction | "delete";
@@ -76,6 +81,20 @@ const ACTION_COPY: Record<
     confirmLabel: "Unshelve",
     pendingLabel: "Unshelving",
   },
+  lock: {
+    title: "Lock instances?",
+    description:
+      "Nova will block most changes by non-admin users. Locking does not stop or suspend the instances.",
+    confirmLabel: "Lock",
+    pendingLabel: "Locking",
+  },
+  unlock: {
+    title: "Unlock instances?",
+    description:
+      "Nova will remove the lock without changing the instance power state.",
+    confirmLabel: "Unlock",
+    pendingLabel: "Unlocking",
+  },
   "soft-reboot": {
     title: "Reboot instances?",
     description:
@@ -122,6 +141,7 @@ export function InstanceLifecycleDialog({
   regionId,
 }: InstanceLifecycleDialogProps) {
   const [error, setError] = useState<string | null>(null);
+  const [lockReason, setLockReason] = useState("");
   const [isPending, startTransition] = useTransition();
   const inFlight = useRef(false);
 
@@ -145,6 +165,11 @@ export function InstanceLifecycleDialog({
                 { projectId, regionId },
                 instance.id,
                 action,
+                action === "lock"
+                  ? { lockReason }
+                  : action === "unlock"
+                    ? { expectedLockReason: instance.locked_reason }
+                    : undefined,
               ),
         ),
       );
@@ -170,6 +195,7 @@ export function InstanceLifecycleDialog({
             `${accepted ? `${accepted} of ${instances.length} requests accepted. ` : ""}${failures.join(" ")}`,
           );
         } else {
+          setLockReason("");
           onOpenChange(false);
         }
         await onComplete(action, acceptedInstances);
@@ -185,6 +211,7 @@ export function InstanceLifecycleDialog({
       onOpenChange={(open) => {
         if (!open && !inFlight.current) {
           setError(null);
+          setLockReason("");
           onOpenChange(false);
         }
       }}
@@ -207,9 +234,26 @@ export function InstanceLifecycleDialog({
         {instances.map((instance) => (
           <div key={instance.id} className="truncate py-1">
             {instance.name || instance.id}
+            {action === "unlock" && instance.locked_reason ? (
+              <p className="wrap-anywhere whitespace-normal text-muted-foreground">
+                {instance.locked_reason}
+              </p>
+            ) : null}
           </div>
         ))}
       </div>
+      {action === "lock" ? (
+        <div className="space-y-2">
+          <Label htmlFor="instance-lock-reason">Lock reason (optional)</Label>
+          <Input
+            id="instance-lock-reason"
+            maxLength={MAX_SERVER_LOCK_REASON_LENGTH}
+            value={lockReason}
+            onChange={(event) => setLockReason(event.target.value)}
+            disabled={isPending || Boolean(error)}
+          />
+        </div>
+      ) : null}
     </MutationConfirmationDialog>
   );
 }
