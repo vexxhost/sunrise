@@ -5,7 +5,7 @@ ARG SUNRISE_DEPLOYMENT_ID=local
 ARG SUNRISE_IMAGE_SOURCE=https://github.com/vexxhost/sunrise
 ARG SUNRISE_IMAGE_VERSION=0.1.0
 
-FROM node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS base
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS base
 
 ENV NEXT_TELEMETRY_DISABLED=1 \
     PNPM_HOME=/pnpm \
@@ -50,7 +50,7 @@ RUN --mount=type=secret,id=next_server_actions_encryption_key,required=true \
     && node -e 'const value = process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY; const decoded = Buffer.from(value, "base64"); if (![16, 24, 32].includes(decoded.length) || decoded.toString("base64") !== value) throw new Error("next_server_actions_encryption_key must be canonical base64 for a 16, 24, or 32-byte key")' \
     && pnpm build
 
-FROM node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS runner
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runner
 
 ARG SUNRISE_DEPLOYMENT_ID
 ARG SUNRISE_IMAGE_SOURCE
