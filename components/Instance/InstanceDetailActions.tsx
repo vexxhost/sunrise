@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Camera,
   Check,
   CircleStop,
   HardDrive,
@@ -30,6 +31,7 @@ import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
 import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
 import { InstanceResizeDialog } from "@/components/Instance/InstanceResizeDialog";
+import { InstanceSnapshotDialog } from "@/components/Instance/InstanceSnapshotDialog";
 import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecurityGroupsDialog";
 import { InstanceTagsDialog } from "@/components/Instance/InstanceTagsDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -111,6 +113,7 @@ export function InstanceDetailActions({
   const [rebuildOpen, setRebuildOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [identityOpen, setIdentityOpen] = useState(false);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [attachVolumeOpen, setAttachVolumeOpen] = useState(false);
   const [securityGroupsOpen, setSecurityGroupsOpen] = useState(false);
@@ -489,6 +492,13 @@ export function InstanceDetailActions({
               Rebuild
             </DropdownMenuItem>
             <DropdownMenuItem
+              disabled={!regionId || !projectId}
+              onClick={() => setSnapshotOpen(true)}
+            >
+              <Camera className="size-4" />
+              Create snapshot
+            </DropdownMenuItem>
+            <DropdownMenuItem
               disabled={transitioning}
               onClick={openMetadataDialog}
             >
@@ -564,6 +574,25 @@ export function InstanceDetailActions({
           regionId={regionId}
           onClose={() => setIdentityOpen(false)}
           onSaved={onIdentitySaved}
+        />
+      ) : null}
+
+      {regionId && projectId ? (
+        <InstanceSnapshotDialog
+          key={`snapshot:${regionId}:${projectId}:${server.id}`}
+          server={server}
+          projectId={projectId}
+          regionId={regionId}
+          open={snapshotOpen}
+          onOpenChange={setSnapshotOpen}
+          onRequested={() => {
+            for (const key of [
+              [regionId, projectId, "server", server.id],
+              [regionId, projectId, "server-actions", server.id],
+            ]) {
+              void queryClient.invalidateQueries({ queryKey: key });
+            }
+          }}
         />
       ) : null}
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const NOVA_INSTANCE_IDENTITY_LIMIT = 255;
 
-const printable = z
+export const novaSingleLineText = z
   .string()
   .trim()
   .max(NOVA_INSTANCE_IDENTITY_LIMIT)
@@ -11,8 +11,11 @@ const printable = z
     "Use printable text on one line.",
   );
 
-export const instanceDisplayName = printable.min(1, "Enter a display name.");
-export const instanceDescription = printable
+export const instanceDisplayName = novaSingleLineText.min(
+  1,
+  "Enter a display name.",
+);
+export const instanceDescription = novaSingleLineText
   .nullable()
   .transform((value) => value || null);
 
