@@ -580,6 +580,16 @@ export async function runServerLifecycleAction(
       body: { resume: null },
       message: "Instance resume requested.",
     },
+    shelve: {
+      actionLabel: "shelve this instance",
+      body: { shelve: null },
+      message: "Instance shelve requested.",
+    },
+    unshelve: {
+      actionLabel: "unshelve this instance",
+      body: { unshelve: null },
+      message: "Instance unshelve requested.",
+    },
     "soft-reboot": {
       actionLabel: "reboot this instance",
       body: { reboot: { type: "SOFT" } },
@@ -687,35 +697,12 @@ export async function runServerLifecycleAction(
       "/compute",
       "/compute/instances",
       `/compute/instances/${parsedId.value}`,
+      ...(action === "shelve" || action === "unshelve"
+        ? ["/compute/images"]
+        : []),
     ],
     successMessage: config.message,
   });
-}
-
-export async function shelveServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { shelve: null }, regionId);
-}
-
-export async function shelveOffloadServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { shelveOffload: null }, regionId);
-}
-
-export async function unshelveServerAction(
-  id: string,
-  options: { availability_zone?: string } = {},
-  regionId?: string,
-): Promise<void> {
-  const body = options.availability_zone
-    ? { unshelve: { availability_zone: options.availability_zone } }
-    : { unshelve: null };
-
-  await performInstanceAction(id, body, regionId);
 }
 
 export async function lockServerAction(

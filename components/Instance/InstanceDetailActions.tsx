@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
+  ArchiveRestore,
   Camera,
   Check,
   CircleStop,
@@ -332,6 +334,13 @@ export function InstanceDetailActions({
 
   const primaryAction = useMemo(() => {
     if (powerReadbackPending) return null;
+    if (canRunServerLifecycleAction(server, "unshelve")) {
+      return {
+        kind: "unshelve" as const,
+        label: "Unshelve",
+        icon: ArchiveRestore,
+      };
+    }
     if (canRunServerLifecycleAction(server, "resume")) {
       return { kind: "resume" as const, label: "Resume", icon: Play };
     }
@@ -544,6 +553,16 @@ export function InstanceDetailActions({
             >
               <Moon className="size-4" />
               Suspend
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={
+                powerReadbackPending ||
+                !canRunServerLifecycleAction(server, "shelve")
+              }
+              onClick={() => setLifecycleAction("shelve")}
+            >
+              <Archive className="size-4" />
+              Shelve
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={

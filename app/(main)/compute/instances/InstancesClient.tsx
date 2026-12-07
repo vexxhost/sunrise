@@ -14,6 +14,8 @@ import {
 } from "@/components/Instance/InstanceLifecycleDialog";
 import type { Server } from "@/types/openstack";
 import {
+  Archive,
+  ArchiveRestore,
   CircleStop,
   ListPlus,
   Moon,
@@ -84,6 +86,8 @@ const POWER_ACTIONS = [
   { action: "unpause", label: "Unpause", icon: Play },
   { action: "suspend", label: "Suspend", icon: Moon },
   { action: "resume", label: "Resume", icon: Play },
+  { action: "shelve", label: "Shelve", icon: Archive },
+  { action: "unshelve", label: "Unshelve", icon: ArchiveRestore },
   { action: "soft-reboot", label: "Reboot", icon: RotateCw },
   { action: "hard-reboot", label: "Force reboot", icon: Zap },
 ] as const;
@@ -601,7 +605,7 @@ export function InstancesClient({
             row.original["OS-EXT-STS:power_state"],
           );
           return (
-            <div className="space-y-1">
+            <div className="grid w-fit justify-items-center gap-1">
               {transitioning ? (
                 <ProgressStatusBadge
                   label={formatServerActivity(status, taskState)}
@@ -616,7 +620,7 @@ export function InstancesClient({
                 </Badge>
               )}
               {transitioning || powerLabel !== statusLabel ? (
-                <p className="whitespace-nowrap text-xs text-muted-foreground">
+                <p className="whitespace-nowrap text-center text-xs text-muted-foreground">
                   {transitioning && powerLabel !== statusLabel
                     ? `${statusLabel} · ${powerLabel}`
                     : powerLabel}

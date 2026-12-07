@@ -7,17 +7,62 @@ export type ServerLifecycleAction =
   | "unpause"
   | "suspend"
   | "resume"
+  | "shelve"
+  | "unshelve"
   | "soft-reboot"
   | "hard-reboot";
 
-const PAUSE_READBACK_TIMEOUT_MS = 45_000;
-const SUSPEND_READBACK_TIMEOUT_MS = 120_000;
+type PowerReadbackStatus =
+  "ACTIVE" | "PAUSED" | "SUSPENDED" | "SHELVED" | "SHELVED_OFFLOADED";
 
 export type ServerPowerReadback = {
-  expectedStatus: "ACTIVE" | "PAUSED" | "SUSPENDED";
+  expectedStatuses: readonly PowerReadbackStatus[];
   label: string;
   acceptedAt: number;
   expiresAt: number;
+};
+
+const SHELVED_STATUSES = ["SHELVED", "SHELVED_OFFLOADED"] as const;
+const POWER_READBACKS: Partial<
+  Record<
+    ServerLifecycleAction,
+    {
+      expectedStatuses: readonly PowerReadbackStatus[];
+      label: string;
+      timeout: number;
+    }
+  >
+> = {
+  pause: {
+    expectedStatuses: ["PAUSED"],
+    label: "Pause requested",
+    timeout: 45_000,
+  },
+  unpause: {
+    expectedStatuses: ["ACTIVE"],
+    label: "Unpause requested",
+    timeout: 45_000,
+  },
+  suspend: {
+    expectedStatuses: ["SUSPENDED"],
+    label: "Suspend requested",
+    timeout: 120_000,
+  },
+  resume: {
+    expectedStatuses: ["ACTIVE"],
+    label: "Resume requested",
+    timeout: 120_000,
+  },
+  shelve: {
+    expectedStatuses: SHELVED_STATUSES,
+    label: "Shelve requested",
+    timeout: 300_000,
+  },
+  unshelve: {
+    expectedStatuses: ["ACTIVE"],
+    label: "Unshelve requested",
+    timeout: 300_000,
+  },
 };
 
 const TRANSITIONAL_STATUSES = new Set([
@@ -62,6 +107,10 @@ export function canRunServerLifecycleAction(
       return status === "PAUSED";
     case "resume":
       return status === "SUSPENDED";
+    case "shelve":
+      return ["ACTIVE", "SHUTOFF", "PAUSED", "SUSPENDED"].includes(status);
+    case "unshelve":
+      return SHELVED_STATUSES.some((shelvedStatus) => shelvedStatus === status);
     case "stop":
     case "pause":
     case "suspend":
@@ -75,40 +124,15 @@ export function createServerPowerReadback(
   action: ServerLifecycleAction | "delete",
   acceptedAt: number,
 ): ServerPowerReadback | null {
-  const pauseExpiresAt = acceptedAt + PAUSE_READBACK_TIMEOUT_MS;
-  const suspendExpiresAt = acceptedAt + SUSPEND_READBACK_TIMEOUT_MS;
-  switch (action) {
-    case "pause":
-      return {
-        expectedStatus: "PAUSED",
-        label: "Pause requested",
-        acceptedAt,
-        expiresAt: pauseExpiresAt,
-      };
-    case "unpause":
-      return {
-        expectedStatus: "ACTIVE",
-        label: "Unpause requested",
-        acceptedAt,
-        expiresAt: pauseExpiresAt,
-      };
-    case "suspend":
-      return {
-        expectedStatus: "SUSPENDED",
-        label: "Suspend requested",
-        acceptedAt,
-        expiresAt: suspendExpiresAt,
-      };
-    case "resume":
-      return {
-        expectedStatus: "ACTIVE",
-        label: "Resume requested",
-        acceptedAt,
-        expiresAt: suspendExpiresAt,
-      };
-    default:
-      return null;
-  }
+  const config = action === "delete" ? undefined : POWER_READBACKS[action];
+  if (!config) return null;
+  const { expectedStatuses, label, timeout } = config;
+  return {
+    expectedStatuses,
+    label,
+    acceptedAt,
+    expiresAt: acceptedAt + timeout,
+  };
 }
 
 export function isServerPowerReadbackPending(
@@ -125,7 +149,8 @@ export function isServerPowerReadbackPending(
   const status = normalizedStatus(server);
   return (
     isServerTransitioning(server) ||
-    (status !== target.expectedStatus && status !== "ERROR")
+    (status !== "ERROR" &&
+      !target.expectedStatuses.some((expected) => expected === status))
   );
 }
 
