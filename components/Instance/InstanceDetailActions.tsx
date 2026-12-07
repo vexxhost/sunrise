@@ -11,6 +11,8 @@ import {
   Check,
   CircleStop,
   HardDrive,
+  Lock,
+  LockOpen,
   Moon,
   MoreHorizontal,
   Monitor,
@@ -110,8 +112,8 @@ interface InstanceDetailActionsProps {
   projectId?: string;
   regionId?: string;
   server: Server;
-  powerReadbackPending: boolean;
-  onPowerActionAccepted: (
+  lifecycleReadbackPending: boolean;
+  onLifecycleActionAccepted: (
     action: InstanceMutationKind,
     ids: readonly string[],
   ) => void;
@@ -121,8 +123,8 @@ export function InstanceDetailActions({
   projectId,
   regionId,
   server,
-  powerReadbackPending,
-  onPowerActionAccepted,
+  lifecycleReadbackPending,
+  onLifecycleActionAccepted,
 }: InstanceDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -325,7 +327,7 @@ export function InstanceDetailActions({
       return;
     }
 
-    onPowerActionAccepted(
+    onLifecycleActionAccepted(
       action,
       acceptedInstances.map(({ id }) => id),
     );
@@ -333,7 +335,7 @@ export function InstanceDetailActions({
   };
 
   const primaryAction = useMemo(() => {
-    if (powerReadbackPending) return null;
+    if (lifecycleReadbackPending) return null;
     if (canRunServerLifecycleAction(server, "unshelve")) {
       return {
         kind: "unshelve" as const,
@@ -354,7 +356,7 @@ export function InstanceDetailActions({
       return { kind: "stop" as const, label: "Stop", icon: CircleStop };
     }
     return null;
-  }, [powerReadbackPending, server]);
+  }, [lifecycleReadbackPending, server]);
 
   const saveMetadata = () => {
     if (!projectId || !regionId) return;
@@ -463,6 +465,8 @@ export function InstanceDetailActions({
   const resizeAwaitingDecision = canResolveServerResize(server);
   const attachmentChangesAvailable = canModifyServerAttachments(server);
   const PrimaryIcon = primaryAction?.icon;
+  const lockAction = server.locked ? "unlock" : "lock";
+  const LockIcon = server.locked ? LockOpen : Lock;
 
   return (
     <>
@@ -536,7 +540,7 @@ export function InstanceDetailActions({
             </DropdownMenuLabel>
             <DropdownMenuItem
               disabled={
-                powerReadbackPending ||
+                lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "pause")
               }
               onClick={() => setLifecycleAction("pause")}
@@ -546,7 +550,7 @@ export function InstanceDetailActions({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
-                powerReadbackPending ||
+                lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "suspend")
               }
               onClick={() => setLifecycleAction("suspend")}
@@ -556,7 +560,7 @@ export function InstanceDetailActions({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
-                powerReadbackPending ||
+                lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "shelve")
               }
               onClick={() => setLifecycleAction("shelve")}
@@ -566,7 +570,7 @@ export function InstanceDetailActions({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
-                powerReadbackPending ||
+                lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "soft-reboot")
               }
               onClick={() => setLifecycleAction("soft-reboot")}
@@ -576,7 +580,7 @@ export function InstanceDetailActions({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
-                powerReadbackPending ||
+                lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "hard-reboot")
               }
               onClick={() => setLifecycleAction("hard-reboot")}
@@ -588,6 +592,16 @@ export function InstanceDetailActions({
             <DropdownMenuLabel className="text-xs text-muted-foreground">
               Configuration
             </DropdownMenuLabel>
+            <DropdownMenuItem
+              disabled={
+                lifecycleReadbackPending ||
+                !canRunServerLifecycleAction(server, lockAction)
+              }
+              onClick={() => setLifecycleAction(lockAction)}
+            >
+              <LockIcon className="size-4" />
+              {server.locked ? "Unlock" : "Lock"}
+            </DropdownMenuItem>
             <DropdownMenuItem
               disabled={configurationUnavailable || !regionId || !projectId}
               onClick={() => setIdentityOpen(true)}
@@ -650,7 +664,7 @@ export function InstanceDetailActions({
             </DropdownMenuLabel>
             <DropdownMenuItem
               variant="destructive"
-              disabled={!canDeleteServer(server)}
+              disabled={lifecycleReadbackPending || !canDeleteServer(server)}
               onClick={() => setLifecycleAction("delete")}
             >
               <Trash2 className="size-4" />

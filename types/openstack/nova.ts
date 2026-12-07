@@ -170,6 +170,7 @@ export interface Server {
   }[];
   security_groups?: SecurityGroup[];
   locked: boolean;
+  locked_reason?: string | null;
   fault?: {
     code?: number;
     created?: string;

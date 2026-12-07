@@ -18,6 +18,8 @@ import {
   ArchiveRestore,
   CircleStop,
   ListPlus,
+  Lock,
+  LockOpen,
   Moon,
   Pause,
   Play,
@@ -79,7 +81,7 @@ import {
 } from "@/lib/openstack/nova-server-pages";
 
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
-const POWER_ACTIONS = [
+const LIFECYCLE_ACTIONS = [
   { action: "start", label: "Start", icon: Play },
   { action: "stop", label: "Stop", icon: CircleStop },
   { action: "pause", label: "Pause", icon: Pause },
@@ -90,6 +92,8 @@ const POWER_ACTIONS = [
   { action: "unshelve", label: "Unshelve", icon: ArchiveRestore },
   { action: "soft-reboot", label: "Reboot", icon: RotateCw },
   { action: "hard-reboot", label: "Force reboot", icon: Zap },
+  { action: "lock", label: "Lock", icon: Lock },
+  { action: "unlock", label: "Unlock", icon: LockOpen },
 ] as const;
 
 const IpAddress = ({
@@ -247,10 +251,10 @@ export function InstancesClient({
     [pendingDeletionIds, serversData, visiblePageServers],
   );
   const {
-    acceptedPowerTargets,
+    acceptedTargets,
     hasErrors: serverPollingFailed,
     updates: polledServers,
-    trackAcceptedPowerAction,
+    trackAcceptedAction,
   } = useServerStatusPolling(regionId, projectId, transitioningIds);
 
   useEffect(() => {
@@ -327,7 +331,7 @@ export function InstancesClient({
         return;
       }
 
-      trackAcceptedPowerAction(
+      trackAcceptedAction(
         action,
         acceptedInstances.map(({ id }) => id),
       );
@@ -346,7 +350,7 @@ export function InstancesClient({
       projectId,
       queryClient,
       regionId,
-      trackAcceptedPowerAction,
+      trackAcceptedAction,
     ],
   );
 
@@ -605,26 +609,37 @@ export function InstancesClient({
             row.original["OS-EXT-STS:power_state"],
           );
           return (
-            <div className="grid w-fit justify-items-center gap-1">
-              {transitioning ? (
-                <ProgressStatusBadge
-                  label={formatServerActivity(status, taskState)}
-                  title={`Nova status: ${statusLabel}`}
-                />
-              ) : (
+            <div className="flex items-start gap-2">
+              <div className="grid w-fit justify-items-center gap-1">
+                {transitioning ? (
+                  <ProgressStatusBadge
+                    label={formatServerActivity(status, taskState)}
+                    title={`Nova status: ${statusLabel}`}
+                  />
+                ) : (
+                  <Badge
+                    className="text-xs"
+                    variant={serverStatusBadgeVariant(status)}
+                  >
+                    <span className="font-bold">{statusLabel}</span>
+                  </Badge>
+                )}
+                {transitioning || powerLabel !== statusLabel ? (
+                  <p className="whitespace-nowrap text-center text-xs text-muted-foreground">
+                    {transitioning && powerLabel !== statusLabel
+                      ? `${statusLabel} · ${powerLabel}`
+                      : powerLabel}
+                  </p>
+                ) : null}
+              </div>
+              {row.original.locked ? (
                 <Badge
-                  className="text-xs"
-                  variant={serverStatusBadgeVariant(status)}
+                  variant="outline"
+                  title={row.original.locked_reason || undefined}
                 >
-                  <span className="font-bold">{statusLabel}</span>
+                  <Lock />
+                  Locked
                 </Badge>
-              )}
-              {transitioning || powerLabel !== statusLabel ? (
-                <p className="whitespace-nowrap text-center text-xs text-muted-foreground">
-                  {transitioning && powerLabel !== statusLabel
-                    ? `${statusLabel} · ${powerLabel}`
-                    : powerLabel}
-                </p>
               ) : null}
             </div>
           );
@@ -729,14 +744,14 @@ export function InstancesClient({
         }
         onPageRowsChange={handlePageRowsChange}
         rowActions={[
-          ...POWER_ACTIONS.map(({ action, label, icon }) => ({
+          ...LIFECYCLE_ACTIONS.map(({ action, label, icon }) => ({
             label,
             icon,
             onClick: (rows: Server[]) => openAction(action, rows),
             isDisabled: (rows: Server[]) =>
               rows.some(
                 (server) =>
-                  acceptedPowerTargets.has(server.id) ||
+                  acceptedTargets.has(server.id) ||
                   !canRunServerLifecycleAction(server, action),
               ),
           })),
@@ -746,7 +761,10 @@ export function InstancesClient({
             variant: "destructive",
             onClick: (rows) => openAction("delete", rows),
             isDisabled: (rows) =>
-              rows.some((server) => !canDeleteServer(server)),
+              rows.some(
+                (server) =>
+                  acceptedTargets.has(server.id) || !canDeleteServer(server),
+              ),
           },
         ]}
       />

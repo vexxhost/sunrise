@@ -31,6 +31,7 @@ import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import {
   canRunServerLifecycleAction,
+  MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
 } from "./server-lifecycle";
 import type {
@@ -57,11 +58,20 @@ const lifecycleTargetSchema = z.object({
     tenant_id: z.string().min(1),
     status: z.string(),
     locked: z.boolean(),
+    locked_reason: z.string().nullish(),
     "OS-EXT-STS:task_state": z
       .string()
       .nullable()
       .transform((value) => value ?? undefined),
   }),
+});
+const lifecycleOptionsSchema = z.strictObject({
+  lockReason: z.string().trim().max(MAX_SERVER_LOCK_REASON_LENGTH).optional(),
+  expectedLockReason: z
+    .string()
+    .max(MAX_SERVER_LOCK_REASON_LENGTH)
+    .nullable()
+    .optional(),
 });
 const imageRefSchema = z.uuid().toLowerCase();
 const serverNameSchema = z.string().trim().min(1).max(255);
@@ -545,6 +555,7 @@ export async function runServerLifecycleAction(
   scope: MutationScope,
   id: string,
   action: ServerLifecycleAction,
+  options: z.input<typeof lifecycleOptionsSchema> = {},
 ): Promise<MutationResult<null>> {
   const parsedId = parseInput(serverIdSchema, id, scope);
   if (!parsedId.ok) return parsedId.result;
@@ -590,6 +601,16 @@ export async function runServerLifecycleAction(
       body: { unshelve: null },
       message: "Instance unshelve requested.",
     },
+    lock: {
+      actionLabel: "lock this instance",
+      body: { lock: null },
+      message: "Instance lock requested.",
+    },
+    unlock: {
+      actionLabel: "unlock this instance",
+      body: { unlock: null },
+      message: "Instance unlock requested.",
+    },
     "soft-reboot": {
       actionLabel: "reboot this instance",
       body: { reboot: { type: "SOFT" } },
@@ -607,6 +628,18 @@ export async function runServerLifecycleAction(
   if (typeof action !== "string" || !Object.hasOwn(actionConfig, action))
     return validationFailure(scope, "Choose a supported instance action.");
   const config = actionConfig[action];
+  const parsedOptions = parseInput(lifecycleOptionsSchema, options, scope);
+  if (!parsedOptions.ok) return parsedOptions.result;
+  const { lockReason, expectedLockReason } = parsedOptions.value;
+  if (
+    (lockReason !== undefined && action !== "lock") ||
+    (expectedLockReason !== undefined && action !== "unlock")
+  ) {
+    return validationFailure(
+      scope,
+      "The lock options do not match this action.",
+    );
+  }
 
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
@@ -683,6 +716,21 @@ export async function runServerLifecycleAction(
       active,
     );
   }
+  if (
+    action === "unlock" &&
+    expectedLockReason !== undefined &&
+    server.locked_reason !== expectedLockReason
+  ) {
+    return mutationFailure(
+      {
+        code: "conflict",
+        message:
+          "The lock reason changed. Review the current lock before unlocking.",
+        retryable: false,
+      },
+      active,
+    );
+  }
 
   return executeOpenStackMutation({
     actionLabel: config.actionLabel,
@@ -692,7 +740,10 @@ export async function runServerLifecycleAction(
     path: `${path}/action`,
     method: "POST",
     apiVersion: API_VERSION,
-    body: config.body,
+    body:
+      action === "lock" && lockReason
+        ? { lock: { locked_reason: lockReason } }
+        : config.body,
     invalidates: [
       "/compute",
       "/compute/instances",
@@ -703,20 +754,6 @@ export async function runServerLifecycleAction(
     ],
     successMessage: config.message,
   });
-}
-
-export async function lockServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { lock: null }, regionId);
-}
-
-export async function unlockServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { unlock: null }, regionId);
 }
 
 export async function getNovaRebuildTargetAction(
