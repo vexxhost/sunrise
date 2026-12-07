@@ -591,6 +591,10 @@ describe("Nova mutation actions", () => {
     ["unpause", "PAUSED", { unpause: null }],
     ["suspend", "ACTIVE", { suspend: null }],
     ["resume", "SUSPENDED", { resume: null }],
+    ["shelve", "ACTIVE", { shelve: null }],
+    ["shelve", "SHUTOFF", { shelve: null }],
+    ["unshelve", "SHELVED", { unshelve: null }],
+    ["unshelve", "SHELVED_OFFLOADED", { unshelve: null }],
     ["soft-reboot", "ACTIVE", { reboot: { type: "SOFT" } }],
     ["hard-reboot", "ACTIVE", { reboot: { type: "HARD" } }],
   ] as const)(
@@ -617,6 +621,9 @@ describe("Nova mutation actions", () => {
           path: `/servers/${serverId}/action`,
           body,
           successMessage: expect.stringMatching(/requested\.$/),
+          ...(action === "shelve" || action === "unshelve"
+            ? { invalidates: expect.arrayContaining(["/compute/images"]) }
+            : {}),
         }),
       );
     },
@@ -644,6 +651,14 @@ describe("Nova mutation actions", () => {
     ["resume", { status: "SUSPENDED", locked: true }],
     ["suspend", { "OS-EXT-STS:task_state": "suspending" }],
     ["resume", { status: "SUSPENDED", "OS-EXT-STS:task_state": "resuming" }],
+    ["shelve", { status: "SHELVED" }],
+    ["shelve", { locked: true }],
+    ["unshelve", { status: "ACTIVE" }],
+    ["unshelve", { status: "SHELVED_OFFLOADED", locked: true }],
+    [
+      "unshelve",
+      { status: "SHELVED", "OS-EXT-STS:task_state": "shelving_offloading" },
+    ],
   ] as const)(
     "rejects %s when Nova reports an ineligible target: %j",
     async (action, fields) => {

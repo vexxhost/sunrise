@@ -62,6 +62,20 @@ const ACTION_COPY: Record<
     confirmLabel: "Resume",
     pendingLabel: "Resuming",
   },
+  shelve: {
+    title: "Shelve instances?",
+    description:
+      "Shelving stops the selected instances. Data held only in memory is lost, and local ephemeral disk data may be lost when Nova offloads the instance. Attached volumes stay associated. Compute capacity is released after offload.",
+    confirmLabel: "Shelve",
+    pendingLabel: "Shelving",
+  },
+  unshelve: {
+    title: "Unshelve instances?",
+    description:
+      "Nova restores and starts the instances. Offloaded instances may start on a different host, subject to quota and available capacity.",
+    confirmLabel: "Unshelve",
+    pendingLabel: "Unshelving",
+  },
   "soft-reboot": {
     title: "Reboot instances?",
     description:

@@ -100,6 +100,35 @@ describe("server lifecycle availability", () => {
     ).toBe(false);
   });
 
+  it("shelves eligible power states and unshelves either stable shelf state", () => {
+    for (const status of ["ACTIVE", "SHUTOFF", "PAUSED", "SUSPENDED"]) {
+      expect(canRunServerLifecycleAction(server(status), "shelve")).toBe(true);
+      expect(canRunServerLifecycleAction(server(status), "unshelve")).toBe(
+        false,
+      );
+    }
+    for (const status of ["SHELVED", "SHELVED_OFFLOADED"]) {
+      expect(canRunServerLifecycleAction(server(status), "unshelve")).toBe(
+        true,
+      );
+      expect(canRunServerLifecycleAction(server(status), "shelve")).toBe(false);
+      expect(canRunServerLifecycleAction(server(status), "start")).toBe(false);
+      expect(
+        canRunServerLifecycleAction(
+          server(status, { locked: true }),
+          "unshelve",
+        ),
+      ).toBe(false);
+      expect(
+        canRunServerLifecycleAction(
+          server(status, { "OS-EXT-STS:task_state": "shelving_offloading" }),
+          "unshelve",
+        ),
+      ).toBe(false);
+    }
+    expect(canRunServerLifecycleAction(server("ERROR"), "shelve")).toBe(false);
+  });
+
   it("recognizes both task states and Nova status transitions", () => {
     expect(isServerTransitioning(server("REBUILD"))).toBe(true);
     expect(
@@ -212,6 +241,14 @@ describe("server polling updates", () => {
       120_000,
     ],
     ["resume", "SUSPENDED", "ACTIVE", "resuming", "Resume requested", 120_000],
+    [
+      "unshelve",
+      "SHELVED_OFFLOADED",
+      "ACTIVE",
+      "unshelving",
+      "Unshelve requested",
+      300_000,
+    ],
   ] as const)(
     "keeps reading back %s until Nova confirms a stable state or the deadline",
     (action, before, expectedStatus, task, label, timeout) => {
@@ -219,7 +256,7 @@ describe("server polling updates", () => {
       if (!target)
         throw new Error("An accepted power action must have a readback target");
       expect(target).toEqual({
-        expectedStatus,
+        expectedStatuses: [expectedStatus],
         label,
         acceptedAt: 100,
         expiresAt: 100 + timeout,
@@ -261,6 +298,40 @@ describe("server polling updates", () => {
       );
     },
   );
+
+  it("tracks shelving through automatic offload and accepts either completed state", () => {
+    const target = createServerPowerReadback("shelve", 100);
+    if (!target) throw new Error("Shelve must have a readback target");
+    expect(target).toEqual({
+      expectedStatuses: ["SHELVED", "SHELVED_OFFLOADED"],
+      label: "Shelve requested",
+      acceptedAt: 100,
+      expiresAt: 300_100,
+    });
+    expect(
+      isServerPowerReadbackPending(target, 110, {
+        server: server("ACTIVE"),
+        updatedAt: 110,
+      }),
+    ).toBe(true);
+    expect(
+      isServerPowerReadbackPending(target, 110, {
+        server: server("SHELVED", {
+          "OS-EXT-STS:task_state": "shelving_offloading",
+        }),
+        updatedAt: 110,
+      }),
+    ).toBe(true);
+    for (const status of ["SHELVED", "SHELVED_OFFLOADED"]) {
+      expect(
+        isServerPowerReadbackPending(target, 110, {
+          server: server(status),
+          updatedAt: 110,
+        }),
+      ).toBe(false);
+    }
+    expect(isServerPowerReadbackPending(target, target.expiresAt)).toBe(false);
+  });
 
   it("does not assign readback targets to actions that do not use this watcher", () => {
     expect(createServerPowerReadback("start", 100)).toBeNull();
