@@ -1,15 +1,16 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
 import { Badge } from "@/components/ui/badge";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   canDeleteSnapshot,
@@ -74,16 +75,27 @@ export function SnapshotDetailClient({
             {snapshot.id}
           </p>
         </div>
-        <Button
-          variant="outline"
-          disabled={!canDeleteSnapshot(snapshot)}
-          onClick={() => setDeleteOpen(true)}
-          tone="danger"
-          size="lg"
-        >
-          <Trash2 className="size-4" />
-          Delete
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {snapshot.status === "available" && projectId && regionId ? (
+            <Link
+              className={buttonVariants({ variant: "outline", size: "lg" })}
+              href={`/compute/instances?${new URLSearchParams({ create: "instance", bootSnapshot: snapshot.id })}`}
+            >
+              <Plus className="size-4" />
+              Launch instance
+            </Link>
+          ) : null}
+          <Button
+            variant="outline"
+            disabled={!canDeleteSnapshot(snapshot)}
+            onClick={() => setDeleteOpen(true)}
+            tone="danger"
+            size="lg"
+          >
+            <Trash2 className="size-4" />
+            Delete
+          </Button>
+        </div>
       </div>
 
       <div className="space-y-6 rounded-md border bg-card p-4 text-card-foreground">

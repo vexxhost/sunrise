@@ -4,19 +4,23 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useTransition,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   HardDrive,
+  History,
   Image as ImageIcon,
   Plus,
+  RefreshCw,
   Server,
   Trash2,
 } from "lucide-react";
 
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
+import { InstanceVolumeSnapshotPicker } from "@/components/Instance/InstanceVolumeSnapshotPicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
@@ -71,6 +75,7 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { createServerAction } from "@/lib/openstack/nova-actions";
+import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-actions";
 import {
   MAX_NOVA_LAUNCH_NETWORKS,
   MAX_NOVA_LAUNCH_SECURITY_GROUPS,
@@ -92,12 +97,13 @@ import type {
 
 interface InstanceActionsProps {
   initiallyOpen?: boolean;
+  initialSnapshotId?: string;
   projectId?: string;
   regionId?: string;
 }
 
 type MetadataEntry = { id: number; key: string; value: string };
-type BootSource = "image" | "image-volume" | "volume";
+type BootSource = "image" | "image-volume" | "volume" | "volume-snapshot";
 
 interface LaunchFormState {
   name: string;
@@ -106,6 +112,8 @@ interface LaunchFormState {
   bootSource: BootSource;
   sourceImage: GlanceImageChoice | null;
   volumeRef: string;
+  snapshotRef: string;
+  snapshotVolumeSize: string | null;
   bootVolumeSize: string;
   bootVolumeType: string;
   deleteOnTermination: boolean;
@@ -127,6 +135,8 @@ const INITIAL_FORM: LaunchFormState = {
   bootSource: "image",
   sourceImage: null,
   volumeRef: "",
+  snapshotRef: "",
+  snapshotVolumeSize: null,
   bootVolumeSize: "1",
   bootVolumeType: "default",
   deleteOnTermination: false,
@@ -198,14 +208,24 @@ function projectSecurityGroups(
 
 export function InstanceActions({
   initiallyOpen = false,
+  initialSnapshotId,
   projectId,
   regionId,
 }: InstanceActionsProps) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const tabBodyRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(initiallyOpen);
   const [activeTab, setActiveTab] = useState("details");
-  const [form, setForm] = useState<LaunchFormState>(INITIAL_FORM);
+  const [form, setForm] = useState<LaunchFormState>(() =>
+    initialSnapshotId
+      ? {
+          ...INITIAL_FORM,
+          bootSource: "volume-snapshot",
+          snapshotRef: initialSnapshotId,
+        }
+      : INITIAL_FORM,
+  );
   const [nextMetadataId, setNextMetadataId] = useState(1);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [flavors, setFlavors] = useState<Flavor[]>([]);
@@ -217,6 +237,28 @@ export function InstanceActions({
   >([]);
   const [optionsLoading, setOptionsLoading] = useState(initiallyOpen);
   const [isPending, startTransition] = useTransition();
+  const usesSnapshot = form.bootSource === "volume-snapshot";
+  const allocatesBootVolume =
+    usesSnapshot || form.bootSource === "image-volume";
+  const snapshotQuery = useQuery({
+    queryKey: [regionId, projectId, "nova-boot-snapshot", form.snapshotRef],
+    queryFn: () =>
+      getNovaBootSnapshotAction(
+        { regionId, projectId: projectId! },
+        form.snapshotRef,
+      ),
+    enabled:
+      isOpen &&
+      usesSnapshot &&
+      Boolean(regionId && projectId && form.snapshotRef),
+    retry: false,
+  });
+  const snapshot = snapshotQuery.data?.ok ? snapshotQuery.data.data : undefined;
+  const snapshotError = snapshotQuery.isError
+    ? "The selected volume snapshot could not be verified."
+    : snapshotQuery.data && !snapshotQuery.data.ok
+      ? snapshotQuery.data.error.message
+      : null;
   const volumeTypes = useQuery({
     ...volumeTypesQueryOptions(regionId, projectId),
     enabled: isOpen && Boolean(regionId && projectId),
@@ -231,10 +273,7 @@ export function InstanceActions({
   });
   const storageQuota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
-    enabled:
-      isOpen &&
-      form.bootSource === "image-volume" &&
-      Boolean(regionId && projectId),
+    enabled: isOpen && allocatesBootVolume && Boolean(regionId && projectId),
   });
   const visibleNetworks = useMemo(
     () => projectNetworks(networks, projectId),
@@ -276,8 +315,16 @@ export function InstanceActions({
   );
   const count = Number(form.count);
   const userDataTooLarge = !novaUserDataFits(form.userData);
-  const bootVolumeSize = Number(form.bootVolumeSize);
-  const minimumVolumeSize = minimumBootVolumeSize(selectedImage);
+  const bootVolumeSizeValue = usesSnapshot
+    ? (form.snapshotVolumeSize ?? (snapshot ? String(snapshot.size) : ""))
+    : form.bootVolumeSize;
+  const bootVolumeSize = Number(bootVolumeSizeValue);
+  const minimumVolumeSize = usesSnapshot
+    ? (snapshot?.size ?? 1)
+    : minimumBootVolumeSize(selectedImage);
+  const bootVolumeQuotaType = usesSnapshot
+    ? (snapshot?.volumeType ?? undefined)
+    : selectedVolumeType?.name;
   const configuredMetadata = form.metadata.filter(({ key }) => key.trim());
   const configuredMetadataCount = configuredMetadata.length;
   const quotaMetrics = useMemo(
@@ -311,20 +358,22 @@ export function InstanceActions({
   );
   const storageQuotaImpacts = useMemo(
     () =>
-      form.bootSource === "image-volume"
+      allocatesBootVolume && (!usesSnapshot || snapshot)
         ? cinderVolumeQuotaImpacts(
             storageQuotaMetrics,
             bootVolumeSize,
-            selectedVolumeType?.name,
+            bootVolumeQuotaType,
             count,
           )
         : [],
     [
       bootVolumeSize,
       count,
-      form.bootSource,
-      selectedVolumeType?.name,
+      allocatesBootVolume,
+      bootVolumeQuotaType,
+      snapshot,
       storageQuotaMetrics,
+      usesSnapshot,
     ],
   );
   const storageQuotaIssues = useMemo(
@@ -381,11 +430,17 @@ export function InstanceActions({
       if (count !== 1) {
         issues.push("An existing boot volume can launch only one instance.");
       }
+    } else if (usesSnapshot) {
+      if (!form.snapshotRef) issues.push("Select a volume snapshot.");
+      else if (snapshotError) issues.push(snapshotError);
+      else if (!snapshot)
+        issues.push("Wait for the volume snapshot to be verified.");
     } else if (!form.sourceImage) {
       issues.push("Select a source image.");
     }
     if (
-      form.bootSource === "image-volume" &&
+      allocatesBootVolume &&
+      (!usesSnapshot || snapshot) &&
       (!Number.isInteger(bootVolumeSize) || bootVolumeSize < minimumVolumeSize)
     ) {
       issues.push(
@@ -417,6 +472,7 @@ export function InstanceActions({
     issues.push(...computeQuotaIssues, ...storageQuotaIssues);
     return issues;
   }, [
+    allocatesBootVolume,
     bootVolumeSize,
     computeQuotaIssues,
     count,
@@ -427,10 +483,14 @@ export function InstanceActions({
     form.networkIds.length,
     form.networkMode,
     form.securityGroupIds.length,
+    form.snapshotRef,
     form.volumeRef,
     minimumVolumeSize,
+    snapshot,
+    snapshotError,
     storageQuotaIssues,
     userDataTooLarge,
+    usesSnapshot,
   ]);
 
   const loadOptions = useCallback(async () => {
@@ -513,6 +573,8 @@ export function InstanceActions({
       ...current,
       bootSource,
       count: bootSource === "volume" ? "1" : current.count,
+      deleteOnTermination:
+        bootSource === current.bootSource && current.deleteOnTermination,
       bootVolumeSize:
         bootSource === "image-volume"
           ? String(
@@ -523,6 +585,11 @@ export function InstanceActions({
             )
           : current.bootVolumeSize,
     }));
+  };
+
+  const changeTab = (tab: string) => {
+    setActiveTab(tab);
+    if (tabBodyRef.current) tabBodyRef.current.scrollTop = 0;
   };
 
   const setSourceImage = (sourceImage: GlanceImageChoice) => {
@@ -566,7 +633,11 @@ export function InstanceActions({
     if (reviewIssues.length || optionsLoading || !projectId || !regionId)
       return;
     const imageRef = form.sourceImage?.id ?? "";
-    if (form.bootSource !== "volume" && !imageRef) return;
+    if (
+      (form.bootSource === "image" || form.bootSource === "image-volume") &&
+      !imageRef
+    )
+      return;
 
     startTransition(async () => {
       setErrorMessage(null);
@@ -587,11 +658,18 @@ export function InstanceActions({
                     : form.bootVolumeType,
                 deleteOnTermination: form.deleteOnTermination,
               }
-            : {
-                bootSource: "volume" as const,
-                volumeRef: form.volumeRef,
-                deleteOnTermination: form.deleteOnTermination,
-              };
+            : form.bootSource === "volume-snapshot"
+              ? {
+                  bootSource: "volume-snapshot" as const,
+                  snapshotRef: form.snapshotRef,
+                  volumeSize: bootVolumeSize,
+                  deleteOnTermination: form.deleteOnTermination,
+                }
+              : {
+                  bootSource: "volume" as const,
+                  volumeRef: form.volumeRef,
+                  deleteOnTermination: form.deleteOnTermination,
+                };
       const result = await createServerAction(
         { projectId, regionId },
         {
@@ -637,7 +715,7 @@ export function InstanceActions({
           queryKey: [regionId, projectId, "volume", form.volumeRef],
         });
       }
-      if (form.bootSource === "image-volume") {
+      if (allocatesBootVolume) {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "project-quotas", "storage"],
         });
@@ -684,7 +762,7 @@ export function InstanceActions({
             <Tabs
               className="flex min-h-0 flex-1 flex-col px-4 pt-4"
               value={activeTab}
-              onValueChange={setActiveTab}
+              onValueChange={changeTab}
             >
               <TabsList className="grid h-auto w-full grid-cols-2 md:grid-cols-5">
                 <TabsTrigger value="details">Details</TabsTrigger>
@@ -696,7 +774,7 @@ export function InstanceActions({
                 <TabsTrigger value="review">Review</TabsTrigger>
               </TabsList>
 
-              <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+              <div ref={tabBodyRef} className="min-h-0 flex-1 overflow-y-auto pb-6">
                 <TabsContent className="space-y-7 pt-3" value="details">
                   <section className="space-y-4">
                     <div>
@@ -812,12 +890,11 @@ export function InstanceActions({
                         Boot source and capacity
                       </h3>
                       <p className="text-xs text-muted-foreground">
-                        Choose where the root disk lives, then select the
-                        operating system or existing bootable volume.
+                        Select the source for the instance&apos;s root disk.
                       </p>
                     </div>
                     <RadioGroup
-                      className="grid gap-3 md:grid-cols-3"
+                      className="grid gap-3 md:grid-cols-2"
                       value={form.bootSource}
                       onValueChange={(value) =>
                         setBootSource(value as BootSource)
@@ -884,6 +961,29 @@ export function InstanceActions({
                           </span>
                         </span>
                       </label>
+                      <label
+                        className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors ${usesSnapshot ? "border-primary bg-primary/5" : "hover:bg-muted/40"}`}
+                        htmlFor="boot-source-volume-snapshot"
+                      >
+                        <RadioGroupItem
+                          className="mt-0.5"
+                          id="boot-source-volume-snapshot"
+                          value="volume-snapshot"
+                        />
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-2 text-sm font-medium">
+                            <History
+                              className="size-4 shrink-0"
+                              aria-hidden="true"
+                            />
+                            Volume snapshot
+                          </span>
+                          <span className="mt-1 block text-xs text-muted-foreground">
+                            Create each boot volume from a Cinder snapshot. The
+                            snapshot and source volume stay unchanged.
+                          </span>
+                        </span>
+                      </label>
                     </RadioGroup>
 
                     {form.bootSource === "volume" ? (
@@ -943,6 +1043,44 @@ export function InstanceActions({
                           </p>
                         ) : null}
                       </div>
+                    ) : usesSnapshot ? (
+                      <div className="space-y-3">
+                        <InstanceVolumeSnapshotPicker
+                          scope={{ regionId, projectId: projectId! }}
+                          value={form.snapshotRef}
+                          selectedName={snapshot?.name}
+                          disabled={isPending}
+                          onSelect={(snapshotRef) =>
+                            setForm((current) => ({
+                              ...current,
+                              snapshotRef,
+                              snapshotVolumeSize: null,
+                            }))
+                          }
+                        />
+                        {snapshotError ? (
+                          <div className="space-y-2">
+                            <MutationAlert>{snapshotError}</MutationAlert>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isPending}
+                              loading={snapshotQuery.isFetching}
+                              onClick={() => void snapshotQuery.refetch()}
+                            >
+                              <RefreshCw /> Check snapshot again
+                            </Button>
+                          </div>
+                        ) : form.snapshotRef && !snapshot ? (
+                          <p
+                            role="status"
+                            className="text-sm text-muted-foreground"
+                          >
+                            Verifying volume snapshot...
+                          </p>
+                        ) : null}
+                      </div>
                     ) : (
                       <div className="space-y-1.5">
                         <Label htmlFor="launch-image">Image</Label>
@@ -957,7 +1095,7 @@ export function InstanceActions({
                       </div>
                     )}
 
-                    {form.bootSource === "image-volume" ? (
+                    {allocatesBootVolume ? (
                       <div className="grid gap-4 md:grid-cols-2">
                         <div className="space-y-1.5">
                           <Label htmlFor="launch-boot-volume-size">
@@ -968,77 +1106,91 @@ export function InstanceActions({
                             min={minimumVolumeSize}
                             step={1}
                             type="number"
-                            value={form.bootVolumeSize}
+                            value={bootVolumeSizeValue}
                             onChange={(event) =>
                               setForm((current) => ({
                                 ...current,
-                                bootVolumeSize: event.target.value,
+                                ...(usesSnapshot
+                                  ? { snapshotVolumeSize: event.target.value }
+                                  : { bootVolumeSize: event.target.value }),
                               }))
                             }
-                            disabled={isPending}
+                            disabled={isPending || (usesSnapshot && !snapshot)}
                             required
                           />
                           <p className="text-xs text-muted-foreground">
-                            The selected image requires at least{" "}
-                            {minimumVolumeSize} GiB.
+                            {usesSnapshot
+                              ? snapshot &&
+                                `The selected snapshot requires at least ${minimumVolumeSize} GiB.`
+                              : `The selected image requires at least ${minimumVolumeSize} GiB.`}
                           </p>
                         </div>
-                        <div className="space-y-1.5">
-                          <Label htmlFor="launch-boot-volume-type">
-                            Volume type
-                          </Label>
-                          <Select
-                            value={form.bootVolumeType}
-                            onValueChange={(bootVolumeType) =>
-                              setForm((current) => ({
-                                ...current,
-                                bootVolumeType,
-                              }))
-                            }
-                            disabled={volumeTypes.isLoading || isPending}
-                          >
-                            <SelectTrigger
-                              className="w-full"
-                              id="launch-boot-volume-type"
+                        {usesSnapshot ? (
+                          <div className="space-y-1.5">
+                            <p className="text-sm font-medium">Volume type</p>
+                            <p className="break-words text-sm text-muted-foreground">
+                              {snapshot?.volumeType ||
+                                "Inherited from the source volume"}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <Label htmlFor="launch-boot-volume-type">
+                              Volume type
+                            </Label>
+                            <Select
+                              value={form.bootVolumeType}
+                              onValueChange={(bootVolumeType) =>
+                                setForm((current) => ({
+                                  ...current,
+                                  bootVolumeType,
+                                }))
+                              }
+                              disabled={volumeTypes.isLoading || isPending}
                             >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="default">
-                                Project default
-                              </SelectItem>
-                              {(volumeTypes.data ?? []).map((volumeType) => {
-                                const reason = volumeTypeQuotaReasons.get(
-                                  volumeType.id,
-                                );
-                                return (
-                                  <SelectItem
-                                    key={volumeType.id}
-                                    value={volumeType.id}
-                                    textValue={volumeType.name}
-                                    disabled={Boolean(reason)}
-                                    className="py-2"
-                                  >
-                                    <span className="flex min-w-0 flex-col">
-                                      <span className="truncate">
-                                        {volumeType.name}
+                              <SelectTrigger
+                                className="w-full"
+                                id="launch-boot-volume-type"
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="default">
+                                  Project default
+                                </SelectItem>
+                                {(volumeTypes.data ?? []).map((volumeType) => {
+                                  const reason = volumeTypeQuotaReasons.get(
+                                    volumeType.id,
+                                  );
+                                  return (
+                                    <SelectItem
+                                      key={volumeType.id}
+                                      value={volumeType.id}
+                                      textValue={volumeType.name}
+                                      disabled={Boolean(reason)}
+                                      className="py-2"
+                                    >
+                                      <span className="flex min-w-0 flex-col">
+                                        <span className="truncate">
+                                          {volumeType.name}
+                                        </span>
+                                        {reason ? (
+                                          <span className="truncate text-xs text-status-danger">
+                                            {reason}
+                                          </span>
+                                        ) : volumeType.description ? (
+                                          <span className="truncate text-xs text-muted-foreground">
+                                            {volumeType.description}
+                                          </span>
+                                        ) : null}
                                       </span>
-                                      {reason ? (
-                                        <span className="truncate text-xs text-status-danger">
-                                          {reason}
-                                        </span>
-                                      ) : volumeType.description ? (
-                                        <span className="truncate text-xs text-muted-foreground">
-                                          {volumeType.description}
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </SelectItem>
-                                );
-                              })}
-                            </SelectContent>
-                          </Select>
-                        </div>
+                                    </SelectItem>
+                                  );
+                                })}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
                       </div>
                     ) : null}
 
@@ -1118,7 +1270,7 @@ export function InstanceActions({
                       unavailableMessage={quotaUnavailableMessage}
                       title="Compute quota impact"
                     />
-                    {form.bootSource === "image-volume" ? (
+                    {allocatesBootVolume ? (
                       <QuotaImpactPreview
                         impacts={storageQuotaImpacts}
                         loading={storageQuota.isLoading}
@@ -1435,7 +1587,9 @@ export function InstanceActions({
                           ? "Local image disk"
                           : form.bootSource === "image-volume"
                             ? "New image-backed boot volume"
-                            : "Existing boot volume"
+                            : usesSnapshot
+                              ? "Volume snapshot"
+                              : "Existing boot volume"
                       }
                     />
                     {form.bootSource === "volume" ? (
@@ -1447,17 +1601,26 @@ export function InstanceActions({
                             : form.volumeRef || "-"
                         }
                       />
+                    ) : usesSnapshot ? (
+                      <WizardReviewRow
+                        label="Volume snapshot"
+                        value={
+                          snapshot
+                            ? `${snapshot.name || snapshot.id} (${snapshot.size} GiB)`
+                            : form.snapshotRef || "-"
+                        }
+                      />
                     ) : (
                       <WizardReviewRow
                         label="Image"
                         value={selectedImage?.name || selectedImage?.id || "-"}
                       />
                     )}
-                    {form.bootSource === "image-volume" ? (
+                    {allocatesBootVolume ? (
                       <>
                         <WizardReviewRow
                           label="Boot volume"
-                          value={`${form.bootVolumeSize || "-"} GiB · ${selectedVolumeType?.name || "Project default type"}`}
+                          value={`${bootVolumeSizeValue || "-"} GiB · ${bootVolumeQuotaType || (usesSnapshot ? "Inherited volume type" : "Project default type")}`}
                         />
                         <WizardReviewRow
                           label="Delete with instance"
@@ -1532,7 +1695,7 @@ export function InstanceActions({
                     unavailableMessage={quotaUnavailableMessage}
                     title="Compute quota impact"
                   />
-                  {form.bootSource === "image-volume" ? (
+                  {allocatesBootVolume ? (
                     <QuotaImpactPreview
                       impacts={storageQuotaImpacts}
                       loading={storageQuota.isLoading}
@@ -1574,7 +1737,7 @@ export function InstanceActions({
                 <Button
                   type="button"
                   disabled={isPending}
-                  onClick={() => setActiveTab("review")}
+                  onClick={() => changeTab("review")}
                 >
                   Review instance
                 </Button>

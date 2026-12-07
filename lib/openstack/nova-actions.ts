@@ -15,6 +15,7 @@ import {
   novaUserDataFits,
   novaUserDataSizeError,
 } from "./nova-launch";
+import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import type {
   InterfaceAttachment,
   Keypair,
@@ -95,6 +96,12 @@ const launchServerSourceSchema = z.discriminatedUnion("bootSource", [
   z.object({
     bootSource: z.literal("volume"),
     volumeRef: resourceIdSchema,
+    deleteOnTermination: z.boolean().default(false),
+  }),
+  z.object({
+    bootSource: z.literal("volume-snapshot"),
+    snapshotRef: z.uuid().toLowerCase(),
+    volumeSize: z.number().int().min(1),
     deleteOnTermination: z.boolean().default(false),
   }),
 ]);
@@ -247,6 +254,19 @@ export async function createServerAction(
   if (!parsed.ok) return parsed.result;
 
   const payload = parsed.value;
+  if (payload.bootSource === "volume-snapshot") {
+    const snapshot = await getNovaBootSnapshotAction(
+      scope,
+      payload.snapshotRef,
+    );
+    if (!snapshot.ok) return snapshot;
+    if (payload.volumeSize < snapshot.data.size) {
+      return validationFailure(
+        scope,
+        `Enter a boot volume size of at least ${snapshot.data.size} GiB.`,
+      );
+    }
+  }
   const bootSource =
     payload.bootSource === "image"
       ? { imageRef: payload.imageRef }
@@ -262,13 +282,22 @@ export async function createServerAction(
                   volume_type: payload.volumeType,
                   delete_on_termination: payload.deleteOnTermination,
                 }
-              : {
-                  boot_index: 0,
-                  uuid: payload.volumeRef,
-                  source_type: "volume" as const,
-                  destination_type: "volume" as const,
-                  delete_on_termination: payload.deleteOnTermination,
-                },
+              : payload.bootSource === "volume-snapshot"
+                ? {
+                    boot_index: 0,
+                    uuid: payload.snapshotRef,
+                    source_type: "snapshot" as const,
+                    destination_type: "volume" as const,
+                    volume_size: payload.volumeSize,
+                    delete_on_termination: payload.deleteOnTermination,
+                  }
+                : {
+                    boot_index: 0,
+                    uuid: payload.volumeRef,
+                    source_type: "volume" as const,
+                    destination_type: "volume" as const,
+                    delete_on_termination: payload.deleteOnTermination,
+                  },
           ],
         };
   return executeOpenStackMutation<Server>({

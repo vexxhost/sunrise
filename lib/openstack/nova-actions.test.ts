@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   openstackRequest: vi.fn(),
+  getNovaBootSnapshot: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -12,6 +13,9 @@ vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
 vi.mock("@/lib/session", () => ({ getSession: vi.fn() }));
+vi.mock("@/lib/openstack/nova-launch-snapshot-actions", () => ({
+  getNovaBootSnapshotAction: mocks.getNovaBootSnapshot,
+}));
 
 import {
   addServerSecurityGroupAction,
@@ -35,6 +39,15 @@ import { MAX_NOVA_USER_DATA_BYTES } from "@/lib/openstack/nova-launch";
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const networkId = "00000000-0000-4000-8000-000000000001";
 const securityGroupId = "00000000-0000-4000-8000-000000000002";
+const snapshotId = "00000000-0000-4000-8000-000000000003";
+const snapshotLaunch = {
+  name: "recovered-server",
+  networks: { mode: "none" as const },
+  flavorRef: "m1.small",
+  bootSource: "volume-snapshot" as const,
+  snapshotRef: snapshotId,
+  volumeSize: 10,
+};
 const imageLaunch = {
   name: "launch-test",
   flavorRef: "m1.small",
@@ -53,6 +66,10 @@ describe("Nova mutation actions", () => {
       scope,
     }));
     mocks.openstackRequest.mockResolvedValue({ output: "boot complete" });
+    mocks.getNovaBootSnapshot.mockResolvedValue({
+      ok: true,
+      data: { id: snapshotId, size: 8 },
+    });
   });
 
   it("encodes launch user data on the server and narrows the Nova body", async () => {
@@ -233,6 +250,65 @@ describe("Nova mutation actions", () => {
     expect(
       mocks.executeOpenStackMutation.mock.calls[0][0].body.server,
     ).not.toHaveProperty("imageRef");
+  });
+
+  it("asks Nova for a separate boot volume per instance using the Cinder snapshot", async () => {
+    await createServerAction(scope, {
+      ...snapshotLaunch,
+      count: 2,
+      deleteOnTermination: true,
+    });
+    expect(mocks.getNovaBootSnapshot).toHaveBeenCalledExactlyOnceWith(
+      scope,
+      snapshotId,
+    );
+    const [{ body, invalidates }] =
+      mocks.executeOpenStackMutation.mock.calls[0];
+    expect(body.server.block_device_mapping_v2).toEqual([
+      {
+        boot_index: 0,
+        uuid: snapshotId,
+        source_type: "snapshot",
+        destination_type: "volume",
+        volume_size: 10,
+        delete_on_termination: true,
+      },
+    ]);
+    expect(body.server).not.toHaveProperty("imageRef");
+    expect(body.server).toMatchObject({ min_count: 2, max_count: 2 });
+    expect(invalidates).toContain("/compute/volumes");
+  });
+
+  it("rejects a boot volume smaller than the current Cinder snapshot", async () => {
+    await expect(
+      createServerAction(scope, { ...snapshotLaunch, volumeSize: 7 }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "validation-failed",
+        message: "Enter a boot volume size of at least 8 GiB.",
+      },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not launch if the snapshot was deleted or the project changed before submission", async () => {
+    for (const code of ["not-found", "context-changed"]) {
+      const failure = { ok: false, error: { code } };
+      mocks.getNovaBootSnapshot.mockResolvedValueOnce(failure);
+      await expect(createServerAction(scope, snapshotLaunch)).resolves.toEqual(
+        failure,
+      );
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed snapshot IDs before cloud reads", async () => {
+    await expect(
+      createServerAction(scope, { ...snapshotLaunch, snapshotRef: "invalid" }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(mocks.getNovaBootSnapshot).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("rejects launching multiple instances from one existing volume", async () => {
