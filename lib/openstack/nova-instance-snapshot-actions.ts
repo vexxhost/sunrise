@@ -24,6 +24,7 @@ import {
 } from "./nova-instance-snapshot";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
+import { normalizeServerDeviceName } from "./server-volumes";
 
 const nova = { serviceType: "compute", serviceName: "nova" } as const;
 const glance = { serviceType: "image", serviceName: "glance" } as const;
@@ -34,12 +35,22 @@ const instanceResponse = z.object({
     tenant_id: z.string().min(1),
     status: z.string(),
     image: z.union([z.literal(""), z.object({ id: uuid })]),
+    "OS-EXT-SRV-ATTR:root_device_name": z.string().nullish(),
     "OS-EXT-STS:task_state": z
       .string()
       .nullish()
       .transform((value) => value ?? undefined),
     "os-extended-volumes:volumes_attached": z.array(z.object({ id: uuid })),
   }),
+});
+const attachmentResponse = z.object({
+  volumeAttachments: z.array(
+    z.object({
+      volumeId: uuid,
+      serverId: uuid,
+      device: z.string().nullish(),
+    }),
+  ),
 });
 const createResponse = z.object({ image_id: uuid });
 const imageResponse = z.object({
@@ -73,6 +84,38 @@ function readFailure(scope: MutationScope, error: unknown, resource: string) {
     },
     scope,
   );
+}
+
+function verifiedDataVolumes(
+  server: z.output<typeof instanceResponse>["server"],
+  attachments: z.output<typeof attachmentResponse>["volumeAttachments"],
+) {
+  const root = normalizeServerDeviceName(
+    server["OS-EXT-SRV-ATTR:root_device_name"],
+  );
+  const reported = server["os-extended-volumes:volumes_attached"];
+  const remaining = new Set(reported.map(({ id }) => id));
+  if (
+    !root ||
+    remaining.size !== reported.length ||
+    attachments.length !== reported.length
+  )
+    return false;
+
+  // Compare Nova's BDM device names, not the disk names seen inside the guest.
+  const devices = new Set([root]);
+  return attachments.every(({ volumeId, serverId, device }) => {
+    const target = normalizeServerDeviceName(device);
+    if (
+      serverId !== server.id ||
+      !target ||
+      devices.has(target) ||
+      !remaining.delete(volumeId)
+    )
+      return false;
+    devices.add(target);
+    return true;
+  });
 }
 
 export async function createInstanceSnapshotAction(
@@ -148,6 +191,28 @@ export async function createInstanceSnapshotAction(
         { code: "conflict", message: blocker, retryable: true },
         active,
       );
+    }
+    if (server["os-extended-volumes:volumes_attached"].length > 0) {
+      const { volumeAttachments } = attachmentResponse.parse(
+        await openstackRequest({
+          ...nova,
+          apiVersion,
+          regionId,
+          path: `${path}/os-volume_attachments`,
+          errorMode: "throw",
+        }),
+      );
+      if (!verifiedDataVolumes(server, volumeAttachments)) {
+        return mutationFailure(
+          {
+            code: "conflict",
+            message:
+              "Could not verify that all attached volumes are data disks. Refresh the instance before trying again.",
+            retryable: true,
+          },
+          active,
+        );
+      }
     }
   } catch (error) {
     return readFailure(active, error, "the instance snapshot source");
