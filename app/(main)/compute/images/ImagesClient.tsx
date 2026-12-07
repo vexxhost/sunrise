@@ -2,17 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  useMutation,
   useQueries,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
-import { ImageIcon, Pencil, Trash2 } from "lucide-react";
+import { ImageIcon, ListPlus, Pencil, Trash2 } from "lucide-react";
 import {
+  imageCatalogQueryOptions,
   imageQueryOptions,
-  imagesQueryOptions,
 } from "@/hooks/queries/useImages";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { Image } from "@/types/openstack/glance";
 import { ColumnDef } from "@tanstack/react-table";
 import { titleCase } from "title-case";
@@ -35,6 +37,11 @@ import { ImageTagFilterControl } from "@/components/Image/ImageTagFilter";
 import { ImageResourceTagList } from "@/components/Image/ImageResourceTag";
 import type { GlanceTagFilter } from "@/lib/openstack/glance-tag-filters";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
+import { listGlanceImageCatalogPage } from "@/lib/openstack/glance-image-catalog-actions";
+import {
+  appendGlanceImageCatalogPage,
+  type GlanceImageCatalog,
+} from "@/lib/openstack/glance-image-catalog";
 
 const ACTIVE_IMAGE_REFETCH_INTERVAL_MS = 5000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
@@ -357,14 +364,47 @@ export function ImagesClient({
 }: ImagesClientProps) {
   const queryClient = useQueryClient();
   const imageListOptions = useMemo(
-    () => imagesQueryOptions(regionId, projectId, tagFilter),
+    () => imageCatalogQueryOptions(regionId, projectId, tagFilter),
     [projectId, regionId, tagFilter],
   );
-  const { data, isRefetching, refetch } = useSuspenseQuery({
+  const {
+    data: catalog,
+    isRefetching,
+    refetch,
+  } = useSuspenseQuery({
     ...imageListOptions,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
+  const { images, generation, nextMarker, loadedMarkers } = catalog;
+  const loadMore = useMutation({
+    mutationFn: async (request: {
+      marker: string;
+      generation: string;
+      loadedMarkers: string[];
+    }) => {
+      if (!regionId || !projectId)
+        throw new Error("Select a project and region.");
+      const page = await listGlanceImageCatalogPage(
+        { regionId, projectId },
+        tagFilter,
+        request.marker,
+      );
+      if (page.nextMarker && request.loadedMarkers.includes(page.nextMarker)) {
+        throw new Error("Repeated Glance image pagination marker.");
+      }
+      return page;
+    },
+    onSuccess: (page, request) => {
+      queryClient.setQueryData<GlanceImageCatalog>(
+        imageListOptions.queryKey,
+        (current) => appendGlanceImageCatalogPage(current, request, page),
+      );
+    },
+  });
+  const isCurrentLoad =
+    loadMore.variables?.generation === generation &&
+    loadMore.variables.marker === nextMarker;
   const [visiblePageImages, setVisiblePageImages] = useState<Image[]>([]);
   const [pendingAction, setPendingAction] = useState<ImageMutationKind | null>(
     null,
@@ -410,12 +450,7 @@ export function ImagesClient({
         queryKey: [regionId, projectId, "image", image.id],
       });
     }
-  }, [
-    actionTargets,
-    projectId,
-    queryClient,
-    regionId,
-  ]);
+  }, [actionTargets, projectId, queryClient, regionId]);
 
   const rowActions = useMemo(
     () => [
@@ -446,16 +481,19 @@ export function ImagesClient({
       });
     }
     if (activeVisibleImageUpdates.updates.size) {
-      queryClient.setQueryData<Image[]>(
+      queryClient.setQueryData<GlanceImageCatalog>(
         imageListOptions.queryKey,
-        (existing) =>
-          existing
-            ? mergeImageUpdates(
-                existing,
-                activeVisibleImageUpdates.updates,
-                tagFilter,
-              )
-            : existing,
+        (existing) => {
+          if (!existing) return existing;
+          const images = mergeImageUpdates(
+            existing.images,
+            activeVisibleImageUpdates.updates,
+            tagFilter,
+          );
+          return images === existing.images
+            ? existing
+            : { ...existing, images };
+        },
       );
     }
   }, [
@@ -469,17 +507,49 @@ export function ImagesClient({
     <>
       <DataTable
         additionalFilters={
-          <ImageTagFilterControl
-            filter={tagFilter}
-            initialError={tagFilterError}
-          />
+          <>
+            <ImageTagFilterControl
+              filter={tagFilter}
+              initialError={tagFilterError}
+            />
+            {nextMarker ? (
+              <Button
+                size="lg"
+                variant="outline"
+                loading={isCurrentLoad && loadMore.isPending}
+                disabled={isRefetching}
+                onClick={() =>
+                  loadMore.mutate({
+                    marker: nextMarker,
+                    generation,
+                    loadedMarkers,
+                  })
+                }
+              >
+                <ListPlus />
+                Load more images
+              </Button>
+            ) : null}
+            {nextMarker || loadedMarkers.length > 0 ? (
+              <span role="status" className="text-sm text-muted-foreground">
+                {nextMarker ? "Filter and sort: " : ""}
+                {images.length} loaded images
+              </span>
+            ) : null}
+            {isCurrentLoad && loadMore.isError ? (
+              <span role="alert" className="text-sm text-destructive">
+                Could not load more images. Retry or refresh the list.
+              </span>
+            ) : null}
+          </>
         }
-        data={data}
+        data={images}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
         isRefetching={isRefetching}
         refetch={refetch}
+        paginationResetKey={generation}
         columns={columns}
         resourceName="image"
         emptyIcon={ImageIcon}

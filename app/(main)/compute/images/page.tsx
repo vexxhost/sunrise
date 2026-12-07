@@ -1,6 +1,6 @@
 import { getSession } from '@/lib/session';
 import { ImagesClient } from './ImagesClient';
-import { imagesQueryOptions } from '@/hooks/queries/useImages';
+import { imageCatalogQueryOptions } from '@/hooks/queries/useImages';
 import { DataTableHydrationBoundary } from '@/components/DataTable/HydrationBoundary';
 import { ImageActions } from '@/components/Image/ImageActions';
 import { isCreateActionRequested } from '@/lib/create-actions';
@@ -38,7 +38,7 @@ export default async function Page({
         />
       }
       queries={[
-        imagesQueryOptions(
+        imageCatalogQueryOptions(
           session.regionId,
           session.projectId,
           parsedTagFilter.filter,
