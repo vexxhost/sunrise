@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Camera,
@@ -36,6 +36,7 @@ import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecu
 import { InstanceTagsDialog } from "@/components/Instance/InstanceTagsDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -66,7 +67,11 @@ import {
 } from "@/components/ui/select";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
-import { novaDiskImageBlocker } from "@/lib/openstack/nova-image-source";
+import {
+  novaBootVolumeImageBlocker,
+  novaDiskImageBlocker,
+} from "@/lib/openstack/nova-image-source";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { keypairsQueryOptions } from "@/hooks/queries/useServers";
 import { getAppQueryClient } from "@/components/Providers/Client";
 import {
@@ -76,6 +81,7 @@ import {
 import type { InstanceIdentity } from "@/lib/openstack/nova-instance-identity";
 import {
   confirmResizeServerAction,
+  getNovaRebuildTargetAction,
   rebuildServerAction,
   replaceServerMetadataAction,
   revertResizeServerAction,
@@ -126,6 +132,8 @@ export function InstanceDetailActions({
     useState<GlanceImageChoice | null>(null);
   const [keyName, setKeyName] = useState("preserve");
   const [preserveEphemeral, setPreserveEphemeral] = useState(false);
+  const [rebuildConfirmation, setRebuildConfirmation] = useState("");
+  const rebuildInFlight = useRef(false);
   const [metadata, setMetadata] = useState<MetadataEntry[]>([]);
   const [nextMetadataId, setNextMetadataId] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +145,25 @@ export function InstanceDetailActions({
 
   const originalImageId =
     typeof server.image === "object" ? server.image?.id : undefined;
+  const rebuildTarget = useQuery({
+    queryKey: [regionId, projectId, "nova-rebuild-target", server.id],
+    queryFn: () =>
+      getNovaRebuildTargetAction(
+        { regionId, projectId: projectId! },
+        server.id,
+      ),
+    enabled: rebuildOpen && Boolean(regionId && projectId),
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const target = rebuildTarget.data?.ok ? rebuildTarget.data.data : null;
+  const bootVolume = target?.bootVolume;
+  const targetError = rebuildTarget.isError
+    ? "Could not verify the rebuild target."
+    : rebuildTarget.data && !rebuildTarget.data.ok
+      ? rebuildTarget.data.error.message
+      : null;
   const originalImage = useQuery({
     queryKey: [regionId, projectId, "glance-image-choice", originalImageId],
     queryFn: () =>
@@ -153,7 +180,21 @@ export function InstanceDetailActions({
   const rebuildImage =
     replacementImage ??
     (originalImage.isError ? null : (originalImage.data ?? null));
-  const imageRef = novaDiskImageBlocker(rebuildImage?.source) ? undefined : rebuildImage?.id;
+  const imageRef = novaDiskImageBlocker(rebuildImage?.source)
+    ? undefined
+    : rebuildImage?.id;
+  const volumeImageError =
+    bootVolume && rebuildImage && imageRef
+      ? novaBootVolumeImageBlocker(rebuildImage, bootVolume.size)
+      : null;
+  const canSubmitRebuild = Boolean(
+    target &&
+    !rebuildTarget.isFetching &&
+    !targetError &&
+    imageRef &&
+    !volumeImageError &&
+    (!bootVolume || rebuildConfirmation === target.instanceName),
+  );
   const { data: keypairs = [] } = useQuery({
     ...keypairsQueryOptions(regionId, projectId),
     enabled: rebuildOpen && Boolean(regionId),
@@ -163,6 +204,7 @@ export function InstanceDetailActions({
     setReplacementImage(null);
     setKeyName("preserve");
     setPreserveEphemeral(false);
+    setRebuildConfirmation("");
     setError(null);
     setRebuildOpen(true);
   };
@@ -316,29 +358,52 @@ export function InstanceDetailActions({
   };
 
   const rebuild = () => {
-    if (!projectId || !regionId || !imageRef) return;
+    if (
+      !projectId ||
+      !regionId ||
+      !imageRef ||
+      !canSubmitRebuild ||
+      rebuildInFlight.current
+    )
+      return;
+    rebuildInFlight.current = true;
     startTransition(async () => {
-      setError(null);
-      const result = await rebuildServerAction(
-        { projectId, regionId },
-        server.id,
-        {
-          imageRef,
-          keyName:
-            keyName === "preserve"
-              ? undefined
-              : keyName === "none"
-                ? null
-                : keyName,
-          preserveEphemeral,
-        },
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
+      try {
+        setError(null);
+        const result = await rebuildServerAction(
+          { projectId, regionId },
+          server.id,
+          {
+            imageRef,
+            keyName:
+              keyName === "preserve"
+                ? undefined
+                : keyName === "none"
+                  ? null
+                  : keyName,
+            preserveEphemeral,
+            bootVolume: bootVolume
+              ? { id: bootVolume.id, confirmation: rebuildConfirmation }
+              : undefined,
+          },
+        );
+        if (!result.ok) {
+          setError(result.error.message);
+          return;
+        }
+        setRebuildOpen(false);
+        if (bootVolume)
+          void queryClient.invalidateQueries({
+            queryKey: [regionId, projectId, "volume", bootVolume.id],
+          });
+        void refresh();
+      } catch {
+        setError(
+          "The rebuild request could not be confirmed. Check instance Activity before trying again.",
+        );
+      } finally {
+        rebuildInFlight.current = false;
       }
-      setRebuildOpen(false);
-      void refresh();
     });
   };
 
@@ -723,71 +788,152 @@ export function InstanceDetailActions({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={rebuildOpen} onOpenChange={setRebuildOpen}>
-        <DialogContent className="max-w-2xl">
+      <Dialog
+        open={rebuildOpen}
+        onOpenChange={(open) => {
+          if (!rebuildInFlight.current) setRebuildOpen(open);
+        }}
+      >
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"
+          showCloseButton={!isPending}
+        >
           <DialogHeader>
             <DialogTitle>Rebuild instance</DialogTitle>
             <DialogDescription>
-              Rebuild replaces the root disk. Data on the root disk will be
-              lost.
+              Rebuild replaces the contents of the root disk.
             </DialogDescription>
           </DialogHeader>
-          <MutationAlert variant="warning" title="Destructive operation">
-            Volume-backed instances can only use rebuild combinations supported
-            by the cloud&apos;s Nova microversion and storage backend.
-          </MutationAlert>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="rebuild-image">Image</Label>
-              <GlanceImagePicker
-                disabled={isPending}
-                id="rebuild-image"
-                projectId={projectId}
-                regionId={regionId}
-                onSelect={setReplacementImage}
-                placeholder={
-                  originalImageId
-                    ? originalImage.isPending
-                      ? "Loading original image..."
-                      : "Original image unavailable"
-                    : "Choose an image"
-                }
-                value={rebuildImage}
-              />
+          {rebuildTarget.isFetching ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Verifying the rebuild target...
+            </p>
+          ) : null}
+          {targetError ? (
+            <div className="space-y-2">
+              <MutationAlert>{targetError}</MutationAlert>
+              {rebuildTarget.isError ||
+              (rebuildTarget.data &&
+                !rebuildTarget.data.ok &&
+                rebuildTarget.data.error.retryable) ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  loading={rebuildTarget.isFetching}
+                  onClick={() => void rebuildTarget.refetch()}
+                >
+                  <RefreshCw className="size-4" /> Check again
+                </Button>
+              ) : null}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rebuild-key">Key pair</Label>
-              <Select
-                value={keyName}
-                onValueChange={setKeyName}
-                disabled={isPending}
+          ) : null}
+          {target ? (
+            <>
+              <MutationAlert
+                variant="warning"
+                title={
+                  bootVolume
+                    ? "Boot volume will be erased"
+                    : "Root disk will be erased"
+                }
               >
-                <SelectTrigger id="rebuild-key">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="preserve">
-                    Keep current key pair
-                  </SelectItem>
-                  <SelectItem value="none">Remove key pair</SelectItem>
-                  {keypairs.map((keypair) => (
-                    <SelectItem key={keypair.name} value={keypair.name}>
-                      {keypair.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
-              <Checkbox
-                checked={preserveEphemeral}
-                onCheckedChange={(value) =>
-                  setPreserveEphemeral(Boolean(value))
-                }
-              />
-              Preserve ephemeral storage when the hypervisor supports it
-            </label>
-          </div>
+                {bootVolume ? (
+                  <>
+                    <ResourceLink
+                      href={resourceDetailHref("volume", bootVolume.id)}
+                      className="wrap-anywhere underline underline-offset-4"
+                    >
+                      {bootVolume.name || bootVolume.id}
+                    </ResourceLink>
+                    {` (${bootVolume.size} GiB) will keep its ID, but all data on it will be replaced. The instance stays stopped after rebuild.`}
+                  </>
+                ) : (
+                  "All data on the root disk will be lost."
+                )}
+              </MutationAlert>
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="rebuild-image">Image</Label>
+                  <GlanceImagePicker
+                    disabled={isPending}
+                    id="rebuild-image"
+                    projectId={projectId}
+                    regionId={regionId}
+                    onSelect={setReplacementImage}
+                    placeholder={
+                      originalImageId
+                        ? originalImage.isPending
+                          ? "Loading original image..."
+                          : "Original image unavailable"
+                        : "Choose an image"
+                    }
+                    value={rebuildImage}
+                  />
+                  {volumeImageError ? (
+                    <p className="text-sm text-destructive">
+                      {volumeImageError}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="rebuild-key">Key pair</Label>
+                  <Select
+                    value={keyName}
+                    onValueChange={setKeyName}
+                    disabled={isPending}
+                  >
+                    <SelectTrigger id="rebuild-key">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="preserve">
+                        Keep current key pair
+                      </SelectItem>
+                      <SelectItem value="none">Remove key pair</SelectItem>
+                      {keypairs.map((keypair) => (
+                        <SelectItem key={keypair.name} value={keypair.name}>
+                          {keypair.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {bootVolume ? (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="rebuild-confirm-name">
+                      Confirm instance name
+                    </Label>
+                    <Input
+                      id="rebuild-confirm-name"
+                      aria-describedby="rebuild-confirm-hint"
+                      autoComplete="off"
+                      disabled={isPending}
+                      value={rebuildConfirmation}
+                      onChange={(event) =>
+                        setRebuildConfirmation(event.target.value)
+                      }
+                    />
+                    <p
+                      id="rebuild-confirm-hint"
+                      className="text-sm wrap-anywhere text-muted-foreground"
+                    >
+                      Type <strong>{target.instanceName}</strong> to confirm.
+                    </p>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={preserveEphemeral}
+                      onCheckedChange={(value) =>
+                        setPreserveEphemeral(Boolean(value))
+                      }
+                    />
+                    Preserve ephemeral storage when the hypervisor supports it
+                  </label>
+                )}
+              </div>
+            </>
+          ) : null}
           {error ? <MutationAlert>{error}</MutationAlert> : null}
           <DialogFooter>
             <Button
@@ -800,7 +946,8 @@ export function InstanceDetailActions({
             <Button
               variant="destructive"
               onClick={rebuild}
-              disabled={!imageRef || isPending}
+              disabled={!canSubmitRebuild}
+              loading={isPending}
             >
               <RefreshCw className="size-4" />
               {isPending ? "Rebuilding" : "Rebuild instance"}
