@@ -17,6 +17,8 @@ vi.mock("@/lib/openstack/nova-server-page-actions", () => ({
 import { openstack } from "@/lib/openstack/actions";
 import {
   instanceListQueryOptions,
+  serverActionQueryOptions,
+  serverActionsQueryOptions,
   serverInterfacesQueryOptions,
   serversQueryOptions,
 } from "@/hooks/queries/useServers";
@@ -131,6 +133,91 @@ describe("instanceListQueryOptions", () => {
       "RegionOne",
       "project-id",
       filter,
+    );
+  });
+});
+
+describe("instance activity queries", () => {
+  const action = {
+    action: "reboot",
+    instance_uuid: "server-a",
+    request_id: "req-example",
+    start_time: "2026-12-07T04:12:34Z",
+    project_id: null,
+    user_id: null,
+    message: null,
+  };
+  beforeEach(() => mockedOpenstack.mockReset());
+
+  it("only treats a successful empty history as no actions", async () => {
+    const query = serverActionsQueryOptions(
+      "RegionOne",
+      "project-a",
+      "server-a",
+    );
+    const client = new QueryClient();
+    mockedOpenstack
+      .mockRejectedValueOnce(new Error("Forbidden"))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ instanceActions: [] });
+    await expect(client.fetchQuery(query)).rejects.toThrow("Forbidden");
+    await expect(client.fetchQuery(query)).rejects.toThrow(
+      "Unable to read instance activity.",
+    );
+    await expect(client.fetchQuery(query)).resolves.toEqual([]);
+    expect(mockedOpenstack).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        errorMode: "throw",
+        path: "/servers/server-a/os-instance-actions",
+      }),
+    );
+  });
+
+  it("deduplicates request IDs and rejects activity from a different instance", async () => {
+    const query = serverActionsQueryOptions(
+      "RegionOne",
+      "project-a",
+      "server-a",
+    );
+    const client = new QueryClient();
+    mockedOpenstack
+      .mockResolvedValueOnce({ instanceActions: [action, action] })
+      .mockResolvedValueOnce({
+        instanceActions: [{ ...action, instance_uuid: "server-b" }],
+      });
+    await expect(client.fetchQuery(query)).resolves.toEqual([action]);
+    await expect(client.fetchQuery(query)).rejects.toThrow(
+      "Unable to read instance activity.",
+    );
+  });
+
+  it("distinguishes hidden event details from an empty event list and checks action identity", async () => {
+    const query = serverActionQueryOptions(
+      "RegionOne",
+      "project-a",
+      "server-a",
+      action.request_id,
+    );
+    const client = new QueryClient();
+    mockedOpenstack
+      .mockResolvedValueOnce({ instanceAction: action })
+      .mockResolvedValueOnce({ instanceAction: { ...action, events: [] } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...action, request_id: "req-other", events: [] },
+      });
+    await expect(client.fetchQuery(query)).resolves.toEqual(action);
+    await expect(client.fetchQuery(query)).resolves.toEqual({
+      ...action,
+      events: [],
+    });
+    await expect(client.fetchQuery(query)).rejects.toThrow(
+      "Unable to read instance activity events.",
+    );
+    expect(mockedOpenstack).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        errorMode: "throw",
+        path: "/servers/server-a/os-instance-actions/req-example",
+      }),
     );
   });
 });

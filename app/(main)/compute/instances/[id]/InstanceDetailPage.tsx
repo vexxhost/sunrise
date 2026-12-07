@@ -3,7 +3,6 @@ import { InstanceDetailClient } from "./InstanceDetailClient";
 import { PrefetchHydrationBoundary } from "@/components/PrefetchHydrationBoundary";
 import {
   serverQueryOptions,
-  serverActionsQueryOptions,
   serverConsoleOutputQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
@@ -64,9 +63,6 @@ export async function InstanceDetailPage({
     flavorsQueryOptions(regionId, projectId),
   ];
 
-  if (activeTab === "action-log") {
-    queries.push(serverActionsQueryOptions(regionId, projectId, id));
-  }
   if (activeTab === "log") {
     queries.push(
       serverConsoleOutputQueryOptions(regionId, projectId, id, 35) as any,

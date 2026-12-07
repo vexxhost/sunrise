@@ -3,6 +3,7 @@
  */
 
 import { queryOptions } from "@tanstack/react-query";
+import { z } from "zod";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
 import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
@@ -20,8 +21,6 @@ import type {
   KeypairListResponse,
   KeypairResponse,
   InterfaceAttachment,
-  ServerActionsListResponse,
-  ServerActionResponse,
   ComputeAvailabilityZoneListResponse,
 } from "@/types/openstack";
 
@@ -304,6 +303,35 @@ export function keypairQueryOptions(
   });
 }
 
+const activityActionSchema = z.object({
+  action: z.string(),
+  instance_uuid: z.string(),
+  request_id: z.string().min(1),
+  user_id: z.string().nullable(),
+  project_id: z.string().nullable(),
+  start_time: z.string(),
+  message: z.string().nullable(),
+});
+const activityListSchema = z.object({
+  instanceActions: z.array(activityActionSchema),
+});
+const activityDetailSchema = z.object({
+  instanceAction: activityActionSchema.extend({
+    events: z
+      .array(
+        z.object({
+          event: z.string(),
+          start_time: z.string().nullable(),
+          finish_time: z.string().nullable(),
+          result: z.string().nullable(),
+          host: z.string().nullish(),
+          hostId: z.string().nullish(),
+        }),
+      )
+      .optional(),
+  }),
+});
+
 /**
  * Query options for fetching the action log for a server
  */
@@ -315,21 +343,35 @@ export function serverActionsQueryOptions(
   return queryOptions({
     queryKey: [regionId, projectId, "server-actions", serverId],
     queryFn: async () => {
-      const data = await openstack<ServerActionsListResponse>({
+      const data = await openstack<unknown>({
         regionId: regionId!,
         serviceType: "compute",
         serviceName: "nova",
-        path: `/servers/${serverId}/os-instance-actions`,
+        path: `/servers/${encodeURIComponent(serverId)}/os-instance-actions`,
         apiVersion: "compute 2.79",
+        errorMode: "throw",
       });
 
-      if (!data) {
-        return [];
+      const parsed = activityListSchema.safeParse(data);
+      if (
+        !parsed.success ||
+        parsed.data.instanceActions.some(
+          (action) =>
+            action.instance_uuid.toLowerCase() !== serverId.toLowerCase(),
+        )
+      ) {
+        throw new Error("Unable to read instance activity.");
       }
 
-      return data.instanceActions;
+      const seen = new Set<string>();
+      return parsed.data.instanceActions.filter(({ request_id }) => {
+        if (seen.has(request_id)) return false;
+        seen.add(request_id);
+        return true;
+      });
     },
-    enabled: !!serverId && !!regionId,
+    enabled: Boolean(serverId && regionId && projectId),
+    retry: false,
   });
 }
 
@@ -345,21 +387,29 @@ export function serverActionQueryOptions(
   return queryOptions({
     queryKey: [regionId, projectId, "server-action", serverId, requestId],
     queryFn: async () => {
-      const data = await openstack<ServerActionResponse>({
+      const data = await openstack<unknown>({
         regionId: regionId!,
         serviceType: "compute",
         serviceName: "nova",
-        path: `/servers/${serverId}/os-instance-actions/${requestId}`,
+        path: `/servers/${encodeURIComponent(serverId)}/os-instance-actions/${encodeURIComponent(requestId)}`,
         apiVersion: "compute 2.79",
+        errorMode: "throw",
       });
 
-      if (!data) {
-        throw new Error("Server action not found");
+      const parsed = activityDetailSchema.safeParse(data);
+      const action = parsed.data?.instanceAction;
+      if (
+        !action ||
+        action.instance_uuid.toLowerCase() !== serverId.toLowerCase() ||
+        action.request_id !== requestId
+      ) {
+        throw new Error("Unable to read instance activity events.");
       }
 
-      return data.instanceAction;
+      return action;
     },
-    enabled: !!serverId && !!requestId && !!regionId,
+    enabled: Boolean(serverId && requestId && regionId && projectId),
+    retry: false,
   });
 }
 
