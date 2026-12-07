@@ -8,6 +8,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import { FadedText } from "@/components/FadedText";
 import { ImageIcon, ListPlus, Pencil, Trash2 } from "lucide-react";
 import {
   imageCatalogQueryOptions,
@@ -66,12 +67,10 @@ const columns: ColumnDef<Image>[] = [
           className="block w-fit max-w-full"
         >
           <div
-            className="flex min-w-0 flex-col gap-0.5"
+            className="flex w-60 max-w-full min-w-0 flex-col gap-0.5 sm:w-[26rem]"
             title={`${row.original.name || "-"}\n${osLabel}`}
           >
-            <span className="block min-w-0 truncate">
-              {row.original.name || "Unnamed image"}
-            </span>
+            <FadedText value={row.original.name || "Unnamed image"} />
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <OsIcon className="size-3.5" decorative slug={osSlug} />
               {osText ? (
