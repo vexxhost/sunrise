@@ -16,6 +16,7 @@ import type { Server } from "@/types/openstack";
 import {
   CircleStop,
   ListPlus,
+  Moon,
   Pause,
   Play,
   RotateCw,
@@ -76,6 +77,16 @@ import {
 } from "@/lib/openstack/nova-server-pages";
 
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
+const POWER_ACTIONS = [
+  { action: "start", label: "Start", icon: Play },
+  { action: "stop", label: "Stop", icon: CircleStop },
+  { action: "pause", label: "Pause", icon: Pause },
+  { action: "unpause", label: "Unpause", icon: Play },
+  { action: "suspend", label: "Suspend", icon: Moon },
+  { action: "resume", label: "Resume", icon: Play },
+  { action: "soft-reboot", label: "Reboot", icon: RotateCw },
+  { action: "hard-reboot", label: "Force reboot", icon: Zap },
+] as const;
 
 const IpAddress = ({
   addresses,
@@ -714,64 +725,17 @@ export function InstancesClient({
         }
         onPageRowsChange={handlePageRowsChange}
         rowActions={[
-          {
-            label: "Start",
-            icon: Play,
-            onClick: (rows) => openAction("start", rows),
-            isDisabled: (rows) =>
-              rows.some(
-                (server) => !canRunServerLifecycleAction(server, "start"),
-              ),
-          },
-          {
-            label: "Stop",
-            icon: CircleStop,
-            onClick: (rows) => openAction("stop", rows),
-            isDisabled: (rows) =>
-              rows.some(
-                (server) => !canRunServerLifecycleAction(server, "stop"),
-              ),
-          },
-          {
-            label: "Pause",
-            icon: Pause,
-            onClick: (rows) => openAction("pause", rows),
-            isDisabled: (rows) =>
+          ...POWER_ACTIONS.map(({ action, label, icon }) => ({
+            label,
+            icon,
+            onClick: (rows: Server[]) => openAction(action, rows),
+            isDisabled: (rows: Server[]) =>
               rows.some(
                 (server) =>
                   acceptedPowerTargets.has(server.id) ||
-                  !canRunServerLifecycleAction(server, "pause"),
+                  !canRunServerLifecycleAction(server, action),
               ),
-          },
-          {
-            label: "Unpause",
-            icon: Play,
-            onClick: (rows) => openAction("unpause", rows),
-            isDisabled: (rows) =>
-              rows.some(
-                (server) =>
-                  acceptedPowerTargets.has(server.id) ||
-                  !canRunServerLifecycleAction(server, "unpause"),
-              ),
-          },
-          {
-            label: "Reboot",
-            icon: RotateCw,
-            onClick: (rows) => openAction("soft-reboot", rows),
-            isDisabled: (rows) =>
-              rows.some(
-                (server) => !canRunServerLifecycleAction(server, "soft-reboot"),
-              ),
-          },
-          {
-            label: "Force reboot",
-            icon: Zap,
-            onClick: (rows) => openAction("hard-reboot", rows),
-            isDisabled: (rows) =>
-              rows.some(
-                (server) => !canRunServerLifecycleAction(server, "hard-reboot"),
-              ),
-          },
+          })),
           {
             label: "Delete",
             icon: Trash2,

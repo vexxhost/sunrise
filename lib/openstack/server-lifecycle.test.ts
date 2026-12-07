@@ -7,6 +7,7 @@ import {
   canResizeServer,
   canResolveServerResize,
   canRunServerLifecycleAction,
+  createServerPowerReadback,
   isServerPowerReadbackPending,
   isServerTransitioning,
   markServersTaskStateIfStatus,
@@ -15,7 +16,6 @@ import {
   mergeServerUpdates,
   selectServerPollingTargets,
   serverPollingIds,
-  SERVER_POWER_READBACK_TIMEOUT_MS,
 } from "@/lib/openstack/server-lifecycle";
 import { formatServerActivity } from "@/lib/openstack/server-state";
 import type { Server } from "@/types/openstack";
@@ -72,6 +72,30 @@ describe("server lifecycle availability", () => {
       canRunServerLifecycleAction(
         server("PAUSED", { "OS-EXT-STS:task_state": "unpausing" }),
         "unpause",
+      ),
+    ).toBe(false);
+  });
+
+  it("only suspends idle active instances and resumes idle suspended instances", () => {
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "suspend")).toBe(true);
+    expect(canRunServerLifecycleAction(server("PAUSED"), "suspend")).toBe(
+      false,
+    );
+    expect(canRunServerLifecycleAction(server("SUSPENDED"), "resume")).toBe(
+      true,
+    );
+    expect(canRunServerLifecycleAction(server("PAUSED"), "resume")).toBe(false);
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "resume")).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("SUSPENDED", { locked: true }),
+        "resume",
+      ),
+    ).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("ACTIVE", { "OS-EXT-STS:task_state": "suspending" }),
+        "suspend",
       ),
     ).toBe(false);
   });
@@ -177,12 +201,29 @@ describe("server polling updates", () => {
   });
 
   it.each([
-    ["ACTIVE", "PAUSED", "pausing"],
-    ["PAUSED", "ACTIVE", "unpausing"],
+    ["pause", "ACTIVE", "PAUSED", "pausing", "Pause requested", 45_000],
+    ["unpause", "PAUSED", "ACTIVE", "unpausing", "Unpause requested", 45_000],
+    [
+      "suspend",
+      "ACTIVE",
+      "SUSPENDED",
+      "suspending",
+      "Suspend requested",
+      120_000,
+    ],
+    ["resume", "SUSPENDED", "ACTIVE", "resuming", "Resume requested", 120_000],
   ] as const)(
-    "keeps reading back from %s until Nova reports stable %s",
-    (before, expectedStatus, task) => {
-      const target = { expectedStatus, acceptedAt: 100 };
+    "keeps reading back %s until Nova confirms a stable state or the deadline",
+    (action, before, expectedStatus, task, label, timeout) => {
+      const target = createServerPowerReadback(action, 100);
+      if (!target)
+        throw new Error("An accepted power action must have a readback target");
+      expect(target).toEqual({
+        expectedStatus,
+        label,
+        acceptedAt: 100,
+        expiresAt: 100 + timeout,
+      });
       const now = 110;
       expect(isServerPowerReadbackPending(target, now)).toBe(true);
       expect(
@@ -215,14 +256,16 @@ describe("server polling updates", () => {
           updatedAt: 105,
         }),
       ).toBe(false);
-      expect(
-        isServerPowerReadbackPending(
-          target,
-          target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS,
-        ),
-      ).toBe(false);
+      expect(isServerPowerReadbackPending(target, target.expiresAt)).toBe(
+        false,
+      );
     },
   );
+
+  it("does not assign readback targets to actions that do not use this watcher", () => {
+    expect(createServerPowerReadback("start", 100)).toBeNull();
+    expect(createServerPowerReadback("delete", 100)).toBeNull();
+  });
 
   it("does not keep polling a server that has finished entering rescue mode", () => {
     const rescued = { ...server("RESCUE"), id: first.id } as Server;

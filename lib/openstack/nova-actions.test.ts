@@ -589,6 +589,8 @@ describe("Nova mutation actions", () => {
     ["stop", "ACTIVE", { "os-stop": null }],
     ["pause", "ACTIVE", { pause: null }],
     ["unpause", "PAUSED", { unpause: null }],
+    ["suspend", "ACTIVE", { suspend: null }],
+    ["resume", "SUSPENDED", { resume: null }],
     ["soft-reboot", "ACTIVE", { reboot: { type: "SOFT" } }],
     ["hard-reboot", "ACTIVE", { reboot: { type: "HARD" } }],
   ] as const)(
@@ -634,6 +636,26 @@ describe("Nova mutation actions", () => {
     ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["suspend", { status: "SUSPENDED" }],
+    ["resume", { status: "ACTIVE" }],
+    ["resume", { status: "PAUSED" }],
+    ["resume", { status: "SUSPENDED", locked: true }],
+    ["suspend", { "OS-EXT-STS:task_state": "suspending" }],
+    ["resume", { status: "SUSPENDED", "OS-EXT-STS:task_state": "resuming" }],
+  ] as const)(
+    "rejects %s when Nova reports an ineligible target: %j",
+    async (action, fields) => {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...lifecycleTarget, ...fields },
+      });
+      await expect(
+        runServerLifecycleAction(scope, serverId, action),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     [{ tenant_id: "different-project" }, "permission-denied"],
