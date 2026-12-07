@@ -69,6 +69,31 @@ export function novaDiskImageBlocker(source: NovaImageSource | undefined) {
   }
 }
 
+export function novaBootVolumeImageBlocker(
+  image: {
+    disk_format?: string | null;
+    size?: number | null;
+    virtual_size?: number | null;
+    min_disk?: number | null;
+  },
+  volumeSize: number,
+) {
+  if (
+    !(image.size && image.size > 0) ||
+    (image.disk_format !== "raw" &&
+      !(image.virtual_size && image.virtual_size > 0))
+  ) {
+    return "The image's disk size could not be verified for boot volume reimage.";
+  }
+  const required = Math.max(
+    image.min_disk ?? 0,
+    Math.ceil(Math.max(image.size, image.virtual_size ?? 0) / 1024 ** 3),
+  );
+  return required > volumeSize
+    ? `The image requires ${required} GiB, but the boot volume is ${volumeSize} GiB.`
+    : null;
+}
+
 export function soleNovaBootSnapshotId(value: unknown) {
   const mapping = parseMapping(value);
   if (!mapping) return null;

@@ -9,6 +9,7 @@ import { isServiceEnabled } from "@/lib/service-policy";
 import {
   mutationErrorForStatus,
   mutationFailure,
+  mutationSuccess,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -21,7 +22,11 @@ import {
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getGlanceImageChoice } from "./glance-image-picker-actions";
-import { novaDiskImageBlocker } from "./nova-image-source";
+import {
+  novaBootVolumeImageBlocker,
+  novaDiskImageBlocker,
+} from "./nova-image-source";
+import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import type {
   InterfaceAttachment,
@@ -139,6 +144,9 @@ const rebuildServerSchema = z.object({
   metadata: metadataSchema.optional(),
   preserveEphemeral: z.boolean().default(false),
   userData: userDataSchema.nullable().optional(),
+  bootVolume: z
+    .object({ id: z.uuid().toLowerCase(), confirmation: z.string().min(1) })
+    .optional(),
 });
 
 const keypairSchema = z.object({
@@ -276,12 +284,20 @@ async function checkNovaDiskImage(scope: MutationScope, imageId: string) {
     const blocker = image
       ? novaDiskImageBlocker(image.source)
       : "The selected image is no longer available as a boot source.";
-    return blocker
+    return !image || blocker
       ? mutationFailure(
-          { code: "conflict", message: blocker, retryable: false },
+          {
+            code: "conflict",
+            message: blocker ?? "The selected image is unavailable.",
+            retryable: false,
+          },
           active,
         )
-      : null;
+      : mutationSuccess({
+          data: image,
+          message: "Selected image verified.",
+          scope: active,
+        });
   } catch (error) {
     return mutationFailure(
       error instanceof OpenStackRequestError
@@ -308,8 +324,8 @@ export async function createServerAction(
 
   const payload = parsed.value;
   if (payload.bootSource === "image" || payload.bootSource === "image-volume") {
-    const failure = await checkNovaDiskImage(scope, payload.imageRef);
-    if (failure) return failure;
+    const image = await checkNovaDiskImage(scope, payload.imageRef);
+    if (!image.ok) return image;
   }
   if (payload.bootSource === "volume-snapshot") {
     const snapshot = await getNovaBootSnapshotAction(
@@ -633,27 +649,60 @@ export async function unlockServerAction(
   await performInstanceAction(id, { unlock: null }, regionId);
 }
 
+export async function getNovaRebuildTargetAction(
+  scope: MutationScope,
+  id: unknown,
+) {
+  return readNovaRebuildTarget(scope, id);
+}
+
 export async function rebuildServerAction(
   scope: MutationScope,
   id: string,
   input: RebuildServerInput,
-): Promise<MutationResult<Server>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
+): Promise<MutationResult<{ id: string }>> {
+  const parsedId = parseInput(z.uuid().toLowerCase(), id, scope);
   if (!parsedId.ok) return parsedId.result;
   const parsed = parseInput(rebuildServerSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const payload = parsed.value;
-  const failure = await checkNovaDiskImage(scope, payload.imageRef);
-  if (failure) return failure;
+  const image = await checkNovaDiskImage(scope, payload.imageRef);
+  if (!image.ok) return image;
+  const target = await readNovaRebuildTarget(scope, parsedId.value);
+  if (!target.ok) return target;
+  const { bootVolume, instanceName, apiVersion } = target.data;
+  if (bootVolume) {
+    if (
+      payload.bootVolume?.id !== bootVolume.id ||
+      payload.bootVolume.confirmation !== instanceName
+    ) {
+      return validationFailure(
+        scope,
+        "Confirm the current instance name and boot volume before rebuilding.",
+      );
+    }
+    if (payload.preserveEphemeral)
+      return validationFailure(
+        scope,
+        "Volume-backed rebuild does not preserve ephemeral disks.",
+      );
+    const blocker = novaBootVolumeImageBlocker(image.data, bootVolume.size);
+    if (blocker) return validationFailure(scope, blocker);
+  } else if (payload.bootVolume) {
+    return validationFailure(
+      scope,
+      "The instance's boot source changed. Review it before rebuilding.",
+    );
+  }
 
-  return executeOpenStackMutation<Server>({
+  return executeOpenStackMutation({
     actionLabel: "rebuild this instance",
-    scope,
+    scope: target.scope,
     serviceType: SERVICE_TYPE,
     serviceName: SERVICE_NAME,
     path: `/servers/${encodeURIComponent(parsedId.value)}/action`,
     method: "POST",
-    apiVersion: API_VERSION,
+    apiVersion,
     body: {
       rebuild: {
         imageRef: payload.imageRef,
@@ -667,19 +716,16 @@ export async function rebuildServerAction(
       "/compute",
       "/compute/instances",
       `/compute/instances/${parsedId.value}`,
+      ...(bootVolume ? [`/compute/volumes/${bootVolume.id}`] : []),
     ],
     successMessage: "Instance rebuild requested.",
     transform: (responsePayload) => {
-      if (
-        !responsePayload ||
-        typeof responsePayload !== "object" ||
-        !("server" in responsePayload) ||
-        !responsePayload.server ||
-        typeof responsePayload.server !== "object"
-      ) {
-        throw new Error("Nova did not return the rebuilt server");
-      }
-      return responsePayload.server as Server;
+      const { server } = z
+        .object({ server: z.object({ id: z.uuid().toLowerCase() }) })
+        .parse(responsePayload);
+      if (server.id !== parsedId.value)
+        throw new Error("Nova returned a different instance");
+      return server;
     },
   });
 }

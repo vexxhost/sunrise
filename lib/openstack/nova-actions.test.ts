@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   guard: vi.fn(),
   getGlanceImageChoice: vi.fn(),
   imageEnabled: vi.fn(),
+  rebuildTarget: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -16,6 +17,9 @@ vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
 vi.mock("@/lib/session", () => ({ getSession: vi.fn() }));
+vi.mock("@/lib/openstack/nova-rebuild-target", () => ({
+  readNovaRebuildTarget: mocks.rebuildTarget,
+}));
 vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guard,
 }));
@@ -55,6 +59,9 @@ const networkId = "00000000-0000-4000-8000-000000000001";
 const securityGroupId = "00000000-0000-4000-8000-000000000002";
 const snapshotId = "00000000-0000-4000-8000-000000000003";
 const imageId = "00000000-0000-4000-8000-00000000000a";
+const serverId = "00000000-0000-4000-8000-00000000000b";
+const bootVolumeId = "00000000-0000-4000-8000-00000000000c";
+const bootVolume = { id: bootVolumeId, name: "root", size: 2 };
 const snapshotLaunch = {
   name: "recovered-server",
   networks: { mode: "none" as const },
@@ -84,6 +91,11 @@ describe("Nova mutation actions", () => {
     mocks.guard.mockResolvedValue({ ok: true, context: { scope } });
     mocks.imageEnabled.mockReturnValue(true);
     mocks.getGlanceImageChoice.mockResolvedValue({ id: imageId });
+    mocks.rebuildTarget.mockResolvedValue({
+      ok: true,
+      scope,
+      data: { apiVersion: "compute 2.79", instanceName: "server-name" },
+    });
     mocks.getNovaBootSnapshot.mockResolvedValue({
       ok: true,
       data: { id: snapshotId, size: 8 },
@@ -180,7 +192,7 @@ describe("Nova mutation actions", () => {
     mocks.executeOpenStackMutation.mockClear();
     for (const result of [
       await createServerAction(scope, { ...input, userData: `${userData}a` }),
-      await rebuildServerAction(scope, "server-id", {
+      await rebuildServerAction(scope, serverId, {
         imageRef: imageId,
         userData: `${userData}a`,
       }),
@@ -392,7 +404,7 @@ describe("Nova mutation actions", () => {
         bootSource: "image-volume",
         volumeSize: 1,
       }),
-      await rebuildServerAction(scope, "server-id", { imageRef: imageId }),
+      await rebuildServerAction(scope, serverId, { imageRef: imageId }),
     ];
     for (const result of results) {
       expect(result).toMatchObject({
@@ -413,7 +425,7 @@ describe("Nova mutation actions", () => {
       source: "disk-snapshot",
     });
     await expect(
-      rebuildServerAction(scope, "server-id", {
+      rebuildServerAction(scope, serverId, {
         imageRef: imageId.toUpperCase(),
       }),
     ).resolves.toMatchObject({ ok: true });
@@ -423,6 +435,7 @@ describe("Nova mutation actions", () => {
     );
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
+        apiVersion: "compute 2.79",
         body: { rebuild: expect.objectContaining({ imageRef: imageId }) },
       }),
     );
@@ -436,7 +449,7 @@ describe("Nova mutation actions", () => {
       createServerAction(scope, { ...imageLaunch, networks: { mode: "none" } }),
     ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
     await expect(
-      rebuildServerAction(scope, "server-id", { imageRef: imageId }),
+      rebuildServerAction(scope, serverId, { imageRef: imageId }),
     ).resolves.toMatchObject({
       ok: false,
       error: { code: "permission-denied" },
@@ -453,6 +466,116 @@ describe("Nova mutation actions", () => {
     expect(mocks.getGlanceImageChoice).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
+
+  it("reimages the verified boot volume through Nova without sending capability or confirmation fields", async () => {
+    mocks.rebuildTarget.mockResolvedValue({
+      ok: true,
+      scope,
+      data: {
+        instanceName: "server-name",
+        apiVersion: "compute 2.93",
+        bootVolume,
+      },
+    });
+    mocks.getGlanceImageChoice.mockResolvedValue({
+      id: imageId,
+      disk_format: "raw",
+      size: 2 ** 28,
+    });
+    await expect(
+      rebuildServerAction(scope, serverId, {
+        imageRef: imageId,
+        bootVolume: { id: bootVolumeId, confirmation: "server-name" },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        apiVersion: "compute 2.93",
+        path: `/servers/${serverId}/action`,
+        body: {
+          rebuild: {
+            imageRef: imageId,
+            key_name: undefined,
+            metadata: undefined,
+            preserve_ephemeral: false,
+            user_data: undefined,
+          },
+        },
+        invalidates: expect.arrayContaining([
+          `/compute/volumes/${bootVolumeId}`,
+        ]),
+      }),
+    );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(
+      transform({ server: { id: serverId, adminPass: "not needed" } }),
+    ).toEqual({ id: serverId });
+  });
+
+  it.each([
+    {},
+    { bootVolume: { id: imageId, confirmation: "server-name" } },
+    { bootVolume: { id: bootVolumeId, confirmation: "old-name" } },
+    {
+      bootVolume: { id: bootVolumeId, confirmation: "server-name" },
+      preserveEphemeral: true,
+    },
+  ])(
+    "rejects unconfirmed, stale, or incompatible volume rebuild input %j",
+    async (input) => {
+      mocks.rebuildTarget.mockResolvedValue({
+        ok: true,
+        scope,
+        data: {
+          instanceName: "server-name",
+          apiVersion: "compute 2.93",
+          bootVolume,
+        },
+      });
+      mocks.getGlanceImageChoice.mockResolvedValue({
+        id: imageId,
+        disk_format: "raw",
+        size: 2 ** 28,
+      });
+      await expect(
+        rebuildServerAction(scope, serverId, { imageRef: imageId, ...input }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { disk_format: "qcow2", size: 2 ** 28, virtual_size: 4 * 2 ** 30 },
+    { disk_format: "qcow2", size: 2 ** 28, virtual_size: null },
+    { disk_format: "raw", size: 2 ** 28, min_disk: 3 },
+  ])(
+    "rejects a boot volume image whose required capacity is unsafe: %j",
+    async (image) => {
+      mocks.rebuildTarget.mockResolvedValue({
+        ok: true,
+        scope,
+        data: {
+          instanceName: "server-name",
+          apiVersion: "compute 2.93",
+          bootVolume,
+        },
+      });
+      mocks.getGlanceImageChoice.mockResolvedValue({ id: imageId, ...image });
+      await expect(
+        rebuildServerAction(scope, serverId, {
+          imageRef: imageId,
+          bootVolume: { id: bootVolumeId, confirmation: "server-name" },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   it("maps lifecycle actions to Nova's supported request bodies", async () => {
     await runServerLifecycleAction(scope, "server-a", "hard-reboot");
