@@ -9,7 +9,7 @@ export type ServerStorage = Pick<
 >;
 export type VolumeRole = "root" | "data" | "unknown";
 
-function guestDevice(device: unknown): string | undefined {
+export function normalizeServerDeviceName(device: unknown): string | undefined {
   if (typeof device !== "string") return;
   const name = device.trim().replace(/^\/dev\//, "");
   if (
@@ -24,7 +24,9 @@ export function identifyServerVolumes(
   server: ServerStorage,
   volumesById: ReadonlyMap<string, Pick<Volume, "id" | "attachments">>,
 ) {
-  const rootDevice = guestDevice(server["OS-EXT-SRV-ATTR:root_device_name"]);
+  const rootDevice = normalizeServerDeviceName(
+    server["OS-EXT-SRV-ATTR:root_device_name"],
+  );
   const attachmentsById = new Map<string, VolumeAttachment>();
   const rootMatches = new Set<string>();
 
@@ -37,7 +39,9 @@ export function identifyServerVolumes(
     );
     if (
       rootDevice &&
-      attachments.some(({ device }) => guestDevice(device) === rootDevice)
+      attachments.some(
+        ({ device }) => normalizeServerDeviceName(device) === rootDevice,
+      )
     ) {
       rootMatches.add(id);
     }
@@ -60,7 +64,7 @@ export function identifyServerVolumes(
   );
   const rolesById = new Map<string, VolumeRole>();
   for (const [id, attachment] of attachmentsById) {
-    const device = guestDevice(attachment.device);
+    const device = normalizeServerDeviceName(attachment.device);
     rolesById.set(
       id,
       id === rootVolumeId

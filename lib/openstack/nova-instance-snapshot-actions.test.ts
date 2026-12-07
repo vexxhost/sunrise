@@ -32,6 +32,7 @@ import { instanceSnapshotProgress } from "./nova-instance-snapshot";
 const serverId = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const originalImage = "0c202a0a-6255-4db4-8608-20bf66f8fe27";
 const imageId = "20c140ce-c19d-4c33-84ac-3dac59ec42d0";
+const dataVolumeId = "683228b6-9aa3-4f20-bc39-06638b852f0f";
 const scope = { projectId: "demo", regionId: "RegionOne" };
 const instance = (fields: Record<string, unknown> = {}) => ({
   server: {
@@ -44,6 +45,11 @@ const instance = (fields: Record<string, unknown> = {}) => ({
     ...fields,
   },
 });
+const withDataVolume = {
+  "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+  "os-extended-volumes:volumes_attached": [{ id: dataVolumeId }],
+};
+const dataAttachment = { volumeId: dataVolumeId, serverId, device: "vdb" };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -78,6 +84,7 @@ describe("createInstanceSnapshotAction", () => {
         body: { createImage: { name: "My snapshot" } },
       }),
     );
+    expect(mocks.request).toHaveBeenCalledTimes(1);
     const [{ transform }] = mocks.mutate.mock.calls[0];
     expect(() => transform({ image_id: "invalid" })).toThrow();
     expect(() => transform(null)).toThrow();
@@ -126,6 +133,62 @@ describe("createInstanceSnapshotAction", () => {
     await expect(
       createInstanceSnapshotAction(scope, serverId, "Snapshot"),
     ).resolves.toMatchObject({ ok: false, error: { code } });
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("snapshots the image-backed root after Nova confirms a data volume", async () => {
+    mocks.request
+      .mockResolvedValueOnce(instance(withDataVolume))
+      .mockResolvedValueOnce({ volumeAttachments: [dataAttachment] });
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({ ok: true, data: { imageId } });
+    expect(mocks.request).toHaveBeenCalledTimes(2);
+    expect(mocks.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: `/servers/${serverId}/os-volume_attachments`,
+        apiVersion: "compute 2.45",
+        errorMode: "throw",
+      }),
+    );
+    expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        body: { createImage: { name: "Snapshot" } },
+      }),
+    );
+  });
+
+  it.each([
+    ["root device", [{ ...dataAttachment, device: "vda" }]],
+    ["unknown device", [{ ...dataAttachment, device: "unknown" }]],
+    ["missing device", [{ ...dataAttachment, device: undefined }]],
+    ["volume mismatch", [{ ...dataAttachment, volumeId: imageId }]],
+    ["instance mismatch", [{ ...dataAttachment, serverId: imageId }]],
+    ["truncated list", []],
+    ["duplicate row", [dataAttachment, dataAttachment]],
+  ])(
+    "rejects inconsistent attachment data: %s",
+    async (_label, volumeAttachments) => {
+      mocks.request
+        .mockResolvedValueOnce(instance(withDataVolume))
+        .mockResolvedValueOnce({ volumeAttachments });
+      await expect(
+        createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.mutate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not write when Nova denies read access to volume attachments", async () => {
+    mocks.request
+      .mockResolvedValueOnce(instance(withDataVolume))
+      .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied" },
+    });
     expect(mocks.mutate).not.toHaveBeenCalled();
   });
 

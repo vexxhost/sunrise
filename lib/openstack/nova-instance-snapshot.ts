@@ -1,6 +1,7 @@
 import type { ImageStatus, Server } from "@/types/openstack";
 import { z } from "zod";
 import { novaSingleLineText } from "./nova-instance-identity";
+import { normalizeServerDeviceName } from "./server-volumes";
 
 export const NOVA_SNAPSHOT_IMAGE_ID_MICROVERSION = "2.45";
 export const novaSnapshotName = novaSingleLineText.min(
@@ -13,6 +14,7 @@ type SnapshotSource = Pick<
   | "status"
   | "image"
   | "OS-EXT-STS:task_state"
+  | "OS-EXT-SRV-ATTR:root_device_name"
   | "os-extended-volumes:volumes_attached"
 >;
 
@@ -26,14 +28,17 @@ export function instanceSnapshotBlocker(server: SnapshotSource): string | null {
   ) {
     return "The instance boot source could not be verified.";
   }
-  if (server["os-extended-volumes:volumes_attached"].length > 0) {
-    return "Instance snapshot creation is not available in Sunrise while volumes are attached.";
-  }
   if (
     server["OS-EXT-STS:task_state"] ||
     !["ACTIVE", "SHUTOFF", "PAUSED", "SUSPENDED"].includes(server.status)
   ) {
     return "Wait for an idle running, stopped, paused, or suspended instance before creating a snapshot.";
+  }
+  if (
+    server["os-extended-volumes:volumes_attached"].length > 0 &&
+    !normalizeServerDeviceName(server["OS-EXT-SRV-ATTR:root_device_name"])
+  ) {
+    return "Nova did not report the root device, so the attached volumes cannot be verified as data disks.";
   }
   return null;
 }
