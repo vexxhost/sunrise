@@ -7,12 +7,15 @@ import {
   canResizeServer,
   canResolveServerResize,
   canRunServerLifecycleAction,
+  isServerPowerReadbackPending,
   isServerTransitioning,
   markServersTaskStateIfStatus,
   markServerTaskStateIfStatus,
   markServersDeleting,
   mergeServerUpdates,
   selectServerPollingTargets,
+  serverPollingIds,
+  SERVER_POWER_READBACK_TIMEOUT_MS,
 } from "@/lib/openstack/server-lifecycle";
 import { formatServerActivity } from "@/lib/openstack/server-state";
 import type { Server } from "@/types/openstack";
@@ -48,6 +51,27 @@ describe("server lifecycle availability", () => {
       canRunServerLifecycleAction(
         server("ACTIVE", { "OS-EXT-STS:task_state": "image_uploading" }),
         "hard-reboot",
+      ),
+    ).toBe(false);
+  });
+
+  it("only pauses active instances and unpauses paused instances", () => {
+    expect(canRunServerLifecycleAction(server("ACTIVE"), "pause")).toBe(true);
+    expect(canRunServerLifecycleAction(server("PAUSED"), "pause")).toBe(false);
+    expect(canRunServerLifecycleAction(server("PAUSED"), "unpause")).toBe(true);
+    expect(canRunServerLifecycleAction(server("SUSPENDED"), "unpause")).toBe(
+      false,
+    );
+    expect(
+      canRunServerLifecycleAction(
+        server("PAUSED", { locked: true }),
+        "unpause",
+      ),
+    ).toBe(false);
+    expect(
+      canRunServerLifecycleAction(
+        server("PAUSED", { "OS-EXT-STS:task_state": "unpausing" }),
+        "unpause",
       ),
     ).toBe(false);
   });
@@ -134,6 +158,86 @@ describe("server lifecycle availability", () => {
 describe("server polling updates", () => {
   const first = { id: "server-a", status: "ACTIVE" };
   const second = { id: "server-b", status: "ACTIVE" };
+
+  it("polls accepted IDs even when the first-page refresh loses their rows", () => {
+    const firstPageServer = { ...server("ACTIVE"), id: first.id } as Server;
+    const firstPage = [firstPageServer];
+    const regular = selectServerPollingTargets(firstPage, firstPage, new Set());
+    expect(regular).toEqual([]);
+    expect(
+      serverPollingIds(
+        regular.map(({ id }) => id),
+        [second.id],
+      ),
+    ).toEqual([second.id]);
+    expect(serverPollingIds([first.id, second.id], [second.id])).toEqual([
+      first.id,
+      second.id,
+    ]);
+  });
+
+  it.each([
+    ["ACTIVE", "PAUSED", "pausing"],
+    ["PAUSED", "ACTIVE", "unpausing"],
+  ] as const)(
+    "keeps reading back from %s until Nova reports stable %s",
+    (before, expectedStatus, task) => {
+      const target = { expectedStatus, acceptedAt: 100 };
+      const now = 110;
+      expect(isServerPowerReadbackPending(target, now)).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(before),
+          updatedAt: 105,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus),
+          updatedAt: 99,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus, { "OS-EXT-STS:task_state": task }),
+          updatedAt: 105,
+        }),
+      ).toBe(true);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server(expectedStatus),
+          updatedAt: 105,
+        }),
+      ).toBe(false);
+      expect(
+        isServerPowerReadbackPending(target, now, {
+          server: server("ERROR"),
+          updatedAt: 105,
+        }),
+      ).toBe(false);
+      expect(
+        isServerPowerReadbackPending(
+          target,
+          target.acceptedAt + SERVER_POWER_READBACK_TIMEOUT_MS,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("does not keep polling a server that has finished entering rescue mode", () => {
+    const rescued = { ...server("RESCUE"), id: first.id } as Server;
+    const rescuing = {
+      ...server("RESCUE", { "OS-EXT-STS:task_state": "rescuing" }),
+      id: second.id,
+    } as Server;
+    expect(
+      selectServerPollingTargets(
+        [rescued, rescuing],
+        [rescued, rescuing],
+        new Set(),
+      ),
+    ).toEqual([rescuing]);
+  });
 
   it("preserves the list reference when poll data is unchanged", () => {
     const existing = [first, second];

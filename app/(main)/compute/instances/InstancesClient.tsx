@@ -16,6 +16,7 @@ import type { Server } from "@/types/openstack";
 import {
   CircleStop,
   ListPlus,
+  Pause,
   Play,
   RotateCw,
   Server as ServerIcon,
@@ -23,10 +24,10 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  serverQueryOptions,
   instanceListQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
+import { useServerStatusPolling } from "@/hooks/queries/useServerStatusPolling";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   imageQueryOptions,
@@ -54,7 +55,6 @@ import {
   mergeServerUpdates,
   selectServerPollingTargets,
 } from "@/lib/openstack/server-lifecycle";
-import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
 import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
 import {
   getServerImageId,
@@ -75,7 +75,6 @@ import {
   type NovaServerCollection,
 } from "@/lib/openstack/nova-server-pages";
 
-const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
 
 const IpAddress = ({
@@ -223,38 +222,33 @@ export function InstancesClient({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }, [hasPendingServers]);
 
-  const pollingTargets = useMemo(
+  const transitioningIds = useMemo(
     () =>
       selectServerPollingTargets(
         serversData,
         visiblePageServers,
         pendingDeletionIds,
-      ),
+      ).map(({ id }) => id),
     [pendingDeletionIds, serversData, visiblePageServers],
   );
-  const transitioningUpdates = useQueries({
-    queries: pollingTargets.map((server) => ({
-      ...serverQueryOptions(regionId, projectId, server.id),
-      refetchInterval: TRANSITION_REFETCH_INTERVAL_MS,
-      refetchOnReconnect: false,
-      refetchOnWindowFocus: false,
-    })),
-    combine: collectTransitionUpdates<Server>,
-  });
+  const {
+    acceptedPowerTargets,
+    hasErrors: serverPollingFailed,
+    updates: polledServers,
+    trackAcceptedPowerAction,
+  } = useServerStatusPolling(regionId, projectId, transitioningIds);
 
   useEffect(() => {
-    if (transitioningUpdates.hasErrors) {
+    if (serverPollingFailed) {
       void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
     }
-    if (transitioningUpdates.updates.size) {
+    if (polledServers.size) {
       queryClient.setQueryData<NovaServerCollection>(
         listOptions.queryKey,
         (current) => {
           if (!current) return current;
-          const updated = mergeServerUpdates(
-            current.servers,
-            transitioningUpdates.updates,
-          );
+          const updated = mergeServerUpdates(current.servers, polledServers);
+          if (updated === current.servers) return current;
           return {
             ...current,
             servers: tagFilter
@@ -266,7 +260,13 @@ export function InstancesClient({
         },
       );
     }
-  }, [listOptions.queryKey, queryClient, tagFilter, transitioningUpdates]);
+  }, [
+    listOptions.queryKey,
+    polledServers,
+    queryClient,
+    serverPollingFailed,
+    tagFilter,
+  ]);
 
   const handlePageRowsChange = useCallback((rows: ServerTableRow[]) => {
     setVisiblePageServers(rows);
@@ -286,9 +286,9 @@ export function InstancesClient({
   }, []);
 
   const refreshAfterAction = useCallback(
-    async (action: InstanceMutationKind, completedInstances: Server[]) => {
-      if (action === "delete" && completedInstances.length) {
-        const deletingIds = new Set(completedInstances.map(({ id }) => id));
+    async (action: InstanceMutationKind, acceptedInstances: Server[]) => {
+      if (action === "delete" && acceptedInstances.length) {
+        const deletingIds = new Set(acceptedInstances.map(({ id }) => id));
         setPendingDeletionIds(
           (current) => new Set([...current, ...deletingIds]),
         );
@@ -300,7 +300,7 @@ export function InstancesClient({
               servers: markServersDeleting(current.servers, deletingIds),
             },
         );
-        for (const server of completedInstances) {
+        for (const server of acceptedInstances) {
           queryClient.setQueryData<Server>(
             [regionId, projectId, "server", server.id],
             (current) =>
@@ -312,14 +312,27 @@ export function InstancesClient({
         return;
       }
 
+      trackAcceptedPowerAction(
+        action,
+        acceptedInstances.map(({ id }) => id),
+      );
+
       await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
-      for (const server of completedInstances) {
-        await queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "server", server.id],
-        });
-      }
+      await Promise.all(
+        acceptedInstances.map((server) =>
+          queryClient.invalidateQueries({
+            queryKey: [regionId, projectId, "server", server.id],
+          }),
+        ),
+      );
     },
-    [listOptions.queryKey, projectId, queryClient, regionId],
+    [
+      listOptions.queryKey,
+      projectId,
+      queryClient,
+      regionId,
+      trackAcceptedPowerAction,
+    ],
   );
 
   // Fetch volumes
@@ -572,30 +585,32 @@ export function InstancesClient({
           const status = row.getValue("status");
           const taskState = row.original["OS-EXT-STS:task_state"];
           const transitioning = isServerTransitioning(row.original);
+          const statusLabel = formatServerStatus(status);
+          const powerLabel = formatServerPowerState(
+            row.original["OS-EXT-STS:power_state"],
+          );
           return (
             <div className="space-y-1">
               {transitioning ? (
                 <ProgressStatusBadge
                   label={formatServerActivity(status, taskState)}
-                  title={`Nova status: ${formatServerStatus(status)}`}
+                  title={`Nova status: ${statusLabel}`}
                 />
               ) : (
                 <Badge
                   className="text-xs"
                   variant={serverStatusBadgeVariant(status)}
                 >
-                  <span className="font-bold">
-                    {formatServerStatus(status)}
-                  </span>
+                  <span className="font-bold">{statusLabel}</span>
                 </Badge>
               )}
-              <p className="whitespace-nowrap text-xs text-muted-foreground">
-                {transitioning
-                  ? `${formatServerStatus(status)} · ${formatServerPowerState(row.original["OS-EXT-STS:power_state"])}`
-                  : formatServerPowerState(
-                      row.original["OS-EXT-STS:power_state"],
-                    )}
-              </p>
+              {transitioning || powerLabel !== statusLabel ? (
+                <p className="whitespace-nowrap text-xs text-muted-foreground">
+                  {transitioning && powerLabel !== statusLabel
+                    ? `${statusLabel} · ${powerLabel}`
+                    : powerLabel}
+                </p>
+              ) : null}
             </div>
           );
         },
@@ -715,6 +730,28 @@ export function InstancesClient({
             isDisabled: (rows) =>
               rows.some(
                 (server) => !canRunServerLifecycleAction(server, "stop"),
+              ),
+          },
+          {
+            label: "Pause",
+            icon: Pause,
+            onClick: (rows) => openAction("pause", rows),
+            isDisabled: (rows) =>
+              rows.some(
+                (server) =>
+                  acceptedPowerTargets.has(server.id) ||
+                  !canRunServerLifecycleAction(server, "pause"),
+              ),
+          },
+          {
+            label: "Unpause",
+            icon: Play,
+            onClick: (rows) => openAction("unpause", rows),
+            isDisabled: (rows) =>
+              rows.some(
+                (server) =>
+                  acceptedPowerTargets.has(server.id) ||
+                  !canRunServerLifecycleAction(server, "unpause"),
               ),
           },
           {

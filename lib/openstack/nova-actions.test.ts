@@ -62,6 +62,13 @@ const imageId = "00000000-0000-4000-8000-00000000000a";
 const serverId = "00000000-0000-4000-8000-00000000000b";
 const bootVolumeId = "00000000-0000-4000-8000-00000000000c";
 const bootVolume = { id: bootVolumeId, name: "root", size: 2 };
+const lifecycleTarget = {
+  id: serverId,
+  tenant_id: scope.projectId,
+  status: "ACTIVE",
+  locked: false,
+  "OS-EXT-STS:task_state": null,
+};
 const snapshotLaunch = {
   name: "recovered-server",
   networks: { mode: "none" as const },
@@ -577,16 +584,110 @@ describe("Nova mutation actions", () => {
     },
   );
 
-  it("maps lifecycle actions to Nova's supported request bodies", async () => {
-    await runServerLifecycleAction(scope, "server-a", "hard-reboot");
+  it.each([
+    ["start", "SHUTOFF", { "os-start": null }],
+    ["stop", "ACTIVE", { "os-stop": null }],
+    ["pause", "ACTIVE", { pause: null }],
+    ["unpause", "PAUSED", { unpause: null }],
+    ["soft-reboot", "ACTIVE", { reboot: { type: "SOFT" } }],
+    ["hard-reboot", "ACTIVE", { reboot: { type: "HARD" } }],
+  ] as const)(
+    "checks current state before sending %s",
+    async (action, status, body) => {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...lifecycleTarget, status },
+      });
+      await expect(
+        runServerLifecycleAction(scope, serverId, action),
+      ).resolves.toMatchObject({ ok: true });
+      expect(mocks.openstackRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: `/servers/${serverId}`,
+          regionId: scope.regionId,
+          apiVersion: "compute 2.79",
+          errorMode: "throw",
+        }),
+      );
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope,
+          apiVersion: "compute 2.79",
+          path: `/servers/${serverId}/action`,
+          body,
+          successMessage: expect.stringMatching(/requested\.$/),
+        }),
+      );
+    },
+  );
 
-    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: "/servers/server-a/action",
-        body: { reboot: { type: "HARD" } },
-        successMessage: "Forced reboot requested.",
-      }),
+  it.each([
+    { status: "PAUSED" },
+    { status: "RESCUE" },
+    { locked: true },
+    { "OS-EXT-STS:task_state": "pausing" },
+  ])("rejects pause when the live state has changed: %j", async (fields) => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      server: { ...lifecycleTarget, ...fields },
+    });
+    await expect(
+      runServerLifecycleAction(scope, serverId, "pause"),
+    ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ tenant_id: "different-project" }, "permission-denied"],
+    [{ id: imageId }, "permission-denied"],
+    [{ locked: undefined }, "invalid-response"],
+    [{ "OS-EXT-STS:task_state": undefined }, "invalid-response"],
+  ] as const)(
+    "fails closed when the lifecycle target cannot be verified: %j",
+    async (fields, code) => {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...lifecycleTarget, ...fields },
+      });
+      await expect(
+        runServerLifecycleAction(scope, serverId, "pause"),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not write when Compute is disabled or the live target read fails", async () => {
+    mocks.imageEnabled.mockReturnValueOnce(false);
+    await expect(
+      runServerLifecycleAction(scope, serverId, "pause"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+
+    mocks.openstackRequest.mockRejectedValueOnce(
+      new OpenStackRequestError(404, "Missing"),
     );
+    await expect(
+      runServerLifecycleAction(scope, serverId, "pause"),
+    ).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid IDs and unrecognized action keys before reading from Nova", async () => {
+    for (const [id, action] of [
+      ["invalid-id", "pause"],
+      [serverId, "constructor"],
+      [serverId, "__proto__"],
+    ]) {
+      await expect(
+        runServerLifecycleAction(scope, id, action as never),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+    }
+    expect(mocks.guard).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("maps resize, confirmation, and rollback to guarded Nova mutations", async () => {

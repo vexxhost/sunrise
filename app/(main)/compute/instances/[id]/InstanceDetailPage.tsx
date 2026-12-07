@@ -78,6 +78,7 @@ export async function InstanceDetailPage({
   return (
     <PrefetchHydrationBoundary queries={queries} queryClient={queryClient}>
       <InstanceDetailClient
+        key={`${regionId}:${projectId}:${id}`}
         serverId={id}
         regionId={regionId}
         projectId={projectId}

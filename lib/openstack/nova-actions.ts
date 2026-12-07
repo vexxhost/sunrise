@@ -10,6 +10,7 @@ import {
   mutationErrorForStatus,
   mutationFailure,
   mutationSuccess,
+  normalizeMutationProjectId,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -28,6 +29,10 @@ import {
 } from "./nova-image-source";
 import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+import {
+  canRunServerLifecycleAction,
+  type ServerLifecycleAction,
+} from "./server-lifecycle";
 import type {
   InterfaceAttachment,
   Keypair,
@@ -45,6 +50,19 @@ const SERVICE_NAME = "nova";
 const API_VERSION = "compute 2.79";
 
 const resourceIdSchema = z.string().trim().min(1).max(255);
+const serverIdSchema = z.uuid().toLowerCase();
+const lifecycleTargetSchema = z.object({
+  server: z.object({
+    id: serverIdSchema,
+    tenant_id: z.string().min(1),
+    status: z.string(),
+    locked: z.boolean(),
+    "OS-EXT-STS:task_state": z
+      .string()
+      .nullable()
+      .transform((value) => value ?? undefined),
+  }),
+});
 const imageRefSchema = z.uuid().toLowerCase();
 const serverNameSchema = z.string().trim().min(1).max(255);
 const metadataSchema = z
@@ -182,9 +200,6 @@ export type ResizeServerInput = z.input<typeof resizeServerSchema>;
 export type ServerSecurityGroupInput = z.input<
   typeof serverSecurityGroupSchema
 >;
-export type ServerLifecycleAction =
-  "start" | "stop" | "soft-reboot" | "hard-reboot";
-
 function validationFailure(scope: MutationScope, message: string) {
   return mutationFailure(
     {
@@ -531,7 +546,7 @@ export async function runServerLifecycleAction(
   id: string,
   action: ServerLifecycleAction,
 ): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
+  const parsedId = parseInput(serverIdSchema, id, scope);
   if (!parsedId.ok) return parsedId.result;
 
   const actionConfig = {
@@ -544,6 +559,16 @@ export async function runServerLifecycleAction(
       actionLabel: "stop this instance",
       body: { "os-stop": null },
       message: "Instance stop requested.",
+    },
+    pause: {
+      actionLabel: "pause this instance",
+      body: { pause: null },
+      message: "Instance pause requested.",
+    },
+    unpause: {
+      actionLabel: "unpause this instance",
+      body: { unpause: null },
+      message: "Instance unpause requested.",
     },
     "soft-reboot": {
       actionLabel: "reboot this instance",
@@ -559,16 +584,92 @@ export async function runServerLifecycleAction(
     ServerLifecycleAction,
     { actionLabel: string; body: Record<string, unknown>; message: string }
   >;
-  const config = actionConfig[action];
-  if (!config)
+  if (typeof action !== "string" || !Object.hasOwn(actionConfig, action))
     return validationFailure(scope, "Choose a supported instance action.");
+  const config = actionConfig[action];
+
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), "compute", regionId)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "Compute is unavailable in this region.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+
+  const path = `/servers/${parsedId.value}`;
+  let payload: unknown;
+  try {
+    payload = await openstackRequest({
+      regionId,
+      serviceType: SERVICE_TYPE,
+      serviceName: SERVICE_NAME,
+      apiVersion: API_VERSION,
+      path,
+      errorMode: "throw",
+    });
+  } catch (error) {
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read this instance")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "service-error",
+            message:
+              "Could not check the current instance state. No action was sent.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+  const target = lifecycleTargetSchema.safeParse(payload);
+  if (!target.success) {
+    return mutationFailure(
+      {
+        code: "invalid-response",
+        message:
+          "Nova did not return verifiable instance state. No action was sent.",
+        retryable: true,
+      },
+      active,
+    );
+  }
+  const { server } = target.data;
+  if (
+    server.id !== parsedId.value ||
+    normalizeMutationProjectId(server.tenant_id) !==
+      normalizeMutationProjectId(active.projectId)
+  ) {
+    return mutationFailure(
+      mutationErrorForStatus(403, config.actionLabel),
+      active,
+    );
+  }
+  if (!canRunServerLifecycleAction(server, action)) {
+    return mutationFailure(
+      {
+        code: "conflict",
+        message: `Cannot ${config.actionLabel} in its current state. Refresh and check its status, task, and lock.`,
+        retryable: false,
+      },
+      active,
+    );
+  }
 
   return executeOpenStackMutation({
     actionLabel: config.actionLabel,
-    scope,
+    scope: active,
     serviceType: SERVICE_TYPE,
     serviceName: SERVICE_NAME,
-    path: `/servers/${encodeURIComponent(parsedId.value)}/action`,
+    path: `${path}/action`,
     method: "POST",
     apiVersion: API_VERSION,
     body: config.body,
@@ -579,20 +680,6 @@ export async function runServerLifecycleAction(
     ],
     successMessage: config.message,
   });
-}
-
-export async function pauseServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { pause: null }, regionId);
-}
-
-export async function unpauseServerAction(
-  id: string,
-  regionId?: string,
-): Promise<void> {
-  await performInstanceAction(id, { unpause: null }, regionId);
 }
 
 export async function suspendServerAction(

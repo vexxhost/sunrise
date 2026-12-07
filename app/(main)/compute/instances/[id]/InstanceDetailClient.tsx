@@ -16,6 +16,10 @@ import {
   flavorsQueryOptions,
   serverQueryOptions,
 } from "@/hooks/queries/useServers";
+import {
+  SERVER_STATUS_POLL_INTERVAL_MS,
+  useServerStatusPolling,
+} from "@/hooks/queries/useServerStatusPolling";
 import { instanceNetworkCatalogQueryOptions } from "@/hooks/queries/useNetworks";
 import { useInstanceInterfaces } from "@/hooks/queries/useInstanceInterfaces";
 import { usePathname } from "next/navigation";
@@ -36,8 +40,6 @@ import {
 } from "@/lib/openstack/server-lifecycle";
 import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
-
-const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 
 interface InstanceDetailClientProps {
   serverId: string;
@@ -61,11 +63,16 @@ export function InstanceDetailClient({
   neutronRevisionPreconditions,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
+  const { acceptedPowerTargets, trackAcceptedPowerAction } =
+    useServerStatusPolling(regionId, projectId);
+  const pendingPowerTarget = acceptedPowerTargets.get(serverId);
   const { data: server } = useSuspenseQuery({
     ...serverQueryOptions(regionId, projectId, serverId),
     refetchInterval: (query) =>
-      query.state.data && isServerTransitioning(query.state.data)
-        ? TRANSITION_REFETCH_INTERVAL_MS
+      !pendingPowerTarget &&
+      query.state.data &&
+      isServerTransitioning(query.state.data)
+        ? SERVER_STATUS_POLL_INTERVAL_MS
         : false,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
@@ -112,6 +119,8 @@ export function InstanceDetailClient({
 
   const transitioning = isServerTransitioning(server);
   const taskState = server["OS-EXT-STS:task_state"];
+  const statusLabel = formatServerStatus(server.status);
+  const powerLabel = formatServerPowerState(server["OS-EXT-STS:power_state"]);
 
   return (
     <div className="max-w-screen-xl space-y-4">
@@ -124,20 +133,26 @@ export function InstanceDetailClient({
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-semibold">{server.name}</h1>
-            {transitioning ? (
+            {transitioning || pendingPowerTarget ? (
               <ProgressStatusBadge
                 className="text-sm"
-                label={formatServerActivity(server.status, taskState)}
-                title={`Nova status: ${formatServerStatus(server.status)}`}
+                label={
+                  transitioning
+                    ? formatServerActivity(server.status, taskState)
+                    : pendingPowerTarget?.expectedStatus === "PAUSED"
+                      ? "Pause requested"
+                      : "Unpause requested"
+                }
+                title={`Nova status: ${statusLabel}`}
               />
             ) : (
               <Badge variant={serverStatusBadgeVariant(server.status)}>
-                {formatServerStatus(server.status)}
+                {statusLabel}
               </Badge>
             )}
-            <Badge variant="secondary">
-              {formatServerPowerState(server["OS-EXT-STS:power_state"])}
-            </Badge>
+            {transitioning || powerLabel !== statusLabel ? (
+              <Badge variant="secondary">{powerLabel}</Badge>
+            ) : null}
             {transitioning &&
             Number.isFinite(server.progress) &&
             server.progress > 0 ? (
@@ -152,6 +167,8 @@ export function InstanceDetailClient({
           server={server}
           projectId={projectId}
           regionId={regionId}
+          powerReadbackPending={Boolean(pendingPowerTarget)}
+          onPowerActionAccepted={trackAcceptedPowerAction}
         />
       </div>
       <Tabs
