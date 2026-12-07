@@ -5,7 +5,7 @@ import { makeQueryClient } from "@/lib/query-client";
 
 let browserQueryClient: ReturnType<typeof makeQueryClient> | undefined;
 
-function getQueryClient() {
+export function getAppQueryClient() {
   if (isServer) {
     return makeQueryClient();
   }
@@ -15,11 +15,9 @@ function getQueryClient() {
 }
 
 export function Client({ children }: { children: React.ReactNode }) {
-  const queryClient = getQueryClient();
+  const queryClient = getAppQueryClient();
 
   return (
-    <QueryClientProvider client={queryClient}>
-      {children}
-    </QueryClientProvider>
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
 }

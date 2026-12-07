@@ -28,6 +28,7 @@ import {
 } from "@/components/Instance/InstanceLifecycleDialog";
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
+import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
 import { InstanceResizeDialog } from "@/components/Instance/InstanceResizeDialog";
 import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecurityGroupsDialog";
 import { InstanceTagsDialog } from "@/components/Instance/InstanceTagsDialog";
@@ -64,6 +65,12 @@ import {
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import { keypairsQueryOptions } from "@/hooks/queries/useServers";
+import { getAppQueryClient } from "@/components/Providers/Client";
+import {
+  globalSearchIndexKey,
+  type GlobalSearchIndex,
+} from "@/lib/global-search";
+import type { InstanceIdentity } from "@/lib/openstack/nova-instance-identity";
 import {
   confirmResizeServerAction,
   rebuildServerAction,
@@ -103,6 +110,7 @@ export function InstanceDetailActions({
     useState<InstanceMutationKind | null>(null);
   const [rebuildOpen, setRebuildOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
+  const [identityOpen, setIdentityOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [attachVolumeOpen, setAttachVolumeOpen] = useState(false);
   const [securityGroupsOpen, setSecurityGroupsOpen] = useState(false);
@@ -331,6 +339,28 @@ export function InstanceDetailActions({
   };
 
   const transitioning = isServerTransitioning(server);
+  const onIdentitySaved = (identity: InstanceIdentity) => {
+    queryClient.setQueryData<Server>(
+      [regionId, projectId, "server", server.id],
+      (current) => current && { ...current, ...identity },
+    );
+    const appQueryClient = getAppQueryClient();
+    const key = globalSearchIndexKey(regionId, projectId);
+    appQueryClient.setQueryData<GlobalSearchIndex>(
+      key,
+      (index) =>
+        index && {
+          ...index,
+          resources: index.resources.map((resource) =>
+            resource.kind === "instance" && resource.id === server.id
+              ? { ...resource, name: identity.name }
+              : resource,
+          ),
+        },
+    );
+    void appQueryClient.invalidateQueries({ queryKey: key, exact: true });
+    setIdentityOpen(false);
+  };
   const resizeAwaitingDecision = canResolveServerResize(server);
   const attachmentChangesAvailable = canModifyServerAttachments(server);
   const PrimaryIcon = primaryAction?.icon;
@@ -423,6 +453,13 @@ export function InstanceDetailActions({
             <DropdownMenuLabel className="text-xs text-muted-foreground">
               Configuration
             </DropdownMenuLabel>
+            <DropdownMenuItem
+              disabled={transitioning || !regionId || !projectId}
+              onClick={() => setIdentityOpen(true)}
+            >
+              <Pencil className="size-4" />
+              Edit details
+            </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!canResizeServer(server)}
               onClick={() => setResizeOpen(true)}
@@ -518,6 +555,17 @@ export function InstanceDetailActions({
         regionId={regionId}
         server={server}
       />
+
+      {identityOpen && regionId && projectId ? (
+        <InstanceIdentityDialog
+          key={`${regionId}:${projectId}:${server.id}`}
+          server={server}
+          projectId={projectId}
+          regionId={regionId}
+          onClose={() => setIdentityOpen(false)}
+          onSaved={onIdentitySaved}
+        />
+      ) : null}
 
       {tagsOpen ? (
         <InstanceTagsDialog
