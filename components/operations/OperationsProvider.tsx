@@ -30,6 +30,7 @@ import {
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
 import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-actions";
+import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 
@@ -40,6 +41,7 @@ const readOperationStatus = {
   "volume-create": getCinderVolumeCreateStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
   "dns-zone-create": getDesignateZoneCreateStatusAction,
+  "manila-share-create": getManilaShareCreateStatus,
 };
 
 const OperationsContext = createContext<{

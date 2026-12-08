@@ -9,6 +9,7 @@ import {
   mutationErrorForStatus,
   mutationFailure,
   mutationSuccess,
+  normalizeMutationProjectId,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -368,14 +369,14 @@ async function readMutationResource<T>(
 export async function createShareAction(
   scope: MutationScope,
   input: CreateShareInput,
-): Promise<MutationResult<ManilaShare>> {
+): Promise<MutationResult<{ shareId: string }>> {
   const guarded = await activeMutationScope(scope);
   if (!guarded.ok) return guarded.result;
   const parsed = parseInput(createShareSchema, input, guarded.context.scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
 
-  return executeOpenStackMutation<ManilaShare>({
+  return executeOpenStackMutation({
     actionLabel: "create a share",
     scope: guarded.context.scope,
     ...MANILA_SERVICE,
@@ -397,7 +398,17 @@ export async function createShareAction(
     },
     invalidates: ["/shared-file-systems", "/shared-file-systems/shares"],
     successMessage: `Share ${value.name} is being created.`,
-    transform: shareFromPayload,
+    transform: (payload) => {
+      const share = shareFromPayload(payload);
+      if (
+        share?.project_id &&
+        normalizeMutationProjectId(share.project_id) !==
+          normalizeMutationProjectId(guarded.context.scope.projectId)
+      ) {
+        throw new Error("Manila returned a share owned by another project");
+      }
+      return { shareId: z.uuid().toLowerCase().parse(share?.id) };
+    },
   });
 }
 

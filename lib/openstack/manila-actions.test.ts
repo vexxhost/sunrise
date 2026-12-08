@@ -183,6 +183,17 @@ describe("Manila mutation actions", () => {
         },
       }),
     );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
+    expect(
+      transform({
+        share: { id: id.toUpperCase(), project_id: scope.projectId },
+      }),
+    ).toEqual({ shareId: id });
+    expect(() =>
+      transform({ share: { id, project_id: "another-project" } }),
+    ).toThrow();
+    expect(() => transform({ share: { id: "invalid" } })).toThrow();
   });
 
   it("chooses the resize action from the server-side current size", async () => {
