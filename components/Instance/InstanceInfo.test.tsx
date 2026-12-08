@@ -1,8 +1,20 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { InstanceInfo } from "@/components/Instance/InstanceInfo";
+import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
+import {
+  mutationErrorForStatus,
+  mutationFailure,
+  mutationSuccess,
+} from "@/lib/mutations";
 import type { Server } from "@/types/openstack";
+
+vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
+  getNovaServerGroup: vi.fn(),
+  listNovaServerGroups: vi.fn(),
+}));
 
 function server(overrides: Partial<Server> = {}) {
   return {
@@ -42,5 +54,73 @@ describe("instance information", () => {
 
     expect(markup).toContain("Tags");
     expect(markup).not.toContain("env:test");
+  });
+
+  it("distinguishes no group membership from membership Nova did not report", () => {
+    const empty = renderToStaticMarkup(
+      <InstanceInfo server={server({ server_groups: [] })} />,
+    );
+    const unknown = renderToStaticMarkup(<InstanceInfo server={server()} />);
+    expect(empty).toContain("No server group");
+    expect(unknown).toContain("Not reported");
+    expect(unknown).not.toContain("No server group");
+  });
+
+  it("links only resolved groups and preserves an unavailable group's copyable ID", () => {
+    const client = new QueryClient();
+    const scope = { projectId: "project-a", regionId: "RegionOne" };
+    const groupId = "00000000-0000-4000-8000-00000000001a";
+    const unavailableId = "00000000-0000-4000-8000-00000000001b";
+    client.setQueryData(
+      serverGroupQueryOptions(scope, groupId).queryKey,
+      mutationSuccess({
+        data: {
+          id: groupId,
+          name: "spread workers",
+          policy: "anti-affinity",
+          project_id: scope.projectId,
+          members: ["server-a"],
+          rules: { max_server_per_host: 2 },
+        },
+        message: "Server group loaded.",
+        scope,
+      }),
+    );
+    client.setQueryData(
+      serverGroupQueryOptions(scope, unavailableId).queryKey,
+      mutationFailure(
+        mutationErrorForStatus(404, "find the server group"),
+        scope,
+      ),
+    );
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <InstanceInfo
+          {...scope}
+          server={server({
+            server_groups: [groupId, groupId.toUpperCase(), unavailableId],
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    const href = `href="/compute/server-groups/${groupId}"`;
+    expect(markup.split(href)).toHaveLength(2);
+    expect(markup).toContain("spread workers");
+    expect(markup).toContain("Max 2 per host");
+    expect(markup).not.toContain(
+      `href="/compute/server-groups/${unavailableId}"`,
+    );
+    expect(markup).toContain(unavailableId);
+    expect(markup).toContain("Copy server group ID");
+    expect(markup).toContain("Retry server group details");
+    expect(markup).toContain("Group details unavailable");
+  });
+
+  it("does not make links from invalid membership IDs", () => {
+    const markup = renderToStaticMarkup(
+      <InstanceInfo server={server({ server_groups: ["malformed-id"] })} />,
+    );
+    expect(markup).toContain("Not reported");
+    expect(markup).not.toContain("/compute/server-groups/");
   });
 });

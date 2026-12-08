@@ -7,6 +7,10 @@ import type { Image, Server, Volume } from "@/types/openstack";
 import { InstanceOverview } from "./InstanceOverview";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
+vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
+  getNovaServerGroup: vi.fn(),
+  listNovaServerGroups: vi.fn(),
+}));
 vi.mock("@/lib/openstack/cinder-actions", () => ({
   detachVolumeAction: vi.fn(),
   updateVolumeAttachmentAction: vi.fn(),
