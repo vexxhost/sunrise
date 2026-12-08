@@ -3,6 +3,7 @@ import {
   addOperationMessage,
   messagesForScope,
   operationKey,
+  operationMessageDetails,
   settleOperationMessage,
   type OperationMessage,
 } from "./operation-messages";
@@ -10,13 +11,15 @@ import {
 const baseScope = { regionId: "RegionOne", projectId: "project-a" };
 
 function launch(instanceId: string, scope = baseScope): OperationMessage {
-  return {
-    key: operationKey(scope, instanceId),
-    service: "compute",
-    action: "launch",
-    instanceId,
+  const request = {
+    kind: "instance-launch" as const,
+    resourceId: instanceId,
     scope,
     name: "launch-test",
+  };
+  return {
+    ...request,
+    key: operationKey(request),
     acceptedAt: 0,
     state: "pending",
     unread: false,
@@ -54,6 +57,38 @@ describe("operation message history", () => {
     expect(settleOperationMessage(completed, item.key, "failed")).toBe(
       completed,
     );
+  });
+
+  it("keeps a volume and an instance with the same ID as separate operations", () => {
+    const instance = launch("id-a");
+    const target = { ...instance, kind: "volume-create" as const };
+    const volume = { ...target, key: operationKey(target) };
+    const history = addOperationMessage([instance], volume);
+    expect(history).toHaveLength(2);
+    const resolved = settleOperationMessage(history, volume.key, "succeeded");
+    expect(resolved.map(({ state }) => state)).toEqual([
+      "succeeded",
+      "pending",
+    ]);
+    expect(operationMessageDetails(resolved[0])).toEqual({
+      title: "Volume ready",
+      serviceName: "Block Storage",
+      href: "/compute/volumes/id-a",
+      actionLabel: "View volume",
+    });
+    expect(
+      operationMessageDetails({ ...volume, state: "failed" }),
+    ).toMatchObject({
+      title: "Volume creation failed",
+      href: "/compute/volumes/id-a",
+    });
+    expect(
+      operationMessageDetails({ ...instance, state: "failed" }),
+    ).toMatchObject({
+      title: "Instance launch failed",
+      href: "/compute/instances/id-a/action-log",
+      actionLabel: "View activity",
+    });
   });
 
   it("bounds completed history without dropping pending operations", () => {

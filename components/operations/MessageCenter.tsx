@@ -17,7 +17,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import {
-  operationMessageTitle,
+  operationMessageDetails,
   type OperationMessage,
 } from "@/lib/operation-messages";
 import { useOperations } from "./OperationsProvider";
@@ -37,25 +37,25 @@ function MessageEntry({
   onNavigate: () => void;
 }) {
   const { icon: Icon, color } = icons[message.state];
-  const detail = `/compute/instances/${encodeURIComponent(message.instanceId)}`;
+  const details = operationMessageDetails(message);
   return (
     <li className="flex items-start gap-2.5 px-3 py-3">
       <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium">
-          {operationMessageTitle(message.state)}
-        </p>
+        <p className="text-sm font-medium">{details.title}</p>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {message.name}
         </p>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-xs text-muted-foreground">Compute</span>
+          <span className="text-xs text-muted-foreground">
+            {details.serviceName}
+          </span>
           <Link
-            href={`${detail}/${message.state === "failed" ? "action-log" : "overview"}`}
+            href={details.href}
             onClick={onNavigate}
             className="text-xs font-medium underline-offset-4 hover:underline"
           >
-            {message.state === "failed" ? "View activity" : "View instance"}
+            {details.actionLabel}
           </Link>
         </div>
       </div>

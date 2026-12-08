@@ -228,7 +228,7 @@ export function InstanceActions({
   regionId,
 }: InstanceActionsProps) {
   const queryClient = useQueryClient();
-  const { registerLaunch } = useOperations();
+  const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const tabBodyRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(initiallyOpen);
@@ -897,12 +897,13 @@ export function InstanceActions({
       }
 
       if (result.data.instanceId && result.scope.regionId) {
-        registerLaunch({
+        registerOperation({
+          kind: "instance-launch",
           scope: {
             regionId: result.scope.regionId,
             projectId: result.scope.projectId,
           },
-          instanceId: result.data.instanceId,
+          resourceId: result.data.instanceId,
           name: form.name.trim(),
           requestId: result.requestId,
         });

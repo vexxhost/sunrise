@@ -200,12 +200,12 @@ async function snapshotRequestOptions(scope: MutationScope, volumeId: string) {
 export async function createVolumeAction(
   scope: MutationScope,
   input: CreateVolumeInput,
-): Promise<MutationResult<Volume>> {
+): Promise<MutationResult<{ volumeId?: string }>> {
   const parsed = parseInput(volumeCreateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
 
-  return executeOpenStackMutation<Volume>({
+  return executeOpenStackMutation<{ volumeId?: string }>({
     actionLabel: "create a volume",
     scope,
     ...CINDER_SERVICE,
@@ -224,10 +224,17 @@ export async function createVolumeAction(
     invalidates: ["/compute", "/compute/volumes"],
     successMessage: `Volume ${value.name} is being created.`,
     transform: (payload) => {
-      if (!payload || typeof payload !== "object" || !("volume" in payload)) {
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        !("volume" in payload) ||
+        !payload.volume ||
+        typeof payload.volume !== "object"
+      ) {
         throw new Error("Cinder did not return the created volume");
       }
-      return payload.volume as Volume;
+      const { id } = payload.volume as { id?: unknown };
+      return { volumeId: z.uuid().toLowerCase().safeParse(id).data };
     },
   });
 }

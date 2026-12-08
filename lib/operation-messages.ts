@@ -1,16 +1,21 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export type OperationScope = { projectId: string; regionId: string };
-export type OperationOutcome = "succeeded" | "failed" | "unverified";
+export type OperationObservation = "pending" | "succeeded" | "failed";
+export type OperationOutcome =
+  Exclude<OperationObservation, "pending"> | "unverified";
 
-export type OperationMessage = {
-  key: string;
-  scope: OperationScope;
-  service: "compute";
-  action: "launch";
-  instanceId: string;
+export type OperationRequest = {
+  kind: "instance-launch" | "volume-create";
+  resourceId: string;
   name: string;
+  scope: OperationScope;
   requestId?: string;
+};
+
+export type OperationMessage = OperationRequest & {
+  key: string;
   acceptedAt: number;
   state: "pending" | OperationOutcome;
   unread: boolean;
@@ -25,13 +30,8 @@ export function operationScopeKey(scope: OperationScope) {
   ]);
 }
 
-export function operationKey(scope: OperationScope, instanceId: string) {
-  return JSON.stringify([
-    operationScopeKey(scope),
-    "compute",
-    "launch",
-    instanceId,
-  ]);
+export function operationKey({ scope, kind, resourceId }: OperationRequest) {
+  return JSON.stringify([operationScopeKey(scope), kind, resourceId]);
 }
 
 export function messagesForScope(
@@ -69,15 +69,27 @@ export function settleOperationMessage(
   ];
 }
 
-export function operationMessageTitle(state: OperationMessage["state"]) {
-  switch (state) {
-    case "pending":
-      return "Instance launch requested";
-    case "succeeded":
-      return "Instance ready";
-    case "failed":
-      return "Instance launch failed";
-    case "unverified":
-      return "Instance launch not verified";
-  }
+export function operationMessageDetails({
+  kind,
+  resourceId,
+  state,
+}: OperationMessage) {
+  const instance = kind === "instance-launch";
+  const resource = instance ? "Instance" : "Volume";
+  const action = instance ? "launch" : "creation";
+  const showActivity = instance && state === "failed";
+  const href = resourceDetailHref(instance ? "instance" : "volume", resourceId);
+  return {
+    title:
+      state === "succeeded"
+        ? `${resource} ready`
+        : `${resource} ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+    serviceName: instance ? "Compute" : "Block Storage",
+    href: showActivity ? href.replace(/\/overview$/, "/action-log") : href,
+    actionLabel: showActivity
+      ? "View activity"
+      : instance
+        ? "View instance"
+        : "View volume",
+  };
 }

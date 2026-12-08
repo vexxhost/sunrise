@@ -98,6 +98,18 @@ describe("Cinder mutation actions", () => {
     );
   });
 
+  it("returns only a validated volume ID for operation tracking", async () => {
+    const volumeId = "3735a710-d548-4138-8bda-8a0a6037f67d";
+    await createVolumeAction(scope, { name: "database", size: 20 });
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(
+      transform({ volume: { id: volumeId.toUpperCase(), host: "internal" } }),
+    ).toEqual({ volumeId });
+    expect(transform({ volume: { id: "invalid" } })).toEqual({
+      volumeId: undefined,
+    });
+  });
+
   it("uses modern snapshot semantics without a force flag", async () => {
     mocks.openstackRequest.mockResolvedValue({
       volume: { status: "in-use" },
