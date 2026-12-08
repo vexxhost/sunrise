@@ -19,43 +19,41 @@ import {
   addOperationMessage,
   messagesForScope,
   operationKey,
-  operationMessageTitle,
+  operationMessageDetails,
   operationScopeKey,
   settleOperationMessage,
   type OperationMessage,
   type OperationOutcome,
-  type OperationScope,
+  type OperationRequest,
 } from "@/lib/operation-messages";
+import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
 import { getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 
 const POLL_INTERVAL = 5_000;
-const LAUNCH_DEADLINE = 10 * 60_000;
-
-type LaunchRequest = {
-  scope: OperationScope;
-  instanceId: string;
-  name: string;
-  requestId?: string;
+const READBACK_DEADLINE = 10 * 60_000;
+const readOperationStatus = {
+  "instance-launch": getNovaLaunchStatus,
+  "volume-create": getCinderVolumeCreateStatus,
 };
 
 const OperationsContext = createContext<{
   messages: OperationMessage[];
-  registerLaunch: (request: LaunchRequest) => void;
+  registerOperation: (request: OperationRequest) => void;
   markSeen: () => void;
 } | null>(null);
 
-function LaunchObserver({
+function OperationObserver({
   message,
   onOutcome,
 }: {
   message: OperationMessage;
   onOutcome: (message: OperationMessage, outcome: OperationOutcome) => void;
 }) {
-  const { scope, instanceId, key, acceptedAt } = message;
+  const { scope, kind, resourceId, key, acceptedAt } = message;
   const reported = useRef(false);
   const query = useQuery({
-    queryKey: ["operation-launch-status", key],
-    queryFn: () => getNovaLaunchStatus(scope, instanceId),
+    queryKey: ["operation-status", key],
+    queryFn: () => readOperationStatus[kind](scope, resourceId),
     refetchInterval: ({ state: { data } }) =>
       data?.ok === true && data.data !== "pending"
         ? false
@@ -91,7 +89,7 @@ function LaunchObserver({
   useEffect(() => {
     const timer = window.setTimeout(
       () => report("unverified"),
-      Math.max(POLL_INTERVAL, acceptedAt + LAUNCH_DEADLINE - Date.now()),
+      Math.max(POLL_INTERVAL, acceptedAt + READBACK_DEADLINE - Date.now()),
     );
     return () => window.clearTimeout(timer);
   }, [acceptedAt, report]);
@@ -134,27 +132,21 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     };
   }, [scopeKey]);
 
-  const registerLaunch = useCallback(
-    ({ scope, instanceId, name, requestId }: LaunchRequest) => {
-      const message: OperationMessage = {
-        key: operationKey(scope, instanceId),
-        scope,
-        service: "compute",
-        action: "launch",
-        instanceId,
-        name,
-        requestId:
-          requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(requestId)
-            ? requestId
-            : undefined,
-        acceptedAt: Date.now(),
-        state: "pending",
-        unread: false,
-      };
-      setHistory((current) => addOperationMessage(current, message));
-    },
-    [],
-  );
+  const registerOperation = useCallback((request: OperationRequest) => {
+    const { requestId } = request;
+    const message: OperationMessage = {
+      ...request,
+      key: operationKey(request),
+      requestId:
+        requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(requestId)
+          ? requestId
+          : undefined,
+      acceptedAt: Date.now(),
+      state: "pending",
+      unread: false,
+    };
+    setHistory((current) => addOperationMessage(current, message));
+  }, []);
 
   const onOutcome = useCallback(
     (message: OperationMessage, outcome: OperationOutcome) => {
@@ -172,7 +164,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           : outcome === "failed"
             ? toast.error
             : toast.warning;
-      show(operationMessageTitle(outcome), {
+      show(operationMessageDetails({ ...message, state: outcome }).title, {
         id: message.key,
         toasterId: scopeKey,
         description: message.name,
@@ -194,7 +186,9 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, [scopeKey]);
 
   return (
-    <OperationsContext.Provider value={{ messages, registerLaunch, markSeen }}>
+    <OperationsContext.Provider
+      value={{ messages, registerOperation, markSeen }}
+    >
       {children}
       {scopeKey ? (
         <Toaster
@@ -214,7 +208,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       ) : null}
       {messages.map((message) =>
         message.state === "pending" ? (
-          <LaunchObserver
+          <OperationObserver
             key={message.key}
             message={message}
             onOutcome={onOutcome}

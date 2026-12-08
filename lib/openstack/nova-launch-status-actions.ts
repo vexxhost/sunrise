@@ -12,6 +12,7 @@ import {
   type MutationScope,
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
+import type { OperationObservation } from "@/lib/operation-messages";
 import { openstackRequest } from "./request-server";
 
 const instanceId = z.uuid().toLowerCase();
@@ -27,7 +28,7 @@ const launchObservation = z.object({
 export async function getNovaLaunchStatus(
   scope: MutationScope,
   id: unknown,
-): Promise<MutationResult<"pending" | "succeeded" | "failed">> {
+): Promise<MutationResult<OperationObservation>> {
   const requestedId = instanceId.safeParse(id);
   if (!requestedId.success) {
     return mutationFailure(

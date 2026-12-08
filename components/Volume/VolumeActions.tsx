@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { HardDrive, Plus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,6 +62,7 @@ export function VolumeActions({
   regionId,
 }: VolumeActionsProps) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const [open, setOpen] = useState(initiallyOpen);
   const [form, setForm] = useState(INITIAL_FORM);
@@ -134,6 +136,19 @@ export function VolumeActions({
       if (!result.ok) {
         setError(result.error.message);
         return;
+      }
+
+      if (result.data.volumeId && result.scope.regionId) {
+        registerOperation({
+          kind: "volume-create",
+          scope: {
+            regionId: result.scope.regionId,
+            projectId: result.scope.projectId,
+          },
+          resourceId: result.data.volumeId,
+          name: form.name.trim(),
+          requestId: result.requestId,
+        });
       }
 
       setDialogOpen(false);
