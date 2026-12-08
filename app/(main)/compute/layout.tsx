@@ -28,6 +28,12 @@ const computeSidebarSections: Array<{
         policyService: "compute",
       },
       {
+        name: "Server Groups",
+        href: "/compute/server-groups",
+        icon: "Boxes",
+        policyService: "compute",
+      },
+      {
         name: "Instance Flavors",
         href: "/compute/instance-flavors",
         icon: "Cpu",

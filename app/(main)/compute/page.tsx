@@ -1,4 +1,5 @@
 import {
+  Boxes,
   Camera,
   Cpu,
   HardDrive,
@@ -92,6 +93,7 @@ export default async function ComputePage() {
   const compute = serviceById.get("compute");
   const storage = serviceById.get("storage");
   const instances = metricSummary(compute, "instances");
+  const serverGroups = metricSummary(compute, "server_groups");
   const volumes = metricSummary(storage, "volumes");
   const snapshots = metricSummary(storage, "snapshots");
   const keyPairs =
@@ -130,6 +132,13 @@ export default async function ComputePage() {
               "Inspect virtual machines, status, addresses, and console access.",
             meta: currentMeta(instances),
             createAction: createById.get("instance"),
+          },
+          {
+            name: "Server groups",
+            href: "/compute/server-groups",
+            icon: Boxes,
+            description: "Manage placement policies for groups of instances.",
+            meta: currentMeta(serverGroups),
           },
           {
             name: "Instance flavors",

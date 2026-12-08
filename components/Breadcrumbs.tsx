@@ -39,6 +39,7 @@ const serviceNames: Record<string, string> = {
   templates: "Templates",
   topology: "Topology",
   instances: "Instances",
+  "server-groups": "Server Groups",
   instance: "Instance",
   "instance-flavors": "Instance Flavors",
   networks: "Networks",
