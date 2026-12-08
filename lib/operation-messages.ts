@@ -31,6 +31,14 @@ const operationKinds = {
     detailKind: "load-balancer",
     actionLabel: "View load balancer",
   },
+  "dns-zone-create": {
+    resource: "DNS zone",
+    action: "creation",
+    successTitle: "DNS zone created",
+    serviceName: "DNS",
+    detailKind: "dns-zone",
+    actionLabel: "View zone",
+  },
 } as const;
 
 export type OperationRequest = {

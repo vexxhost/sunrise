@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultServicePolicy } from "@/lib/service-policy";
 
@@ -31,6 +32,7 @@ import {
   DesignateRecordsetCursorError,
   getDesignateProjectLimits,
   getDesignateZone,
+  getDesignateZoneCreateStatus,
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
@@ -868,6 +870,111 @@ describe("Designate project reads", () => {
     expect(mocks.openstackRequest).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["PRIMARY", "PENDING", "CREATE", "pending"],
+    ["PRIMARY", "ACTIVE", "CREATE", "pending"],
+    ["PRIMARY", "ACTIVE", "NONE", "succeeded"],
+    ["SECONDARY", "ACTIVE", "NONE", "succeeded"],
+    ["PRIMARY", "ERROR", "CREATE", "failed"],
+    ["PRIMARY", "ERROR", "UPDATE", "pending"],
+    ["PRIMARY", "ERROR", "DELETE", "pending"],
+  ])("observes %s %s/%s as %s", async (type, status, action, expected) => {
+    const versioned = `${endpoint}v2/`;
+    mocks.getServiceEndpoint.mockResolvedValueOnce(versioned);
+    mocks.openstackRequest.mockResolvedValueOnce({
+      ...zone,
+      type,
+      status,
+      action,
+      email: "private@example.test",
+    });
+    const result = await getDesignateZoneCreateStatus(
+      scope,
+      firstId.toUpperCase(),
+    );
+    expect(result).toMatchObject({ ok: true, data: expected, scope });
+    expect(JSON.stringify(result)).not.toContain("private@example.test");
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: `/zones/${firstId}`,
+        endpointOverride: versioned,
+        regionId: scope.regionId,
+      }),
+    );
+  });
+
+  it.each([{ id: secondId }, { project_id: "another-project", shared: true }])(
+    "does not settle creation for a mismatched or shared zone (%j)",
+    async (override) => {
+      mocks.openstackRequest.mockResolvedValueOnce({ ...zone, ...override });
+      await expect(
+        getDesignateZoneCreateStatus(scope, firstId),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "service-unavailable", retryable: true },
+      });
+    },
+  );
+
+  it("does not read zone creation status with invalid ID, changed scope or disabled DNS", async () => {
+    await expect(
+      getDesignateZoneCreateStatus(scope, "invalid"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    await expect(
+      getDesignateZoneCreateStatus(
+        { ...scope, regionId: "RegionTwo" },
+        firstId,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "context-changed" },
+    });
+    mocks.getServicePolicy.mockReturnValue({
+      ...defaultServicePolicy,
+      disabledServices: ["dns"],
+    });
+    await expect(
+      getDesignateZoneCreateStatus(scope, firstId),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable", retryable: false },
+    });
+    expect(mocks.getServiceEndpoint).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [404, "service-unavailable", true],
+    [403, "permission-denied", false],
+  ])(
+    "treats a %s read as unverified, not failed",
+    async (status, code, retryable) => {
+      mocks.openstackRequest.mockRejectedValueOnce(
+        new OpenStackRequestError(status, "read failed"),
+      );
+      await expect(
+        getDesignateZoneCreateStatus(scope, firstId),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code, retryable },
+      });
+    },
+  );
+
+  it("preserves auth redirects during creation readback", async () => {
+    mocks.openstackRequest.mockImplementationOnce(() =>
+      redirect("/auth/refresh"),
+    );
+    await expect(
+      getDesignateZoneCreateStatus(scope, firstId),
+    ).rejects.toMatchObject({
+      digest: expect.stringContaining(";/auth/refresh;"),
+    });
+  });
+
   it("shares the zone version with list edits but keeps other optional properties in details", async () => {
     const secondary = {
       ...zone,
@@ -980,7 +1087,9 @@ describe("Designate project reads", () => {
       }),
     );
     const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
-    expect(transform(zone)).toEqual({ id: firstId });
+    expect(transform(zone)).toEqual({ id: firstId, name: zone.name });
+    expect(() => transform({ ...zone, name: "other.test." })).toThrow();
+    expect(() => transform({ ...zone, type: "SECONDARY" })).toThrow();
     expect(() =>
       transform({ ...zone, project_id: "another-project" }),
     ).toThrow();
@@ -1194,7 +1303,7 @@ describe("Designate project reads", () => {
       }),
     );
     const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
-    expect(transform(secondary)).toEqual({ id: firstId });
+    expect(transform(secondary)).toEqual({ id: firstId, name: secondary.name });
     expect(() => transform(zone)).toThrow();
     expect(() => transform({ ...secondary, name: "other.test." })).toThrow();
     expect(() => transform({ ...secondary, project_id: "another" })).toThrow();

@@ -7,6 +7,7 @@ import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
   mutationFailure,
+  mutationSuccess,
   type MutationFailure,
   type MutationResult,
 } from "@/lib/mutations";
@@ -37,6 +38,7 @@ import {
   serviceVersionedPath,
 } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
+import type { OperationObservation } from "@/lib/operation-messages";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession, normalizeProjectId } from "@/lib/session";
 
@@ -424,6 +426,65 @@ export async function getDesignateZone(scope: Scope, zoneId: string) {
   return zoneDetailsSchema.parse(payload);
 }
 
+export async function getDesignateZoneCreateStatus(
+  scope: Scope,
+  zoneId: unknown,
+): Promise<MutationResult<OperationObservation>> {
+  const id = uuid.safeParse(zoneId);
+  if (!id.success) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message: "Invalid zone ID.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  if (!isServiceEnabled(getServicePolicy(), "dns", active.regionId)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "DNS is unavailable.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+  try {
+    const { read } = await resolveDesignate(active);
+    const { zone } = await readOwnedZone(read, active, id.data);
+    return mutationSuccess({
+      data:
+        zone.status === "ACTIVE" && zone.action === "NONE"
+          ? "succeeded"
+          : zone.status === "ERROR" && zone.action === "CREATE"
+            ? "failed"
+            : "pending",
+      message: "DNS zone creation status checked.",
+      scope: active,
+    });
+  } catch (error) {
+    unstable_rethrow(error);
+    const forbidden =
+      error instanceof OpenStackRequestError && error.status === 403;
+    return mutationFailure(
+      {
+        code: forbidden ? "permission-denied" : "service-unavailable",
+        message: "Could not verify DNS zone creation status.",
+        retryable: !forbidden,
+      },
+      active,
+    );
+  }
+}
+
 export async function listDesignateZoneNameservers(
   scope: Scope,
   zoneId: string,
@@ -762,7 +823,7 @@ const zoneOperations = {
 export async function mutateDesignateZone(
   scope: Scope,
   input: unknown,
-): Promise<MutationResult<{ id: string } | null>> {
+): Promise<MutationResult<{ id: string; name: string } | null>> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = {
@@ -886,16 +947,17 @@ export async function mutateDesignateZone(
         throw new OpenStackPayloadError(
           "Designate returned a zone owned by another project",
         );
+      const expectedType =
+        value.operation === "create" ? "PRIMARY" : "SECONDARY";
       if (
-        value.operation === "create-secondary" &&
-        (zone.type !== "SECONDARY" ||
-          zone.name.toLowerCase() !== value.fields.name.toLowerCase())
+        zone.type !== expectedType ||
+        zone.name.toLowerCase() !== value.fields.name.toLowerCase()
       ) {
         throw new OpenStackPayloadError(
-          "Designate did not return the requested secondary zone",
+          "Designate did not return the requested zone",
         );
       }
-      return { id: zone.id };
+      return { id: zone.id, name: zone.name };
     },
   });
 }

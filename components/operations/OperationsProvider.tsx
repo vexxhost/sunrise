@@ -27,6 +27,7 @@ import {
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
+import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-actions";
 import { getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 
@@ -36,6 +37,7 @@ const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
   "volume-create": getCinderVolumeCreateStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
+  "dns-zone-create": getDesignateZoneCreateStatusAction,
 };
 
 const OperationsContext = createContext<{
