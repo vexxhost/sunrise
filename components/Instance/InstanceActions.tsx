@@ -23,8 +23,10 @@ import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
 import { InstanceBlockStorageSourcePicker } from "@/components/Instance/InstanceBlockStorageSourcePicker";
+import { InstanceServerGroupPicker } from "@/components/Instance/InstanceServerGroupPicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -58,6 +60,7 @@ import {
   flavorsQueryOptions,
   serverAvailabilityZonesQueryOptions,
 } from "@/hooks/queries/useServers";
+import { serverGroupsQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   projectQuotaQueryOptions,
@@ -75,6 +78,10 @@ import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { createServerAction } from "@/lib/openstack/nova-actions";
 import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "@/lib/openstack/nova-launch-volume-actions";
+import {
+  NOVA_SERVER_GROUPS_PATH,
+  novaServerGroupPolicyLabel,
+} from "@/lib/openstack/nova-server-groups";
 import {
   MAX_NOVA_LAUNCH_NETWORKS,
   MAX_NOVA_LAUNCH_SECURITY_GROUPS,
@@ -122,6 +129,7 @@ interface LaunchFormState {
   portIds: string[];
   securityGroupIds: string[];
   availabilityZone: string;
+  serverGroupId: string;
   metadata: MetadataEntry[];
   userData: string;
   configDrive: boolean;
@@ -146,6 +154,7 @@ const INITIAL_FORM: LaunchFormState = {
   portIds: [],
   securityGroupIds: [],
   availabilityZone: "",
+  serverGroupId: "",
   metadata: [],
   userData: "",
   configDrive: false,
@@ -234,6 +243,29 @@ export function InstanceActions({
   const [isPending, startTransition] = useTransition();
   const usesSnapshot = form.bootSource === "volume-snapshot";
   const usesExistingPorts = form.networkMode === "ports";
+  const serverGroupOptions = serverGroupsQueryOptions({
+    regionId,
+    projectId: projectId ?? "",
+  });
+  const serverGroupsQuery = useQuery({
+    ...serverGroupOptions,
+    enabled:
+      isOpen &&
+      Boolean(regionId && projectId) &&
+      (activeTab === "advanced" || Boolean(form.serverGroupId)),
+    retry: false,
+  });
+  const serverGroupCatalog = serverGroupsQuery.data?.ok
+    ? serverGroupsQuery.data.data
+    : [];
+  const selectedServerGroup = serverGroupCatalog.find(
+    ({ id }) => id === form.serverGroupId,
+  );
+  const serverGroupError = serverGroupsQuery.isError
+    ? "Could not load server groups."
+    : serverGroupsQuery.data && !serverGroupsQuery.data.ok
+      ? serverGroupsQuery.data.error.message
+      : undefined;
   const applyLaunchSecurityGroups =
     form.networkMode !== "none" && !usesExistingPorts;
   const portsQuery = useQuery({
@@ -341,6 +373,10 @@ export function InstanceActions({
     ({ id }) => String(id) === form.flavorRef,
   );
   const count = usesExistingPorts ? 1 : Number(form.count);
+  const projectedGroupMembers =
+    selectedServerGroup && Number.isInteger(count) && count > 0
+      ? selectedServerGroup.members.length + count
+      : null;
   const userDataTooLarge = !novaUserDataFits(form.userData);
   const bootVolumeSizeValue = usesSnapshot
     ? (form.snapshotVolumeSize ?? (snapshot ? String(snapshot.size) : ""))
@@ -481,6 +517,15 @@ export function InstanceActions({
     if (!Number.isInteger(count) || count < 1) {
       issues.push("Enter an instance count of at least 1.");
     }
+    if (form.serverGroupId && !selectedServerGroup) {
+      issues.push(
+        serverGroupError
+          ? "Retry the server group lookup in Advanced or select No server group."
+          : serverGroupsQuery.isPending
+            ? "Wait for server groups to finish loading."
+            : "Select an available server group in Advanced or select No server group.",
+      );
+    }
     if (form.networkMode === "selected") {
       if (networkCatalogStatus === "error")
         issues.push(
@@ -533,12 +578,16 @@ export function InstanceActions({
     form.networkMode,
     form.portIds.length,
     form.securityGroupIds.length,
+    form.serverGroupId,
     form.snapshotRef,
     form.volumeRef,
     minimumVolumeSize,
     networkCatalogStatus,
     portsQuery.isError,
+    selectedServerGroup,
     selectedVolume,
+    serverGroupError,
+    serverGroupsQuery.isPending,
     snapshot,
     snapshotError,
     storageQuotaIssues,
@@ -756,6 +805,7 @@ export function InstanceActions({
             ? form.securityGroupIds
             : [],
           availabilityZone: form.availabilityZone || undefined,
+          serverGroupId: form.serverGroupId || undefined,
           metadata: metadataRecord(form.metadata),
           userData: form.userData || undefined,
           configDrive: form.configDrive,
@@ -765,6 +815,12 @@ export function InstanceActions({
 
       if (!result.ok) {
         setErrorMessage(result.error.message);
+        if (form.serverGroupId) {
+          void queryClient.invalidateQueries({
+            queryKey: serverGroupOptions.queryKey,
+            exact: true,
+          });
+        }
         return;
       }
 
@@ -776,6 +832,11 @@ export function InstanceActions({
       void queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "project-quotas", "compute"],
       });
+      if (form.serverGroupId) {
+        void queryClient.invalidateQueries({
+          queryKey: serverGroupOptions.queryKey,
+        });
+      }
       if (usesExistingPorts) {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "ports"],
@@ -1563,6 +1624,22 @@ export function InstanceActions({
                 </TabsContent>
 
                 <TabsContent className="space-y-7 pt-3" value="advanced">
+                  <section className="space-y-3">
+                    <h3 className="text-sm font-semibold">Placement</h3>
+                    <InstanceServerGroupPicker
+                      groups={serverGroupCatalog}
+                      selected={selectedServerGroup}
+                      value={form.serverGroupId}
+                      onChange={(serverGroupId) =>
+                        setForm((current) => ({ ...current, serverGroupId }))
+                      }
+                      error={serverGroupError}
+                      loading={serverGroupsQuery.isPending}
+                      refreshing={serverGroupsQuery.isFetching}
+                      onRetry={() => void serverGroupsQuery.refetch()}
+                      disabled={isPending}
+                    />
+                  </section>
                   <section className="space-y-5">
                     <div>
                       <h3 className="text-sm font-semibold">
@@ -1771,6 +1848,37 @@ export function InstanceActions({
                     <WizardReviewRow
                       label="Availability zone"
                       value={form.availabilityZone || "Scheduler default"}
+                    />
+                    <WizardReviewRow
+                      label="Server group"
+                      value={
+                        selectedServerGroup ? (
+                          <div className="space-y-0.5">
+                            <ResourceLink
+                              href={`${NOVA_SERVER_GROUPS_PATH}/${selectedServerGroup.id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {selectedServerGroup.name}
+                            </ResourceLink>
+                            <div className="text-xs text-muted-foreground">
+                              {novaServerGroupPolicyLabel(
+                                selectedServerGroup.policy,
+                              )}
+                              {selectedServerGroup.policy === "anti-affinity"
+                                ? ` · Max ${selectedServerGroup.rules.max_server_per_host ?? 1} per host`
+                                : null}
+                              {projectedGroupMembers !== null
+                                ? ` · ${projectedGroupMembers} projected ${projectedGroupMembers === 1 ? "member" : "members"}`
+                                : null}
+                            </div>
+                          </div>
+                        ) : form.serverGroupId ? (
+                          "Selected group unavailable"
+                        ) : (
+                          "No server group"
+                        )
+                      }
                     />
                     <WizardReviewRow
                       label={usesExistingPorts ? "Ports" : "Networks"}

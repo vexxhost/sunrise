@@ -24,6 +24,8 @@ import {
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
+import { getNovaServerGroup } from "./nova-server-group-actions";
+import { NOVA_SERVER_GROUPS_PATH } from "./nova-server-groups";
 import { getGlanceImageChoice } from "./glance-image-picker-actions";
 import {
   novaBootVolumeImageBlocker,
@@ -132,6 +134,7 @@ const launchServerBaseSchema = z.object({
     [],
   ),
   availabilityZone: z.string().trim().max(255).optional(),
+  serverGroupId: z.uuid().toLowerCase().optional(),
   metadata: metadataSchema.default({}),
   userData: userDataSchema.optional(),
   configDrive: z.boolean().default(false),
@@ -494,6 +497,11 @@ export async function createServerAction(
     const volume = await getNovaBootVolumeAction(scope, payload.volumeRef);
     if (!volume.ok) return volume;
   }
+  const serverGroupId = payload.serverGroupId;
+  if (serverGroupId) {
+    const group = await getNovaServerGroup(scope, serverGroupId);
+    if (!group.ok) return group;
+  }
   const bootSource =
     payload.bootSource === "image"
       ? { imageRef: payload.imageRef }
@@ -536,6 +544,9 @@ export async function createServerAction(
     method: "POST",
     apiVersion: API_VERSION,
     body: {
+      ...(serverGroupId
+        ? { "os:scheduler_hints": { group: serverGroupId } }
+        : {}),
       server: {
         name: payload.name,
         description: payload.description || undefined,
@@ -564,6 +575,12 @@ export async function createServerAction(
     invalidates: [
       "/compute",
       "/compute/instances",
+      ...(serverGroupId
+        ? [
+            NOVA_SERVER_GROUPS_PATH,
+            `${NOVA_SERVER_GROUPS_PATH}/${serverGroupId}`,
+          ]
+        : []),
       ...(payload.bootSource !== "image" ? ["/compute/volumes"] : []),
       ...(launchPortIds.length
         ? [

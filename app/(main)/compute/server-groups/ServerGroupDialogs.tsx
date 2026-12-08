@@ -39,7 +39,7 @@ import {
   NOVA_SERVER_GROUP_POLICY_LABELS,
   type NovaServerGroupPolicy,
 } from "@/lib/openstack/nova-server-groups";
-import { serverGroupQueryOptions, serverGroupsQueryOptions } from "./queries";
+import { serverGroupQueryOptions, serverGroupsQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 
 export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
   const [open, setOpen] = useState(false);

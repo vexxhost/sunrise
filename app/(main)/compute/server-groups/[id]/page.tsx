@@ -2,7 +2,7 @@ import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
-import { serverGroupQueryOptions } from "../queries";
+import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import { ServerGroupDetailClient } from "./ServerGroupDetailClient";
 
 export default async function Page({

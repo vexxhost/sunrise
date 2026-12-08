@@ -16,7 +16,7 @@ import {
   NOVA_SERVER_GROUPS_PATH,
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
-import { serverGroupQueryOptions } from "../queries";
+import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import { DeleteServerGroupDialog } from "../ServerGroupDialogs";
 
 export function ServerGroupDetailClient({
