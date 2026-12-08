@@ -10,8 +10,11 @@ import {
   getServiceCatalog,
   resolveServiceEndpoint,
 } from "@/lib/openstack/catalog";
-import { serviceUrl } from "@/lib/openstack/request";
-import { sunriseRequestIdFromHeaders } from "@/lib/request-correlation";
+import { serviceUrl, serviceVersionedPath } from "@/lib/openstack/request";
+import {
+  createSunriseRequestId,
+  SUNRISE_REQUEST_ID_HEADER,
+} from "@/lib/request-correlation";
 import { unavailableServiceRouteResponse } from "@/lib/service-route-guard";
 
 const logger = createLogger("glance.upload");
@@ -35,12 +38,25 @@ function errorResponse(status: number, action: string, id?: string) {
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
-  const { id } = await params;
+  const sunriseRequestId = createSunriseRequestId();
+  const response = await upload(request, (await params).id, sunriseRequestId);
+  response.headers.set(SUNRISE_REQUEST_ID_HEADER, sunriseRequestId);
+  return response;
+}
+
+async function upload(request: Request, id: string, sunriseRequestId: string) {
   const projectId = request.headers.get("x-sunrise-project-id") ?? "";
   const regionId = request.headers.get("x-sunrise-region-id") ?? "";
   const contentLength = request.headers.get("content-length");
 
-  if (!id || !request.body || !contentLength || Number(contentLength) <= 0) {
+  if (
+    !id ||
+    !request.body ||
+    !contentLength ||
+    !/^\d+$/.test(contentLength) ||
+    !Number.isSafeInteger(Number(contentLength)) ||
+    Number(contentLength) <= 0
+  ) {
     return Response.json(
       { ok: false, error: "Choose a non-empty image file to upload." },
       { status: 400 },
@@ -91,11 +107,22 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
   }
 
-  const imageUrl = serviceUrl(endpoint, `/v2/images/${encodeURIComponent(id)}`);
+  const imageUrl = serviceUrl(
+    endpoint,
+    serviceVersionedPath(
+      endpoint,
+      "v2",
+      `/v2/images/${encodeURIComponent(id)}`,
+    ),
+  );
   const headers = { "X-Auth-Token": projectToken! };
 
   try {
-    const imageResponse = await fetch(imageUrl, { headers, cache: "no-store" });
+    const imageResponse = await fetch(imageUrl, {
+      headers,
+      cache: "no-store",
+      signal: request.signal,
+    });
     if (!imageResponse.ok) {
       return errorResponse(
         imageResponse.status,
@@ -104,8 +131,13 @@ export async function POST(request: Request, { params }: RouteContext) {
       );
     }
 
-    const image = (await imageResponse.json()) as { owner?: string | null };
+    const image = (await imageResponse.json()) as {
+      id?: string;
+      owner?: string | null;
+      status?: string;
+    };
     if (
+      image.id !== id ||
       !image.owner ||
       normalizeMutationProjectId(image.owner) !==
         normalizeMutationProjectId(scope.projectId)
@@ -116,6 +148,16 @@ export async function POST(request: Request, { params }: RouteContext) {
           error: "Only images owned by the active project can receive data.",
         },
         { status: 403 },
+      );
+    }
+    if (image.status !== "queued") {
+      return Response.json(
+        {
+          ok: false,
+          error:
+            "This image is not queued. Check its current status before retrying.",
+        },
+        { status: 409 },
       );
     }
 
@@ -141,6 +183,15 @@ export async function POST(request: Request, { params }: RouteContext) {
         requestId(uploadResponse),
       );
     }
+    if (uploadResponse.status !== 204) {
+      return Response.json(
+        {
+          ok: false,
+          error: "Glance did not confirm the upload. Check the image status.",
+        },
+        { status: 502 },
+      );
+    }
 
     revalidatePath("/compute");
     revalidatePath("/compute/images");
@@ -154,7 +205,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     logger.error("upload-failed", {
       error,
       regionId: scope.regionId,
-      requestId: sunriseRequestIdFromHeaders(request.headers),
+      requestId: sunriseRequestId,
     });
     return Response.json(
       { ok: false, error: "Glance could not be reached. Try again shortly." },

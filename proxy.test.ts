@@ -52,4 +52,18 @@ describe("request correlation proxy", () => {
       }),
     ).toBe(true);
   });
+
+  it("does not buffer Glance upload streams or exempt image detail pages", () => {
+    const url = "/compute/images/a86dba58-0043-4cc6-a1bb-69d5e86f3ca3";
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        nextConfig: {},
+        url: `${url}/upload`,
+      }),
+    ).toBe(false);
+    expect(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url })).toBe(
+      true,
+    );
+  });
 });

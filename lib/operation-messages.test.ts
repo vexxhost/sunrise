@@ -202,4 +202,23 @@ describe("operation message history", () => {
     expect(addOperationMessage([registered], duplicate)).toEqual([registered]);
     expect(registered).toMatchObject({ state: "pending", unread: false });
   });
+
+  it("acknowledges Glance upload completion without polling", () => {
+    const image = createOperationMessage(
+      {
+        kind: "glance-image-upload",
+        resourceId: "image-id",
+        name: "CirrOS",
+        scope: baseScope,
+      },
+      0,
+      1,
+    );
+    expect(image).toMatchObject({ state: "succeeded", unread: true });
+    expect(operationMessageDetails(image)).toMatchObject({
+      title: "Image uploaded",
+      href: "/compute/images/image-id",
+      actionLabel: "View image",
+    });
+  });
 });
