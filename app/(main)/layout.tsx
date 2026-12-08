@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { cn } from "@/lib/utils";
 import { Providers } from "../providers";
 import { NavigationMenu } from "@/components/navigation/NavigationMenu";
+import { OperationsProvider } from "@/components/operations/OperationsProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { CloudContextProvider } from "@/components/cloud/CloudContext";
 import { loadCloudContext } from "@/lib/cloud-context";
@@ -30,13 +31,15 @@ async function AuthenticatedCloudShell({
 
   return (
     <CloudContextProvider value={cloudContext.snapshot}>
-      <NavigationMenu />
-      <main>
-        <Suspense>
-          <ResourceRecoveryNotice />
-        </Suspense>
-        {children}
-      </main>
+      <OperationsProvider>
+        <NavigationMenu />
+        <main>
+          <Suspense>
+            <ResourceRecoveryNotice />
+          </Suspense>
+          {children}
+        </main>
+      </OperationsProvider>
     </CloudContextProvider>
   );
 }

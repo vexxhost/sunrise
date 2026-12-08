@@ -19,6 +19,9 @@ vi.mock("@/components/navigation/UserMenu", () => ({
 vi.mock("@/components/navigation/ThemeToggle", () => ({
   ThemeToggle: () => <button type="button">Theme</button>,
 }));
+vi.mock("@/components/operations/MessageCenter", () => ({
+  MessageCenter: () => <button type="button">Message center</button>,
+}));
 
 import { NavigationMenu } from "@/components/navigation/NavigationMenu";
 
@@ -27,14 +30,13 @@ describe("NavigationMenu", () => {
     const html = renderToStaticMarkup(<NavigationMenu />);
 
     expect(html).toContain("grid-cols-[auto_minmax(0,1fr)_auto]");
-    expect(html).toContain(
-      "sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]",
-    );
+    expect(html).toContain("sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]");
     expect(html).toContain(
       "xl:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)_minmax(0,1fr)]",
     );
     expect(html).toContain("justify-self-start");
     expect(html).toContain("justify-self-end");
+    expect(html).toContain("Message center");
   });
 
   it("reserves full feedback text for wide desktop layouts", () => {

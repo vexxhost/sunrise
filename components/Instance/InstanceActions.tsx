@@ -24,6 +24,7 @@ import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPick
 import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
 import { InstanceBlockStorageSourcePicker } from "@/components/Instance/InstanceBlockStorageSourcePicker";
 import { InstanceServerGroupPicker } from "@/components/Instance/InstanceServerGroupPicker";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -227,6 +228,7 @@ export function InstanceActions({
   regionId,
 }: InstanceActionsProps) {
   const queryClient = useQueryClient();
+  const { registerLaunch } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const tabBodyRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(initiallyOpen);
@@ -894,6 +896,17 @@ export function InstanceActions({
         return;
       }
 
+      if (result.data.instanceId && result.scope.regionId) {
+        registerLaunch({
+          scope: {
+            regionId: result.scope.regionId,
+            projectId: result.scope.projectId,
+          },
+          instanceId: result.data.instanceId,
+          name: form.name.trim(),
+          requestId: result.requestId,
+        });
+      }
       handleOpenChange(false);
       setForm(INITIAL_FORM);
       void queryClient.invalidateQueries({
