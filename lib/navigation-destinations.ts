@@ -18,6 +18,7 @@ export const MAX_FAVORITE_DESTINATIONS = 12;
 
 export type NavigationDestinationId =
   | "compute.instances"
+  | "compute.server-groups"
   | "compute.flavors"
   | "compute.images"
   | "compute.key-pairs"
@@ -139,6 +140,18 @@ const definitions: NavigationDestinationDefinition[] = [
     group: "Compute",
     icon: "instance",
     keywords: ["servers", "virtual machines", "vm", "ec2", "compute engine"],
+    catalogIdentities: nova,
+  },
+  {
+    id: "compute.server-groups",
+    label: "Server groups",
+    description: "Instance affinity and anti-affinity placement policies.",
+    href: "/compute/server-groups",
+    service: "compute",
+    policyService: "compute",
+    group: "Compute",
+    icon: "instance",
+    keywords: ["server group", "affinity", "anti-affinity", "placement", "scheduler"],
     catalogIdentities: nova,
   },
   {

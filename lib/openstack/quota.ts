@@ -165,14 +165,14 @@ export function parseNovaQuotaDetails(payload: unknown): QuotaMetric[] {
       "Nova",
       "server_groups",
       "Server groups",
-      "/compute/instances",
+      "/compute/server-groups",
     ),
     ...optionalDetailedMetric(
       quotaSet,
       "Nova",
       "server_group_members",
       "Server group members",
-      "/compute/instances",
+      "/compute/server-groups",
     ),
     ...optionalDetailedMetric(
       quotaSet,
