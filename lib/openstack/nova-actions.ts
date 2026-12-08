@@ -18,6 +18,7 @@ import { z } from "zod";
 import {
   MAX_NOVA_LAUNCH_NETWORKS,
   MAX_NOVA_LAUNCH_SECURITY_GROUPS,
+  isAvailableNovaLaunchPort,
   novaUserDataFits,
   novaUserDataSizeError,
 } from "./nova-launch";
@@ -108,6 +109,13 @@ const launchNetworksSchema = z.discriminatedUnion("mode", [
       "Select at least one network.",
     ),
   }),
+  z.strictObject({
+    mode: z.literal("ports"),
+    ids: uniqueResourceIds(MAX_NOVA_LAUNCH_NETWORKS).refine(
+      (ids) => ids.length > 0,
+      "Select at least one existing port.",
+    ),
+  }),
   z.strictObject({ mode: z.literal("auto") }),
   z.strictObject({ mode: z.literal("none") }),
 ]);
@@ -162,6 +170,22 @@ const launchServerSchema = launchServerBaseSchema
         path: ["securityGroupIds"],
         message: "Security groups require a network connection.",
       });
+    }
+    if (value.networks.mode === "ports") {
+      if (value.count !== 1) {
+        context.addIssue({
+          code: "custom",
+          path: ["count"],
+          message: "Existing ports can launch only one instance.",
+        });
+      }
+      if (value.securityGroupIds.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["securityGroupIds"],
+          message: "Existing ports keep their own security groups.",
+        });
+      }
     }
     if (value.bootSource === "volume" && value.count !== 1) {
       context.addIssue({
@@ -354,6 +378,86 @@ async function checkNovaDiskImage(scope: MutationScope, imageId: string) {
   }
 }
 
+const launchPortReadSchema = z.object({
+  ports: z.array(
+    z.object({
+      id: z.uuid().toLowerCase(),
+      project_id: z.string().optional(),
+      tenant_id: z.string().optional(),
+      status: z.string(),
+      device_id: z.string(),
+      device_owner: z.string(),
+    }),
+  ),
+});
+
+async function checkNovaLaunchPorts(scope: MutationScope, portIds: string[]) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), "network", regionId)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "Networking is unavailable in this region.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+
+  const query = new URLSearchParams({ project_id: active.projectId });
+  for (const id of portIds) query.append("id", id);
+  try {
+    const { ports } = launchPortReadSchema.parse(
+      await openstackRequest({
+        regionId,
+        serviceType: "network",
+        serviceName: "neutron",
+        path: `/v2.0/ports?${query}`,
+        errorMode: "throw",
+      }),
+    );
+    const available = new Set(
+      ports
+        .filter((port) => isAvailableNovaLaunchPort(port, active.projectId))
+        .map(({ id }) => id),
+    );
+    if (!portIds.every((id) => available.has(id))) {
+      return mutationFailure(
+        {
+          code: "conflict",
+          message:
+            "One or more selected ports are no longer available. Refresh the port list and review your selection.",
+          retryable: false,
+        },
+        active,
+      );
+    }
+    return mutationSuccess({
+      data: null,
+      message: "Selected ports verified.",
+      scope: active,
+    });
+  } catch (error) {
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "check the selected ports")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "invalid-response",
+            message:
+              "Could not verify the selected ports. No instance was requested.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+}
+
 export async function createServerAction(
   scope: MutationScope,
   input: LaunchServerInput,
@@ -378,6 +482,12 @@ export async function createServerAction(
         `Enter a boot volume size of at least ${snapshot.data.size} GiB.`,
       );
     }
+  }
+  const launchPortIds =
+    payload.networks.mode === "ports" ? payload.networks.ids : [];
+  if (launchPortIds.length) {
+    const ports = await checkNovaLaunchPorts(scope, launchPortIds);
+    if (!ports.ok) return ports;
   }
   const bootSource =
     payload.bootSource === "image"
@@ -430,7 +540,9 @@ export async function createServerAction(
         networks:
           payload.networks.mode === "selected"
             ? payload.networks.ids.map((uuid) => ({ uuid }))
-            : payload.networks.mode,
+            : payload.networks.mode === "ports"
+              ? payload.networks.ids.map((port) => ({ port }))
+              : payload.networks.mode,
         security_groups: payload.securityGroupIds.length
           ? payload.securityGroupIds.map((id) => ({ name: id }))
           : undefined,
@@ -448,6 +560,13 @@ export async function createServerAction(
       "/compute",
       "/compute/instances",
       ...(payload.bootSource !== "image" ? ["/compute/volumes"] : []),
+      ...(launchPortIds.length
+        ? [
+            "/networking/ports",
+            "/networking/topology",
+            ...launchPortIds.map((id) => `/networking/ports/${id}`),
+          ]
+        : []),
     ],
     successMessage:
       payload.count === 1

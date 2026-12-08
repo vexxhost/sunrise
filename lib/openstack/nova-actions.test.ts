@@ -61,6 +61,15 @@ const securityGroupId = "00000000-0000-4000-8000-000000000002";
 const snapshotId = "00000000-0000-4000-8000-000000000003";
 const imageId = "00000000-0000-4000-8000-00000000000a";
 const serverId = "00000000-0000-4000-8000-00000000000b";
+const portId = "00000000-0000-4000-8000-00000000000d";
+const otherPortId = "00000000-0000-4000-8000-00000000000e";
+const launchPort = {
+  id: portId,
+  project_id: scope.projectId,
+  status: "DOWN",
+  device_id: "",
+  device_owner: "",
+};
 const bootVolumeId = "00000000-0000-4000-8000-00000000000c";
 const bootVolume = { id: bootVolumeId, name: "root", size: 2 };
 const lifecycleTarget = {
@@ -176,6 +185,14 @@ describe("Nova mutation actions", () => {
     { networks: { mode: "auto", ids: [networkId] } },
     { networks: { mode: "none" }, securityGroupIds: [securityGroupId] },
     { networks: { mode: "auto" }, securityGroupIds: ["default"] },
+    { networks: { mode: "ports", ids: [] } },
+    { networks: { mode: "ports", ids: [portId, portId.toUpperCase()] } },
+    { networks: { mode: "ports", ids: [portId] }, count: 2 },
+    {
+      networks: { mode: "ports", ids: [portId] },
+      securityGroupIds: [securityGroupId],
+    },
+    { networks: { mode: "ports", ids: [portId], networkIds: [networkId] } },
   ])(
     "rejects invalid network and security group combinations: %j",
     async (input) => {
@@ -188,6 +205,82 @@ describe("Nova mutation actions", () => {
       expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     },
   );
+
+  it("verifies the selected port identities and sends only the ordered Nova port IDs", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      ports: [launchPort, { ...launchPort, id: otherPortId }],
+    });
+
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "ports", ids: [otherPortId, portId] },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(mocks.openstackRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: `/v2.0/ports?project_id=project-a&id=${otherPortId}&id=${portId}`,
+        serviceType: "network",
+        serviceName: "neutron",
+        regionId: "RegionOne",
+      }),
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "POST",
+        path: "/servers",
+        body: {
+          server: expect.objectContaining({
+            networks: [{ port: otherPortId }, { port: portId }],
+            security_groups: undefined,
+            min_count: 1,
+            max_count: 1,
+          }),
+        },
+      }),
+    );
+  });
+
+  it.each(
+    [
+      [],
+      [{ ...launchPort, id: otherPortId }],
+      [{ ...launchPort, project_id: "another-project" }],
+      [{ ...launchPort, device_id: serverId }],
+      [{ ...launchPort, device_owner: "network:router_interface" }],
+      [{ ...launchPort, status: "ACTIVE" }],
+    ].map((ports) => ({ ports })),
+  )(
+    "rejects a missing, bound, or cross-project pre-existing port: %j",
+    async (response) => {
+      mocks.openstackRequest.mockResolvedValue(response);
+
+      await expect(
+        createServerAction(scope, {
+          ...imageLaunch,
+          networks: { mode: "ports", ids: [portId] },
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not submit launch when Neutron cannot verify the selected ports", async () => {
+    mocks.openstackRequest.mockRejectedValue(
+      new OpenStackRequestError(403, "Forbidden"),
+    );
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "ports", ids: [portId] },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
 
   it("accepts the exact UTF-8 limit and rejects an overlong Base64 result before launch or rebuild", async () => {
     const userData = "\u20ac".repeat(MAX_NOVA_USER_DATA_BYTES / 3);
