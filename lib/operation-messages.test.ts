@@ -221,4 +221,31 @@ describe("operation message history", () => {
       actionLabel: "View image",
     });
   });
+
+  it("tracks a share through provisioning and links the outcome to the share", () => {
+    const share = createOperationMessage(
+      {
+        kind: "manila-share-create",
+        resourceId: "share-id",
+        name: "Team files",
+        scope: baseScope,
+      },
+      0,
+      1,
+    );
+    expect(share).toMatchObject({ state: "pending", unread: false });
+    expect(operationMessageDetails(share).title).toBe(
+      "Share creation requested",
+    );
+    const [ready] = settleOperationMessage([share], share.key, "succeeded");
+    expect(operationMessageDetails(ready)).toEqual({
+      title: "Share ready",
+      serviceName: "Shared File System",
+      href: "/shared-file-systems/shares/share-id",
+      actionLabel: "View share",
+    });
+    expect(operationMessageDetails({ ...share, state: "failed" }).title).toBe(
+      "Share creation failed",
+    );
+  });
 });

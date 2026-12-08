@@ -6,6 +6,7 @@ import { FolderPlus, Plus } from "lucide-react";
 
 import { JsonEditor } from "@/components/JsonEditor";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -75,6 +76,7 @@ export function ShareActions({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const [open, setOpen] = useState(initiallyOpen);
   const [step, setStep] = useState<Step>("details");
@@ -172,6 +174,18 @@ export function ShareActions({
       if (!result.ok) {
         setError(result.error.message);
         return;
+      }
+      if (result.scope.regionId) {
+        registerOperation({
+          kind: "manila-share-create",
+          resourceId: result.data.shareId,
+          name: form.name.trim(),
+          scope: {
+            projectId: result.scope.projectId,
+            regionId: result.scope.regionId,
+          },
+          requestId: result.requestId,
+        });
       }
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "shares"],

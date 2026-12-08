@@ -40,6 +40,14 @@ const operationKinds = {
     detailKind: "dns-zone",
     actionLabel: "View zone",
   },
+  "manila-share-create": {
+    resource: "Share",
+    action: "creation",
+    successTitle: "Share ready",
+    serviceName: "Shared File System",
+    detailKind: "share",
+    actionLabel: "View share",
+  },
   "s3-bucket-create": {
     resource: "Bucket",
     action: "creation",
