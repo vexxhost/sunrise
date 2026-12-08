@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   openstackRequest: vi.fn(),
   getNovaBootSnapshot: vi.fn(),
   getNovaBootVolume: vi.fn(),
+  getNovaServerGroup: vi.fn(),
   guard: vi.fn(),
   getGlanceImageChoice: vi.fn(),
   imageEnabled: vi.fn(),
@@ -37,6 +38,9 @@ vi.mock("@/lib/openstack/nova-launch-snapshot-actions", () => ({
 vi.mock("@/lib/openstack/nova-launch-volume-actions", () => ({
   getNovaBootVolumeAction: mocks.getNovaBootVolume,
 }));
+vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
+  getNovaServerGroup: mocks.getNovaServerGroup,
+}));
 
 import {
   addServerSecurityGroupAction,
@@ -64,6 +68,7 @@ const networkId = "00000000-0000-4000-8000-000000000001";
 const securityGroupId = "00000000-0000-4000-8000-000000000002";
 const snapshotId = "00000000-0000-4000-8000-000000000003";
 const imageId = "00000000-0000-4000-8000-00000000000a";
+const serverGroupId = "00000000-0000-4000-8000-00000000001a";
 const serverId = "00000000-0000-4000-8000-00000000000b";
 const portId = "00000000-0000-4000-8000-00000000000d";
 const otherPortId = "00000000-0000-4000-8000-00000000000e";
@@ -129,6 +134,80 @@ describe("Nova mutation actions", () => {
       data: { id: snapshotId, size: 8 },
     });
     mocks.getNovaBootVolume.mockResolvedValue({ ok: true, data: bootVolume });
+    mocks.getNovaServerGroup.mockResolvedValue({
+      ok: true,
+      data: { id: serverGroupId },
+    });
+  });
+
+  it("verifies the chosen group before sending one top-level Nova group hint", async () => {
+    await createServerAction(scope, {
+      ...imageLaunch,
+      networks: { mode: "none" },
+      count: 2,
+      serverGroupId: serverGroupId.toUpperCase(),
+    });
+
+    expect(mocks.getNovaServerGroup).toHaveBeenCalledExactlyOnceWith(
+      scope,
+      serverGroupId,
+    );
+    expect(mocks.getNovaServerGroup).toHaveBeenCalledBefore(
+      mocks.executeOpenStackMutation,
+    );
+    const [{ body, invalidates }] =
+      mocks.executeOpenStackMutation.mock.calls[0];
+    expect(body["os:scheduler_hints"]).toEqual({ group: serverGroupId });
+    expect(body.server).not.toHaveProperty("serverGroupId");
+    expect(body.server).not.toHaveProperty("os:scheduler_hints");
+    expect(body.server).toMatchObject({ min_count: 2, max_count: 2 });
+    expect(invalidates).toEqual(
+      expect.arrayContaining([
+        "/compute/server-groups",
+        `/compute/server-groups/${serverGroupId}`,
+      ]),
+    );
+  });
+
+  it("does not accept raw scheduler hints or read groups for ungrouped launches", async () => {
+    const input = {
+      ...imageLaunch,
+      networks: { mode: "none" as const },
+      "os:scheduler_hints": { group: serverGroupId },
+    };
+    await createServerAction(scope, input);
+    expect(mocks.getNovaServerGroup).not.toHaveBeenCalled();
+    expect(
+      mocks.executeOpenStackMutation.mock.calls[0][0].body,
+    ).not.toHaveProperty("os:scheduler_hints");
+  });
+
+  it("does not submit to Nova if the selected group is deleted or unavailable to this project", async () => {
+    const failure = { ok: false, error: { code: "not-found" } };
+    mocks.getNovaServerGroup.mockResolvedValueOnce(failure);
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "none" },
+        serverGroupId,
+      }),
+    ).resolves.toEqual(failure);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed group IDs without looking up a group or creating an instance", async () => {
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "none" },
+        serverGroupId: "workers",
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.getNovaServerGroup).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("encodes launch user data on the server and narrows the Nova body", async () => {
