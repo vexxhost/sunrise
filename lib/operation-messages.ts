@@ -56,9 +56,18 @@ const operationKinds = {
     detailKind: "bucket",
     actionLabel: "View bucket",
   },
+  "glance-image-upload": {
+    resource: "Image",
+    action: "upload",
+    successTitle: "Image uploaded",
+    serviceName: "Compute",
+    detailKind: "image",
+    actionLabel: "View image",
+  },
 } as const;
 
-type AcknowledgedOperationKind = "s3-bucket-create" | "s3-upload";
+type AcknowledgedOperationKind =
+  "s3-bucket-create" | "s3-upload" | "glance-image-upload";
 type ObservedOperationKind = Exclude<
   keyof typeof operationKinds,
   AcknowledgedOperationKind
@@ -71,7 +80,7 @@ export type OperationRequest = {
   requestId?: string;
 } & (
   | { kind: ObservedOperationKind }
-  | { kind: "s3-bucket-create" }
+  | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
 
@@ -87,6 +96,16 @@ export type ObservedOperationMessage = Exclude<
 >;
 
 const HISTORY_LIMIT = 50;
+
+export function isObservedOperation(
+  request: OperationRequest,
+): request is Extract<OperationRequest, { kind: ObservedOperationKind }> {
+  return (
+    request.kind !== "s3-bucket-create" &&
+    request.kind !== "s3-upload" &&
+    request.kind !== "glance-image-upload"
+  );
+}
 
 export function operationScopeKey(scope: OperationScope) {
   return JSON.stringify([
@@ -110,8 +129,7 @@ export function createOperationMessage(
   acceptedAt: number,
   occurrence: number,
 ): OperationMessage {
-  const complete =
-    request.kind === "s3-bucket-create" || request.kind === "s3-upload";
+  const complete = !isObservedOperation(request);
   const { requestId } = request;
   return {
     ...request,

@@ -18,6 +18,10 @@ vi.mock("@/lib/openstack/catalog", () => ({
 }));
 
 import { POST } from "@/app/(main)/compute/images/[id]/upload/route";
+import {
+  SUNRISE_REQUEST_ID_HEADER,
+  validSunriseRequestId,
+} from "@/lib/request-correlation";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 
@@ -29,6 +33,7 @@ function uploadRequest(contentType = "application/octet-stream") {
       "Content-Type": contentType,
       "X-Sunrise-Project-Id": scope.projectId,
       "X-Sunrise-Region-Id": scope.regionId,
+      [SUNRISE_REQUEST_ID_HEADER]: "a1b2c3d4-1234-4123-a567-123456789abc",
     },
     body: new Uint8Array([1, 2, 3, 4]),
   });
@@ -67,7 +72,9 @@ describe("Glance streaming upload route", () => {
   it("checks ownership then streams the request body to Glance", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ id: "image-a", owner: "projecta" }))
+      .mockResolvedValueOnce(
+        Response.json({ id: "image-a", owner: "projecta", status: "queued" }),
+      )
       .mockResolvedValueOnce(
         new Response(null, {
           status: 204,
@@ -81,18 +88,28 @@ describe("Glance streaming upload route", () => {
     });
 
     expect(response.status).toBe(200);
+    const correlationId =
+      response.headers.get(SUNRISE_REQUEST_ID_HEADER) ?? undefined;
+    expect(validSunriseRequestId(correlationId)).toBeTruthy();
+    expect(correlationId).not.toBe(
+      request.headers.get(SUNRISE_REQUEST_ID_HEADER),
+    );
     expect(await response.json()).toMatchObject({
       ok: true,
       imageId: "image-a",
       requestId: "request-123",
     });
-    expect(fetchMock.mock.calls[1][0]).toBe("https://glance.example/v2/images/image-a/file");
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "https://glance.example/v2/images/image-a/file",
+    );
     expect(fetchMock.mock.calls[1][1]).toMatchObject({
       method: "PUT",
       body,
       duplex: "half",
       headers: expect.objectContaining({
         "Content-Type": "application/octet-stream",
+        "Content-Length": "4",
+        "X-Openstack-Image-Size": "4",
       }),
     });
   });
@@ -100,7 +117,9 @@ describe("Glance streaming upload route", () => {
   it("always forwards browser-recognized files as octet-stream", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ id: "image-a", owner: "projecta" }))
+      .mockResolvedValueOnce(
+        Response.json({ id: "image-a", owner: "projecta", status: "queued" }),
+      )
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
     const response = await POST(uploadRequest("application/x-iso9660-image"), {
@@ -118,11 +137,62 @@ describe("Glance streaming upload route", () => {
   it("does not upload data to an image owned by another project", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ id: "image-a", owner: "project-b" }));
+      .mockResolvedValueOnce(
+        Response.json({ id: "image-a", owner: "project-b" }),
+      );
     const response = await POST(uploadRequest(), {
       params: Promise.resolve({ id: "image-a" }),
     });
     expect(response.status).toBe(403);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses v2 exactly once for a versioned catalog endpoint", async () => {
+    mocks.resolveServiceEndpoint.mockReturnValue("https://glance.example/v2/");
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ id: "image-a", owner: "projecta", status: "queued" }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const result = await POST(uploadRequest(), {
+      params: Promise.resolve({ id: "image-a" }),
+    });
+    expect(result.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "https://glance.example/v2/images/image-a",
+    );
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "https://glance.example/v2/images/image-a/file",
+    );
+  });
+
+  it.each(["active", "saving", "killed"])(
+    "does not resend data when an image is %s",
+    async (status) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          Response.json({ id: "image-a", owner: "projecta", status }),
+        );
+      const result = await POST(uploadRequest(), {
+        params: Promise.resolve({ id: "image-a" }),
+      });
+      expect(result.status).toBe(409);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not turn a non-Glance success response into a completed upload", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ id: "image-a", owner: "projecta", status: "queued" }),
+      )
+      .mockResolvedValueOnce(new Response("Unexpected upstream page"));
+    const result = await POST(uploadRequest(), {
+      params: Promise.resolve({ id: "image-a" }),
+    });
+    expect(result.status).toBe(502);
+    expect(await result.json()).toMatchObject({ ok: false });
   });
 });

@@ -18,6 +18,7 @@ import { useCloudContext } from "@/components/cloud/CloudContext";
 import {
   addOperationMessage,
   createOperationMessage,
+  isObservedOperation,
   messagesForScope,
   operationMessageDetails,
   operationScopeKey,
@@ -224,9 +225,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         />
       ) : null}
       {messages.map((message) =>
-        message.state === "pending" &&
-        message.kind !== "s3-bucket-create" &&
-        message.kind !== "s3-upload" ? (
+        message.state === "pending" && isObservedOperation(message) ? (
           <OperationObserver
             key={message.key}
             message={message}
