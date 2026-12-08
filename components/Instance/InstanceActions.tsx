@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
+import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
 import { InstanceVolumeSnapshotPicker } from "@/components/Instance/InstanceVolumeSnapshotPicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -49,6 +50,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  instanceNetworkCatalogQueryOptions,
   networksQueryOptions,
   securityGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
@@ -79,6 +81,7 @@ import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-
 import {
   MAX_NOVA_LAUNCH_NETWORKS,
   MAX_NOVA_LAUNCH_SECURITY_GROUPS,
+  isAvailableNovaLaunchPort,
   novaLaunchNetworkLabels,
   novaLaunchNetworkModes,
   novaUserDataFits,
@@ -121,6 +124,7 @@ interface LaunchFormState {
   keyName: string;
   networkMode: NovaLaunchNetworkMode;
   networkIds: string[];
+  portIds: string[];
   securityGroupIds: string[];
   availabilityZone: string;
   metadata: MetadataEntry[];
@@ -144,6 +148,7 @@ const INITIAL_FORM: LaunchFormState = {
   keyName: "none",
   networkMode: "selected",
   networkIds: [],
+  portIds: [],
   securityGroupIds: [],
   availabilityZone: "",
   metadata: [],
@@ -238,6 +243,28 @@ export function InstanceActions({
   const [optionsLoading, setOptionsLoading] = useState(initiallyOpen);
   const [isPending, startTransition] = useTransition();
   const usesSnapshot = form.bootSource === "volume-snapshot";
+  const usesExistingPorts = form.networkMode === "ports";
+  const applyLaunchSecurityGroups =
+    form.networkMode !== "none" && !usesExistingPorts;
+  const portsQuery = useQuery({
+    ...instanceNetworkCatalogQueryOptions(regionId, projectId, "ports"),
+    enabled: isOpen && usesExistingPorts && Boolean(regionId && projectId),
+  });
+  const availablePorts = useMemo(
+    () =>
+      (portsQuery.data ?? [])
+        .filter(
+          (port) => projectId && isAvailableNovaLaunchPort(port, projectId),
+        )
+        .sort((left, right) =>
+          (left.name || left.id).localeCompare(right.name || right.id),
+        ),
+    [portsQuery.data, projectId],
+  );
+  const unavailableSelectedPorts = form.portIds.filter(
+    (id) => !availablePorts.some((port) => port.id === id),
+  );
+  const unavailablePortCount = unavailableSelectedPorts.length;
   const allocatesBootVolume =
     usesSnapshot || form.bootSource === "image-volume";
   const snapshotQuery = useQuery({
@@ -313,7 +340,7 @@ export function InstanceActions({
   const selectedFlavor = flavors.find(
     ({ id }) => String(id) === form.flavorRef,
   );
-  const count = Number(form.count);
+  const count = usesExistingPorts ? 1 : Number(form.count);
   const userDataTooLarge = !novaUserDataFits(form.userData);
   const bootVolumeSizeValue = usesSnapshot
     ? (form.snapshotVolumeSize ?? (snapshot ? String(snapshot.size) : ""))
@@ -460,8 +487,20 @@ export function InstanceActions({
         );
       }
     }
+    if (usesExistingPorts) {
+      if (form.portIds.length === 0)
+        issues.push("Select at least one existing port.");
+      if (form.portIds.length > MAX_NOVA_LAUNCH_NETWORKS)
+        issues.push(`Select no more than ${MAX_NOVA_LAUNCH_NETWORKS} ports.`);
+      if (portsQuery.isError)
+        issues.push(
+          "The port list is unavailable. Retry from Network & security.",
+        );
+      else if (unavailablePortCount)
+        issues.push("Remove unavailable ports or refresh the port list.");
+    }
     if (
-      form.networkMode !== "none" &&
+      applyLaunchSecurityGroups &&
       form.securityGroupIds.length > MAX_NOVA_LAUNCH_SECURITY_GROUPS
     ) {
       issues.push(
@@ -473,6 +512,7 @@ export function InstanceActions({
     return issues;
   }, [
     allocatesBootVolume,
+    applyLaunchSecurityGroups,
     bootVolumeSize,
     computeQuotaIssues,
     count,
@@ -482,15 +522,19 @@ export function InstanceActions({
     form.name,
     form.networkIds.length,
     form.networkMode,
+    form.portIds.length,
     form.securityGroupIds.length,
     form.snapshotRef,
     form.volumeRef,
     minimumVolumeSize,
+    portsQuery.isError,
     snapshot,
     snapshotError,
     storageQuotaIssues,
+    unavailablePortCount,
     userDataTooLarge,
     usesSnapshot,
+    usesExistingPorts,
   ]);
 
   const loadOptions = useCallback(async () => {
@@ -675,15 +719,18 @@ export function InstanceActions({
         {
           name: form.name,
           description: form.description || undefined,
-          count: Number(form.count),
+          count,
           flavorRef: form.flavorRef,
           keyName: form.keyName === "none" ? undefined : form.keyName,
           networks:
             form.networkMode === "selected"
               ? { mode: "selected", ids: form.networkIds }
-              : { mode: form.networkMode },
-          securityGroupIds:
-            form.networkMode === "none" ? [] : form.securityGroupIds,
+              : form.networkMode === "ports"
+                ? { mode: "ports", ids: form.portIds }
+                : { mode: form.networkMode },
+          securityGroupIds: applyLaunchSecurityGroups
+            ? form.securityGroupIds
+            : [],
           availabilityZone: form.availabilityZone || undefined,
           metadata: metadataRecord(form.metadata),
           userData: form.userData || undefined,
@@ -705,6 +752,16 @@ export function InstanceActions({
       void queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "project-quotas", "compute"],
       });
+      if (usesExistingPorts) {
+        void queryClient.invalidateQueries({
+          queryKey: [regionId, projectId, "ports"],
+        });
+        for (const id of form.portIds) {
+          void queryClient.invalidateQueries({
+            queryKey: [regionId, projectId, "port", id],
+          });
+        }
+      }
       if (form.bootSource !== "image") {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "volumes"],
@@ -728,6 +785,15 @@ export function InstanceActions({
     .map(({ id, name }) => name || id);
   const selectedSecurityGroupNames = form.securityGroupIds.map(
     (id) => securityGroupLabels.get(id) ?? id,
+  );
+  const networkNames = new Map(
+    visibleNetworks.map(({ id, name }) => [id, name]),
+  );
+  const portNames = new Map(
+    (portsQuery.data ?? []).map(({ id, name }) => [id, name]),
+  );
+  const selectedPortNames = form.portIds.map((id) =>
+    portNames.get(id) ? `${portNames.get(id)} (${id.slice(0, 8)})` : id,
   );
 
   return (
@@ -774,7 +840,10 @@ export function InstanceActions({
                 <TabsTrigger value="review">Review</TabsTrigger>
               </TabsList>
 
-              <div ref={tabBodyRef} className="min-h-0 flex-1 overflow-y-auto pb-6">
+              <div
+                ref={tabBodyRef}
+                className="min-h-0 flex-1 overflow-y-auto pb-6"
+              >
                 <TabsContent className="space-y-7 pt-3" value="details">
                   <section className="space-y-4">
                     <div>
@@ -809,20 +878,26 @@ export function InstanceActions({
                           min={1}
                           step={1}
                           type="number"
-                          value={form.count}
+                          value={usesExistingPorts ? "1" : form.count}
                           onChange={(event) =>
                             setForm((current) => ({
                               ...current,
                               count: event.target.value,
                             }))
                           }
-                          disabled={isPending || form.bootSource === "volume"}
+                          disabled={
+                            isPending ||
+                            form.bootSource === "volume" ||
+                            usesExistingPorts
+                          }
                           required
                         />
                         <p className="text-xs text-muted-foreground">
-                          {form.bootSource === "volume"
-                            ? "An existing boot volume can be attached to one new instance."
-                            : "Nova creates this many instances with identical settings, subject to project quota."}
+                          {usesExistingPorts
+                            ? "Existing ports can launch only one instance."
+                            : form.bootSource === "volume"
+                              ? "An existing boot volume can be attached to one new instance."
+                              : "Nova creates this many instances with identical settings, subject to project quota."}
                         </p>
                       </div>
                     </div>
@@ -1293,6 +1368,28 @@ export function InstanceActions({
                         choose the SSH key installed at boot.
                       </p>
                     </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="launch-keypair">Key pair</Label>
+                      <Select
+                        value={form.keyName}
+                        onValueChange={(keyName) =>
+                          setForm((current) => ({ ...current, keyName }))
+                        }
+                        disabled={optionsLoading || isPending}
+                      >
+                        <SelectTrigger className="w-full" id="launch-keypair">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">No key pair</SelectItem>
+                          {keypairs.map((keypair) => (
+                            <SelectItem key={keypair.name} value={keypair.name}>
+                              {keypair.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <fieldset className="min-w-0 space-y-2">
                       <legend className="text-sm font-medium">
                         Network attachment
@@ -1325,29 +1422,13 @@ export function InstanceActions({
                           network exists.
                         </p>
                       ) : null}
+                      {usesExistingPorts ? (
+                        <p className="text-xs text-muted-foreground">
+                          Existing ports keep their fixed IPs and security
+                          groups. One instance per launch.
+                        </p>
+                      ) : null}
                     </fieldset>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="launch-keypair">Key pair</Label>
-                      <Select
-                        value={form.keyName}
-                        onValueChange={(keyName) =>
-                          setForm((current) => ({ ...current, keyName }))
-                        }
-                        disabled={optionsLoading || isPending}
-                      >
-                        <SelectTrigger className="w-full" id="launch-keypair">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">No key pair</SelectItem>
-                          {keypairs.map((keypair) => (
-                            <SelectItem key={keypair.name} value={keypair.name}>
-                              {keypair.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
                     <div
                       className={`grid gap-5 ${form.networkMode === "selected" ? "md:grid-cols-2" : ""}`}
                     >
@@ -1393,7 +1474,26 @@ export function InstanceActions({
                           </div>
                         </div>
                       ) : null}
-                      {form.networkMode !== "none" ? (
+                      {usesExistingPorts ? (
+                        <InstanceLaunchPorts
+                          availablePorts={availablePorts}
+                          unavailableIds={unavailableSelectedPorts}
+                          networkNames={networkNames}
+                          selectedIds={form.portIds}
+                          disabled={isPending}
+                          loading={portsQuery.isPending}
+                          refreshing={portsQuery.isFetching}
+                          error={portsQuery.isError}
+                          onRefresh={() => void portsQuery.refetch()}
+                          onToggle={(id) =>
+                            setForm((current) => ({
+                              ...current,
+                              portIds: toggleString(current.portIds, id),
+                            }))
+                          }
+                        />
+                      ) : null}
+                      {applyLaunchSecurityGroups ? (
                         <div className="space-y-2">
                           <Label>Security groups</Label>
                           <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
@@ -1578,7 +1678,7 @@ export function InstanceActions({
                     <WizardReviewRow label="Name" value={form.name || "-"} />
                     <WizardReviewRow
                       label="Instance count"
-                      value={form.count || "-"}
+                      value={usesExistingPorts ? "1" : form.count || "-"}
                     />
                     <WizardReviewRow
                       label="Boot source"
@@ -1650,11 +1750,13 @@ export function InstanceActions({
                       value={form.availabilityZone || "Scheduler default"}
                     />
                     <WizardReviewRow
-                      label="Networks"
+                      label={usesExistingPorts ? "Ports" : "Networks"}
                       value={
                         form.networkMode === "selected"
                           ? selectedNetworkNames.join(", ") || "None selected"
-                          : novaLaunchNetworkLabels[form.networkMode]
+                          : usesExistingPorts
+                            ? selectedPortNames.join(", ") || "None selected"
+                            : novaLaunchNetworkLabels[form.networkMode]
                       }
                     />
                     <WizardReviewRow
@@ -1662,8 +1764,10 @@ export function InstanceActions({
                       value={
                         form.networkMode === "none"
                           ? "Not applicable"
-                          : selectedSecurityGroupNames.join(", ") ||
-                            "Project default"
+                          : usesExistingPorts
+                            ? "From the selected ports"
+                            : selectedSecurityGroupNames.join(", ") ||
+                              "Project default"
                       }
                     />
                     <WizardReviewRow
