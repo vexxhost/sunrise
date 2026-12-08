@@ -1,5 +1,6 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { directBucketPath } from "@/lib/s3/direct-route";
 
 export type OperationScope = { projectId: string; regionId: string };
 export type OperationObservation = "pending" | "succeeded" | "failed";
@@ -39,15 +40,40 @@ const operationKinds = {
     detailKind: "dns-zone",
     actionLabel: "View zone",
   },
+  "s3-bucket-create": {
+    resource: "Bucket",
+    action: "creation",
+    successTitle: "Bucket created",
+    serviceName: "Object Storage",
+    detailKind: "bucket",
+    actionLabel: "View bucket",
+  },
+  "s3-upload": {
+    resource: "Object",
+    action: "upload",
+    successTitle: "Upload complete",
+    serviceName: "Object Storage",
+    detailKind: "bucket",
+    actionLabel: "View bucket",
+  },
 } as const;
 
+type AcknowledgedOperationKind = "s3-bucket-create" | "s3-upload";
+type ObservedOperationKind = Exclude<
+  keyof typeof operationKinds,
+  AcknowledgedOperationKind
+>;
+
 export type OperationRequest = {
-  kind: keyof typeof operationKinds;
   resourceId: string;
   name: string;
   scope: OperationScope;
   requestId?: string;
-};
+} & (
+  | { kind: ObservedOperationKind }
+  | { kind: "s3-bucket-create" }
+  | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
+);
 
 export type OperationMessage = OperationRequest & {
   key: string;
@@ -55,6 +81,10 @@ export type OperationMessage = OperationRequest & {
   state: "pending" | OperationOutcome;
   unread: boolean;
 };
+export type ObservedOperationMessage = Exclude<
+  OperationMessage,
+  { kind: AcknowledgedOperationKind }
+>;
 
 const HISTORY_LIMIT = 50;
 
@@ -65,8 +95,35 @@ export function operationScopeKey(scope: OperationScope) {
   ]);
 }
 
-export function operationKey({ scope, kind, resourceId }: OperationRequest) {
-  return JSON.stringify([operationScopeKey(scope), kind, resourceId]);
+export function operationKey(
+  { scope, kind, resourceId }: OperationRequest,
+  occurrence?: number,
+) {
+  const identity = [operationScopeKey(scope), kind, resourceId];
+  return JSON.stringify(
+    occurrence === undefined ? identity : [...identity, occurrence],
+  );
+}
+
+export function createOperationMessage(
+  request: OperationRequest,
+  acceptedAt: number,
+  occurrence: number,
+): OperationMessage {
+  const complete =
+    request.kind === "s3-bucket-create" || request.kind === "s3-upload";
+  const { requestId } = request;
+  return {
+    ...request,
+    key: operationKey(request, complete ? occurrence : undefined),
+    requestId:
+      requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(requestId)
+        ? requestId
+        : undefined,
+    acceptedAt,
+    state: complete ? "succeeded" : "pending",
+    unread: complete,
+  };
 }
 
 export function messagesForScope(
@@ -83,7 +140,14 @@ export function addOperationMessage(
 ) {
   return messages.some(({ key }) => key === message.key)
     ? messages
-    : [message, ...messages];
+    : limitCompletedMessages([message, ...messages]);
+}
+
+function limitCompletedMessages(messages: OperationMessage[]) {
+  let completed = 0;
+  return messages.filter(
+    ({ state }) => state === "pending" || completed++ < HISTORY_LIMIT,
+  );
 }
 
 export function settleOperationMessage(
@@ -93,22 +157,14 @@ export function settleOperationMessage(
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
-  let completed = 1;
-  return [
+  return limitCompletedMessages([
     { ...target, state: outcome, unread: true },
-    ...messages.filter(
-      (message) =>
-        message.key !== key &&
-        (message.state === "pending" || completed++ < HISTORY_LIMIT),
-    ),
-  ];
+    ...messages.filter((message) => message.key !== key),
+  ]);
 }
 
-export function operationMessageDetails({
-  kind,
-  resourceId,
-  state,
-}: OperationMessage) {
+export function operationMessageDetails(message: OperationMessage) {
+  const { kind, resourceId, state } = message;
   const {
     resource,
     action,
@@ -118,7 +174,14 @@ export function operationMessageDetails({
     actionLabel,
   } = operationKinds[kind];
   const showActivity = kind === "instance-launch" && state === "failed";
-  const href = resourceDetailHref(detailKind, resourceId);
+  let href = resourceDetailHref(detailKind, resourceId);
+  if (message.kind === "s3-upload") {
+    if (message.mode === "direct") {
+      href = directBucketPath(resourceId, message.prefix);
+    } else if (message.prefix) {
+      href += `?${new URLSearchParams({ prefix: message.prefix })}`;
+    }
+  }
   return {
     title:
       state === "succeeded"

@@ -381,10 +381,12 @@ export async function createBucket(
     );
   }
 
+  let requestId: string | undefined;
   try {
-    await prepared.client.send(
+    const result = await prepared.client.send(
       new CreateBucketCommand({ Bucket: normalizedBucket }),
     );
+    requestId = result.$metadata?.requestId;
   } catch (error) {
     const name = errorName(error);
     const conflictMessage =
@@ -404,6 +406,7 @@ export async function createBucket(
     data: { bucket: normalizedBucket },
     message: `Bucket ${normalizedBucket} was created.`,
     scope: prepared.scope,
+    requestId,
   });
 }
 

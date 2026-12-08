@@ -65,12 +65,14 @@ describe('S3 bucket lifecycle actions', () => {
   });
 
   it('creates a validated bucket and refreshes affected routes', async () => {
+    mocks.send.mockResolvedValueOnce({ $metadata: { requestId: 'tx-create' } });
     const result = await createBucket(scope, 'project-artifacts');
 
     expect(result).toMatchObject({
       ok: true,
       data: { bucket: 'project-artifacts' },
       message: 'Bucket project-artifacts was created.',
+      requestId: 'tx-create',
       scope,
     });
     expect(mocks.send).toHaveBeenCalledOnce();

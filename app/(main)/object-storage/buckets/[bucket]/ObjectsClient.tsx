@@ -22,6 +22,7 @@ import { DataTable } from "@/components/DataTable";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
@@ -63,6 +64,7 @@ import {
 } from "@/lib/s3/multipart-checkpoints";
 import { pauseS3Upload } from "@/lib/s3/resumable-multipart";
 import type { S3UploadFile, S3UploadProgress } from "@/lib/s3/upload-batch";
+import { s3UploadOperation } from "@/lib/s3/upload-operation-message";
 import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
 import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
 import { s3WebUploadLimitError } from "@/lib/s3/web-upload-limits";
@@ -159,6 +161,7 @@ export function ObjectsClient({
   initialPrefix,
   initialData,
 }: ObjectsClientProps) {
+  const { registerOperation } = useOperations();
   const searchParams = useSearchParams();
   const prefix = searchParams.get("prefix") ?? "";
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -346,11 +349,21 @@ export function ObjectsClient({
       void recordS3UploadMetrics(
         buildS3UploadMetrics("proxy", files, progressSnapshot.current),
       ).catch(() => undefined);
-      setUploadMessage(
-        result.cancelled
-          ? "Upload cancelled. Completed objects were preserved."
-          : `Uploaded ${result.uploaded} ${result.uploaded === 1 ? "object" : "objects"}.`,
+      const operation = s3UploadOperation(
+        checkpointScope,
+        prefix,
+        files,
+        result,
       );
+      if (operation) {
+        registerOperation(operation);
+      } else {
+        setUploadMessage(
+          result.cancelled
+            ? "Upload cancelled. Completed objects were preserved."
+            : `Uploaded ${result.uploaded} ${result.uploaded === 1 ? "object" : "objects"}.`,
+        );
+      }
       if (result.errors.length > 0) {
         setUploadError(
           `${result.errors.length} upload failed. ${result.errors[0].key}: ${result.errors[0].error}`,

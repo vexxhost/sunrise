@@ -17,11 +17,12 @@ import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import {
   addOperationMessage,
+  createOperationMessage,
   messagesForScope,
-  operationKey,
   operationMessageDetails,
   operationScopeKey,
   settleOperationMessage,
+  type ObservedOperationMessage,
   type OperationMessage,
   type OperationOutcome,
   type OperationRequest,
@@ -50,8 +51,11 @@ function OperationObserver({
   message,
   onOutcome,
 }: {
-  message: OperationMessage;
-  onOutcome: (message: OperationMessage, outcome: OperationOutcome) => void;
+  message: ObservedOperationMessage;
+  onOutcome: (
+    message: ObservedOperationMessage,
+    outcome: OperationOutcome,
+  ) => void;
 }) {
   const { scope, kind, resourceId, key, acceptedAt } = message;
   const reported = useRef(false);
@@ -124,6 +128,8 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     [history, scope],
   );
   const activeToasts = useRef(new Map<string, Set<string>>());
+  const announced = useRef(new Set<string>());
+  const sequence = useRef(0);
 
   useEffect(() => {
     const toasts = activeToasts.current;
@@ -137,47 +143,54 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, [scopeKey]);
 
   const registerOperation = useCallback((request: OperationRequest) => {
-    const { requestId } = request;
-    const message: OperationMessage = {
-      ...request,
-      key: operationKey(request),
-      requestId:
-        requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(requestId)
-          ? requestId
-          : undefined,
-      acceptedAt: Date.now(),
-      state: "pending",
-      unread: false,
-    };
+    const message = createOperationMessage(
+      request,
+      Date.now(),
+      ++sequence.current,
+    );
     setHistory((current) => addOperationMessage(current, message));
   }, []);
 
   const onOutcome = useCallback(
-    (message: OperationMessage, outcome: OperationOutcome) => {
+    (message: ObservedOperationMessage, outcome: OperationOutcome) => {
       if (scopeKey !== operationScopeKey(message.scope)) return;
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),
       );
-      const ids = activeToasts.current.get(scopeKey) ?? new Set<string>();
-      activeToasts.current.set(scopeKey, ids);
-      ids.add(message.key);
-      const remove = () => ids.delete(message.key);
+    },
+    [scopeKey],
+  );
+
+  useEffect(() => {
+    const retained = new Set(history.map(({ key }) => key));
+    const sent = announced.current;
+    for (const key of sent) {
+      if (!retained.has(key)) sent.delete(key);
+    }
+    if (!scopeKey) return;
+    const ids = activeToasts.current.get(scopeKey) ?? new Set<string>();
+    activeToasts.current.set(scopeKey, ids);
+    for (const message of messages.toReversed()) {
+      const { state, key } = message;
+      if (state === "pending" || !message.unread || sent.has(key)) continue;
+      sent.add(key);
+      ids.add(key);
+      const remove = () => ids.delete(key);
       const show =
-        outcome === "succeeded"
+        state === "succeeded"
           ? toast.success
-          : outcome === "failed"
+          : state === "failed"
             ? toast.error
             : toast.warning;
-      show(operationMessageDetails({ ...message, state: outcome }).title, {
-        id: message.key,
+      show(operationMessageDetails(message).title, {
+        id: key,
         toasterId: scopeKey,
         description: message.name,
         onDismiss: remove,
         onAutoClose: remove,
       });
-    },
-    [scopeKey],
-  );
+    }
+  }, [history, messages, scopeKey]);
 
   const markSeen = useCallback(() => {
     setHistory((current) =>
@@ -211,7 +224,9 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         />
       ) : null}
       {messages.map((message) =>
-        message.state === "pending" ? (
+        message.state === "pending" &&
+        message.kind !== "s3-bucket-create" &&
+        message.kind !== "s3-upload" ? (
           <OperationObserver
             key={message.key}
             message={message}
