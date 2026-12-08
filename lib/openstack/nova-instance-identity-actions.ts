@@ -1,5 +1,6 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
@@ -13,6 +14,8 @@ import {
 import { executeOpenStackMutation } from "./mutations";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
+import { resolveNovaHostnameApiVersion } from "./nova-instance-configuration-actions";
+import { novaHostname } from "./nova-hostname";
 import {
   instanceDescription,
   instanceDisplayName,
@@ -25,22 +28,32 @@ const nova = {
   apiVersion: "compute 2.79",
 } as const;
 const uuid = z.uuid().toLowerCase();
-const editInput = z.strictObject({
-  expected: z.strictObject({
-    name: z.string().max(255),
-    description: z.string().max(255).nullable(),
-  }),
-  changes: z
-    .strictObject({
-      name: instanceDisplayName.optional(),
-      description: instanceDescription.optional(),
-    })
-    .refine(
-      ({ name, description }) =>
-        name !== undefined || description !== undefined,
-      "Change the display name or description.",
-    ),
-});
+const editInput = z
+  .strictObject({
+    expected: z.strictObject({
+      name: z.string().max(255),
+      description: z.string().max(255).nullable(),
+      hostname: z.string().min(1).max(255).optional(),
+    }),
+    changes: z
+      .strictObject({
+        name: instanceDisplayName.optional(),
+        description: instanceDescription.optional(),
+        hostname: novaHostname.optional(),
+      })
+      .refine(
+        ({ name, description, hostname }) =>
+          name !== undefined ||
+          description !== undefined ||
+          hostname !== undefined,
+        "Change the display name, description, or hostname.",
+      ),
+  })
+  .refine(
+    ({ expected, changes }) =>
+      changes.hostname === undefined || expected.hostname !== undefined,
+    "Refresh the instance to verify its current hostname before changing it.",
+  );
 const identityResponse = z
   .object({
     server: z.object({
@@ -48,6 +61,7 @@ const identityResponse = z
       tenant_id: z.string().min(1),
       name: z.string(),
       description: z.string().nullable(),
+      "OS-EXT-SRV-ATTR:hostname": z.string().trim().nullish(),
     }),
   })
   .transform(({ server }) => server);
@@ -84,20 +98,35 @@ export async function updateInstanceIdentityAction(
       scope,
     );
   }
-  const guarded = await guardMutationContext(scope);
-  if (!guarded.ok) return guarded.result;
-  const active = guarded.context.scope;
+  const { expected, changes } = parsed.data;
+  let active: MutationScope;
+  let apiVersion: string = nova.apiVersion;
+  if (changes.hostname !== undefined) {
+    const verified = await resolveNovaHostnameApiVersion(
+      scope,
+      changes.hostname,
+    );
+    if (!verified.ok) return verified;
+    active = verified.scope;
+    apiVersion = verified.data;
+  } else {
+    const guarded = await guardMutationContext(scope);
+    if (!guarded.ok) return guarded.result;
+    active = guarded.context.scope;
+  }
   const serverId = parsedId.data;
   const path = `/servers/${serverId}`;
   let payload: unknown;
   try {
     payload = await openstackRequest({
       ...nova,
+      apiVersion,
       regionId: active.regionId!,
       path,
       errorMode: "throw",
     });
   } catch (error) {
+    unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {
       return mutationFailure(
         mutationErrorForStatus(error.status, "read this instance"),
@@ -135,13 +164,18 @@ export async function updateInstanceIdentityAction(
     );
   }
 
-  const { expected, changes } = parsed.data;
-  const { name, description } = current.data;
+  const {
+    name,
+    description,
+    "OS-EXT-SRV-ATTR:hostname": hostname,
+  } = current.data;
   // Only compare fields included in the edit so another field can change
   // without this request overwriting it.
   if (
     (changes.name !== undefined && expected.name !== name) ||
-    (changes.description !== undefined && expected.description !== description)
+    (changes.description !== undefined &&
+      expected.description !== description) ||
+    (changes.hostname !== undefined && expected.hostname !== hostname)
   ) {
     return mutationFailure(
       {
@@ -160,6 +194,9 @@ export async function updateInstanceIdentityAction(
     ...(changes.description !== undefined && changes.description !== description
       ? { description: changes.description }
       : {}),
+    ...(changes.hostname !== undefined && changes.hostname !== hostname
+      ? { hostname: changes.hostname }
+      : {}),
   };
   if (!Object.keys(patch).length) {
     return mutationSuccess({
@@ -171,6 +208,7 @@ export async function updateInstanceIdentityAction(
 
   return executeOpenStackMutation<InstanceIdentity>({
     ...nova,
+    apiVersion,
     scope: active,
     actionLabel: "save instance details",
     method: "PUT",
@@ -189,11 +227,17 @@ export async function updateInstanceIdentityAction(
         !isOwnedInstance(saved, serverId, active.projectId) ||
         (patch.name !== undefined && saved.name !== patch.name) ||
         (patch.description !== undefined &&
-          saved.description !== patch.description)
+          saved.description !== patch.description) ||
+        (patch.hostname !== undefined &&
+          saved["OS-EXT-SRV-ATTR:hostname"] !== patch.hostname)
       ) {
         throw new Error("Nova did not confirm the requested instance details.");
       }
-      return { name: saved.name, description: saved.description };
+      return {
+        name: saved.name,
+        description: saved.description,
+        ...(patch.hostname !== undefined ? { hostname: patch.hostname } : {}),
+      };
     },
   });
 }

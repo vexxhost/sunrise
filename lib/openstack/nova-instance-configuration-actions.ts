@@ -17,6 +17,8 @@ import { discoverComputeCapabilities } from "./capabilities-server";
 import {
   NOVA_FQDN_MICROVERSION,
   NOVA_HOSTNAME_MICROVERSION,
+  novaHostname,
+  novaHostnameNeedsFqdnVersion,
 } from "./nova-hostname";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -72,6 +74,46 @@ export async function getNovaHostnameSupport(scope: MutationScope) {
     },
     message: "Hostname support checked.",
     scope: active,
+  });
+}
+
+export async function resolveNovaHostnameApiVersion(
+  scope: MutationScope,
+  hostname: string,
+) {
+  const parsed = novaHostname.safeParse(hostname);
+  if (!parsed.success) {
+    return mutationFailure(
+      {
+        code: "validation-failed",
+        message: parsed.error.issues[0]?.message ?? "Enter a valid hostname.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+  const verified = await getNovaHostnameSupport(scope);
+  if (!verified.ok) return verified;
+  const support = novaHostnameNeedsFqdnVersion(parsed.data)
+    ? verified.data.qualified
+    : verified.data.short;
+  if (support.status !== "supported" || !support.requestedMicroversion) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message:
+          support.status === "unsupported"
+            ? support.message
+            : "Could not verify custom hostname support.",
+        retryable: support.status !== "unsupported",
+      },
+      verified.scope,
+    );
+  }
+  return mutationSuccess({
+    data: `compute ${support.requestedMicroversion}`,
+    message: "Hostname support verified.",
+    scope: verified.scope,
   });
 }
 
@@ -150,6 +192,12 @@ export async function getNovaInstanceConfiguration(
       data: {
         status: "available" as const,
         hostname: server["OS-EXT-SRV-ATTR:hostname"] || undefined,
+        qualifiedHostnamesSupported:
+          microversionSupport(
+            capabilities,
+            NOVA_FQDN_MICROVERSION,
+            "Fully qualified hostnames",
+          ).status === "supported",
         pinnedAvailabilityZone:
           pin.status === "supported"
             ? server.pinned_availability_zone

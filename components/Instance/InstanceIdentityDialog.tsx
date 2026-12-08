@@ -1,6 +1,9 @@
 "use client";
 
 import { useId, useRef, useState, useTransition } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
+import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +23,10 @@ import {
   type InstanceIdentity,
 } from "@/lib/openstack/nova-instance-identity";
 import { updateInstanceIdentityAction } from "@/lib/openstack/nova-instance-identity-actions";
+import {
+  novaHostname,
+  novaHostnameNeedsFqdnVersion,
+} from "@/lib/openstack/nova-hostname";
 import type { Server } from "@/types/openstack";
 
 export function InstanceIdentityDialog({
@@ -42,10 +49,54 @@ export function InstanceIdentityDialog({
   }));
   const [name, setName] = useState(expected.name);
   const [description, setDescription] = useState(expected.description ?? "");
+  const [hostnameDraft, setHostnameDraft] = useState<{
+    original: string;
+    value: string;
+  }>();
   const [error, setError] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [pending, startTransition] = useTransition();
   const inFlight = useRef(false);
+  const configurationQuery = useQuery(
+    instanceConfigurationQueryOptions({ regionId, projectId }, server.id),
+  );
+  const configuration = configurationQuery.data?.ok
+    ? configurationQuery.data.data
+    : undefined;
+  const currentHostname =
+    configuration?.status === "available" ? configuration.hostname : undefined;
+  const parsedHostname = hostnameDraft
+    ? novaHostname.safeParse(hostnameDraft.value)
+    : null;
+  const hostnameChange =
+    hostnameDraft !== undefined &&
+    hostnameDraft.original !== hostnameDraft.value.trim();
+  const hostnameError =
+    !hostnameChange || !parsedHostname
+      ? undefined
+      : !parsedHostname.success
+        ? parsedHostname.error.issues[0]?.message
+        : novaHostnameNeedsFqdnVersion(parsedHostname.data) &&
+            configuration?.status === "available" &&
+            !configuration.qualifiedHostnamesSupported
+          ? "This cloud requires a short hostname of 2 to 63 characters."
+          : !currentHostname
+            ? "The current hostname could not be verified."
+            : undefined;
+  const hostnameHint = currentHostname
+    ? "Updates Nova metadata. The guest OS, existing config drive, and DNS may not change."
+    : configurationQuery.isPending
+      ? "Loading hostname..."
+      : configuration?.status === "unsupported"
+        ? "Hostname edits are not supported by this cloud."
+        : configuration?.status === "available"
+          ? "Nova did not report the hostname."
+          : "Could not read the hostname.";
+  const hostnameLoadFailed =
+    !configurationQuery.isPending &&
+    !configuration &&
+    (configurationQuery.data?.ok !== false ||
+      configurationQuery.data.error.retryable !== false);
   const parsedName = instanceDisplayName.safeParse(name);
   const parsedDescription = instanceDescription.safeParse(description);
   const changes = {
@@ -59,11 +110,15 @@ export function InstanceIdentityDialog({
     parsedDescription.data !== (expected.description || null)
       ? { description: parsedDescription.data }
       : {}),
+    ...(hostnameChange && parsedHostname?.success && !hostnameError
+      ? { hostname: parsedHostname.data }
+      : {}),
   };
   const canSave =
     !conflict &&
     parsedName.success &&
     parsedDescription.success &&
+    !hostnameError &&
     Object.keys(changes).length > 0;
 
   const close = () => {
@@ -79,7 +134,15 @@ export function InstanceIdentityDialog({
         const result = await updateInstanceIdentityAction(
           { regionId, projectId },
           server.id,
-          { expected, changes },
+          {
+            expected: {
+              ...expected,
+              ...(changes.hostname !== undefined
+                ? { hostname: hostnameDraft?.original }
+                : {}),
+            },
+            changes,
+          },
         );
         if (!result.ok) {
           setConflict(result.error.code === "conflict");
@@ -102,8 +165,8 @@ export function InstanceIdentityDialog({
           <DialogHeader>
             <DialogTitle>Edit instance details</DialogTitle>
             <DialogDescription className="sr-only">
-              Change the display name or description without changing the guest
-              hostname.
+              Change the display name, description, or hostname stored in Nova
+              metadata.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
@@ -154,6 +217,51 @@ export function InstanceIdentityDialog({
                 {parsedDescription.error.issues[0]?.message}
               </p>
             ) : null}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={`${fieldId}-hostname`}>Instance hostname</Label>
+            <Input
+              id={`${fieldId}-hostname`}
+              autoCapitalize="none"
+              spellCheck={false}
+              value={hostnameDraft?.value ?? currentHostname ?? ""}
+              onChange={(event) => {
+                if (!currentHostname) return;
+                const value = event.target.value;
+                setHostnameDraft((previous) => ({
+                  original: previous?.original ?? currentHostname,
+                  value,
+                }));
+              }}
+              disabled={pending || !currentHostname}
+              aria-invalid={Boolean(hostnameError)}
+              aria-describedby={`${fieldId}-hostname-hint`}
+            />
+            <div className="flex items-center gap-1">
+              <p
+                id={`${fieldId}-hostname-hint`}
+                className={
+                  hostnameError
+                    ? "text-sm text-destructive"
+                    : "text-sm text-muted-foreground"
+                }
+              >
+                {hostnameError ?? hostnameHint}
+              </p>
+              {hostnameLoadFailed ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Retry hostname lookup"
+                  title="Retry hostname lookup"
+                  loading={configurationQuery.isFetching}
+                  onClick={() => void configurationQuery.refetch()}
+                >
+                  <RefreshCw />
+                </Button>
+              ) : null}
+            </div>
           </div>
           {error ? <MutationAlert>{error}</MutationAlert> : null}
           <DialogFooter>

@@ -36,6 +36,7 @@ import {
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
 import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
+import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { InstanceResizeDialog } from "@/components/Instance/InstanceResizeDialog";
 import { InstanceSnapshotDialog } from "@/components/Instance/InstanceSnapshotDialog";
 import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecurityGroupsDialog";
@@ -423,11 +424,20 @@ export function InstanceDetailActions({
 
   const configurationUnavailable =
     isServerTransitioning(server) || server.status === "RESCUE";
-  const onIdentitySaved = (identity: InstanceIdentity) => {
+  const onIdentitySaved = ({ hostname, ...identity }: InstanceIdentity) => {
     queryClient.setQueryData<Server>(
       [regionId, projectId, "server", server.id],
       (current) => current && { ...current, ...identity },
     );
+    if (hostname !== undefined && projectId) {
+      void queryClient.invalidateQueries({
+        queryKey: instanceConfigurationQueryOptions(
+          { regionId, projectId },
+          server.id,
+        ).queryKey,
+        exact: true,
+      });
+    }
     const appQueryClient = getAppQueryClient();
     const key = globalSearchIndexKey(regionId, projectId);
     appQueryClient.setQueryData<GlobalSearchIndex>(

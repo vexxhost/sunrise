@@ -22,4 +22,5 @@ export const instanceDescription = novaSingleLineText
 export type InstanceIdentity = {
   name: string;
   description: string | null;
+  hostname?: string;
 };

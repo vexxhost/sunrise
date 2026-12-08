@@ -26,11 +26,10 @@ import {
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
 import { getNovaServerGroup } from "./nova-server-group-actions";
-import { getNovaHostnameSupport } from "./nova-instance-configuration-actions";
+import { resolveNovaHostnameApiVersion } from "./nova-instance-configuration-actions";
 import {
   NOVA_CUSTOM_HOSTNAME_SINGLE_INSTANCE,
   novaHostname,
-  novaHostnameNeedsFqdnVersion,
 } from "./nova-hostname";
 import { NOVA_SERVER_GROUPS_PATH } from "./nova-server-groups";
 import { getGlanceImageChoice } from "./glance-image-picker-actions";
@@ -549,25 +548,12 @@ export async function createServerAction(
   const payload = parsed.value;
   let apiVersion = API_VERSION;
   if (payload.hostname) {
-    const verified = await getNovaHostnameSupport(scope);
+    const verified = await resolveNovaHostnameApiVersion(
+      scope,
+      payload.hostname,
+    );
     if (!verified.ok) return verified;
-    const support = novaHostnameNeedsFqdnVersion(payload.hostname)
-      ? verified.data.qualified
-      : verified.data.short;
-    if (support.status !== "supported" || !support.requestedMicroversion) {
-      return mutationFailure(
-        {
-          code: "service-unavailable",
-          message:
-            support.status === "unsupported"
-              ? support.message
-              : "Could not verify custom hostname support. No instance was requested.",
-          retryable: support.status !== "unsupported",
-        },
-        verified.scope,
-      );
-    }
-    apiVersion = `compute ${support.requestedMicroversion}`;
+    apiVersion = verified.data;
   }
   if (payload.bootSource === "image" || payload.bootSource === "image-volume") {
     const image = await checkNovaDiskImage(scope, payload.imageRef);

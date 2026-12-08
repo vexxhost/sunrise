@@ -56,6 +56,7 @@ describe("reading Nova instance configuration", () => {
       expect(result.data).toEqual({
         status: "available",
         hostname: "web-01.example.org",
+        qualifiedHostnamesSupported: true,
         pinnedAvailabilityZone: "pinned-zone",
         pinSupported: true,
       });
