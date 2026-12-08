@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addOperationMessage,
+  createOperationMessage,
   messagesForScope,
   operationKey,
   operationMessageDetails,
@@ -147,5 +148,58 @@ describe("operation message history", () => {
     expect(operationMessageDetails({ ...zone, state: "failed" }).title).toBe(
       "DNS zone creation failed",
     );
+  });
+
+  it("acknowledges a bucket creation without pending status and keeps re-creations distinct", () => {
+    const request = {
+      kind: "s3-bucket-create" as const,
+      resourceId: "test-bucket",
+      name: "test-bucket",
+      scope: baseScope,
+    };
+    const created = createOperationMessage(request, 5, 1);
+    const recreated = createOperationMessage(request, 5, 2);
+    const messages = addOperationMessage([created], recreated);
+    expect(messages).toEqual([recreated, created]);
+    expect(addOperationMessage(messages, created)).toBe(messages);
+    expect(
+      messagesForScope(messages, { ...baseScope, projectId: "project-b" }),
+    ).toEqual([]);
+    expect(created).toMatchObject({ state: "succeeded", unread: true });
+    expect(operationMessageDetails(created)).toEqual({
+      title: "Bucket created",
+      serviceName: "Object Storage",
+      href: "/object-storage/buckets/test-bucket",
+      actionLabel: "View bucket",
+    });
+  });
+
+  it("bounds immediate acknowledgements without dropping observed operations", () => {
+    const pending = launch("pending");
+    const request = {
+      kind: "s3-bucket-create" as const,
+      resourceId: "test-bucket",
+      name: "test-bucket",
+      scope: baseScope,
+    };
+    const history = Array.from({ length: 60 }).reduce<OperationMessage[]>(
+      (messages, _, index) =>
+        addOperationMessage(
+          messages,
+          createOperationMessage(request, index, index),
+        ),
+      [pending],
+    );
+    expect(history).toHaveLength(51);
+    expect(history[0].acceptedAt).toBe(59);
+    expect(history).toContain(pending);
+  });
+
+  it("deduplicates observed operations even when registrations use different sequence numbers", () => {
+    const request = launch("observed-instance");
+    const registered = createOperationMessage(request, 5, 1);
+    const duplicate = createOperationMessage(request, 6, 2);
+    expect(addOperationMessage([registered], duplicate)).toEqual([registered]);
+    expect(registered).toMatchObject({ state: "pending", unread: false });
   });
 });

@@ -8,6 +8,7 @@ import { ArrowRight, Database, Plus, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ export function BucketsClient({
   initialData: BucketsData;
 }) {
   const router = useRouter();
+  const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const {
     data = initialData,
@@ -138,8 +140,21 @@ export function BucketsClient({
       setError(result.error.message);
       return;
     }
+    if (result.scope.regionId) {
+      registerOperation({
+        kind: "s3-bucket-create",
+        resourceId: result.data.bucket,
+        name: result.data.bucket,
+        scope: {
+          projectId: result.scope.projectId,
+          regionId: result.scope.regionId,
+        },
+        requestId: result.requestId,
+      });
+    } else {
+      setMessage(result.message);
+    }
     handleCreateOpenChange(false);
-    setMessage(result.message);
     await refetch();
   };
 
