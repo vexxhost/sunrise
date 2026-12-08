@@ -1,4 +1,12 @@
 import { z } from "zod";
+import { formatFlavorRam } from "./flavor";
+
+type NovaImageCapacity = {
+  size?: number | null;
+  virtual_size?: number | null;
+  min_disk?: number | null;
+  min_ram?: number | null;
+};
 
 export type NovaImageSource =
   | "disk-snapshot"
@@ -69,12 +77,34 @@ export function novaDiskImageBlocker(source: NovaImageSource | undefined) {
   }
 }
 
+export function novaImageDiskGiB(image: NovaImageCapacity | null) {
+  return Math.max(
+    image?.min_disk ?? 0,
+    Math.ceil(Math.max(image?.size ?? 0, image?.virtual_size ?? 0) / 1024 ** 3),
+  );
+}
+
+export function novaLaunchImageFlavorBlocker(
+  image: NovaImageCapacity,
+  flavor: { ram: number; disk: number },
+  bootSource: "image" | "image-volume",
+) {
+  const requirements: string[] = [];
+  const ram = image.min_ram ?? 0;
+  if (flavor.ram < ram) requirements.push(`${formatFlavorRam(ram)} RAM`);
+  // A zero-disk flavor uses the native image size if Nova policy permits it.
+  if (bootSource === "image" && flavor.disk > 0) {
+    const disk = novaImageDiskGiB(image);
+    if (flavor.disk < disk) requirements.push(`${disk} GiB root disk`);
+  }
+  return requirements.length
+    ? `Image requires at least ${requirements.join(" and ")}.`
+    : null;
+}
+
 export function novaBootVolumeImageBlocker(
-  image: {
+  image: NovaImageCapacity & {
     disk_format?: string | null;
-    size?: number | null;
-    virtual_size?: number | null;
-    min_disk?: number | null;
   },
   volumeSize: number,
 ) {
@@ -85,10 +115,7 @@ export function novaBootVolumeImageBlocker(
   ) {
     return "The image's disk size could not be verified for boot volume reimage.";
   }
-  const required = Math.max(
-    image.min_disk ?? 0,
-    Math.ceil(Math.max(image.size, image.virtual_size ?? 0) / 1024 ** 3),
-  );
+  const required = novaImageDiskGiB(image);
   return required > volumeSize
     ? `The image requires ${required} GiB, but the boot volume is ${volumeSize} GiB.`
     : null;

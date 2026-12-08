@@ -1,5 +1,6 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import { getSession } from "@/lib/session";
@@ -25,11 +26,19 @@ import {
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
 import { getNovaServerGroup } from "./nova-server-group-actions";
+import { getNovaHostnameSupport } from "./nova-instance-configuration-actions";
+import {
+  NOVA_CUSTOM_HOSTNAME_SINGLE_INSTANCE,
+  novaHostname,
+  novaHostnameNeedsFqdnVersion,
+} from "./nova-hostname";
 import { NOVA_SERVER_GROUPS_PATH } from "./nova-server-groups";
 import { getGlanceImageChoice } from "./glance-image-picker-actions";
 import {
   novaBootVolumeImageBlocker,
   novaDiskImageBlocker,
+  novaImageDiskGiB,
+  novaLaunchImageFlavorBlocker,
 } from "./nova-image-source";
 import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import {
@@ -84,6 +93,14 @@ const lifecycleOptionsSchema = z.strictObject({
     .optional(),
 });
 const imageRefSchema = z.uuid().toLowerCase();
+const launchFlavorResponse = z.object({
+  flavor: z.object({
+    id: z.string().min(1),
+    ram: z.number().int().positive(),
+    disk: z.number().int().nonnegative(),
+    "OS-FLV-DISABLED:disabled": z.boolean().optional(),
+  }),
+});
 const serverNameSchema = z.string().trim().min(1).max(255);
 const metadataSchema = z
   .record(z.string().trim().min(1).max(255), z.string().max(255))
@@ -125,6 +142,7 @@ const launchNetworksSchema = z.discriminatedUnion("mode", [
 
 const launchServerBaseSchema = z.object({
   name: serverNameSchema,
+  hostname: novaHostname.optional(),
   description: z.string().trim().max(255).optional(),
   count: z.number().int().min(1).default(1),
   flavorRef: resourceIdSchema,
@@ -168,6 +186,13 @@ const launchServerSourceSchema = z.discriminatedUnion("bootSource", [
 const launchServerSchema = launchServerBaseSchema
   .and(launchServerSourceSchema)
   .superRefine((value, context) => {
+    if (value.hostname && value.count !== 1) {
+      context.addIssue({
+        code: "custom",
+        path: ["hostname"],
+        message: NOVA_CUSTOM_HOSTNAME_SINGLE_INSTANCE,
+      });
+    }
     if (value.networks.mode === "none" && value.securityGroupIds.length) {
       context.addIssue({
         code: "custom",
@@ -382,6 +407,58 @@ async function checkNovaDiskImage(scope: MutationScope, imageId: string) {
   }
 }
 
+async function checkNovaLaunchFlavor(scope: MutationScope, flavorId: string) {
+  const regionId = scope.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), "compute", regionId)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "Compute is unavailable in this region.",
+        retryable: false,
+      },
+      scope,
+    );
+  }
+  try {
+    const { flavor } = launchFlavorResponse.parse(
+      await openstackRequest({
+        regionId,
+        serviceType: SERVICE_TYPE,
+        serviceName: SERVICE_NAME,
+        apiVersion: API_VERSION,
+        path: `/flavors/${encodeURIComponent(flavorId)}`,
+        errorMode: "throw",
+      }),
+    );
+    if (flavor.id !== flavorId)
+      throw new Error("Nova returned a different flavor.");
+    if (flavor["OS-FLV-DISABLED:disabled"]) {
+      return validationFailure(scope, "The selected flavor is disabled.");
+    }
+    return mutationSuccess({
+      data: flavor,
+      message: "Flavor verified.",
+      scope,
+    });
+  } catch (error) {
+    unstable_rethrow(error);
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read the selected flavor")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "invalid-response",
+            message:
+              "Could not verify the selected flavor. No instance was requested.",
+            retryable: true,
+          },
+      scope,
+    );
+  }
+}
+
 const launchPortReadSchema = z.object({
   ports: z.array(
     z.object({
@@ -470,9 +547,57 @@ export async function createServerAction(
   if (!parsed.ok) return parsed.result;
 
   const payload = parsed.value;
+  let apiVersion = API_VERSION;
+  if (payload.hostname) {
+    const verified = await getNovaHostnameSupport(scope);
+    if (!verified.ok) return verified;
+    const support = novaHostnameNeedsFqdnVersion(payload.hostname)
+      ? verified.data.qualified
+      : verified.data.short;
+    if (support.status !== "supported" || !support.requestedMicroversion) {
+      return mutationFailure(
+        {
+          code: "service-unavailable",
+          message:
+            support.status === "unsupported"
+              ? support.message
+              : "Could not verify custom hostname support. No instance was requested.",
+          retryable: support.status !== "unsupported",
+        },
+        verified.scope,
+      );
+    }
+    apiVersion = `compute ${support.requestedMicroversion}`;
+  }
   if (payload.bootSource === "image" || payload.bootSource === "image-volume") {
     const image = await checkNovaDiskImage(scope, payload.imageRef);
     if (!image.ok) return image;
+    const requiredDisk = novaImageDiskGiB(image.data);
+    if (
+      payload.bootSource === "image-volume" &&
+      payload.volumeSize < requiredDisk
+    ) {
+      return validationFailure(
+        image.scope,
+        `Enter a boot volume size of at least ${requiredDisk} GiB.`,
+      );
+    }
+    if (
+      (payload.bootSource === "image" && requiredDisk > 0) ||
+      (image.data.min_ram ?? 0) > 0
+    ) {
+      const flavor = await checkNovaLaunchFlavor(
+        image.scope,
+        payload.flavorRef,
+      );
+      if (!flavor.ok) return flavor;
+      const blocker = novaLaunchImageFlavorBlocker(
+        image.data,
+        flavor.data,
+        payload.bootSource,
+      );
+      if (blocker) return validationFailure(image.scope, blocker);
+    }
   }
   if (payload.bootSource === "volume-snapshot") {
     const snapshot = await getNovaBootSnapshotAction(
@@ -542,13 +667,14 @@ export async function createServerAction(
     serviceName: SERVICE_NAME,
     path: "/servers",
     method: "POST",
-    apiVersion: API_VERSION,
+    apiVersion,
     body: {
       ...(serverGroupId
         ? { "os:scheduler_hints": { group: serverGroupId } }
         : {}),
       server: {
         name: payload.name,
+        ...(payload.hostname ? { hostname: payload.hostname } : {}),
         description: payload.description || undefined,
         flavorRef: payload.flavorRef,
         ...bootSource,

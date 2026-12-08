@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { InstanceInfo } from "@/components/Instance/InstanceInfo";
-import { instancePlacementQueryOptions } from "@/components/Instance/InstancePinnedAvailabilityZone";
+import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import {
   mutationErrorForStatus,
@@ -16,8 +16,8 @@ vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
   getNovaServerGroup: vi.fn(),
   listNovaServerGroups: vi.fn(),
 }));
-vi.mock("@/lib/openstack/nova-instance-placement-actions", () => ({
-  getNovaInstancePlacement: vi.fn(),
+vi.mock("@/lib/openstack/nova-instance-configuration-actions", () => ({
+  getNovaInstanceConfiguration: vi.fn(),
 }));
 
 function server(overrides: Partial<Server> = {}) {
@@ -53,10 +53,15 @@ describe("instance information", () => {
         "OS-EXT-AZ:availability_zone": "current-zone",
       });
       client.setQueryData(
-        instancePlacementQueryOptions(scope, instance.id).queryKey,
+        instanceConfigurationQueryOptions(scope, instance.id).queryKey,
         mutationSuccess({
-          data: { status: "available" as const, pinnedAvailabilityZone: pin },
-          message: "Instance placement loaded.",
+          data: {
+            status: "available" as const,
+            pinnedAvailabilityZone: pin,
+            pinSupported: true,
+            hostname: "web-01.example.org",
+          },
+          message: "Instance configuration loaded.",
           scope,
         }),
       );
@@ -68,8 +73,36 @@ describe("instance information", () => {
       expect(markup).toContain("Pinned availability zone");
       expect(markup).toContain(`>${label}<`);
       expect(markup).toContain(">current-zone<");
+      expect(markup).toContain("Instance hostname");
+      expect(markup).toContain(">web-01.example.org<");
     },
   );
+
+  it("shows a hostname even when the pinned zone API is unsupported", () => {
+    const client = new QueryClient();
+    const scope = { projectId: "project-a", regionId: "RegionOne" };
+    const instance = server();
+    client.setQueryData(
+      instanceConfigurationQueryOptions(scope, instance.id).queryKey,
+      mutationSuccess({
+        data: {
+          status: "available" as const,
+          pinSupported: false,
+          pinnedAvailabilityZone: undefined,
+          hostname: "web-01",
+        },
+        message: "Instance configuration loaded.",
+        scope,
+      }),
+    );
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <InstanceInfo server={instance} {...scope} />
+      </QueryClientProvider>,
+    );
+    expect(markup).toContain(">Not supported<");
+    expect(markup).toContain(">web-01<");
+  });
 
   it("renders Nova tags as exact opaque values", () => {
     const markup = renderToStaticMarkup(

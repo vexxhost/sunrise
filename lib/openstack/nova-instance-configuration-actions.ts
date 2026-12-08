@@ -14,20 +14,68 @@ import {
 import { isServiceEnabled } from "@/lib/service-policy";
 import { microversionSupport } from "./capabilities";
 import { discoverComputeCapabilities } from "./capabilities-server";
+import {
+  NOVA_FQDN_MICROVERSION,
+  NOVA_HOSTNAME_MICROVERSION,
+} from "./nova-hostname";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const pinnedAvailabilityZoneVersion = "2.96";
 const uuid = z.uuid().toLowerCase();
-const placementResponse = z.object({
+const configurationResponse = z.object({
   server: z.object({
     id: uuid,
     tenant_id: z.string().min(1),
+    "OS-EXT-SRV-ATTR:hostname": z.string().trim().nullish(),
     pinned_availability_zone: z.string().trim().min(1).nullable().optional(),
   }),
 });
 
-export async function getNovaInstancePlacement(
+async function guardComputeScope(scope: MutationScope) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded;
+  const active = guarded.context.scope;
+  if (!isServiceEnabled(getServicePolicy(), "compute", active.regionId!)) {
+    return {
+      ok: false as const,
+      result: mutationFailure(
+        {
+          code: "service-unavailable",
+          message: "Compute is unavailable in this region.",
+          retryable: false,
+        },
+        active,
+      ),
+    };
+  }
+  return guarded;
+}
+
+export async function getNovaHostnameSupport(scope: MutationScope) {
+  const guarded = await guardComputeScope(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const capabilities = await discoverComputeCapabilities(active.regionId!);
+  return mutationSuccess({
+    data: {
+      short: microversionSupport(
+        capabilities,
+        NOVA_HOSTNAME_MICROVERSION,
+        "Custom hostnames",
+      ),
+      qualified: microversionSupport(
+        capabilities,
+        NOVA_FQDN_MICROVERSION,
+        "Fully qualified or single-character hostnames",
+      ),
+    },
+    message: "Hostname support checked.",
+    scope: active,
+  });
+}
+
+export async function getNovaInstanceConfiguration(
   scope: MutationScope,
   id: unknown,
 ) {
@@ -42,26 +90,25 @@ export async function getNovaInstancePlacement(
       scope,
     );
   }
-  const guarded = await guardMutationContext(scope);
+  const guarded = await guardComputeScope(scope);
   if (!guarded.ok) return guarded.result;
   const active = guarded.context.scope;
   const regionId = active.regionId!;
-  if (!isServiceEnabled(getServicePolicy(), "compute", regionId)) {
-    return mutationFailure(
-      {
-        code: "service-unavailable",
-        message: "Compute is unavailable in this region.",
-        retryable: false,
-      },
-      active,
-    );
-  }
   try {
-    const support = microversionSupport(
-      await discoverComputeCapabilities(regionId),
+    const capabilities = await discoverComputeCapabilities(regionId);
+    const pin = microversionSupport(
+      capabilities,
       pinnedAvailabilityZoneVersion,
       "Pinned availability zone",
     );
+    const support =
+      pin.status === "supported"
+        ? pin
+        : microversionSupport(
+            capabilities,
+            NOVA_HOSTNAME_MICROVERSION,
+            "Instance hostname",
+          );
     if (support.status === "unsupported") {
       return mutationSuccess({
         data: { status: "unsupported" as const },
@@ -73,17 +120,17 @@ export async function getNovaInstancePlacement(
       return mutationFailure(
         {
           code: "service-unavailable",
-          message: "Could not verify pinned availability zone support.",
+          message: "Could not verify instance configuration support.",
           retryable: true,
         },
         active,
       );
     }
-    const { server } = placementResponse.parse(
+    const { server } = configurationResponse.parse(
       await openstackRequest({
         serviceType: "compute",
         serviceName: "nova",
-        apiVersion: `compute ${support.requestedMicroversion ?? pinnedAvailabilityZoneVersion}`,
+        apiVersion: `compute ${support.requestedMicroversion}`,
         regionId,
         path: `/servers/${instanceId.data}`,
         errorMode: "throw",
@@ -102,9 +149,14 @@ export async function getNovaInstancePlacement(
     return mutationSuccess({
       data: {
         status: "available" as const,
-        pinnedAvailabilityZone: server.pinned_availability_zone,
+        hostname: server["OS-EXT-SRV-ATTR:hostname"] || undefined,
+        pinnedAvailabilityZone:
+          pin.status === "supported"
+            ? server.pinned_availability_zone
+            : undefined,
+        pinSupported: pin.status === "supported",
       },
-      message: "Instance placement loaded.",
+      message: "Instance configuration loaded.",
       scope: active,
     });
   } catch (error) {
@@ -113,14 +165,14 @@ export async function getNovaInstancePlacement(
       error instanceof OpenStackRequestError
         ? mutationErrorForStatus(
             error.status,
-            "read the pinned availability zone",
+            "read the instance configuration",
           )
         : {
             code:
               error instanceof OpenStackConnectionError
                 ? "network-error"
                 : "invalid-response",
-            message: "Could not read the pinned availability zone.",
+            message: "Could not read the instance configuration.",
             retryable: true,
           },
       active,

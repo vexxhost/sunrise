@@ -17,7 +17,10 @@ vi.mock("./capabilities-server", () => ({
 }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.request }));
 
-import { getNovaInstancePlacement } from "./nova-instance-placement-actions";
+import {
+  getNovaHostnameSupport,
+  getNovaInstanceConfiguration,
+} from "./nova-instance-configuration-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "00000000-0000-4000-8000-00000000001a";
@@ -33,24 +36,28 @@ beforeEach(() => {
   mocks.discover.mockResolvedValue(capabilities);
 });
 
-describe("reading Nova instance placement", () => {
-  it("uses the first supported pin microversion and returns only the pin, not other server fields", async () => {
+describe("reading Nova instance configuration", () => {
+  it("uses one read for the pin and hostname without exposing unrelated server fields", async () => {
     mocks.request.mockResolvedValue({
       server: {
         id,
         tenant_id: scope.projectId,
         "OS-EXT-AZ:availability_zone": "host-zone",
+        "OS-EXT-SRV-ATTR:hostname": "web-01.example.org",
+        "OS-EXT-SRV-ATTR:host": "hypervisor",
         pinned_availability_zone: "pinned-zone",
         user_data: "unrelated",
       },
     });
 
-    const result = await getNovaInstancePlacement(scope, id.toUpperCase());
+    const result = await getNovaInstanceConfiguration(scope, id.toUpperCase());
     expect(result.ok).toBe(true);
     if (result.ok)
       expect(result.data).toEqual({
         status: "available",
+        hostname: "web-01.example.org",
         pinnedAvailabilityZone: "pinned-zone",
+        pinSupported: true,
       });
     expect(mocks.request).toHaveBeenCalledExactlyOnceWith({
       serviceType: "compute",
@@ -72,21 +79,29 @@ describe("reading Nova instance placement", () => {
           pinned_availability_zone: pin,
         },
       });
-      await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+      await expect(
+        getNovaInstanceConfiguration(scope, id),
+      ).resolves.toMatchObject({
         ok: true,
-        data: { status: "available", pinnedAvailabilityZone: pin },
+        data: {
+          status: "available",
+          pinnedAvailabilityZone: pin,
+          pinSupported: true,
+        },
       });
     },
   );
 
   it.each([
-    { ...capabilities, microversions: { minimum: "2.1", maximum: "2.95" } },
+    { ...capabilities, microversions: { minimum: "2.1", maximum: "2.89" } },
     { ...capabilities, configuredMicroversionMaximum: "2.79" },
   ])(
-    "skips the extra read when discovery or the deployment cap excludes 2.96",
+    "skips the extra read when discovery or the deployment cap excludes 2.90",
     async (limits) => {
       mocks.discover.mockResolvedValue(limits);
-      await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+      await expect(
+        getNovaInstanceConfiguration(scope, id),
+      ).resolves.toMatchObject({
         ok: true,
         data: { status: "unsupported" },
       });
@@ -94,9 +109,40 @@ describe("reading Nova instance placement", () => {
     },
   );
 
+  it("falls back to the hostname microversion when the pin is unsupported", async () => {
+    mocks.discover.mockResolvedValue({
+      ...capabilities,
+      configuredMicroversionMaximum: "2.94",
+    });
+    mocks.request.mockResolvedValue({
+      server: {
+        id,
+        tenant_id: scope.projectId,
+        "OS-EXT-SRV-ATTR:hostname": "web-01.example.org",
+        pinned_availability_zone: "not negotiated",
+      },
+    });
+    await expect(
+      getNovaInstanceConfiguration(scope, id),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: {
+        status: "available",
+        hostname: "web-01.example.org",
+        pinSupported: false,
+        pinnedAvailabilityZone: undefined,
+      },
+    });
+    expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ apiVersion: "compute 2.90" }),
+    );
+  });
+
   it("does not speculate on a version after unavailable discovery", async () => {
     mocks.discover.mockResolvedValue({ discoveryStatus: "unavailable" });
-    await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+    await expect(
+      getNovaInstanceConfiguration(scope, id),
+    ).resolves.toMatchObject({
       ok: false,
       error: { code: "service-unavailable", retryable: true },
     });
@@ -111,7 +157,9 @@ describe("reading Nova instance placement", () => {
     mocks.request.mockResolvedValue({
       server: { id, tenant_id: scope.projectId },
     });
-    await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+    await expect(
+      getNovaInstanceConfiguration(scope, id),
+    ).resolves.toMatchObject({
       ok: true,
     });
     expect(mocks.request).toHaveBeenCalledWith(
@@ -128,7 +176,9 @@ describe("reading Nova instance placement", () => {
       mocks.request.mockResolvedValue({
         server: { ...server, pinned_availability_zone: "not visible" },
       });
-      await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+      await expect(
+        getNovaInstanceConfiguration(scope, id),
+      ).resolves.toMatchObject({
         ok: false,
         error: { code: "not-found" },
       });
@@ -140,12 +190,14 @@ describe("reading Nova instance placement", () => {
       ok: false,
       result: { ok: false, error: { code: "context-changed" } },
     });
-    await expect(getNovaInstancePlacement(scope, id)).resolves.toMatchObject({
+    await expect(
+      getNovaInstanceConfiguration(scope, id),
+    ).resolves.toMatchObject({
       ok: false,
       error: { code: "context-changed" },
     });
     await expect(
-      getNovaInstancePlacement(scope, "bad-id"),
+      getNovaInstanceConfiguration(scope, "bad-id"),
     ).resolves.toMatchObject({
       ok: false,
       error: { code: "validation-failed" },
@@ -158,9 +210,34 @@ describe("reading Nova instance placement", () => {
     "preserves an authentication redirect from %s",
     async (source) => {
       mocks[source].mockImplementationOnce(() => redirect("/auth/refresh"));
-      await expect(getNovaInstancePlacement(scope, id)).rejects.toMatchObject({
+      await expect(
+        getNovaInstanceConfiguration(scope, id),
+      ).rejects.toMatchObject({
         digest: expect.stringContaining(";/auth/refresh;"),
       });
     },
   );
+});
+
+describe("checking Nova hostname support", () => {
+  it("does not discover compute using another project's scope", async () => {
+    mocks.guard.mockResolvedValueOnce({
+      ok: false,
+      result: { ok: false, error: { code: "context-changed" } },
+    });
+    await expect(getNovaHostnameSupport(scope)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "context-changed" },
+    });
+    expect(mocks.discover).not.toHaveBeenCalled();
+  });
+
+  it("does not discover disabled compute", async () => {
+    mocks.enabled.mockReturnValue(false);
+    await expect(getNovaHostnameSupport(scope)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable", retryable: false },
+    });
+    expect(mocks.discover).not.toHaveBeenCalled();
+  });
 });

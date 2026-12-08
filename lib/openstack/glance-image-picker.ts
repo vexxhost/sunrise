@@ -11,6 +11,7 @@ export type GlanceImageChoice = {
   size?: number | null;
   virtual_size?: number | null;
   min_disk?: number | null;
+  min_ram?: number | null;
   os_distro?: string | number | null;
   os_type?: string | number | null;
   os_version?: string | number | null;

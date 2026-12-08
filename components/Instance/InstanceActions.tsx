@@ -66,8 +66,12 @@ import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
 } from "@/hooks/queries/useQuotas";
-import { formatFlavorCapacity } from "@/lib/openstack/flavor";
+import { formatFlavorRam } from "@/lib/openstack/flavor";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
+import {
+  novaImageDiskGiB,
+  novaLaunchImageFlavorBlocker,
+} from "@/lib/openstack/nova-image-source";
 import {
   cinderVolumeQuotaImpacts,
   novaQuotaImpacts,
@@ -76,6 +80,12 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { createServerAction } from "@/lib/openstack/nova-actions";
+import { getNovaHostnameSupport } from "@/lib/openstack/nova-instance-configuration-actions";
+import {
+  NOVA_CUSTOM_HOSTNAME_SINGLE_INSTANCE,
+  novaHostname,
+  novaHostnameNeedsFqdnVersion,
+} from "@/lib/openstack/nova-hostname";
 import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "@/lib/openstack/nova-launch-volume-actions";
 import {
@@ -112,6 +122,7 @@ type BootSource = "image" | "image-volume" | "volume" | "volume-snapshot";
 
 interface LaunchFormState {
   name: string;
+  hostname: string;
   description: string;
   count: string;
   bootSource: BootSource;
@@ -137,6 +148,7 @@ interface LaunchFormState {
 
 const INITIAL_FORM: LaunchFormState = {
   name: "",
+  hostname: "",
   description: "",
   count: "1",
   bootSource: "image",
@@ -163,11 +175,11 @@ const INITIAL_FORM: LaunchFormState = {
 const SCHEDULER_DEFAULT_ZONE = "scheduler-default";
 
 function minimumBootVolumeSize(image: GlanceImageChoice | null) {
-  if (!image) return 1;
-  const virtualSizeGiB = image.virtual_size
-    ? Math.ceil(image.virtual_size / 1024 ** 3)
-    : 0;
-  return Math.max(1, image.min_disk || 0, virtualSizeGiB);
+  return Math.max(1, novaImageDiskGiB(image));
+}
+
+function formatLaunchFlavor(flavor: Flavor) {
+  return `${flavor.name} · ${flavor.vcpus} vCPU · ${formatFlavorRam(flavor.ram)} RAM · ${flavor.disk} GiB root disk`;
 }
 
 function metadataRecord(entries: MetadataEntry[]) {
@@ -243,6 +255,21 @@ export function InstanceActions({
   const [isPending, startTransition] = useTransition();
   const usesSnapshot = form.bootSource === "volume-snapshot";
   const usesExistingPorts = form.networkMode === "ports";
+  const hostnameSupportQuery = useQuery({
+    queryKey: [regionId, projectId, "nova-launch-hostname-support"],
+    queryFn: () => getNovaHostnameSupport({ regionId, projectId: projectId! }),
+    enabled: isOpen && Boolean(regionId && projectId),
+    retry: false,
+  });
+  const hostnameSupport = hostnameSupportQuery.data?.ok
+    ? hostnameSupportQuery.data.data
+    : undefined;
+  const customHostnameAvailable = hostnameSupport?.short.status === "supported";
+  const hostnameSupportMessage = hostnameSupportQuery.isPending
+    ? "Checking hostname support..."
+    : hostnameSupport?.short.status === "unsupported"
+      ? hostnameSupport.short.message
+      : "Could not verify custom hostname support.";
   const serverGroupOptions = serverGroupsQueryOptions({
     regionId,
     projectId: projectId ?? "",
@@ -372,7 +399,33 @@ export function InstanceActions({
   const selectedFlavor = flavors.find(
     ({ id }) => String(id) === form.flavorRef,
   );
+  const imageBootSource =
+    form.bootSource === "image" || form.bootSource === "image-volume"
+      ? form.bootSource
+      : null;
+  const selectedFlavorImageBlocker =
+    selectedFlavor && selectedImage && imageBootSource
+      ? novaLaunchImageFlavorBlocker(
+          selectedImage,
+          selectedFlavor,
+          imageBootSource,
+        )
+      : null;
   const count = usesExistingPorts ? 1 : Number(form.count);
+  const hostname = form.hostname.trim();
+  const parsedHostname = hostname ? novaHostname.safeParse(hostname) : null;
+  const hostnameIssue = !parsedHostname
+    ? undefined
+    : !parsedHostname.success
+      ? parsedHostname.error.issues[0]?.message
+      : count !== 1
+        ? NOVA_CUSTOM_HOSTNAME_SINGLE_INSTANCE
+        : !customHostnameAvailable
+          ? "Clear the hostname or retry the support check in Details."
+          : novaHostnameNeedsFqdnVersion(hostname) &&
+              hostnameSupport.qualified.status !== "supported"
+            ? "Enter a short hostname of 2 to 63 characters. This cloud does not support fully qualified or single-character hostnames."
+            : undefined;
   const projectedGroupMembers =
     selectedServerGroup && Number.isInteger(count) && count > 0
       ? selectedServerGroup.members.length + count
@@ -467,12 +520,20 @@ export function InstanceActions({
       ),
     [bootVolumeSize, count, storageQuotaMetrics, volumeTypes.data],
   );
-  const flavorQuotaReasons = useMemo(
+  const flavorUnavailableReasons = useMemo(
     () =>
       new Map(
         flavors.map((flavor) => {
           if (flavor["OS-FLV-DISABLED:disabled"]) {
             return [String(flavor.id), "Disabled by the cloud operator"];
+          }
+          if (selectedImage && imageBootSource) {
+            const blocker = novaLaunchImageFlavorBlocker(
+              selectedImage,
+              flavor,
+              imageBootSource,
+            );
+            if (blocker) return [String(flavor.id), blocker];
           }
           const reason = quotaUnavailableReason(
             novaQuotaImpacts(quotaMetrics, flavor, count),
@@ -483,11 +544,12 @@ export function InstanceActions({
           ];
         }),
       ),
-    [count, flavors, quotaMetrics],
+    [count, flavors, imageBootSource, quotaMetrics, selectedImage],
   );
   const reviewIssues = useMemo(() => {
     const issues: string[] = [];
     if (!form.name.trim()) issues.push("Enter an instance name.");
+    if (hostnameIssue) issues.push(hostnameIssue);
     if (form.bootSource === "volume") {
       if (!form.volumeRef) issues.push("Select an existing boot volume.");
       else if (volumeError) issues.push(volumeError);
@@ -513,7 +575,9 @@ export function InstanceActions({
         `Enter a boot volume size of at least ${minimumVolumeSize} GiB.`,
       );
     }
-    if (!form.flavorRef) issues.push("Select an instance flavor.");
+    if (!selectedFlavor) issues.push("Select an instance flavor.");
+    else if (selectedFlavorImageBlocker)
+      issues.push(selectedFlavorImageBlocker);
     if (!Number.isInteger(count) || count < 1) {
       issues.push("Enter an instance count of at least 1.");
     }
@@ -571,7 +635,6 @@ export function InstanceActions({
     computeQuotaIssues,
     count,
     form.bootSource,
-    form.flavorRef,
     form.sourceImage,
     form.name,
     form.networkIds.length,
@@ -581,9 +644,12 @@ export function InstanceActions({
     form.serverGroupId,
     form.snapshotRef,
     form.volumeRef,
+    hostnameIssue,
     minimumVolumeSize,
     networkCatalogStatus,
     portsQuery.isError,
+    selectedFlavor,
+    selectedFlavorImageBlocker,
     selectedServerGroup,
     selectedVolume,
     serverGroupError,
@@ -791,6 +857,7 @@ export function InstanceActions({
         { projectId, regionId },
         {
           name: form.name,
+          hostname: hostname || undefined,
           description: form.description || undefined,
           count,
           flavorRef: form.flavorRef,
@@ -815,6 +882,9 @@ export function InstanceActions({
 
       if (!result.ok) {
         setErrorMessage(result.error.message);
+        if (hostname && result.error.code === "service-unavailable") {
+          void hostnameSupportQuery.refetch();
+        }
         if (form.serverGroupId) {
           void queryClient.invalidateQueries({
             queryKey: serverGroupOptions.queryKey,
@@ -990,6 +1060,62 @@ export function InstanceActions({
                               ? "An existing boot volume can be attached to one new instance."
                               : "Nova creates this many instances with identical settings, subject to project quota."}
                         </p>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="launch-hostname">Instance hostname</Label>
+                      <Input
+                        id="launch-hostname"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        value={form.hostname}
+                        onChange={(event) =>
+                          setForm((current) => ({
+                            ...current,
+                            hostname: event.target.value,
+                          }))
+                        }
+                        disabled={
+                          isPending ||
+                          (!customHostnameAvailable && !form.hostname)
+                        }
+                        aria-invalid={Boolean(hostnameIssue)}
+                        aria-describedby="launch-hostname-hint"
+                        placeholder={
+                          hostnameSupport?.qualified.status === "supported"
+                            ? "Automatic, or web-01.example.org"
+                            : "Automatic, or web-01"
+                        }
+                      />
+                      <div className="flex items-center gap-1">
+                        <p
+                          id="launch-hostname-hint"
+                          className={
+                            hostnameIssue
+                              ? "text-xs text-destructive"
+                              : "text-xs text-muted-foreground"
+                          }
+                        >
+                          {hostnameIssue ??
+                            (customHostnameAvailable
+                              ? "Optional. Set in Nova metadata; guest configuration and DNS publication are separate."
+                              : hostnameSupportMessage)}
+                        </p>
+                        {!customHostnameAvailable &&
+                        !hostnameSupportQuery.isPending &&
+                        hostnameSupport?.short.status !== "unsupported" ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Retry hostname support"
+                            title="Retry hostname support"
+                            loading={hostnameSupportQuery.isFetching}
+                            onClick={() => void hostnameSupportQuery.refetch()}
+                          >
+                            <RefreshCw />
+                          </Button>
+                        ) : null}
                       </div>
                     </div>
                     <div className="space-y-1.5">
@@ -1378,34 +1504,47 @@ export function InstanceActions({
                         disabled={optionsLoading || isPending}
                         required
                       >
-                        <SelectTrigger className="w-full" id="launch-flavor">
+                        <SelectTrigger
+                          className="w-full"
+                          id="launch-flavor"
+                          aria-invalid={Boolean(selectedFlavorImageBlocker)}
+                          aria-describedby={
+                            selectedFlavorImageBlocker
+                              ? "launch-flavor-issue"
+                              : undefined
+                          }
+                        >
                           <SelectValue
                             placeholder={
                               optionsLoading
                                 ? "Loading flavors"
                                 : "Choose capacity"
                             }
-                          />
+                          >
+                            {selectedFlavor
+                              ? formatLaunchFlavor(selectedFlavor)
+                              : undefined}
+                          </SelectValue>
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           {flavors.map((flavor) => {
-                            const reason = flavorQuotaReasons.get(
+                            const reason = flavorUnavailableReasons.get(
                               String(flavor.id),
                             );
                             return (
                               <SelectItem
                                 key={flavor.id}
                                 value={String(flavor.id)}
-                                textValue={formatFlavorCapacity(flavor)}
+                                textValue={formatLaunchFlavor(flavor)}
                                 disabled={Boolean(reason)}
-                                className="py-2"
+                                className="py-2 [&>span:last-child]:min-w-0"
                               >
                                 <span className="flex min-w-0 flex-col">
-                                  <span className="truncate">
-                                    {formatFlavorCapacity(flavor)}
+                                  <span className="whitespace-normal [overflow-wrap:anywhere]">
+                                    {formatLaunchFlavor(flavor)}
                                   </span>
                                   {reason ? (
-                                    <span className="truncate text-xs text-status-danger">
+                                    <span className="whitespace-normal text-xs text-status-danger">
                                       {reason}
                                     </span>
                                   ) : null}
@@ -1415,6 +1554,14 @@ export function InstanceActions({
                           })}
                         </SelectContent>
                       </Select>
+                      {selectedFlavorImageBlocker ? (
+                        <p
+                          id="launch-flavor-issue"
+                          className="text-xs text-status-danger"
+                        >
+                          {selectedFlavorImageBlocker}
+                        </p>
+                      ) : null}
                     </div>
                     <QuotaImpactPreview
                       impacts={quotaImpacts}
@@ -1777,6 +1924,18 @@ export function InstanceActions({
                   <dl className="rounded-md border px-4">
                     <WizardReviewRow label="Name" value={form.name || "-"} />
                     <WizardReviewRow
+                      label="Instance hostname"
+                      value={
+                        hostname ? (
+                          <span className="[overflow-wrap:anywhere]">
+                            {hostname}
+                          </span>
+                        ) : (
+                          "Automatic"
+                        )
+                      }
+                    />
+                    <WizardReviewRow
                       label="Instance count"
                       value={usesExistingPorts ? "1" : form.count || "-"}
                     />
@@ -1841,7 +2000,7 @@ export function InstanceActions({
                       label="Flavor"
                       value={
                         selectedFlavor
-                          ? formatFlavorCapacity(selectedFlavor)
+                          ? formatLaunchFlavor(selectedFlavor)
                           : form.flavorRef || "-"
                       }
                     />
