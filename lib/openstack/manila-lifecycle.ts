@@ -68,6 +68,18 @@ export function canDeleteShare(share: Pick<ManilaShare, "status">) {
   return DELETABLE_SHARE_STATUSES.has(normalizeManilaStatus(share.status));
 }
 
+export function canRecycleShare(
+  share: Pick<ManilaShare, "status" | "has_replicas" | "is_soft_deleted">,
+) {
+  return !share.is_soft_deleted && !share.has_replicas && canDeleteShare(share);
+}
+
+export function canRestoreShare(
+  share: Pick<ManilaShare, "status" | "is_soft_deleted">,
+) {
+  return share.is_soft_deleted === true && canDeleteShare(share);
+}
+
 export function shareStatusVariant(status: string) {
   const normalized = normalizeManilaStatus(status);
   if (normalized.includes("error")) return "destructive" as const;

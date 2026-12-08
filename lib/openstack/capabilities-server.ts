@@ -4,6 +4,7 @@ import { createLogger } from "@/lib/logging";
 import { getApiMicroversionPolicy } from "@/lib/deployment-config";
 import {
   compareMicroversions,
+  microversionSupport,
   parseAdditiveVersionDiscovery,
   parseExtensionAliases,
   parseMicroversionDiscovery,
@@ -17,6 +18,7 @@ import { configuredApiMicroversion } from "@/lib/openstack/microversion-policy";
 import {
   MANILA_BASELINE_MICROVERSION,
   MANILA_DETAIL_MICROVERSION,
+  MANILA_RECYCLE_BIN_MICROVERSION,
 } from "@/lib/openstack/manila-microversions";
 import {
   MAGNUM_BASELINE_MICROVERSION,
@@ -531,6 +533,14 @@ export async function manilaDetailApiVersion(regionId?: string) {
   }
 
   return support.requestedMicroversion ?? MANILA_BASELINE_MICROVERSION;
+}
+
+export async function manilaRecycleBinSupport(regionId: string) {
+  return microversionSupport(
+    await discoverSharedFileSystemCapabilities(regionId),
+    MANILA_RECYCLE_BIN_MICROVERSION,
+    "The share recycle bin",
+  );
 }
 
 export async function discoverDeploymentCapabilities(regionId: string) {

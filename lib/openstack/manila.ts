@@ -1,5 +1,7 @@
 "use server";
 
+import { guardMutationContext } from "@/lib/mutation-context";
+import type { MutationScope } from "@/lib/mutations";
 import {
   getShare,
   getShareNetwork,
@@ -7,6 +9,7 @@ import {
   getShareSnapshot,
   getUserMessage,
   listManilaAvailabilityZones,
+  listRecycledShares,
   listShareAccessRules,
   listShareExportLocations,
   listShareNetworks,
@@ -24,7 +27,13 @@ export async function listSharesAction() {
 }
 
 export async function getShareAction(id: string) {
-  return getShare(id);
+  return getShare(id, { includeRecycled: true });
+}
+
+export async function listRecycledSharesAction(scope: MutationScope) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) throw new Error(guarded.result.error.message);
+  return listRecycledShares();
 }
 
 export async function listUserMessagesAction() {

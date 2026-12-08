@@ -32,6 +32,7 @@ const serviceNames: Record<string, string> = {
   orders: "Orders",
   "secret-stores": "Access and Storage",
   shares: "Shares",
+  "recycle-bin": "Recycle bin",
   "share-networks": "Share Networks",
   "security-services": "Security Services",
   "user-messages": "User Messages",

@@ -2,11 +2,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  manilaDetailApiVersion: vi.fn(),
+  manilaRecycleBinSupport: vi.fn(),
   openstackRequest: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
+vi.mock("@/lib/openstack/capabilities-server", () => ({
+  manilaDetailApiVersion: mocks.manilaDetailApiVersion,
+  manilaRecycleBinSupport: mocks.manilaRecycleBinSupport,
+}));
 vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
@@ -19,6 +25,7 @@ import {
   getShareNetworkSubnet,
   getShareSnapshot,
   getUserMessage,
+  listRecycledShares,
   listShareAccessRules,
   listSecurityServices,
   listShareNetworkSecurityServices,
@@ -35,6 +42,59 @@ describe("Manila project scoping", () => {
       projectId: "project-a",
       regionId: "RegionOne",
     });
+    mocks.manilaDetailApiVersion.mockResolvedValue("2.51");
+    mocks.manilaRecycleBinSupport.mockResolvedValue({
+      status: "supported",
+      requestedMicroversion: "2.69",
+    });
+  });
+
+  it("requests only recycled shares and retains only verified project-owned entries", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      shares: [
+        { id: "owned", project_id: "project-a", is_soft_deleted: true },
+        { id: "unowned", is_soft_deleted: true },
+        { id: "foreign", project_id: "project-b", is_soft_deleted: true },
+        { id: "active", project_id: "project-a", is_soft_deleted: false },
+        { id: "unverified", project_id: "project-a" },
+      ],
+    });
+
+    await expect(listRecycledShares()).resolves.toEqual([
+      expect.objectContaining({ id: "owned" }),
+    ]);
+    expect(mocks.openstackRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/project-a/shares/detail?all_tenants=0&is_soft_deleted=true",
+        apiVersion: "2.69",
+        apiVersionHeader: "X-OpenStack-Manila-API-Version",
+      }),
+    );
+  });
+
+  it("does not fall back to an active-share listing when the recycle bin is unsupported", async () => {
+    mocks.manilaRecycleBinSupport.mockResolvedValueOnce({
+      status: "unsupported",
+      message: "The share recycle bin requires API microversion 2.69.",
+    });
+    await expect(listRecycledShares()).rejects.toThrow("2.69");
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it("only exposes recycled shares to the explicit detail read", async () => {
+    mocks.manilaDetailApiVersion.mockResolvedValue("2.70");
+    mocks.openstackRequest.mockResolvedValue({
+      share: { id: "share-a", project_id: "project-a", is_soft_deleted: true },
+    });
+
+    await expect(getShare("share-a")).rejects.toMatchObject({ status: 409 });
+    await expect(getShare("share-a", { includeRecycled: true })).resolves.toMatchObject({
+      id: "share-a",
+      is_soft_deleted: true,
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ apiVersion: "2.70" }),
+    );
   });
 
   it("filters list responses to the active project", async () => {

@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Plus, Scaling, ShieldMinus, Trash2 } from "lucide-react";
+import { Archive, Plus, Scaling, ShieldMinus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
@@ -24,7 +25,7 @@ import {
 } from "@/components/SharedFileSystem/ShareMutationDialog";
 import { ShareSnapshotActions } from "@/components/SharedFileSystem/ShareSnapshotActions";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   Table,
@@ -35,6 +36,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  recycledSharesQueryOptions,
   shareAccessRulesQueryOptions,
   shareExportLocationsQueryOptions,
   shareNetworksQueryOptions,
@@ -45,6 +47,7 @@ import {
   canDeleteShare,
   canEditShare,
   canManageShareAccess,
+  canRecycleShare,
   canResizeShare,
   formatManilaStatus,
   isShareAccessRulesSyncing,
@@ -91,9 +94,16 @@ export function ShareDetailClient({
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
-  const exportsQuery = useQuery(
-    shareExportLocationsQueryOptions(regionId, projectId, shareId),
+  const inRecycleBin = share.is_soft_deleted === true;
+  const exportOptions = shareExportLocationsQueryOptions(
+    regionId,
+    projectId,
+    shareId,
   );
+  const exportsQuery = useQuery({
+    ...exportOptions,
+    enabled: exportOptions.enabled && !inRecycleBin,
+  });
   const networksQuery = useQuery({
     ...shareNetworksQueryOptions(regionId, projectId),
     retry: false,
@@ -104,11 +114,14 @@ export function ShareDetailClient({
   );
   const accessQuery = useQuery({
     ...accessRulesQuery,
+    enabled: accessRulesQuery.enabled && !inRecycleBin,
     refetchInterval: ({ state }) =>
       state.data?.some(isShareAccessRuleTransitioning) ? 5_000 : false,
   });
+  const snapshotOptions = shareSnapshotsQueryOptions(regionId, projectId);
   const snapshotsQuery = useQuery({
-    ...shareSnapshotsQueryOptions(regionId, projectId),
+    ...snapshotOptions,
+    enabled: snapshotOptions.enabled && !inRecycleBin,
     select: (snapshots) =>
       snapshots.filter((snapshot) => snapshot.share_id === shareId),
   });
@@ -137,16 +150,21 @@ export function ShareDetailClient({
     [networksQuery.data, share.share_network_id, share.share_network_name],
   );
   const refreshShare = useCallback(
-    async (deleted = false) => {
-      if (!deleted) {
+    async (removed = false) => {
+      if (!removed || action === "recycle") {
         await queryClient.invalidateQueries({ queryKey: shareQuery.queryKey });
       }
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "shares"],
       });
-      if (deleted) router.replace("/shared-file-systems/shares");
+      if (action === "recycle") {
+        await queryClient.invalidateQueries({
+          queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
+        });
+      }
+      if (removed) router.replace("/shared-file-systems/shares");
     },
-    [projectId, queryClient, regionId, router, shareQuery.queryKey],
+    [action, projectId, queryClient, regionId, router, shareQuery.queryKey],
   );
   const refreshAccess = useCallback(async () => {
     await Promise.all([
@@ -156,6 +174,28 @@ export function ShareDetailClient({
       queryClient.invalidateQueries({ queryKey: shareQuery.queryKey }),
     ]);
   }, [accessRulesQuery.queryKey, queryClient, shareQuery.queryKey]);
+
+  if (inRecycleBin) {
+    return (
+      <div className="space-y-4">
+        <h1 className="break-all text-2xl font-semibold">
+          {share.name || "Unnamed share"}
+        </h1>
+        <Badge variant="secondary">In recycle bin</Badge>
+        <p className="text-sm text-muted-foreground">
+          Scheduled deletion:{" "}
+          {formatUtcTimestamp(share.scheduled_to_be_deleted_at)}
+        </p>
+        <Link
+          href="/shared-file-systems/shares/recycle-bin"
+          className={buttonVariants({ variant: "outline" })}
+        >
+          <Archive />
+          Open recycle bin
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-screen-xl space-y-4">
@@ -202,6 +242,18 @@ export function ShareDetailClient({
             <Scaling className="size-4" />
             <span className="sr-only">Resize share</span>
           </Button>
+          {share.is_soft_deleted === false ? (
+            <Button
+              size="icon"
+              variant="outline"
+              title="Move to recycle bin"
+              disabled={!scope || !canRecycleShare(share)}
+              onClick={() => setAction("recycle")}
+            >
+              <Archive />
+              <span className="sr-only">Move to recycle bin</span>
+            </Button>
+          ) : null}
           <Button
             size="icon"
             variant="outline"

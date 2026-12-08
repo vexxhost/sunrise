@@ -87,6 +87,8 @@ export interface ManilaShare {
   host?: string | null;
   metadata?: Record<string, string>;
   is_public?: boolean;
+  is_soft_deleted?: boolean;
+  scheduled_to_be_deleted_at?: string | null;
   access_rules_status?: string | null;
   task_state?: string | null;
   snapshot_support?: boolean;
@@ -96,6 +98,11 @@ export interface ManilaShare {
   has_replicas?: boolean;
   replication_type?: string | null;
 }
+
+export type ManilaRecycledShare = Pick<
+  ManilaShare,
+  "id" | "name" | "size" | "status" | "is_soft_deleted" | "scheduled_to_be_deleted_at"
+>;
 
 export interface ManilaShareSnapshot {
   id: string;

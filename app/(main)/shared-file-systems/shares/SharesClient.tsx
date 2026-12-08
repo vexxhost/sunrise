@@ -7,7 +7,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { FolderTree, Pencil, Scaling, Trash2 } from "lucide-react";
+import { Archive, FolderTree, Pencil, Scaling, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
@@ -18,12 +18,14 @@ import {
 } from "@/components/SharedFileSystem/ShareMutationDialog";
 import { Badge } from "@/components/ui/badge";
 import {
+  recycledSharesQueryOptions,
   shareNetworksQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
 import {
   canDeleteShare,
   canEditShare,
+  canRecycleShare,
   canResizeShare,
   formatManilaStatus,
   isShareTransitioning,
@@ -125,9 +127,11 @@ const columns: ColumnDef<ManilaShare>[] = [
 export function SharesClient({
   projectId,
   regionId,
+  recycleBinAvailable,
 }: {
   projectId?: string;
   regionId?: string;
+  recycleBinAvailable: boolean;
 }) {
   const queryClient = useQueryClient();
   const listQuery = useMemo(
@@ -180,12 +184,17 @@ export function SharesClient({
   }, []);
   const refreshAfterAction = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+    if (action === "recycle") {
+      await queryClient.invalidateQueries({
+        queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
+      });
+    }
     if (target) {
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "share", target.id],
       });
     }
-  }, [listQuery.queryKey, projectId, queryClient, regionId, target]);
+  }, [action, listQuery.queryKey, projectId, queryClient, regionId, target]);
   const rowActions = useMemo(
     () => [
       {
@@ -202,6 +211,17 @@ export function SharesClient({
         isDisabled: (rows: ManilaShare[]) =>
           rows.length !== 1 || !canResizeShare(rows[0]),
       },
+      ...(recycleBinAvailable
+        ? [
+            {
+              label: "Move to recycle bin",
+              icon: Archive,
+              onClick: (rows: ManilaShare[]) => openAction("recycle", rows),
+              isDisabled: (rows: ManilaShare[]) =>
+                rows.length !== 1 || !canRecycleShare(rows[0]),
+            },
+          ]
+        : []),
       {
         label: "Delete",
         icon: Trash2,
@@ -211,7 +231,7 @@ export function SharesClient({
           rows.length !== 1 || !canDeleteShare(rows[0]),
       },
     ],
-    [openAction],
+    [openAction, recycleBinAvailable],
   );
 
   return (

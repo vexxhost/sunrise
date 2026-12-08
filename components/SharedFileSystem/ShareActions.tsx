@@ -33,6 +33,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import { parseManilaMetadata } from "@/lib/openstack/manila-metadata";
+import { resolveManilaSharePlacement } from "@/lib/openstack/manila-share-placement";
 import {
   manilaAvailabilityZonesQueryOptions,
   shareNetworksQueryOptions,
@@ -103,10 +104,22 @@ export function ShareActions({
     () => parseManilaMetadata(form.metadata),
     [form.metadata],
   );
-  const selectedType = types.data?.find(({ id }) => id === form.shareType);
-  const selectedNetwork = networks.data?.find(
-    ({ id }) => id === form.shareNetworkId,
+  const shareTypeId = form.shareType === "default" ? undefined : form.shareType;
+  const placement = resolveManilaSharePlacement(
+    types.data ?? [],
+    shareTypeId,
+    networks.data?.find(({ id }) => id === form.shareNetworkId),
   );
+  const networkRequired = placement.networkMode === "required";
+  const placementIssue = types.isPending
+    ? "Checking share types."
+    : types.isError && !types.data
+      ? "Could not load share types."
+      : networkRequired && networks.isPending
+        ? "Checking share networks."
+        : networkRequired && networks.isError && !networks.data
+          ? "Could not load share networks."
+          : placement.issue;
   const quota = useProjectQuotaImpact({
     enabled: open,
     projectId,
@@ -122,6 +135,7 @@ export function ShareActions({
     ...(!Number.isInteger(Number(form.size)) || Number(form.size) <= 0
       ? ["Enter a positive whole-number capacity."]
       : []),
+    ...(placementIssue ? [placementIssue] : []),
     ...metadata.errors,
     ...quota.issues,
   ];
@@ -160,9 +174,8 @@ export function ShareActions({
           protocol: form.protocol as
             "NFS" | "CIFS" | "CEPHFS" | "GLUSTERFS" | "HDFS" | "MAPRFS",
           size: form.size,
-          shareType: form.shareType === "default" ? undefined : form.shareType,
-          shareNetworkId:
-            form.shareNetworkId === "none" ? undefined : form.shareNetworkId,
+          shareType: shareTypeId,
+          shareNetworkId: placement.network?.id,
           availabilityZone:
             form.availabilityZone === "default"
               ? undefined
@@ -348,15 +361,21 @@ export function ShareActions({
                 <div className="space-y-1.5">
                   <Label htmlFor="share-network">Share network</Label>
                   <Select
-                    value={form.shareNetworkId}
+                    value={networkRequired ? form.shareNetworkId : "none"}
                     onValueChange={(value) => update("shareNetworkId", value)}
-                    disabled={pending || networks.isLoading}
+                    disabled={pending || !networkRequired || networks.isPending}
                   >
-                    <SelectTrigger id="share-network">
+                    <SelectTrigger
+                      id="share-network"
+                      aria-required={networkRequired}
+                      aria-describedby="share-network-requirement"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">None</SelectItem>
+                      <SelectItem value="none" disabled={networkRequired}>
+                        {networkRequired ? "Select a share network" : "None"}
+                      </SelectItem>
                       {(networks.data ?? []).map((network) => (
                         <SelectItem key={network.id} value={network.id}>
                           {network.name || network.id}
@@ -364,9 +383,15 @@ export function ShareActions({
                       ))}
                     </SelectContent>
                   </Select>
-                  <p className="text-xs text-muted-foreground">
-                    Required only by backends that create share servers on a
-                    project network.
+                  <p
+                    id="share-network-requirement"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {networkRequired
+                      ? "Required for this share type."
+                      : placement.networkMode === "not-used"
+                        ? "This share type uses operator-managed networking."
+                        : "The share type determines the network requirement."}
                   </p>
                 </div>
                 <div className="space-y-1.5">
@@ -418,12 +443,18 @@ export function ShareActions({
                   <ReviewRow label="Protocol" value={form.protocol} />
                   <ReviewRow
                     label="Share type"
-                    value={selectedType?.name ?? "Project default"}
+                    value={placement.shareType?.name ?? "Not verified"}
                   />
                   <ReviewRow
                     label="Share network"
                     value={
-                      selectedNetwork?.name || selectedNetwork?.id || "None"
+                      placement.network?.name ||
+                      placement.network?.id ||
+                      (networkRequired
+                        ? "Required"
+                        : placement.networkMode === "not-used"
+                          ? "Not used"
+                          : "Not verified")
                     }
                   />
                   <ReviewRow

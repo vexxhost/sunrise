@@ -1,6 +1,10 @@
 import "server-only";
 
 import { getSession } from "@/lib/session";
+import {
+  manilaDetailApiVersion,
+  manilaRecycleBinSupport,
+} from "@/lib/openstack/capabilities-server";
 import { OpenStackRequestError } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import {
@@ -10,6 +14,7 @@ import {
 import type {
   ManilaAvailabilityZone,
   ManilaExportLocation,
+  ManilaRecycledShare,
   ManilaShare,
   ManilaShareAccessRule,
   ManilaShareNetwork,
@@ -87,18 +92,67 @@ export async function listShares() {
   );
   return (payload?.shares ?? []).filter(
     (share) =>
-      !share.project_id ||
-      normalizeProjectId(share.project_id) === normalizeProjectId(projectId),
+      share.is_soft_deleted !== true &&
+      (!share.project_id ||
+        normalizeProjectId(share.project_id) === normalizeProjectId(projectId)),
   );
 }
 
-export async function getShare(id: string) {
-  const { projectId, projectPathId } = await activeManilaContext();
+export async function listRecycledShares(): Promise<ManilaRecycledShare[]> {
+  const { projectId, projectPathId, regionId } = await activeManilaContext();
+  const support = await manilaRecycleBinSupport(regionId);
+  if (support.status !== "supported" || !support.requestedMicroversion) {
+    throw new Error(support.message);
+  }
+  const payload = await manilaRequest<{ shares?: ManilaShare[] }>(
+    `/${projectPathId}/shares/detail?all_tenants=0&is_soft_deleted=true`,
+    support.requestedMicroversion,
+  );
+  if (!Array.isArray(payload?.shares)) {
+    throw new Error("Manila did not return the recycled shares");
+  }
+  return payload.shares
+    .filter(
+      (share) =>
+        share.is_soft_deleted === true &&
+        !!share.project_id &&
+        normalizeProjectId(share.project_id) === normalizeProjectId(projectId),
+    )
+    .map(({ id, name, size, status, scheduled_to_be_deleted_at }) => ({
+      id,
+      name,
+      size,
+      status,
+      is_soft_deleted: true,
+      scheduled_to_be_deleted_at,
+    }));
+}
+
+export async function getShare(
+  id: string,
+  {
+    includeRecycled = false,
+    apiVersion,
+  }: {
+    includeRecycled?: boolean;
+    apiVersion?: string;
+  } = {},
+) {
+  const { projectId, projectPathId, regionId } = await activeManilaContext();
   const payload = await manilaRequest<{ share?: ManilaShare }>(
     `/${projectPathId}/shares/${resourceId(id, "share ID")}`,
+    apiVersion ?? (await manilaDetailApiVersion(regionId)),
   );
   if (!payload?.share) throw new Error("Manila did not return the share");
   assertActiveProject(payload.share.project_id, projectId);
+  if (payload.share.is_soft_deleted === true) {
+    if (!payload.share.project_id) {
+      throw new OpenStackRequestError(404, "Not Found");
+    }
+    if (!includeRecycled) {
+      throw new OpenStackRequestError(409, "Share is in the recycle bin");
+    }
+  }
   return payload.share;
 }
 

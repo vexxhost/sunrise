@@ -1,7 +1,14 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { AlertTriangle, Pencil, Scaling, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Archive,
+  ArchiveRestore,
+  Pencil,
+  Scaling,
+  Trash2,
+} from "lucide-react";
 
 import { JsonEditor } from "@/components/JsonEditor";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -20,7 +27,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   deleteShareAction,
+  recycleShareAction,
   resizeShareAction,
+  restoreShareAction,
   updateShareAction,
 } from "@/lib/openstack/manila-actions";
 import {
@@ -30,7 +39,12 @@ import {
 import type { MutationScope } from "@/lib/mutations";
 import type { ManilaShare } from "@/types/openstack";
 
-export type ShareMutationKind = "edit" | "resize" | "delete";
+export type ShareMutationKind =
+  | "edit"
+  | "resize"
+  | "recycle"
+  | "restore"
+  | "delete";
 
 const actionCopy: Record<
   ShareMutationKind,
@@ -44,6 +58,16 @@ const actionCopy: Record<
     title: "Resize share",
     description:
       "Extend or shrink the share. Shrinking may be rejected when the backend cannot safely reclaim the requested capacity.",
+  },
+  recycle: {
+    title: "Move to recycle bin",
+    description:
+      "The share can be restored until Manila starts deleting it. Moving it does not revoke existing mount access. Snapshots, backups, or replicas can block this action.",
+  },
+  restore: {
+    title: "Restore share",
+    description:
+      "Return this share to the active list and stop its scheduled deletion.",
   },
   delete: {
     title: "Delete share",
@@ -63,7 +87,10 @@ export function ShareMutationDialog({
   onComplete: (deleted: boolean) => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
-  share: ManilaShare;
+  share: Pick<
+    ManilaShare,
+    "id" | "name" | "description" | "size" | "is_public" | "metadata"
+  >;
 }) {
   const [name, setName] = useState(share.name ?? "");
   const [description, setDescription] = useState(share.description ?? "");
@@ -103,7 +130,11 @@ export function ShareMutationDialog({
             })
           : action === "resize"
             ? await resizeShareAction(scope, share.id, { newSize: size })
-            : await deleteShareAction(scope, share.id);
+            : action === "recycle"
+              ? await recycleShareAction(scope, share.id)
+              : action === "restore"
+                ? await restoreShareAction(scope, share.id)
+                : await deleteShareAction(scope, share.id);
 
       if (!result.ok) {
         setError(result.error.message);
@@ -117,7 +148,7 @@ export function ShareMutationDialog({
         );
         return;
       }
-      await onComplete(action === "delete");
+      await onComplete(action === "delete" || action === "recycle");
       onOpenChange();
     });
   };
@@ -129,6 +160,8 @@ export function ShareMutationDialog({
           <DialogTitle className="flex items-center gap-2">
             {action === "edit" ? <Pencil className="size-5" /> : null}
             {action === "resize" ? <Scaling className="size-5" /> : null}
+            {action === "recycle" ? <Archive className="size-5" /> : null}
+            {action === "restore" ? <ArchiveRestore className="size-5" /> : null}
             {action === "delete" ? (
               <Trash2 className="size-5 text-destructive" />
             ) : null}
@@ -136,6 +169,10 @@ export function ShareMutationDialog({
           </DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
+
+        {action === "recycle" || action === "restore" ? (
+          <p className="break-all text-sm font-medium">{confirmationName}</p>
+        ) : null}
 
         {action === "edit" ? (
           <div className="space-y-4">
