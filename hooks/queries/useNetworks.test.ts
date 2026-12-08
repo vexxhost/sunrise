@@ -12,6 +12,9 @@ vi.mock("@/lib/openstack/neutron-ip-availability-actions", () => ({
 vi.mock("@/lib/openstack/neutron-tag-filter-actions", () => ({
   listProjectNeutronResourcesByTags: vi.fn(),
 }));
+vi.mock("@/lib/openstack/nova-network-catalog-actions", () => ({
+  listNovaNetworkCatalog: vi.fn(),
+}));
 
 import {
   addressGroupQueryOptions,
@@ -33,6 +36,7 @@ import {
 } from "@/lib/openstack/neutron-address-group-actions";
 import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availability-actions";
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
+import { listNovaNetworkCatalog } from "@/lib/openstack/nova-network-catalog-actions";
 
 const mockedOpenstack = vi.mocked(openstack);
 const mockedGetProjectVisibleAddressGroup = vi.mocked(
@@ -48,6 +52,7 @@ const mockedGetNetworkIpAvailability = vi.mocked(getNetworkIpAvailability);
 const mockedListProjectNeutronResourcesByTags = vi.mocked(
   listProjectNeutronResourcesByTags,
 );
+const mockedNovaNetworkCatalog = vi.mocked(listNovaNetworkCatalog);
 
 describe("Neutron query options", () => {
   beforeEach(() => {
@@ -57,6 +62,7 @@ describe("Neutron query options", () => {
     mockedListProjectVisibleAddressGroups.mockReset();
     mockedGetNetworkIpAvailability.mockReset();
     mockedListProjectNeutronResourcesByTags.mockReset();
+    mockedNovaNetworkCatalog.mockReset();
   });
 
   it("loads network IP availability through the scoped action", async () => {
@@ -92,24 +98,19 @@ describe("Neutron query options", () => {
       "ports",
     );
     const read = query.queryFn as () => Promise<unknown>;
-    mockedOpenstack
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ ports: [] });
+    mockedNovaNetworkCatalog
+      .mockRejectedValueOnce(new Error("Incomplete networking catalog"))
+      .mockResolvedValueOnce([]);
 
-    await expect(read()).rejects.toThrow(
-      "Unable to read the networking catalog.",
-    );
+    await expect(read()).rejects.toThrow("Incomplete networking catalog");
     await expect(read()).resolves.toEqual([]);
     expect(query.queryKey).not.toEqual(
       portsQueryOptions("RegionOne", "project-a").queryKey,
     );
-    expect(mockedOpenstack).toHaveBeenLastCalledWith({
-      regionId: "RegionOne",
-      serviceType: "network",
-      serviceName: "neutron",
-      path: "/v2.0/ports?project_id=project-a",
-      errorMode: "throw",
-    });
+    expect(mockedNovaNetworkCatalog).toHaveBeenLastCalledWith(
+      { regionId: "RegionOne", projectId: "project-a" },
+      "ports",
+    );
   });
 
   it("loads the availability-zone catalog through the constrained read action", async () => {

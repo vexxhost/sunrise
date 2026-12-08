@@ -14,6 +14,10 @@ import { listProjectRouterConntrackHelpers } from "@/lib/openstack/neutron-route
 import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availability-actions";
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
 import {
+  listNovaNetworkCatalog,
+  type NovaNetworkCatalog,
+} from "@/lib/openstack/nova-network-catalog-actions";
+import {
   neutronTagFilterQueryKey,
   type NeutronTagFilter,
 } from "@/lib/openstack/neutron-tag-filters";
@@ -61,40 +65,13 @@ function withQuery(path: string, values: Record<string, string | undefined>) {
   return query ? `${path}?${query}` : path;
 }
 
-type InstanceNetworkCatalog = {
-  networks: Network[];
-  ports: Port[];
-  "security-groups": SecurityGroup[];
-};
-
-const instanceCatalogFields = {
-  networks: "networks",
-  ports: "ports",
-  "security-groups": "security_groups",
-} as const;
-
 export function instanceNetworkCatalogQueryOptions<
-  K extends keyof InstanceNetworkCatalog,
+  K extends keyof NovaNetworkCatalog,
 >(regionId: string | undefined, projectId: string | undefined, resource: K) {
   return queryOptions({
     queryKey: [regionId, projectId, resource, "instance-catalog"],
-    queryFn: async (): Promise<InstanceNetworkCatalog[K]> => {
-      const path = `/v2.0/${resource}`;
-      const data = await openstack<Record<string, InstanceNetworkCatalog[K]>>({
-        regionId: regionId!,
-        serviceType: "network",
-        serviceName: "neutron",
-        path:
-          resource === "networks"
-            ? path
-            : withQuery(path, { project_id: projectId }),
-        errorMode: "throw",
-      });
-      const entries = data?.[instanceCatalogFields[resource]];
-      if (!Array.isArray(entries))
-        throw new Error("Unable to read the networking catalog.");
-      return entries;
-    },
+    queryFn: () =>
+      listNovaNetworkCatalog({ regionId, projectId: projectId! }, resource),
     enabled: Boolean(regionId && projectId),
     retry: false,
   });
