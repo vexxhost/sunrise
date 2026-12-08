@@ -38,6 +38,7 @@ const image = (number: number, name: string) => ({
   size: 12,
   virtual_size: 24,
   min_disk: 1,
+  min_ram: 512,
 });
 const next = (number: number) => `/v2/images?marker=${id(number)}`;
 
@@ -107,6 +108,7 @@ describe("Glance image picker reads", () => {
           size: 12,
           virtual_size: 24,
           min_disk: 1,
+          min_ram: 512,
           visibility: "public",
           os_distro: "cirros",
         },
@@ -123,7 +125,7 @@ describe("Glance image picker reads", () => {
       .mockRejectedValueOnce(new OpenStackRequestError(404, "Not found"))
       .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
     expect(await listGlanceImageChoices(scope, id(7))).toMatchObject({
-      images: [{ id: id(7) }],
+      images: [{ id: id(7), min_ram: 512 }],
       nextMarker: null,
     });
     expect(mocks.openstackRequest.mock.calls[0][0].path).toBe(

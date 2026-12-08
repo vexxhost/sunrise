@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   novaDiskImageBlocker,
+  novaImageDiskGiB,
   novaImageSource,
+  novaLaunchImageFlavorBlocker,
   soleNovaBootSnapshotId,
 } from "./nova-image-source";
 
@@ -94,5 +96,52 @@ describe("Nova image sources", () => {
     ).toBeNull();
     expect(soleNovaBootSnapshotId([{ ...root, boot_index: -1 }])).toBeNull();
     expect(soleNovaBootSnapshotId("{" as const)).toBeNull();
+  });
+});
+
+describe("Nova launch image capacity", () => {
+  const gib = 1024 ** 3;
+
+  it.each([
+    [{ size: 10 * gib }, 10],
+    [{ size: gib / 2, virtual_size: 4 * gib + 1 }, 5],
+    [{ size: 10 * gib, virtual_size: 10 * gib, min_disk: 12 }, 12],
+    [{ size: null, virtual_size: null, min_disk: null }, 0],
+  ])(
+    "uses the largest known disk requirement, rounded up (%j)",
+    (image, minimum) => {
+      expect(novaImageDiskGiB(image)).toBe(minimum);
+    },
+  );
+
+  it("checks flavor RAM and root disk for a local image", () => {
+    const image = { size: 10 * gib, min_ram: 2048 };
+    expect(
+      novaLaunchImageFlavorBlocker(image, { disk: 1, ram: 512 }, "image"),
+    ).toBe("Image requires at least 2 GiB RAM and 10 GiB root disk.");
+    expect(
+      novaLaunchImageFlavorBlocker(image, { disk: 10, ram: 2048 }, "image"),
+    ).toBeNull();
+  });
+
+  it("does not apply the root disk requirement to a volume-backed or zero-disk flavor", () => {
+    const image = { min_disk: 10, min_ram: 2048 };
+    expect(
+      novaLaunchImageFlavorBlocker(
+        image,
+        { disk: 1, ram: 2048 },
+        "image-volume",
+      ),
+    ).toBeNull();
+    expect(
+      novaLaunchImageFlavorBlocker(
+        image,
+        { disk: 1, ram: 512 },
+        "image-volume",
+      ),
+    ).toBe("Image requires at least 2 GiB RAM.");
+    expect(
+      novaLaunchImageFlavorBlocker(image, { disk: 0, ram: 2048 }, "image"),
+    ).toBeNull();
   });
 });

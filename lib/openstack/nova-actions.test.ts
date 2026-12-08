@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getGlanceImageChoice: vi.fn(),
   imageEnabled: vi.fn(),
   rebuildTarget: vi.fn(),
+  discoverComputeCapabilities: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -21,6 +22,9 @@ vi.mock("@/lib/openstack/request-server", () => ({
 vi.mock("@/lib/session", () => ({ getSession: vi.fn() }));
 vi.mock("@/lib/openstack/nova-rebuild-target", () => ({
   readNovaRebuildTarget: mocks.rebuildTarget,
+}));
+vi.mock("@/lib/openstack/capabilities-server", () => ({
+  discoverComputeCapabilities: mocks.discoverComputeCapabilities,
 }));
 vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guard,
@@ -102,6 +106,10 @@ const imageLaunch = {
   bootSource: "image" as const,
   imageRef: imageId,
 };
+const computeCapabilities = {
+  discoveryStatus: "available",
+  microversions: { minimum: "2.1", maximum: "2.100" },
+};
 const volumeLaunch = {
   name: "recovered-server",
   networks: { mode: "none" as const },
@@ -123,6 +131,7 @@ describe("Nova mutation actions", () => {
     mocks.openstackRequest.mockResolvedValue({ output: "boot complete" });
     mocks.guard.mockResolvedValue({ ok: true, context: { scope } });
     mocks.imageEnabled.mockReturnValue(true);
+    mocks.discoverComputeCapabilities.mockResolvedValue(computeCapabilities);
     mocks.getGlanceImageChoice.mockResolvedValue({ id: imageId });
     mocks.rebuildTarget.mockResolvedValue({
       ok: true,
@@ -139,6 +148,98 @@ describe("Nova mutation actions", () => {
       data: { id: serverGroupId },
     });
   });
+
+  it("keeps the existing launch microversion and API defaults without a hostname", async () => {
+    await createServerAction(scope, {
+      ...imageLaunch,
+      networks: { mode: "none" },
+    });
+    expect(mocks.discoverComputeCapabilities).not.toHaveBeenCalled();
+    const request = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(request.apiVersion).toBe("compute 2.79");
+    expect(request.body.server).not.toHaveProperty("hostname");
+  });
+
+  it.each([
+    [" web-01 ", "web-01", "2.90"],
+    ["web-01.example.org", "web-01.example.org", "2.94"],
+    ["x", "x", "2.94"],
+  ])(
+    "launches with input %s as hostname %s using Nova %s",
+    async (input, hostname, version) => {
+      await createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "none" },
+        hostname: input,
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          apiVersion: `compute ${version}`,
+          body: {
+            server: expect.objectContaining({
+              name: imageLaunch.name,
+              hostname,
+            }),
+          },
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ["web-01", 2],
+    [`${"a".repeat(64)}.example.org`, 1],
+    ["web..example.org", 1],
+    ["-web.example.org", 1],
+    ["web.example.org.", 1],
+    ["web_01", 1],
+  ])(
+    "rejects invalid launch hostname or count (%s, %i) before reading resources",
+    async (hostname, count) => {
+      await expect(
+        createServerAction(scope, {
+          ...imageLaunch,
+          networks: { mode: "none" },
+          hostname,
+          count,
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mocks.discoverComputeCapabilities).not.toHaveBeenCalled();
+      expect(mocks.getGlanceImageChoice).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [{ ...computeCapabilities, configuredMicroversionMaximum: "2.93" }, false],
+    [
+      {
+        ...computeCapabilities,
+        microversions: { minimum: "2.1", maximum: "2.93" },
+      },
+      false,
+    ],
+    [{ discoveryStatus: "unavailable" }, true],
+  ])(
+    "does not silently drop an unsupported or unverified FQDN (%o)",
+    async (capabilities, retryable) => {
+      mocks.discoverComputeCapabilities.mockResolvedValue(capabilities);
+      await expect(
+        createServerAction(scope, {
+          ...imageLaunch,
+          networks: { mode: "none" },
+          hostname: "web-01.example.org",
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "service-unavailable", retryable },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
 
   it("verifies the chosen group before sending one top-level Nova group hint", async () => {
     await createServerAction(scope, {
@@ -610,6 +711,104 @@ describe("Nova mutation actions", () => {
       });
     }
     expect(mocks.getGlanceImageChoice).toHaveBeenCalledTimes(3);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("checks fresh Nova root disk capacity against the Glance image before local boot", async () => {
+    mocks.getGlanceImageChoice.mockResolvedValue({
+      id: imageId,
+      size: 10 * 1024 ** 3,
+      min_disk: 0,
+    });
+    const flavorRef = "1";
+    mocks.openstackRequest.mockResolvedValue({
+      flavor: {
+        id: flavorRef,
+        disk: 1,
+        ram: 512,
+        "OS-FLV-EXT-DATA:ephemeral": 20,
+      },
+    });
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        flavorRef,
+        networks: { mode: "none" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "validation-failed",
+        message: "Image requires at least 10 GiB root disk.",
+      },
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        serviceType: "compute",
+        path: "/flavors/1",
+        regionId: scope.regionId,
+      }),
+    );
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("checks a new boot volume's size separately from flavor RAM and root disk", async () => {
+    mocks.getGlanceImageChoice.mockResolvedValue({
+      id: imageId,
+      size: 1024 ** 3,
+      virtual_size: 10 * 1024 ** 3,
+      min_ram: 1024,
+    });
+    const input = {
+      ...imageLaunch,
+      bootSource: "image-volume" as const,
+      networks: { mode: "none" as const },
+      volumeSize: 10,
+    };
+    await expect(
+      createServerAction(scope, { ...input, volumeSize: 9 }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "validation-failed",
+        message: "Enter a boot volume size of at least 10 GiB.",
+      },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.openstackRequest.mockResolvedValueOnce({
+      flavor: { id: input.flavorRef, disk: 1, ram: 512 },
+    });
+    await expect(createServerAction(scope, input)).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "validation-failed",
+        message: "Image requires at least 1 GiB RAM.",
+      },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    mocks.openstackRequest.mockResolvedValueOnce({
+      flavor: { id: input.flavorRef, disk: 1, ram: 1024 },
+    });
+    await expect(createServerAction(scope, input)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not submit a launch when Nova returns a different flavor", async () => {
+    mocks.getGlanceImageChoice.mockResolvedValue({ id: imageId, min_disk: 2 });
+    mocks.openstackRequest.mockResolvedValue({
+      flavor: { id: "another", disk: 20, ram: 2048 },
+    });
+    await expect(
+      createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "none" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response", retryable: true },
+    });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

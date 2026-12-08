@@ -27,6 +27,7 @@ const imageSchema = z.object({
   size: z.number().nullish(),
   virtual_size: z.number().nullish(),
   min_disk: z.number().nullish(),
+  min_ram: z.number().nullish(),
   image_type: z.unknown().optional(),
   block_device_mapping: z.unknown().optional(),
   os_distro: osProperty,

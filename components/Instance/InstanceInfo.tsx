@@ -10,7 +10,7 @@ import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { InstanceResourceTag } from "@/components/Instance/InstanceResourceTag";
 import { InstanceServerGroupMembership } from "@/components/Instance/InstanceServerGroupMembership";
-import { InstancePinnedAvailabilityZone } from "@/components/Instance/InstancePinnedAvailabilityZone";
+import { InstanceConfigurationFields } from "@/components/Instance/InstanceConfigurationFields";
 
 export function InstanceInfo({
   server,
@@ -36,12 +36,10 @@ export function InstanceInfo({
           {server["OS-EXT-AZ:availability_zone"] || "Not reported"}
         </DetailField>
         {regionId && projectId ? (
-          <DetailField label="Pinned availability zone">
-            <InstancePinnedAvailabilityZone
-              scope={{ regionId, projectId }}
-              id={server.id}
-            />
-          </DetailField>
+          <InstanceConfigurationFields
+            scope={{ regionId, projectId }}
+            id={server.id}
+          />
         ) : null}
         <DetailField label="Server groups">
           <InstanceServerGroupMembership
