@@ -28,9 +28,15 @@ import {
   novaDiskImageBlocker,
 } from "./nova-image-source";
 import { readNovaRebuildTarget } from "./nova-rebuild-target";
+import {
+  interfaceFixedIpSchema,
+  interfaceNetworkSchema,
+  isInstanceAttachmentNetwork,
+} from "./nova-interface-attachment";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import {
   canRunServerLifecycleAction,
+  canModifyServerAttachments,
   MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
 } from "./server-lifecycle";
@@ -194,6 +200,11 @@ const attachPortSchema = z.object({
   portId: resourceIdSchema,
   serverId: resourceIdSchema,
 });
+const attachNetworkInterfaceSchema = z.strictObject({
+  serverId: serverIdSchema,
+  networkId: z.uuid().toLowerCase(),
+  fixedIp: interfaceFixedIpSchema.optional(),
+});
 const resizeServerSchema = z.object({
   flavorRef: resourceIdSchema,
 });
@@ -206,6 +217,9 @@ export type LaunchServerInput = z.input<typeof launchServerSchema>;
 export type RebuildServerInput = z.input<typeof rebuildServerSchema>;
 export type KeypairInput = z.input<typeof keypairSchema>;
 export type AttachPortInput = z.input<typeof attachPortSchema>;
+export type AttachNetworkInterfaceInput = z.input<
+  typeof attachNetworkInterfaceSchema
+>;
 export type ResizeServerInput = z.input<typeof resizeServerSchema>;
 export type ServerSecurityGroupInput = z.input<
   typeof serverSecurityGroupSchema
@@ -518,6 +532,153 @@ export async function attachPortAction(
         throw new Error("Nova did not return the attached interface");
       }
       return responsePayload.interfaceAttachment as InterfaceAttachment;
+    },
+  });
+}
+
+export async function attachNetworkInterfaceAction(
+  scope: MutationScope,
+  input: AttachNetworkInterfaceInput,
+): Promise<MutationResult<InterfaceAttachment>> {
+  const parsed = parseInput(attachNetworkInterfaceSchema, input, scope);
+  if (!parsed.ok) return parsed.result;
+  const { serverId, networkId, fixedIp } = parsed.value;
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  const policy = getServicePolicy();
+  if (
+    !isServiceEnabled(policy, "compute", regionId) ||
+    !isServiceEnabled(policy, "network", regionId)
+  ) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message:
+          "Compute and Networking must both be available in this region.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+
+  const path = `/servers/${serverId}`;
+  try {
+    const [{ server }, { network }] = await Promise.all([
+      openstackRequest({
+        regionId,
+        serviceType: SERVICE_TYPE,
+        serviceName: SERVICE_NAME,
+        apiVersion: API_VERSION,
+        path,
+        errorMode: "throw",
+      }).then((payload) => lifecycleTargetSchema.parse(payload)),
+      openstackRequest({
+        regionId,
+        serviceType: "network",
+        serviceName: "neutron",
+        path: `/v2.0/networks/${networkId}`,
+        errorMode: "throw",
+      }).then((payload) =>
+        z.object({ network: interfaceNetworkSchema }).parse(payload),
+      ),
+    ]);
+
+    if (
+      server.id !== serverId ||
+      normalizeMutationProjectId(server.tenant_id) !==
+        normalizeMutationProjectId(active.projectId)
+    ) {
+      return mutationFailure(
+        mutationErrorForStatus(403, "attach an interface to this instance"),
+        active,
+      );
+    }
+    if (!canModifyServerAttachments(server)) {
+      return mutationFailure(
+        {
+          code: "conflict",
+          message:
+            "This instance is locked or is not in a state that allows interface changes.",
+          retryable: false,
+        },
+        active,
+      );
+    }
+    if (
+      network.id !== networkId ||
+      !isInstanceAttachmentNetwork(network, active.projectId)
+    ) {
+      return mutationFailure(
+        {
+          code: "conflict",
+          message:
+            "The selected network is no longer available for attachment. Refresh and choose a network.",
+          retryable: false,
+        },
+        active,
+      );
+    }
+  } catch (error) {
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "check the instance and network")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "invalid-response",
+            message:
+              "Could not verify the current instance and network. No attachment was requested.",
+            retryable: true,
+          },
+      active,
+    );
+  }
+
+  return executeOpenStackMutation<InterfaceAttachment>({
+    actionLabel: "attach a new interface to the instance",
+    scope: active,
+    serviceType: SERVICE_TYPE,
+    serviceName: SERVICE_NAME,
+    path: `${path}/os-interface`,
+    method: "POST",
+    apiVersion: API_VERSION,
+    body: {
+      interfaceAttachment: {
+        net_id: networkId,
+        ...(fixedIp ? { fixed_ips: [{ ip_address: fixedIp }] } : {}),
+      },
+    },
+    invalidates: [
+      "/compute",
+      "/compute/instances",
+      `/compute/instances/${serverId}`,
+      "/networking",
+      "/networking/topology",
+      "/networking/ports",
+      `/networking/networks/${networkId}`,
+    ],
+    successMessage: "New interface attached.",
+    transform: (payload) => {
+      const { interfaceAttachment } = z
+        .object({
+          interfaceAttachment: z.object({
+            port_id: z.uuid(),
+            net_id: z.literal(networkId),
+            port_state: z.string(),
+            mac_addr: z.string(),
+            fixed_ips: z
+              .array(z.object({ ip_address: z.string(), subnet_id: z.uuid() }))
+              .nullable(),
+          }),
+        })
+        .parse(payload);
+      return {
+        ...interfaceAttachment,
+        fixed_ips: interfaceAttachment.fixed_ips ?? [],
+      };
     },
   });
 }
