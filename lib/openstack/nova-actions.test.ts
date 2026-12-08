@@ -36,6 +36,7 @@ vi.mock("@/lib/openstack/nova-launch-snapshot-actions", () => ({
 
 import {
   addServerSecurityGroupAction,
+  attachNetworkInterfaceAction,
   attachPortAction,
   confirmResizeServerAction,
   createKeypairAction,
@@ -912,6 +913,138 @@ describe("Nova mutation actions", () => {
         path: "/servers/server-a/os-interface/port-a",
       }),
     );
+  });
+
+  it.each([undefined, " 192.0.2.31 ", "2001:db8::31"])(
+    "attaches a new port by network with fixed IP %s",
+    async (fixedIp) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce({ server: lifecycleTarget })
+        .mockResolvedValueOnce({
+          network: {
+            id: networkId,
+            project_id: "network-owner",
+            shared: true,
+            admin_state_up: true,
+          },
+        });
+
+      await expect(
+        attachNetworkInterfaceAction(scope, { serverId, networkId, fixedIp }),
+      ).resolves.toMatchObject({ ok: true });
+
+      expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          path: `/servers/${serverId}`,
+          regionId: "RegionOne",
+          apiVersion: "compute 2.79",
+        }),
+      );
+      expect(mocks.openstackRequest).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          path: `/v2.0/networks/${networkId}`,
+          serviceType: "network",
+        }),
+      );
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope,
+          path: `/servers/${serverId}/os-interface`,
+          method: "POST",
+          body: {
+            interfaceAttachment: {
+              net_id: networkId,
+              ...(fixedIp
+                ? { fixed_ips: [{ ip_address: fixedIp.trim() }] }
+                : {}),
+            },
+          },
+        }),
+      );
+    },
+  );
+
+  it.each([
+    {
+      server: { ...lifecycleTarget, tenant_id: "another-project" },
+      code: "permission-denied",
+    },
+    { server: { ...lifecycleTarget, locked: true }, code: "conflict" },
+    {
+      server: { ...lifecycleTarget, "OS-EXT-STS:task_state": "rebooting" },
+      code: "conflict",
+    },
+  ])(
+    "rejects a stale or out-of-project instance before attaching a network",
+    async ({ server, code }) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce({ server })
+        .mockResolvedValueOnce({
+          network: {
+            id: networkId,
+            project_id: scope.projectId,
+            shared: false,
+            admin_state_up: true,
+          },
+        });
+
+      await expect(
+        attachNetworkInterfaceAction(scope, { serverId, networkId }),
+      ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      id: networkId,
+      project_id: "other-project",
+      shared: false,
+      admin_state_up: true,
+    },
+    {
+      id: networkId,
+      project_id: scope.projectId,
+      shared: true,
+      admin_state_up: false,
+    },
+    {
+      id: snapshotId,
+      project_id: scope.projectId,
+      shared: false,
+      admin_state_up: true,
+    },
+  ])(
+    "rejects a mismatched, private cross-project, or disabled network",
+    async (network) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce({ server: lifecycleTarget })
+        .mockResolvedValueOnce({ network });
+      await expect(
+        attachNetworkInterfaceAction(scope, { serverId, networkId }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not accept an invalid fixed IP or simultaneous port selection", async () => {
+    const invalid = [
+      { serverId, networkId, fixedIp: "192.0.2.0/24" },
+      { serverId, networkId, portId: "port-a" },
+      { serverId, networkId: "not-an-id" },
+    ];
+    for (const input of invalid) {
+      await expect(
+        attachNetworkInterfaceAction(scope, input),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+    }
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("rejects an empty interface attachment before contacting Nova", async () => {
