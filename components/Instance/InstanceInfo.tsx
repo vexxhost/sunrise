@@ -9,8 +9,17 @@ import {
 import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { InstanceResourceTag } from "@/components/Instance/InstanceResourceTag";
+import { InstanceServerGroupMembership } from "@/components/Instance/InstanceServerGroupMembership";
 
-export function InstanceInfo({ server }: { server: Server }) {
+export function InstanceInfo({
+  server,
+  regionId,
+  projectId,
+}: {
+  server: Server;
+  regionId?: string;
+  projectId?: string;
+}) {
   const metadata = Object.entries(server.metadata ?? {});
 
   return (
@@ -24,6 +33,13 @@ export function InstanceInfo({ server }: { server: Server }) {
         ) : null}
         <DetailField label="Availability Zone">
           {server["OS-EXT-AZ:availability_zone"]}
+        </DetailField>
+        <DetailField label="Server groups">
+          <InstanceServerGroupMembership
+            ids={server.server_groups}
+            regionId={regionId}
+            projectId={projectId}
+          />
         </DetailField>
         <DetailField label="Key pair">
           {server.key_name ? (

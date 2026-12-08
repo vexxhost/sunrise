@@ -169,6 +169,7 @@ export interface Server {
     delete_on_termination?: boolean;
   }[];
   security_groups?: SecurityGroup[];
+  server_groups?: string[];
   locked: boolean;
   locked_reason?: string | null;
   fault?: {
