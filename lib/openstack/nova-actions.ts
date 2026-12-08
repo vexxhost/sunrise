@@ -541,7 +541,7 @@ async function checkNovaLaunchPorts(scope: MutationScope, portIds: string[]) {
 export async function createServerAction(
   scope: MutationScope,
   input: LaunchServerInput,
-): Promise<MutationResult<Server>> {
+): Promise<MutationResult<{ instanceId?: string }>> {
   const parsed = parseInput(launchServerSchema, input, scope);
   if (!parsed.ok) return parsed.result;
 
@@ -646,7 +646,7 @@ export async function createServerAction(
                   },
           ],
         };
-  return executeOpenStackMutation<Server>({
+  return executeOpenStackMutation<{ instanceId?: string }>({
     actionLabel: "launch an instance",
     scope,
     serviceType: SERVICE_TYPE,
@@ -717,7 +717,11 @@ export async function createServerAction(
         throw new Error("Nova did not return the created server");
       }
 
-      return responsePayload.server as Server;
+      const { id } = responsePayload.server as { id?: unknown };
+      return {
+        instanceId:
+          payload.count === 1 ? serverIdSchema.safeParse(id).data : undefined,
+      };
     },
   });
 }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { MessageSquare } from "lucide-react";
 import { SunriseBrand } from "@/components/Brand/SunriseBrand";
+import { MessageCenter } from "@/components/operations/MessageCenter";
 import { buttonVariants } from "@/components/ui/button";
 import {
   NavigationMenu as _NavigationMenu,
@@ -64,6 +65,9 @@ export function NavigationMenu() {
             </NavigationMenuItem>
 
             <CloudContextControls />
+            <NavigationMenuItem className="list-none">
+              <MessageCenter />
+            </NavigationMenuItem>
             <UserMenu />
           </NavigationMenuList>
         </_NavigationMenu>

@@ -161,6 +161,24 @@ describe("Nova mutation actions", () => {
   });
 
   it.each([
+    [1, serverId],
+    [2, undefined],
+  ])(
+    "returns only a trackable instance ID for a launch count of %i",
+    async (count, instanceId) => {
+      await createServerAction(scope, {
+        ...imageLaunch,
+        networks: { mode: "none" },
+        count,
+      });
+      const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+      expect(
+        transform({ server: { id: serverId, adminPass: "omit" } }),
+      ).toEqual({ instanceId });
+    },
+  );
+
+  it.each([
     [" web-01 ", "web-01", "2.90"],
     ["web-01.example.org", "web-01.example.org", "2.94"],
     ["x", "x", "2.94"],
