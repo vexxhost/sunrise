@@ -6,6 +6,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
+import { listNovaKeyPairTableRows } from "@/lib/openstack/nova-key-pair-read-actions";
 import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
 import type { NovaServerCollection } from "@/lib/openstack/nova-server-pages";
 import { listProjectNovaServersByTags } from "@/lib/openstack/nova-tag-filter-actions";
@@ -270,6 +271,24 @@ export function keypairsQueryOptions(
       return data.keypairs.map((item) => item.keypair);
     },
     enabled: !!regionId,
+  });
+}
+
+export function keypairTableQueryOptions(
+  regionId: string | undefined,
+  projectId: string | undefined,
+) {
+  return queryOptions({
+    queryKey: [regionId, projectId, "keypairs", "table"],
+    queryFn: async () => {
+      const result = await listNovaKeyPairTableRows({
+        regionId,
+        projectId: projectId!,
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.data;
+    },
+    enabled: Boolean(regionId && projectId),
   });
 }
 

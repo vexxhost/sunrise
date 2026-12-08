@@ -64,13 +64,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import {
@@ -78,7 +72,6 @@ import {
   novaDiskImageBlocker,
 } from "@/lib/openstack/nova-image-source";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
-import { keypairsQueryOptions } from "@/hooks/queries/useServers";
 import { getAppQueryClient } from "@/components/Providers/Client";
 import {
   globalSearchIndexKey,
@@ -143,7 +136,7 @@ export function InstanceDetailActions({
   >(null);
   const [replacementImage, setReplacementImage] =
     useState<GlanceImageChoice | null>(null);
-  const [keyName, setKeyName] = useState("preserve");
+  const [keyName, setKeyName] = useState<string | null | undefined>();
   const [preserveEphemeral, setPreserveEphemeral] = useState(false);
   const [rebuildConfirmation, setRebuildConfirmation] = useState("");
   const rebuildInFlight = useRef(false);
@@ -208,14 +201,9 @@ export function InstanceDetailActions({
     !volumeImageError &&
     (!bootVolume || rebuildConfirmation === target.instanceName),
   );
-  const { data: keypairs = [] } = useQuery({
-    ...keypairsQueryOptions(regionId, projectId),
-    enabled: rebuildOpen && Boolean(regionId),
-  });
-
   const openRebuildDialog = () => {
     setReplacementImage(null);
-    setKeyName("preserve");
+    setKeyName(undefined);
     setPreserveEphemeral(false);
     setRebuildConfirmation("");
     setError(null);
@@ -406,12 +394,7 @@ export function InstanceDetailActions({
           server.id,
           {
             imageRef,
-            keyName:
-              keyName === "preserve"
-                ? undefined
-                : keyName === "none"
-                  ? null
-                  : keyName,
+            keyName,
             preserveEphemeral,
             bootVolume: bootVolume
               ? { id: bootVolume.id, confirmation: rebuildConfirmation }
@@ -955,29 +938,15 @@ export function InstanceDetailActions({
                     </p>
                   ) : null}
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="rebuild-key">Key pair</Label>
-                  <Select
-                    value={keyName}
-                    onValueChange={setKeyName}
-                    disabled={isPending}
-                  >
-                    <SelectTrigger id="rebuild-key">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="preserve">
-                        Keep current key pair
-                      </SelectItem>
-                      <SelectItem value="none">Remove key pair</SelectItem>
-                      {keypairs.map((keypair) => (
-                        <SelectItem key={keypair.name} value={keypair.name}>
-                          {keypair.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <InstanceKeyPairPicker
+                  id="rebuild-key"
+                  regionId={regionId}
+                  projectId={projectId}
+                  value={keyName}
+                  onChange={setKeyName}
+                  rebuild
+                  disabled={isPending}
+                />
                 {bootVolume ? (
                   <div className="space-y-1.5">
                     <Label htmlFor="rebuild-confirm-name">

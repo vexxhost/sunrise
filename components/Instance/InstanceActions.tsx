@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
+import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
 import { InstanceBlockStorageSourcePicker } from "@/components/Instance/InstanceBlockStorageSourcePicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -55,7 +56,6 @@ import {
 } from "@/hooks/queries/useNetworks";
 import {
   flavorsQueryOptions,
-  keypairsQueryOptions,
   serverAvailabilityZonesQueryOptions,
 } from "@/hooks/queries/useServers";
 import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
@@ -88,7 +88,6 @@ import {
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import type {
   Flavor,
-  Keypair,
   Network,
   SecurityGroup,
   ComputeAvailabilityZone,
@@ -117,7 +116,7 @@ interface LaunchFormState {
   bootVolumeType: string;
   deleteOnTermination: boolean;
   flavorRef: string;
-  keyName: string;
+  keyName: string | null;
   networkMode: NovaLaunchNetworkMode;
   networkIds: string[];
   portIds: string[];
@@ -141,7 +140,7 @@ const INITIAL_FORM: LaunchFormState = {
   bootVolumeType: "default",
   deleteOnTermination: false,
   flavorRef: "",
-  keyName: "none",
+  keyName: null,
   networkMode: "selected",
   networkIds: [],
   portIds: [],
@@ -228,7 +227,6 @@ export function InstanceActions({
     "loading" | "ready" | "error"
   >("loading");
   const [securityGroups, setSecurityGroups] = useState<SecurityGroup[]>([]);
-  const [keypairs, setKeypairs] = useState<Keypair[]>([]);
   const [availabilityZones, setAvailabilityZones] = useState<
     ComputeAvailabilityZone[]
   >([]);
@@ -578,22 +576,18 @@ export function InstanceActions({
   const loadOptions = useCallback(async () => {
     void loadNetworkOptions();
     try {
-      const [
-        nextFlavors,
-        nextSecurityGroups,
-        nextKeypairs,
-        nextAvailabilityZones,
-      ] = await Promise.all([
-        queryClient.fetchQuery(flavorsQueryOptions(regionId, projectId)),
-        queryClient.fetchQuery(securityGroupsQueryOptions(regionId, projectId)),
-        queryClient.fetchQuery(keypairsQueryOptions(regionId, projectId)),
-        queryClient.fetchQuery(
-          serverAvailabilityZonesQueryOptions(regionId, projectId),
-        ),
-      ]);
+      const [nextFlavors, nextSecurityGroups, nextAvailabilityZones] =
+        await Promise.all([
+          queryClient.fetchQuery(flavorsQueryOptions(regionId, projectId)),
+          queryClient.fetchQuery(
+            securityGroupsQueryOptions(regionId, projectId),
+          ),
+          queryClient.fetchQuery(
+            serverAvailabilityZonesQueryOptions(regionId, projectId),
+          ),
+        ]);
       setFlavors(nextFlavors);
       setSecurityGroups(nextSecurityGroups);
-      setKeypairs(nextKeypairs);
       setAvailabilityZones(nextAvailabilityZones);
     } catch {
       setErrorMessage("Unable to load launch options. Refresh and try again.");
@@ -751,7 +745,7 @@ export function InstanceActions({
           description: form.description || undefined,
           count,
           flavorRef: form.flavorRef,
-          keyName: form.keyName === "none" ? undefined : form.keyName,
+          keyName: form.keyName ?? undefined,
           networks:
             form.networkMode === "selected"
               ? { mode: "selected", ids: form.networkIds }
@@ -1390,28 +1384,19 @@ export function InstanceActions({
                         choose the SSH key installed at boot.
                       </p>
                     </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="launch-keypair">Key pair</Label>
-                      <Select
-                        value={form.keyName}
-                        onValueChange={(keyName) =>
-                          setForm((current) => ({ ...current, keyName }))
-                        }
-                        disabled={optionsLoading || isPending}
-                      >
-                        <SelectTrigger className="w-full" id="launch-keypair">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">No key pair</SelectItem>
-                          {keypairs.map((keypair) => (
-                            <SelectItem key={keypair.name} value={keypair.name}>
-                              {keypair.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <InstanceKeyPairPicker
+                      id="launch-keypair"
+                      regionId={regionId}
+                      projectId={projectId}
+                      value={form.keyName}
+                      onChange={(keyName) =>
+                        setForm((current) => ({
+                          ...current,
+                          keyName: keyName ?? null,
+                        }))
+                      }
+                      disabled={isPending}
+                    />
                     <fieldset className="min-w-0 space-y-2">
                       <legend className="text-sm font-medium">
                         Network attachment
@@ -1810,9 +1795,7 @@ export function InstanceActions({
                     />
                     <WizardReviewRow
                       label="Key pair"
-                      value={
-                        form.keyName === "none" ? "No key pair" : form.keyName
-                      }
+                      value={form.keyName ?? "No key pair"}
                     />
                     <WizardReviewRow
                       label="Metadata"

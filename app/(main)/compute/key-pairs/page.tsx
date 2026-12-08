@@ -1,5 +1,5 @@
 import { DataTableHydrationBoundary } from '@/components/DataTable/HydrationBoundary';
-import { keypairsQueryOptions } from '@/hooks/queries/useServers';
+import { keypairTableQueryOptions } from '@/hooks/queries/useServers';
 import { getSession } from '@/lib/session';
 import { KeypairsTable } from './KeypairsTable';
 import { RESOURCE_NAME } from './constants';
@@ -28,7 +28,7 @@ export default async function Page({
           initiallyOpen={createRequested}
         />
       }
-      queries={[keypairsQueryOptions(session.regionId, session.projectId)]}
+      queries={[keypairTableQueryOptions(session.regionId, session.projectId)]}
     >
       <KeypairsTable
         regionId={session.regionId}
