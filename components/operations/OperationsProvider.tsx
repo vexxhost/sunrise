@@ -28,12 +28,14 @@ import {
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
 import { getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
+import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 
 const POLL_INTERVAL = 5_000;
 const READBACK_DEADLINE = 10 * 60_000;
 const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
   "volume-create": getCinderVolumeCreateStatus,
+  "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
 };
 
 const OperationsContext = createContext<{

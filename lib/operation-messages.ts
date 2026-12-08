@@ -6,8 +6,35 @@ export type OperationObservation = "pending" | "succeeded" | "failed";
 export type OperationOutcome =
   Exclude<OperationObservation, "pending"> | "unverified";
 
+const operationKinds = {
+  "instance-launch": {
+    resource: "Instance",
+    action: "launch",
+    successTitle: "Instance ready",
+    serviceName: "Compute",
+    detailKind: "instance",
+    actionLabel: "View instance",
+  },
+  "volume-create": {
+    resource: "Volume",
+    action: "creation",
+    successTitle: "Volume ready",
+    serviceName: "Block Storage",
+    detailKind: "volume",
+    actionLabel: "View volume",
+  },
+  "load-balancer-create": {
+    resource: "Load balancer",
+    action: "creation",
+    successTitle: "Load balancer provisioned",
+    serviceName: "Load Balancing",
+    detailKind: "load-balancer",
+    actionLabel: "View load balancer",
+  },
+} as const;
+
 export type OperationRequest = {
-  kind: "instance-launch" | "volume-create";
+  kind: keyof typeof operationKinds;
   resourceId: string;
   name: string;
   scope: OperationScope;
@@ -74,22 +101,23 @@ export function operationMessageDetails({
   resourceId,
   state,
 }: OperationMessage) {
-  const instance = kind === "instance-launch";
-  const resource = instance ? "Instance" : "Volume";
-  const action = instance ? "launch" : "creation";
-  const showActivity = instance && state === "failed";
-  const href = resourceDetailHref(instance ? "instance" : "volume", resourceId);
+  const {
+    resource,
+    action,
+    successTitle,
+    serviceName,
+    detailKind,
+    actionLabel,
+  } = operationKinds[kind];
+  const showActivity = kind === "instance-launch" && state === "failed";
+  const href = resourceDetailHref(detailKind, resourceId);
   return {
     title:
       state === "succeeded"
-        ? `${resource} ready`
+        ? successTitle
         : `${resource} ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-    serviceName: instance ? "Compute" : "Block Storage",
+    serviceName,
     href: showActivity ? href.replace(/\/overview$/, "/action-log") : href,
-    actionLabel: showActivity
-      ? "View activity"
-      : instance
-        ? "View instance"
-        : "View volume",
+    actionLabel: showActivity ? "View activity" : actionLabel,
   };
 }
