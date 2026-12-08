@@ -26,6 +26,7 @@ import {
   hasDesignateServiceBindingRevision,
   magnumDetailApiVersion,
   manilaDetailApiVersion,
+  manilaRecycleBinSupport,
 } from "@/lib/openstack/capabilities-server";
 
 describe("OpenStack capability discovery", () => {
@@ -357,6 +358,29 @@ describe("OpenStack capability discovery", () => {
 
     mocks.getServiceEndpoint.mockResolvedValue(null);
     await expect(manilaDetailApiVersion("RegionOne")).resolves.toBe("2.51");
+  });
+
+  it("allows Manila recycle-bin actions at 2.69 but respects an older regional ceiling", async () => {
+    vi.stubEnv("SUNRISE_API_MICROVERSION_SHARE_REGIONONE", "2.69");
+    mocks.getServiceEndpoint.mockResolvedValue(
+      "https://share.example.test/v2/project-a",
+    );
+    mocks.openstackRequest.mockResolvedValue({
+      version: {
+        min_version: "2.0",
+        status: "CURRENT",
+        version: "2.91",
+      },
+    });
+
+    await expect(manilaRecycleBinSupport("RegionOne")).resolves.toMatchObject({
+      requestedMicroversion: "2.69",
+      status: "supported",
+    });
+    vi.stubEnv("SUNRISE_API_MICROVERSION_SHARE_REGIONONE", "2.68");
+    await expect(manilaRecycleBinSupport("RegionOne")).resolves.toMatchObject({
+      status: "unsupported",
+    });
   });
 
   it("discovers Neutron extension aliases, including a confirmed empty set", async () => {

@@ -4,7 +4,14 @@ import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
 import { compareMicroversions } from "@/lib/openstack/capabilities";
-import { manilaDetailApiVersion } from "@/lib/openstack/capabilities-server";
+import {
+  manilaDetailApiVersion,
+  manilaRecycleBinSupport,
+} from "@/lib/openstack/capabilities-server";
+import {
+  canRecycleShare,
+  canRestoreShare,
+} from "@/lib/openstack/manila-lifecycle";
 import {
   mutationErrorForStatus,
   mutationFailure,
@@ -1303,6 +1310,82 @@ export async function deleteShareAction(
     ],
     successMessage: "Share deletion requested.",
   });
+}
+
+async function changeShareRecycleState(
+  expectedScope: MutationScope,
+  shareId: string,
+  operation: "soft_delete" | "restore",
+): Promise<MutationResult<null>> {
+  const guarded = await activeMutationScope(expectedScope);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded.context;
+  if (!scope.regionId) return validationFailure(scope, "Select a region first.");
+  const id = parseInput(z.uuid(), shareId, scope);
+  if (!id.ok) return id.result;
+  const support = await manilaRecycleBinSupport(scope.regionId);
+  if (support.status !== "supported" || !support.requestedMicroversion) {
+    return mutationFailure(
+      { code: "service-unavailable", message: support.message, retryable: false },
+      scope,
+    );
+  }
+  const apiVersion = support.requestedMicroversion;
+  const existing = await readMutationResource(
+    () => getShare(id.value, { includeRecycled: true, apiVersion }),
+    scope,
+    "share",
+  );
+  if (!existing.ok) return existing.result;
+  const share = existing.value;
+  if (
+    !share.project_id ||
+    normalizeMutationProjectId(share.project_id) !==
+      normalizeMutationProjectId(scope.projectId)
+  ) {
+    return mutationFailure(
+      mutationErrorForStatus(404, "read this share"),
+      scope,
+    );
+  }
+  const restoring = operation === "restore";
+  if (restoring ? !canRestoreShare(share) : !canRecycleShare(share)) {
+    return validationFailure(
+      scope,
+      restoring
+        ? "This share is no longer in the recycle bin or deletion has already started."
+        : "Only active-list shares in Available, Error, or Inactive status without replicas can be moved to the recycle bin.",
+    );
+  }
+
+  return executeOpenStackMutation({
+    actionLabel: restoring
+      ? "restore this share"
+      : "move this share to the recycle bin",
+    scope,
+    ...MANILA_SERVICE,
+    path: projectPath(scope.projectId, `shares/${id.value}/action`),
+    method: "POST",
+    ...manilaMicroversion(apiVersion),
+    body: { [operation]: null },
+    invalidates: [
+      "/shared-file-systems",
+      "/shared-file-systems/shares",
+      "/shared-file-systems/shares/recycle-bin",
+      `/shared-file-systems/shares/${id.value}`,
+    ],
+    successMessage: restoring
+      ? "Share restored."
+      : "Share moved to the recycle bin.",
+  });
+}
+
+export async function recycleShareAction(scope: MutationScope, shareId: string) {
+  return changeShareRecycleState(scope, shareId, "soft_delete");
+}
+
+export async function restoreShareAction(scope: MutationScope, shareId: string) {
+  return changeShareRecycleState(scope, shareId, "restore");
 }
 
 export async function grantShareAccessAction(

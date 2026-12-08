@@ -1,10 +1,12 @@
 import { DataTableHydrationBoundary } from "@/components/DataTable/HydrationBoundary";
 import { ShareActions } from "@/components/SharedFileSystem/ShareActions";
+import { ShareViewNav } from "@/components/SharedFileSystem/ShareViewNav";
 import {
   shareNetworksQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
 import { isCreateActionRequested } from "@/lib/create-actions";
+import { manilaRecycleBinSupport } from "@/lib/openstack/capabilities-server";
 import { getSession } from "@/lib/session";
 import { SharesClient } from "./SharesClient";
 
@@ -14,6 +16,10 @@ export default async function SharesPage({
   searchParams: Promise<{ create?: string | string[] }>;
 }) {
   const session = await getSession();
+  const recycleBinAvailable =
+    !!session.projectId &&
+    !!session.regionId &&
+    (await manilaRecycleBinSupport(session.regionId)).status === "supported";
   const createRequested = isCreateActionRequested(
     (await searchParams).create,
     "share",
@@ -35,7 +41,12 @@ export default async function SharesPage({
         shareNetworksQueryOptions(session.regionId, session.projectId),
       ]}
     >
-      <SharesClient projectId={session.projectId} regionId={session.regionId} />
+      {recycleBinAvailable ? <ShareViewNav current="shares" /> : null}
+      <SharesClient
+        projectId={session.projectId}
+        regionId={session.regionId}
+        recycleBinAvailable={recycleBinAvailable}
+      />
     </DataTableHydrationBoundary>
   );
 }

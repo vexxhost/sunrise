@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   guardMutationContext: vi.fn(),
   listShares: vi.fn(),
   manilaDetailApiVersion: vi.fn(),
+  manilaRecycleBinSupport: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -22,6 +23,7 @@ vi.mock("@/lib/mutation-context", () => ({
 }));
 vi.mock("@/lib/openstack/capabilities-server", () => ({
   manilaDetailApiVersion: mocks.manilaDetailApiVersion,
+  manilaRecycleBinSupport: mocks.manilaRecycleBinSupport,
 }));
 vi.mock("@/lib/openstack/manila-server", () => ({
   assertShareNetworkPlacement: mocks.assertShareNetworkPlacement,
@@ -50,7 +52,9 @@ import {
   deleteUserMessageAction,
   detachShareNetworkSecurityServiceAction,
   grantShareAccessAction,
+  recycleShareAction,
   resizeShareAction,
+  restoreShareAction,
   updateShareAction,
   updateShareNetworkAction,
   updateSecurityServiceAction,
@@ -132,6 +136,69 @@ describe("Manila mutation actions", () => {
     mocks.assertShareNetworkPlacement.mockResolvedValue(undefined);
     mocks.listShares.mockResolvedValue([]);
     mocks.manilaDetailApiVersion.mockResolvedValue("2.70");
+    mocks.manilaRecycleBinSupport.mockResolvedValue({
+      status: "supported",
+      requestedMicroversion: "2.69",
+    });
+  });
+
+  it.each([
+    [recycleShareAction, false, "soft_delete"],
+    [restoreShareAction, true, "restore"],
+  ] as const)("uses the native action for the current recycle state", async (action, isRecycled, operation) => {
+    const id = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c";
+    mocks.getShare.mockResolvedValueOnce({
+      id, project_id: scope.projectId, status: "available", is_soft_deleted: isRecycled,
+    });
+
+    await expect(action(scope, id)).resolves.toMatchObject({ ok: true });
+    expect(mocks.getShare).toHaveBeenCalledWith(id, {
+      includeRecycled: true,
+      apiVersion: "2.69",
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: `/project-a/shares/${id}/action`,
+        apiVersion: "2.69",
+        apiVersionHeader: "X-OpenStack-Manila-API-Version",
+        body: { [operation]: null },
+      }),
+    );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0]).not.toHaveProperty("removedResource");
+  });
+
+  it.each([undefined, "project-b"])("does not move a share without verified ownership (%s)", async (projectId) => {
+    mocks.getShare.mockResolvedValueOnce({ status: "available", project_id: projectId });
+    await expect(recycleShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
+      ok: false,
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("prevents restore once permanent deletion has started", async () => {
+    mocks.getShare.mockResolvedValueOnce({
+      project_id: scope.projectId,
+      is_soft_deleted: true,
+      status: "deleting",
+    });
+    await expect(restoreShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
+      ok: false,
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not issue a recycle-bin action when discovery cannot confirm support", async () => {
+    mocks.manilaRecycleBinSupport.mockResolvedValueOnce({
+      status: "unknown",
+      message: "The share recycle bin support could not be verified.",
+    });
+    await expect(recycleShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mocks.getShare).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("preflights and deletes a project user message", async () => {
