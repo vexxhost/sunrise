@@ -5,7 +5,7 @@ import { KeyRound, Trash2 } from "lucide-react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Keypair } from "@/types/openstack";
 import { ColumnDef } from "@tanstack/react-table";
-import { keypairsQueryOptions } from "@/hooks/queries/useServers";
+import { keypairTableQueryOptions } from "@/hooks/queries/useServers";
 import { RESOURCE_NAME } from "./constants";
 import { useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -62,23 +62,12 @@ export const keypairColumns: ColumnDef<Keypair>[] = [
     },
   },
   {
-    accessorKey: "user_id",
-    header: "User ID",
-    cell: ({ row }: { row: { original: Keypair } }) =>
-      row.original.user_id || "-",
-    meta: {
-      fieldType: "string",
-      monospace: true,
-      visible: false,
-    },
-  },
-  {
     accessorKey: "created_at",
     header: "Age",
     meta: {
       fieldType: "date",
       dateDisplay: "age",
-      visible: false,
+      visible: true,
     },
   },
 ];
@@ -91,7 +80,7 @@ interface KeypairsTableProps {
 export function KeypairsTable({ regionId, projectId }: KeypairsTableProps) {
   const queryClient = useQueryClient();
   const { data, isRefetching, refetch } = useSuspenseQuery(
-    keypairsQueryOptions(regionId, projectId),
+    keypairTableQueryOptions(regionId, projectId),
   );
   const [deleteTargets, setDeleteTargets] = useState<Keypair[]>([]);
   const [deleteError, setDeleteError] = useState<string | null>(null);
