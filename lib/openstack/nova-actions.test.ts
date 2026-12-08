@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   openstackRequest: vi.fn(),
   getNovaBootSnapshot: vi.fn(),
+  getNovaBootVolume: vi.fn(),
   guard: vi.fn(),
   getGlanceImageChoice: vi.fn(),
   imageEnabled: vi.fn(),
@@ -32,6 +33,9 @@ vi.mock("@/lib/openstack/glance-image-picker-actions", () => ({
 }));
 vi.mock("@/lib/openstack/nova-launch-snapshot-actions", () => ({
   getNovaBootSnapshotAction: mocks.getNovaBootSnapshot,
+}));
+vi.mock("@/lib/openstack/nova-launch-volume-actions", () => ({
+  getNovaBootVolumeAction: mocks.getNovaBootVolume,
 }));
 
 import {
@@ -93,6 +97,13 @@ const imageLaunch = {
   bootSource: "image" as const,
   imageRef: imageId,
 };
+const volumeLaunch = {
+  name: "recovered-server",
+  networks: { mode: "none" as const },
+  flavorRef: "m1.small",
+  bootSource: "volume" as const,
+  volumeRef: bootVolumeId,
+};
 
 describe("Nova mutation actions", () => {
   beforeEach(() => {
@@ -117,6 +128,7 @@ describe("Nova mutation actions", () => {
       ok: true,
       data: { id: snapshotId, size: 8 },
     });
+    mocks.getNovaBootVolume.mockResolvedValue({ ok: true, data: bootVolume });
   });
 
   it("encodes launch user data on the server and narrows the Nova body", async () => {
@@ -350,16 +362,12 @@ describe("Nova mutation actions", () => {
   });
 
   it("boots one instance from an existing volume without creating storage", async () => {
-    await createServerAction(scope, {
-      name: "recovered-server",
-      networks: { mode: "none" },
-      count: 1,
-      flavorRef: "m1.small",
-      bootSource: "volume",
-      volumeRef: "volume-a",
-      deleteOnTermination: false,
-    });
+    await createServerAction(scope, volumeLaunch);
 
+    expect(mocks.getNovaBootVolume).toHaveBeenCalledWith(scope, bootVolumeId);
+    expect(mocks.getNovaBootVolume).toHaveBeenCalledBefore(
+      mocks.executeOpenStackMutation,
+    );
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         body: {
@@ -367,7 +375,7 @@ describe("Nova mutation actions", () => {
             block_device_mapping_v2: [
               {
                 boot_index: 0,
-                uuid: "volume-a",
+                uuid: bootVolumeId,
                 source_type: "volume",
                 destination_type: "volume",
                 delete_on_termination: false,
@@ -444,12 +452,8 @@ describe("Nova mutation actions", () => {
 
   it("rejects launching multiple instances from one existing volume", async () => {
     const result = await createServerAction(scope, {
-      name: "invalid-group",
-      networks: { mode: "none" },
+      ...volumeLaunch,
       count: 2,
-      flavorRef: "m1.small",
-      bootSource: "volume",
-      volumeRef: "volume-a",
     });
 
     expect(result).toMatchObject({
@@ -459,6 +463,16 @@ describe("Nova mutation actions", () => {
         message: "An existing boot volume can launch only one instance.",
       },
     });
+    expect(mocks.getNovaBootVolume).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not submit to Nova if Cinder no longer considers the boot volume eligible", async () => {
+    const failure = { ok: false, error: { code: "conflict" } };
+    mocks.getNovaBootVolume.mockResolvedValueOnce(failure);
+    await expect(createServerAction(scope, volumeLaunch)).resolves.toEqual(
+      failure,
+    );
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

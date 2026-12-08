@@ -21,7 +21,7 @@ import {
 
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
-import { InstanceVolumeSnapshotPicker } from "@/components/Instance/InstanceVolumeSnapshotPicker";
+import { InstanceBlockStorageSourcePicker } from "@/components/Instance/InstanceBlockStorageSourcePicker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
@@ -58,10 +58,7 @@ import {
   keypairsQueryOptions,
   serverAvailabilityZonesQueryOptions,
 } from "@/hooks/queries/useServers";
-import {
-  volumesQueryOptions,
-  volumeTypesQueryOptions,
-} from "@/hooks/queries/useVolumes";
+import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
@@ -77,6 +74,7 @@ import {
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { createServerAction } from "@/lib/openstack/nova-actions";
 import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-actions";
+import { getNovaBootVolumeAction } from "@/lib/openstack/nova-launch-volume-actions";
 import {
   MAX_NOVA_LAUNCH_NETWORKS,
   MAX_NOVA_LAUNCH_SECURITY_GROUPS,
@@ -94,7 +92,6 @@ import type {
   Network,
   SecurityGroup,
   ComputeAvailabilityZone,
-  Volume,
 } from "@/types/openstack";
 
 interface InstanceActionsProps {
@@ -163,13 +160,6 @@ function minimumBootVolumeSize(image: GlanceImageChoice | null) {
     ? Math.ceil(image.virtual_size / 1024 ** 3)
     : 0;
   return Math.max(1, image.min_disk || 0, virtualSizeGiB);
-}
-
-function isBootableVolume(volume: Volume) {
-  return (
-    volume.status === "available" &&
-    String(volume.bootable).toLowerCase() === "true"
-  );
 }
 
 function metadataRecord(entries: MetadataEntry[]) {
@@ -292,10 +282,27 @@ export function InstanceActions({
     ...volumeTypesQueryOptions(regionId, projectId),
     enabled: isOpen && Boolean(regionId && projectId),
   });
-  const volumes = useQuery({
-    ...volumesQueryOptions(regionId, projectId),
-    enabled: isOpen && Boolean(regionId && projectId),
+  const volumeQuery = useQuery({
+    queryKey: [regionId, projectId, "nova-boot-volume", form.volumeRef],
+    queryFn: () =>
+      getNovaBootVolumeAction(
+        { regionId, projectId: projectId! },
+        form.volumeRef,
+      ),
+    enabled:
+      isOpen &&
+      form.bootSource === "volume" &&
+      Boolean(regionId && projectId && form.volumeRef),
+    retry: false,
   });
+  const selectedVolume = volumeQuery.data?.ok
+    ? volumeQuery.data.data
+    : undefined;
+  const volumeError = volumeQuery.isError
+    ? "The selected boot volume could not be verified."
+    : volumeQuery.data && !volumeQuery.data.ok
+      ? volumeQuery.data.error.message
+      : null;
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "compute"),
     enabled: isOpen && Boolean(regionId && projectId),
@@ -331,13 +338,6 @@ export function InstanceActions({
   const selectedImage = form.sourceImage;
   const selectedVolumeType = (volumeTypes.data ?? []).find(
     ({ id }) => id === form.bootVolumeType,
-  );
-  const eligibleVolumes = useMemo(
-    () => (volumes.data ?? []).filter(isBootableVolume),
-    [volumes.data],
-  );
-  const selectedVolume = eligibleVolumes.find(
-    ({ id }) => id === form.volumeRef,
   );
   const selectedFlavor = flavors.find(
     ({ id }) => String(id) === form.flavorRef,
@@ -456,6 +456,9 @@ export function InstanceActions({
     if (!form.name.trim()) issues.push("Enter an instance name.");
     if (form.bootSource === "volume") {
       if (!form.volumeRef) issues.push("Select an existing boot volume.");
+      else if (volumeError) issues.push(volumeError);
+      else if (!selectedVolume)
+        issues.push("Wait for the boot volume to be verified.");
       if (count !== 1) {
         issues.push("An existing boot volume can launch only one instance.");
       }
@@ -537,6 +540,7 @@ export function InstanceActions({
     minimumVolumeSize,
     networkCatalogStatus,
     portsQuery.isError,
+    selectedVolume,
     snapshot,
     snapshotError,
     storageQuotaIssues,
@@ -544,6 +548,7 @@ export function InstanceActions({
     userDataTooLarge,
     usesSnapshot,
     usesExistingPorts,
+    volumeError,
   ]);
 
   const loadNetworkOptions = useCallback(async () => {
@@ -795,6 +800,12 @@ export function InstanceActions({
       if (form.bootSource === "volume") {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "volume", form.volumeRef],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: [regionId, projectId, "nova-boot-volume", form.volumeRef],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: [regionId, projectId, "nova-boot-volume-candidates"],
         });
       }
       if (allocatesBootVolume) {
@@ -1087,65 +1098,51 @@ export function InstanceActions({
                     </RadioGroup>
 
                     {form.bootSource === "volume" ? (
-                      <div className="space-y-1.5">
-                        <Label htmlFor="launch-volume">Boot volume</Label>
-                        <Select
+                      <div className="space-y-3">
+                        <InstanceBlockStorageSourcePicker
+                          key="volume"
+                          kind="volume"
+                          scope={{ regionId, projectId: projectId! }}
                           value={form.volumeRef}
-                          onValueChange={(volumeRef) =>
+                          selectedName={selectedVolume?.name}
+                          disabled={isPending}
+                          onSelect={(volumeRef) =>
                             setForm((current) => ({ ...current, volumeRef }))
                           }
-                          disabled={volumes.isLoading || isPending}
-                        >
-                          <SelectTrigger className="w-full" id="launch-volume">
-                            <SelectValue
-                              placeholder={
-                                volumes.isLoading
-                                  ? "Loading bootable volumes"
-                                  : "Choose a bootable volume"
-                              }
-                            />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {eligibleVolumes.map((volume) => (
-                              <SelectItem
-                                key={volume.id}
-                                value={volume.id}
-                                textValue={`${volume.name || volume.id} ${volume.id}`}
-                                className="py-2"
-                              >
-                                <span className="flex min-w-0 flex-col">
-                                  <span className="truncate">
-                                    {volume.name || "Unnamed volume"} ·{" "}
-                                    {volume.size} GiB
-                                  </span>
-                                  <span className="truncate font-mono text-xs text-muted-foreground">
-                                    {volume.id}
-                                  </span>
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        />
                         <p className="text-xs text-muted-foreground">
                           Only unattached volumes marked bootable by Cinder are
                           available. Existing volumes do not consume new storage
                           quota.
                         </p>
-                        {volumes.isError ? (
-                          <MutationAlert>
-                            Unable to load bootable volumes. Refresh and try
-                            again.
-                          </MutationAlert>
-                        ) : !volumes.isLoading && !eligibleVolumes.length ? (
-                          <p className="text-sm text-muted-foreground">
-                            No available bootable volumes were found in this
-                            project.
+                        {volumeError ? (
+                          <div className="space-y-2">
+                            <MutationAlert>{volumeError}</MutationAlert>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isPending}
+                              loading={volumeQuery.isFetching}
+                              onClick={() => void volumeQuery.refetch()}
+                            >
+                              <RefreshCw /> Check boot volume again
+                            </Button>
+                          </div>
+                        ) : form.volumeRef && !selectedVolume ? (
+                          <p
+                            role="status"
+                            className="text-sm text-muted-foreground"
+                          >
+                            Verifying boot volume...
                           </p>
                         ) : null}
                       </div>
                     ) : usesSnapshot ? (
                       <div className="space-y-3">
-                        <InstanceVolumeSnapshotPicker
+                        <InstanceBlockStorageSourcePicker
+                          key="snapshot"
+                          kind="snapshot"
                           scope={{ regionId, projectId: projectId! }}
                           value={form.snapshotRef}
                           selectedName={snapshot?.name}

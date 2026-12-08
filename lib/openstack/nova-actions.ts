@@ -23,6 +23,7 @@ import {
   novaUserDataSizeError,
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
+import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
 import { getGlanceImageChoice } from "./glance-image-picker-actions";
 import {
   novaBootVolumeImageBlocker,
@@ -150,7 +151,7 @@ const launchServerSourceSchema = z.discriminatedUnion("bootSource", [
   }),
   z.object({
     bootSource: z.literal("volume"),
-    volumeRef: resourceIdSchema,
+    volumeRef: z.uuid().toLowerCase(),
     deleteOnTermination: z.boolean().default(false),
   }),
   z.object({
@@ -488,6 +489,10 @@ export async function createServerAction(
   if (launchPortIds.length) {
     const ports = await checkNovaLaunchPorts(scope, launchPortIds);
     if (!ports.ok) return ports;
+  }
+  if (payload.bootSource === "volume") {
+    const volume = await getNovaBootVolumeAction(scope, payload.volumeRef);
+    if (!volume.ok) return volume;
   }
   const bootSource =
     payload.bootSource === "image"
