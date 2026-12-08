@@ -91,6 +91,31 @@ describe("operation message history", () => {
     });
   });
 
+  it("reports load balancer provisioning separately from other operations", () => {
+    const instance = launch("id-a");
+    const request = { ...instance, kind: "load-balancer-create" as const };
+    const loadBalancer = { ...request, key: operationKey(request) };
+    const history = addOperationMessage([instance], loadBalancer);
+    const completed = settleOperationMessage(
+      history,
+      loadBalancer.key,
+      "succeeded",
+    );
+    expect(completed.map(({ state }) => state)).toEqual([
+      "succeeded",
+      "pending",
+    ]);
+    expect(operationMessageDetails(completed[0])).toEqual({
+      title: "Load balancer provisioned",
+      serviceName: "Load Balancing",
+      href: "/networking/load-balancers/id-a",
+      actionLabel: "View load balancer",
+    });
+    expect(
+      operationMessageDetails({ ...loadBalancer, state: "failed" }).title,
+    ).toBe("Load balancer creation failed");
+  });
+
   it("bounds completed history without dropping pending operations", () => {
     const pending = launch("pending");
     const completed = Array.from(

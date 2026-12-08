@@ -10,6 +10,7 @@ import {
   type OctaviaTagDraft,
 } from "@/components/LoadBalancer/OctaviaTags";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { AvailabilityZoneSelect } from "@/components/OpenStack/AvailabilityZoneSelect";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ export function LoadBalancerCreateAction({
   tagSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
@@ -214,6 +216,18 @@ export function LoadBalancerCreateAction({
         if (selectedFlavor && result.error.code === "validation-failed")
           void flavors.refetch();
         return;
+      }
+      if (result.scope.regionId) {
+        registerOperation({
+          kind: "load-balancer-create",
+          scope: {
+            regionId: result.scope.regionId,
+            projectId: result.scope.projectId,
+          },
+          resourceId: result.data.id.toLowerCase(),
+          name: result.data.name || name.trim(),
+          requestId: result.requestId,
+        });
       }
       await Promise.all([
         queryClient.invalidateQueries({
