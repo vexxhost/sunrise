@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -42,6 +43,25 @@ beforeEach(() => {
 });
 
 describe("reading Nova server groups", () => {
+  it.each([
+    ["the list", () => listNovaServerGroups(scope)],
+    ["a detail", () => getNovaServerGroup(scope, group.id)],
+    [
+      "the pre-delete lookup",
+      () =>
+        deleteNovaServerGroup(scope, {
+          id: group.id,
+          confirmation: group.name,
+        }),
+    ],
+  ])("preserves the auth refresh redirect from %s", async (_label, run) => {
+    mocks.request.mockImplementationOnce(() => redirect("/auth/refresh"));
+    await expect(run()).rejects.toMatchObject({
+      digest: expect.stringContaining(";/auth/refresh;"),
+    });
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
+
   it("uses the actual offset through capped pages and preserves the active project scope", async () => {
     mocks.request
       .mockResolvedValueOnce({ server_groups: [group] })

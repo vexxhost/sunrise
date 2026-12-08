@@ -15,7 +15,7 @@ export default async function Page({
   if (!projectId || !regionId) return null;
   const scope = { projectId, regionId };
   const client = makeQueryClient();
-  await client.prefetchQuery(serverGroupQueryOptions(scope, id));
+  await client.fetchQuery(serverGroupQueryOptions(scope, id));
   const { state, cacheIdentity } = dehydrateQueryClient(client);
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>

@@ -1,5 +1,6 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -156,6 +157,7 @@ export async function listNovaServerGroups(scope: MutationScope) {
     }
     return readFailure(active, null, "finish listing server groups");
   } catch (error) {
+    unstable_rethrow(error);
     return readFailure(active, error, "list server groups");
   }
 }
@@ -188,6 +190,7 @@ export async function getNovaServerGroup(scope: MutationScope, id: unknown) {
       scope: active,
     });
   } catch (error) {
+    unstable_rethrow(error);
     return readFailure(active, error, "read the server group");
   }
 }
