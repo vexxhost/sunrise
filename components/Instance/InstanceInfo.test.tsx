@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { InstanceInfo } from "@/components/Instance/InstanceInfo";
+import { instancePlacementQueryOptions } from "@/components/Instance/InstancePinnedAvailabilityZone";
 import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import {
   mutationErrorForStatus,
@@ -14,6 +15,9 @@ import type { Server } from "@/types/openstack";
 vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
   getNovaServerGroup: vi.fn(),
   listNovaServerGroups: vi.fn(),
+}));
+vi.mock("@/lib/openstack/nova-instance-placement-actions", () => ({
+  getNovaInstancePlacement: vi.fn(),
 }));
 
 function server(overrides: Partial<Server> = {}) {
@@ -36,6 +40,37 @@ function server(overrides: Partial<Server> = {}) {
 }
 
 describe("instance information", () => {
+  it.each([
+    ["east", "east"],
+    [null, "Not pinned"],
+    [undefined, "Not reported"],
+  ])(
+    "distinguishes the zone pin (%s) from the current availability zone",
+    (pin, label) => {
+      const client = new QueryClient();
+      const scope = { projectId: "project-a", regionId: "RegionOne" };
+      const instance = server({
+        "OS-EXT-AZ:availability_zone": "current-zone",
+      });
+      client.setQueryData(
+        instancePlacementQueryOptions(scope, instance.id).queryKey,
+        mutationSuccess({
+          data: { status: "available" as const, pinnedAvailabilityZone: pin },
+          message: "Instance placement loaded.",
+          scope,
+        }),
+      );
+      const markup = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <InstanceInfo server={instance} {...scope} />
+        </QueryClientProvider>,
+      );
+      expect(markup).toContain("Pinned availability zone");
+      expect(markup).toContain(`>${label}<`);
+      expect(markup).toContain(">current-zone<");
+    },
+  );
+
   it("renders Nova tags as exact opaque values", () => {
     const markup = renderToStaticMarkup(
       <InstanceInfo server={server({ tags: ["env:test", "Team:Platform"] })} />,

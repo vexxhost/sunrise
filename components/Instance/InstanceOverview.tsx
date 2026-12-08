@@ -232,7 +232,7 @@ export function InstanceOverview({
           <SummaryItem
             icon={MapPin}
             label="Placement"
-            value={server["OS-EXT-AZ:availability_zone"] || "Default zone"}
+            value={server["OS-EXT-AZ:availability_zone"] || "Not reported"}
             detail={`Created ${instanceAge(server)} ago`}
           />
         </div>

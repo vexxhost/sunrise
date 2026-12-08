@@ -11,6 +11,9 @@ vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
   getNovaServerGroup: vi.fn(),
   listNovaServerGroups: vi.fn(),
 }));
+vi.mock("@/lib/openstack/nova-instance-placement-actions", () => ({
+  getNovaInstancePlacement: vi.fn(),
+}));
 vi.mock("@/lib/openstack/cinder-actions", () => ({
   detachVolumeAction: vi.fn(),
   updateVolumeAttachmentAction: vi.fn(),

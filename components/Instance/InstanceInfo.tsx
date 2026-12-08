@@ -10,6 +10,7 @@ import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { InstanceResourceTag } from "@/components/Instance/InstanceResourceTag";
 import { InstanceServerGroupMembership } from "@/components/Instance/InstanceServerGroupMembership";
+import { InstancePinnedAvailabilityZone } from "@/components/Instance/InstancePinnedAvailabilityZone";
 
 export function InstanceInfo({
   server,
@@ -31,9 +32,17 @@ export function InstanceInfo({
         {server.locked && server.locked_reason ? (
           <DetailField label="Lock reason">{server.locked_reason}</DetailField>
         ) : null}
-        <DetailField label="Availability Zone">
-          {server["OS-EXT-AZ:availability_zone"]}
+        <DetailField label="Availability zone">
+          {server["OS-EXT-AZ:availability_zone"] || "Not reported"}
         </DetailField>
+        {regionId && projectId ? (
+          <DetailField label="Pinned availability zone">
+            <InstancePinnedAvailabilityZone
+              scope={{ regionId, projectId }}
+              id={server.id}
+            />
+          </DetailField>
+        ) : null}
         <DetailField label="Server groups">
           <InstanceServerGroupMembership
             ids={server.server_groups}
