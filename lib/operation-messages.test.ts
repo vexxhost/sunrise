@@ -135,4 +135,17 @@ describe("operation message history", () => {
     expect(next).toContain(pending);
     expect(next).toHaveLength(51);
   });
+
+  it("links a DNS zone result to the owned zone details", () => {
+    const zone = { ...launch("zone-id"), kind: "dns-zone-create" as const };
+    expect(operationMessageDetails({ ...zone, state: "succeeded" })).toEqual({
+      title: "DNS zone created",
+      serviceName: "DNS",
+      href: "/dns/zones/zone-id",
+      actionLabel: "View zone",
+    });
+    expect(operationMessageDetails({ ...zone, state: "failed" }).title).toBe(
+      "DNS zone creation failed",
+    );
+  });
 });

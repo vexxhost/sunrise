@@ -14,6 +14,7 @@ import {
 } from "react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -110,6 +111,7 @@ export function DesignateZoneEditorDialog({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const formId = useId();
   const [initial, setInitial] = useState(() => zoneFormFields(zone));
   const [form, setForm] = useState(initial);
@@ -193,6 +195,18 @@ export function DesignateZoneEditorDialog({
             router.refresh();
           }
           return;
+        }
+        if (result.data && result.scope.regionId) {
+          registerOperation({
+            kind: "dns-zone-create",
+            scope: {
+              projectId: result.scope.projectId,
+              regionId: result.scope.regionId,
+            },
+            resourceId: result.data.id,
+            name: result.data.name,
+            requestId: result.requestId,
+          });
         }
         onOpenChange(false);
         const key = [scope.regionId, scope.projectId, "designate", "zones"];
