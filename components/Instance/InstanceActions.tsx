@@ -51,7 +51,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   instanceNetworkCatalogQueryOptions,
-  networksQueryOptions,
   securityGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import {
@@ -235,6 +234,9 @@ export function InstanceActions({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [flavors, setFlavors] = useState<Flavor[]>([]);
   const [networks, setNetworks] = useState<Network[]>([]);
+  const [networkCatalogStatus, setNetworkCatalogStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
   const [securityGroups, setSecurityGroups] = useState<SecurityGroup[]>([]);
   const [keypairs, setKeypairs] = useState<Keypair[]>([]);
   const [availabilityZones, setAvailabilityZones] = useState<
@@ -479,7 +481,13 @@ export function InstanceActions({
       issues.push("Enter an instance count of at least 1.");
     }
     if (form.networkMode === "selected") {
-      if (form.networkIds.length === 0)
+      if (networkCatalogStatus === "error")
+        issues.push(
+          "The network list is unavailable. Retry from Network & security.",
+        );
+      else if (networkCatalogStatus === "loading")
+        issues.push("Wait for the network list to finish loading.");
+      else if (form.networkIds.length === 0)
         issues.push("Select at least one network.");
       if (form.networkIds.length > MAX_NOVA_LAUNCH_NETWORKS) {
         issues.push(
@@ -527,6 +535,7 @@ export function InstanceActions({
     form.snapshotRef,
     form.volumeRef,
     minimumVolumeSize,
+    networkCatalogStatus,
     portsQuery.isError,
     snapshot,
     snapshotError,
@@ -537,40 +546,56 @@ export function InstanceActions({
     usesExistingPorts,
   ]);
 
+  const loadNetworkOptions = useCallback(async () => {
+    setNetworkCatalogStatus("loading");
+    try {
+      const nextNetworks = await queryClient.fetchQuery({
+        ...instanceNetworkCatalogQueryOptions(regionId, projectId, "networks"),
+        staleTime: 0,
+      });
+      const scopedNetworks = projectNetworks(nextNetworks, projectId);
+      setNetworks(nextNetworks);
+      setForm((current) => ({
+        ...current,
+        networkIds: current.networkIds.length
+          ? current.networkIds
+          : scopedNetworks.length === 1
+            ? [scopedNetworks[0].id]
+            : [],
+      }));
+      setNetworkCatalogStatus("ready");
+    } catch {
+      setNetworks([]);
+      setNetworkCatalogStatus("error");
+    }
+  }, [projectId, queryClient, regionId]);
+
   const loadOptions = useCallback(async () => {
+    void loadNetworkOptions();
     try {
       const [
         nextFlavors,
-        nextNetworks,
         nextSecurityGroups,
         nextKeypairs,
         nextAvailabilityZones,
       ] = await Promise.all([
         queryClient.fetchQuery(flavorsQueryOptions(regionId, projectId)),
-        queryClient.fetchQuery(networksQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(securityGroupsQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(keypairsQueryOptions(regionId, projectId)),
         queryClient.fetchQuery(
           serverAvailabilityZonesQueryOptions(regionId, projectId),
         ),
       ]);
-      const scopedNetworks = projectNetworks(nextNetworks, projectId);
-
       setFlavors(nextFlavors);
-      setNetworks(nextNetworks);
       setSecurityGroups(nextSecurityGroups);
       setKeypairs(nextKeypairs);
       setAvailabilityZones(nextAvailabilityZones);
-      setForm((current) => ({
-        ...current,
-        networkIds: scopedNetworks.length === 1 ? [scopedNetworks[0].id] : [],
-      }));
     } catch {
       setErrorMessage("Unable to load launch options. Refresh and try again.");
     } finally {
       setOptionsLoading(false);
     }
-  }, [projectId, queryClient, regionId]);
+  }, [loadNetworkOptions, projectId, queryClient, regionId]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -1435,43 +1460,59 @@ export function InstanceActions({
                       {form.networkMode === "selected" ? (
                         <div className="space-y-2">
                           <Label>Networks</Label>
-                          <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
-                            {optionsLoading ? (
-                              <p className="px-2 py-1 text-sm text-muted-foreground">
-                                Loading networks.
-                              </p>
-                            ) : visibleNetworks.length ? (
-                              visibleNetworks.map((network) => (
-                                <label
-                                  key={network.id}
-                                  className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
-                                >
-                                  <Checkbox
-                                    checked={form.networkIds.includes(
-                                      network.id,
-                                    )}
-                                    onCheckedChange={() =>
-                                      setForm((current) => ({
-                                        ...current,
-                                        networkIds: toggleString(
-                                          current.networkIds,
-                                          network.id,
-                                        ),
-                                      }))
-                                    }
-                                    disabled={isPending}
-                                  />
-                                  <span className="truncate">
-                                    {network.name || network.id}
-                                  </span>
-                                </label>
-                              ))
-                            ) : (
-                              <p className="px-2 py-1 text-sm text-muted-foreground">
-                                No project networks are available.
-                              </p>
-                            )}
-                          </div>
+                          {networkCatalogStatus === "error" ? (
+                            <MutationAlert>
+                              <p>Networks unavailable.</p>
+                              <Button
+                                type="button"
+                                className="mt-2"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void loadNetworkOptions()}
+                              >
+                                <RefreshCw />
+                                Retry networks
+                              </Button>
+                            </MutationAlert>
+                          ) : (
+                            <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-2">
+                              {networkCatalogStatus === "loading" ? (
+                                <p className="px-2 py-1 text-sm text-muted-foreground">
+                                  Loading networks.
+                                </p>
+                              ) : visibleNetworks.length ? (
+                                visibleNetworks.map((network) => (
+                                  <label
+                                    key={network.id}
+                                    className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
+                                  >
+                                    <Checkbox
+                                      checked={form.networkIds.includes(
+                                        network.id,
+                                      )}
+                                      onCheckedChange={() =>
+                                        setForm((current) => ({
+                                          ...current,
+                                          networkIds: toggleString(
+                                            current.networkIds,
+                                            network.id,
+                                          ),
+                                        }))
+                                      }
+                                      disabled={isPending}
+                                    />
+                                    <span className="truncate">
+                                      {network.name || network.id}
+                                    </span>
+                                  </label>
+                                ))
+                              ) : (
+                                <p className="px-2 py-1 text-sm text-muted-foreground">
+                                  No project networks are available.
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ) : null}
                       {usesExistingPorts ? (
