@@ -27,7 +27,9 @@ import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 
 interface NetworkDetailClientProps {
   availabilityZoneSupport: OpenStackFeatureSupport;
+  canManageGatewayAccess: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
+  gatewayAccessSupported: boolean;
   id: string;
   mtuSupport: OpenStackFeatureSupport;
   ipAvailabilitySupport: OpenStackFeatureSupport;
@@ -59,7 +61,9 @@ function DetailGrid({ rows }: { rows: Array<[string, React.ReactNode]> }) {
 
 export function NetworkDetailClient({
   availabilityZoneSupport,
+  canManageGatewayAccess,
   dnsIntegrationSupport,
+  gatewayAccessSupported,
   id,
   ipAvailabilitySupport,
   mtuSupport,
@@ -100,6 +104,9 @@ export function NetworkDetailClient({
   );
   const owned = neutronResourceOwnedByProject(network.data, projectId);
   const showProjectSharing = owned && rbacSupport.status === "supported";
+  const external = network.data["router:external"];
+  const showGatewayAccess = showProjectSharing && gatewayAccessSupported &&
+    typeof external === "boolean" && (external || canManageGatewayAccess);
   const showSubnetDnsPublication =
     subnetDnsPublishSupport.status !== "unsupported" ||
     subnets.data.some((subnet) => subnet.dns_publish_fixed_ip !== undefined);
@@ -232,6 +239,15 @@ export function NetworkDetailClient({
           key={`${regionId}:${projectId}:${id}`}
           scope={{ regionId, projectId }}
           networkId={id}
+        />
+      ) : null}
+      {showGatewayAccess ? (
+        <NetworkProjectSharing
+          key={`${regionId}:${projectId}:${id}:gateway`}
+          scope={{ regionId, projectId }}
+          networkId={id}
+          access="gateway"
+          canManage={canManageGatewayAccess}
         />
       ) : null}
       <NeutronResourceTagsSection

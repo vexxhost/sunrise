@@ -12,9 +12,13 @@ import {
   type MutationResult,
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
+import { getSession } from "@/lib/session";
 import { executeOpenStackMutation } from "./mutations";
+import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
 import {
+  networkProjectAccess,
   networkShareProjectId,
+  type NetworkProjectAccess,
   type NetworkProjectShare,
   type NetworkProjectShares,
   type NetworkProjectShareChange,
@@ -25,14 +29,18 @@ import { openstackRequest } from "./request-server";
 
 const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
-const action = "access_as_shared";
+const policyActions = { shared: "access_as_shared", gateway: "access_as_external" } as const;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 };
 const networkSchema = z.object({
-  network: z.object({ id: uuid, ...projectFields }),
+  network: z.object({
+    id: uuid,
+    ...projectFields,
+    "router:external": z.boolean().optional(),
+  }),
 });
 const policySchema = z.object({
   id: uuid,
@@ -58,14 +66,6 @@ function sameProject(left: string, right: string) {
   return normalizeMutationProjectId(left) === normalizeMutationProjectId(right);
 }
 
-function ownsResource(
-  resource: { project_id?: string | null; tenant_id?: string | null },
-  projectId: string,
-) {
-  const ids = [resource.project_id, resource.tenant_id].filter((id) => id != null);
-  return ids.length > 0 && ids.every((id) => id && sameProject(id, projectId));
-}
-
 function read(scope: NetworkSharingScope, path: string) {
   return openstackRequest({
     ...service,
@@ -75,13 +75,20 @@ function read(scope: NetworkSharingScope, path: string) {
   });
 }
 
-async function assertNetworkOwner(scope: NetworkSharingScope, networkId: string) {
+async function assertNetworkOwner(
+  scope: NetworkSharingScope,
+  networkId: string,
+  access: NetworkProjectAccess,
+) {
   const payload = networkSchema.safeParse(await read(scope, `/v2.0/networks/${networkId}`));
   if (!payload.success || payload.data.network.id !== networkId) {
     throw new OpenStackPayloadError("Invalid Neutron network response");
   }
-  if (!ownsResource(payload.data.network, scope.projectId)) {
+  if (!neutronResourceOwnedByProject(payload.data.network, scope.projectId)) {
     throw new OpenStackRequestError(403, "Network not owned by the active project");
+  }
+  if (access === "gateway" && payload.data.network["router:external"] === undefined) {
+    throw new OpenStackRequestError(404, "External networking is unavailable");
   }
 }
 
@@ -89,12 +96,13 @@ function policyShare(
   policy: z.infer<typeof policySchema>,
   scope: NetworkSharingScope,
   networkId: string,
+  access: NetworkProjectAccess,
 ): NetworkProjectShare | null {
   if (
     policy.object_type !== "network" ||
     policy.object_id !== networkId ||
-    policy.action !== action ||
-    !ownsResource(policy, scope.projectId)
+    policy.action !== policyActions[access] ||
+    !neutronResourceOwnedByProject(policy, scope.projectId)
   ) return null;
   const { target_project, target_tenant } = policy;
   const target = target_project ?? target_tenant;
@@ -107,18 +115,22 @@ function policyShare(
   return { id: policy.id, targetProjectId: target };
 }
 
-async function readShares(scope: NetworkSharingScope, networkId: string): Promise<NetworkProjectShares> {
+async function readShares(
+  scope: NetworkSharingScope,
+  networkId: string,
+  access: NetworkProjectAccess,
+): Promise<NetworkProjectShares> {
   const query = new URLSearchParams({
     project_id: scope.projectId,
     object_type: "network",
     object_id: networkId,
-    action,
+    action: policyActions[access],
   });
   const payload = policiesSchema.parse(await read(scope, `${policiesPath}?${query}`));
   const shares = new Map<string, NetworkProjectShare>();
   let sharedWithAll = false;
   for (const policy of payload.rbac_policies) {
-    const share = policyShare(policy, scope, networkId);
+    const share = policyShare(policy, scope, networkId, access);
     if (!share) continue;
     if (share.targetProjectId === "*") sharedWithAll = true;
     else shares.set(share.id, share);
@@ -129,6 +141,7 @@ async function readShares(scope: NetworkSharingScope, networkId: string): Promis
 export async function listNetworkProjectShares(
   expectedScope: NetworkSharingScope,
   networkId: string,
+  access: NetworkProjectAccess = "shared",
 ): Promise<NetworkProjectShares> {
   const guarded = await guardMutationContext(expectedScope);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
@@ -138,25 +151,30 @@ export async function listNetworkProjectShares(
   }
   const scope = { projectId, regionId };
   const id = uuid.parse(networkId);
-  await assertNetworkOwner(scope, id);
-  return readShares(scope, id);
+  const mode = networkProjectAccess.parse(access);
+  await assertNetworkOwner(scope, id, mode);
+  return readShares(scope, id, mode);
 }
 
 export async function changeNetworkProjectShare(
   expectedScope: NetworkSharingScope,
   networkId: string,
   input: NetworkProjectShareChange,
+  access: NetworkProjectAccess = "shared",
 ): Promise<MutationResult<null>> {
   const guarded = await guardMutationContext(expectedScope);
   if (!guarded.ok) return guarded.result;
   const { projectId, regionId } = guarded.context.scope;
   const id = uuid.safeParse(networkId);
   const change = changeSchema.safeParse(input);
+  const mode = networkProjectAccess.safeParse(access);
   const validation = (message: string) => mutationFailure(
     { code: "validation-failed", message, retryable: false },
     guarded.context.scope,
   );
-  if (!id.success || !change.success) return validation("Choose a valid network and target project.");
+  if (!id.success || !change.success || !mode.success) {
+    return validation("Choose a valid network, access type, and target project.");
+  }
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
     return mutationFailure(
       { code: "service-unavailable", message: "Networking is unavailable in this region.", retryable: false },
@@ -164,25 +182,37 @@ export async function changeNetworkProjectShare(
     );
   }
   const scope = { projectId, regionId };
+  const gateway = mode.data === "gateway";
+  if (gateway && !hasNeutronAdministratorRole((await getSession()).keystoneProjectRoles)) {
+    return mutationFailure(mutationErrorForStatus(403, "manage gateway access"), scope);
+  }
   const command = change.data;
   if (sameProject(command.targetProjectId, projectId)) {
     return validation("Choose a project other than the network owner.");
   }
-  const verb = command.kind === "grant" ? "share this network" : "revoke this network share";
+  const verb = gateway
+    ? (command.kind === "grant" ? "grant gateway access" : "revoke gateway access")
+    : (command.kind === "grant" ? "share this network" : "revoke this network share");
 
   try {
-    await assertNetworkOwner(scope, id.data);
+    await assertNetworkOwner(scope, id.data, mode.data);
     const mutation = {
       ...service,
       scope,
       actionLabel: verb,
-      invalidates: ["/networking/networks", `/networking/networks/${id.data}`],
+      invalidates: [
+        "/networking/networks",
+        `/networking/networks/${id.data}`,
+        ...(gateway ? ["/networking/routers", "/networking/floating-ips"] : []),
+      ],
       transform: () => null,
     };
     if (command.kind === "grant") {
-      const { shares } = await readShares(scope, id.data);
+      const { shares } = await readShares(scope, id.data, mode.data);
       if (shares.some((share) => sameProject(share.targetProjectId, command.targetProjectId))) {
-        return validation("This network is already shared with that project.");
+        return validation(gateway
+          ? "That project already has an explicit gateway grant."
+          : "This network is already shared with that project.");
       }
       return await executeOpenStackMutation({
         ...mutation,
@@ -191,17 +221,17 @@ export async function changeNetworkProjectShare(
         body: { rbac_policy: {
           object_type: "network",
           object_id: id.data,
-          action,
+          action: policyActions[mode.data],
           // target_tenant is the original wire field, retained by Neutron 2025.2.
           target_tenant: command.targetProjectId,
         } },
-        successMessage: "Network shared.",
+        successMessage: gateway ? "Gateway access granted." : "Network shared.",
       });
     }
 
     const path = `${policiesPath}/${command.policyId}`;
     const { rbac_policy: policy } = onePolicySchema.parse(await read(scope, path));
-    const share = policyShare(policy, scope, id.data);
+    const share = policyShare(policy, scope, id.data, mode.data);
     if (
       share?.id !== command.policyId ||
       !sameProject(share.targetProjectId, command.targetProjectId)
@@ -212,12 +242,14 @@ export async function changeNetworkProjectShare(
       ...mutation,
       method: "DELETE",
       path,
-      successMessage: "Network sharing revoked.",
+      successMessage: gateway ? "Gateway access revoked." : "Network sharing revoked.",
     });
     if (!result.ok && result.error.status === 409) {
       return mutationFailure({
         ...result.error,
-        message: "Neutron blocked revocation. Check whether the target project still has ports on this network, then try again.",
+        message: gateway
+          ? "Neutron blocked revocation. Check for router gateways still using this network, then try again."
+          : "Neutron blocked revocation. Check whether the target project still has ports on this network, then try again.",
       }, scope);
     }
     return result;
@@ -227,7 +259,13 @@ export async function changeNetworkProjectShare(
       return mutationFailure(mutationErrorForStatus(error.status, verb), scope);
     }
     return mutationFailure(
-      { code: "service-error", message: "Could not verify network sharing with Neutron. Refresh and try again.", retryable: true },
+      {
+        code: "service-error",
+        message: gateway
+          ? "Could not verify gateway access with Neutron. Refresh and try again."
+          : "Could not verify network sharing with Neutron. Refresh and try again.",
+        retryable: true,
+      },
       scope,
     );
   }
