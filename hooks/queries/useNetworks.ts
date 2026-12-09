@@ -15,7 +15,11 @@ import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availabilit
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
 import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
 import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
-import type { NetworkProjectAccess } from "@/lib/openstack/neutron-network-sharing";
+import {
+  listNetworkProjectShares,
+  listOwnedNetworkGrantChoices,
+} from "@/lib/openstack/neutron-network-sharing-actions";
+import type { NetworkProjectAccess, NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import {
   listNovaNetworkCatalog,
   type NovaNetworkCatalog,
@@ -106,6 +110,22 @@ export function neutronRbacInventoryQueryOptions(regionId: string, projectId: st
   return queryOptions({
     queryKey: [regionId, projectId, NEUTRON_RBAC_INVENTORY_QUERY],
     queryFn: () => listNeutronRbacInventory({ regionId, projectId }),
+    retry: false,
+  });
+}
+
+export function ownedNetworkGrantChoicesQueryOptions(scope: NetworkSharingScope) {
+  return queryOptions({
+    queryKey: [scope.regionId, scope.projectId, "networks", "rbac-grant-catalog"],
+    queryFn: () => listOwnedNetworkGrantChoices(scope),
+    retry: false,
+  });
+}
+
+export function networkProjectSharesQueryOptions(scope: NetworkSharingScope, networkId: string, access: NetworkProjectAccess) {
+  return queryOptions({
+    queryKey: [scope.regionId, scope.projectId, "network", networkId, "project-shares", access],
+    queryFn: () => listNetworkProjectShares(scope, networkId, access),
     retry: false,
   });
 }

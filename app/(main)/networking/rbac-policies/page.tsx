@@ -1,9 +1,15 @@
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { CreateNetworkRbacGrant } from "@/components/Network/CreateNetworkRbacGrant";
 import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import {
+  hasNeutronAdministratorRole,
+  hasNeutronNetworkSharingRole,
+} from "@/lib/openstack/neutron-access";
+import {
   discoverNetworkCapabilities,
+  NEUTRON_EXTERNAL_NETWORK_EXTENSION,
   NEUTRON_RBAC_POLICIES_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 import { makeQueryClient } from "@/lib/query-client";
@@ -12,7 +18,7 @@ import { getSession } from "@/lib/session";
 import { RbacPoliciesClient } from "./RbacPoliciesClient";
 
 export default async function RbacPoliciesPage() {
-  const { projectId, regionId } = await getSession();
+  const { projectId, regionId, keystoneProjectRoles } = await getSession();
   if (!projectId || !regionId) return null;
 
   const capabilities = await discoverNetworkCapabilities(regionId);
@@ -21,6 +27,12 @@ export default async function RbacPoliciesPage() {
     NEUTRON_RBAC_POLICIES_EXTENSION,
     "RBAC policies",
   );
+  const gatewaySupported =
+    extensionSupport(
+      capabilities,
+      NEUTRON_EXTERNAL_NETWORK_EXTENSION,
+      "External networks",
+    ).status === "supported";
   const queryClient = makeQueryClient();
   if (support.status !== "unsupported") {
     await queryClient.prefetchQuery(
@@ -31,7 +43,20 @@ export default async function RbacPoliciesPage() {
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-semibold">RBAC Policies</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">RBAC Policies</h1>
+        {support.status === "supported" &&
+        hasNeutronNetworkSharingRole(keystoneProjectRoles) ? (
+          <CreateNetworkRbacGrant
+            key={`${regionId}:${projectId}`}
+            scope={{ regionId, projectId }}
+            canGrantGateway={
+              gatewaySupported &&
+              hasNeutronAdministratorRole(keystoneProjectRoles)
+            }
+          />
+        ) : null}
+      </header>
       {support.status === "unsupported" ? (
         <MutationAlert title="RBAC policies are unavailable" variant="info">
           {support.message}
