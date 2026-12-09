@@ -1,8 +1,9 @@
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { CreateNetworkRbacGrant } from "@/components/Network/CreateNetworkRbacGrant";
+import { CreateNeutronRbacGrant } from "@/components/Network/CreateNeutronRbacGrant";
 import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import {
   hasNeutronAdministratorRole,
   hasNeutronNetworkSharingRole,
@@ -34,6 +35,10 @@ export default async function RbacPoliciesPage() {
       "External networks",
     ).status === "supported";
   const queryClient = makeQueryClient();
+  const addressGroupSharingSupported = await neutronAddressGroupRbacSupported(
+    { projectId, regionId },
+    capabilities,
+  );
   if (support.status !== "unsupported") {
     await queryClient.prefetchQuery(
       neutronRbacInventoryQueryOptions(regionId, projectId),
@@ -47,8 +52,9 @@ export default async function RbacPoliciesPage() {
         <h1 className="text-2xl font-semibold">RBAC Policies</h1>
         {support.status === "supported" &&
         hasNeutronNetworkSharingRole(keystoneProjectRoles) ? (
-          <CreateNetworkRbacGrant
+          <CreateNeutronRbacGrant
             key={`${regionId}:${projectId}`}
+            canShareAddressGroups={addressGroupSharingSupported}
             scope={{ regionId, projectId }}
             canGrantGateway={
               gatewaySupported &&
@@ -65,6 +71,7 @@ export default async function RbacPoliciesPage() {
         <QueryHydrationBoundary key={cacheIdentity} state={state}>
           <RbacPoliciesClient
             key={`${regionId}:${projectId}`}
+            addressGroupSharingSupported={addressGroupSharingSupported}
             regionId={regionId}
             projectId={projectId}
           />

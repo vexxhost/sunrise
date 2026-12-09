@@ -9,13 +9,13 @@ import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { NetworkRbacPolicyActions } from "@/components/Network/NetworkRbacPolicyActions";
+import { NeutronRbacPolicyActions } from "@/components/Network/NeutronRbacPolicyActions";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
-  manageableNetworkRbacAccess,
+  manageableNeutronRbacAccess,
   type NeutronRbacPolicy,
 } from "@/lib/openstack/neutron-rbac-inventory";
 import {
@@ -44,9 +44,11 @@ const actionLabels = new Map([
 ]);
 
 export function RbacPoliciesClient({
+  addressGroupSharingSupported,
   regionId,
   projectId,
 }: {
+  addressGroupSharingSupported: boolean;
   regionId: string;
   projectId: string;
 }) {
@@ -155,9 +157,14 @@ export function RbacPoliciesClient({
         enableSorting: false,
         enableHiding: false,
         cell: ({ row: { original: policy } }) => {
-          const access = manageableNetworkRbacAccess(policy, projectId, roles);
+          const access = manageableNeutronRbacAccess(
+            policy,
+            projectId,
+            roles,
+            addressGroupSharingSupported,
+          );
           return access ? (
-            <NetworkRbacPolicyActions
+            <NeutronRbacPolicyActions
               access={access}
               policy={policy}
               scope={{ projectId, regionId }}
@@ -168,7 +175,7 @@ export function RbacPoliciesClient({
         },
       },
     ];
-  }, [projectId, projects, regionId, roles]);
+  }, [addressGroupSharingSupported, projectId, projects, regionId, roles]);
 
   if (query.isPending)
     return (

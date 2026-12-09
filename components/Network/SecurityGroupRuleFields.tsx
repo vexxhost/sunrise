@@ -1,5 +1,6 @@
 "use client";
 
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -234,14 +235,17 @@ export function SecurityGroupRuleFields({
               disabled={disabled || addressGroups.length === 0}
               onValueChange={onRemoteChange}
             >
-              <SelectTrigger id={`${idPrefix}-address-group`}>
+              <SelectTrigger className="h-14" id={`${idPrefix}-address-group`}>
                 <SelectValue placeholder="Select an address group" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-[var(--radix-select-trigger-width)]">
                 {addressGroups.map((group) => (
-                  <SelectItem key={group.id} value={group.id}>
-                    {group.name || group.id} ({group.addresses.length})
-                  </SelectItem>
+                  <NetworkPickerSelectItem
+                    key={group.id}
+                    network={group}
+                    unnamed="Unnamed address group"
+                    detail={`${group.addresses.length} ${group.addresses.length === 1 ? "address" : "addresses"}`}
+                  />
                 ))}
               </SelectContent>
             </Select>

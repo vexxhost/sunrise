@@ -51,6 +51,7 @@ import {
 } from "@/lib/openstack/capabilities-server";
 import { getAllowedAddressPairMulticastErrors } from "@/lib/openstack/neutron-allowed-address-pairs";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
+import { assertOwnedNeutronAddressGroup } from "@/lib/openstack/neutron-address-group-ownership";
 import {
   NEUTRON_PORT_HARDWARE_OFFLOAD_TYPES,
   NEUTRON_PORT_NUMA_AFFINITY_POLICIES,
@@ -720,6 +721,7 @@ const networkingInvalidates = ["/networking", "/networking/topology"];
 const addressGroupInvalidates = [
   ...networkingInvalidates,
   "/networking/address-groups",
+  "/networking/rbac-policies",
   "/networking/security-groups",
 ];
 
@@ -2170,6 +2172,30 @@ async function addressGroupSupportFailure(scope: MutationScope) {
   ]);
 }
 
+async function addressGroupOwnershipFailure(expected: MutationScope, id: string) {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded.context;
+  try {
+    await assertOwnedNeutronAddressGroup(scope.regionId!, scope.projectId, id);
+    return null;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      const failure = mutationErrorForStatus(error.status, "change this address group");
+      return mutationFailure(error.status === 403 ? {
+        ...failure,
+        message: "Switch to the owning project to change this address group.",
+      } : failure, scope);
+    }
+    return mutationFailure({
+      code: "service-error",
+      message: "Could not verify the address group owner. Refresh and try again.",
+      retryable: true,
+    }, scope);
+  }
+}
+
 export async function createAddressGroupAction(
   scope: MutationScope,
   input: CreateAddressGroupInput,
@@ -2209,6 +2235,8 @@ export async function updateAddressGroupAction(
   if (!parsed.ok) return parsed.result;
   const unsupported = await addressGroupSupportFailure(scope);
   if (unsupported) return unsupported;
+  const ownershipFailure = await addressGroupOwnershipFailure(scope, parsedId.value);
+  if (ownershipFailure) return ownershipFailure;
 
   return executeOpenStackMutation({
     actionLabel: "edit this address group",
@@ -2235,6 +2263,8 @@ async function changeAddressGroupAddresses(
   if (!parsed.ok) return parsed.result;
   const unsupported = await addressGroupSupportFailure(scope);
   if (unsupported) return unsupported;
+  const ownershipFailure = await addressGroupOwnershipFailure(scope, parsedId.value);
+  if (ownershipFailure) return ownershipFailure;
 
   return executeOpenStackMutation({
     actionLabel:
@@ -2277,6 +2307,8 @@ export async function deleteAddressGroupAction(
   if (!parsed.ok) return parsed.result;
   const unsupported = await addressGroupSupportFailure(scope);
   if (unsupported) return unsupported;
+  const ownershipFailure = await addressGroupOwnershipFailure(scope, parsed.value);
+  if (ownershipFailure) return ownershipFailure;
 
   return executeOpenStackMutation({
     actionLabel: "delete this address group",

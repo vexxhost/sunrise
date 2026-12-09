@@ -19,7 +19,7 @@ import {
   type NetworkProjectShareChange,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
-import { changeNetworkProjectShare } from "@/lib/openstack/neutron-network-sharing-actions";
+import { changeNetworkProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 
 export function NetworkProjectSharing({
   scope,

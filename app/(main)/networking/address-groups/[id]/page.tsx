@@ -5,10 +5,10 @@ import {
   projectAddressGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import {
   discoverNetworkCapabilities,
   NEUTRON_ADDRESS_GROUP_EXTENSION,
-  NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { makeQueryClient } from "@/lib/query-client";
@@ -27,12 +27,10 @@ export default async function Page({
     NEUTRON_ADDRESS_GROUP_EXTENSION,
     "Network address groups",
   );
-  const rbacSharingSupported =
-    extensionSupport(
-      capabilities,
-      NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION,
-      "Address group sharing",
-    ).status !== "unsupported";
+  const rbacSharingSupported = await neutronAddressGroupRbacSupported(
+    { projectId: session.projectId, regionId: session.regionId },
+    capabilities,
+  );
   if (support.status === "unsupported") {
     return (
       <div className="rounded-md border border-dashed px-6 py-10 text-center">

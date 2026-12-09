@@ -29,15 +29,19 @@ export type NeutronRbacInventory =
   | { ok: true; policies: NeutronRbacPolicy[] }
   | { ok: false; message: string; retryable: boolean };
 
-export function manageableNetworkRbacAccess(
+export function manageableNeutronRbacAccess(
   policy: NeutronRbacPolicy,
   projectId: string,
   roles: KeystoneRole[],
+  addressGroupSharingSupported = false,
 ) {
   const owner = normalizeMutationProjectId(projectId);
   if (
     !owner ||
-    policy.objectType !== "network" ||
+    (policy.objectType !== "network" &&
+      !(
+        policy.objectType === "address_group" && addressGroupSharingSupported
+      )) ||
     normalizeMutationProjectId(policy.ownerProjectId) !== owner ||
     !networkShareProjectId.safeParse(policy.targetProjectId).success ||
     normalizeMutationProjectId(policy.targetProjectId) === owner
@@ -45,7 +49,9 @@ export function manageableNetworkRbacAccess(
     return null;
 
   if (policy.action === networkProjectPolicyActions.gateway)
-    return hasNeutronAdministratorRole(roles) ? "gateway" : null;
+    return policy.objectType === "network" && hasNeutronAdministratorRole(roles)
+      ? "gateway"
+      : null;
   return policy.action === networkProjectPolicyActions.shared &&
     hasNeutronNetworkSharingRole(roles)
     ? "shared"
