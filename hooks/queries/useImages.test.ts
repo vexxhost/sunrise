@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
 
-import { imagesQueryOptions } from "@/hooks/queries/useImages";
+import { imageCatalogQueryOptions, imagesQueryOptions } from "@/hooks/queries/useImages";
 import { openstack } from "@/lib/openstack/actions";
 
 const mockedOpenstack = vi.mocked(openstack);
@@ -50,5 +50,21 @@ describe("Glance image query options", () => {
         path: "/v2/images?tag=env%3Atest&tag=team%3Aapi",
       }),
     );
+  });
+
+  it("scopes the owned and unfiltered catalogs to distinct project caches", () => {
+    const tagFilter = { tags: ["env:test"] };
+    const catalog = imageCatalogQueryOptions("RegionOne", "project-a", { tagFilter });
+    const owned = imageCatalogQueryOptions("RegionOne", "project-a", {
+      tagFilter,
+      ownedByProject: true,
+    });
+    const other = imageCatalogQueryOptions("RegionOne", "project-b", {
+      tagFilter,
+      ownedByProject: true,
+    });
+    expect(owned.queryKey).not.toEqual(catalog.queryKey);
+    expect(owned.queryKey).not.toEqual(other.queryKey);
+    expect(owned.queryKey.slice(0, 3)).toEqual(["RegionOne", "project-a", "images"]);
   });
 });

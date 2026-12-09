@@ -37,20 +37,29 @@ export function canDeleteImage(image: Image, projectId?: string) {
   return canEditImage(image, projectId) && !image.protected;
 }
 
+export function matchesImageCatalogFilters(
+  image: Image,
+  tagFilter?: GlanceTagFilter,
+  ownerProjectId?: string,
+) {
+  return (
+    (!ownerProjectId || isProjectOwnedImage(image, ownerProjectId)) &&
+    (!tagFilter || imageMatchesGlanceTagFilter(image.tags ?? [], tagFilter))
+  );
+}
+
 export function mergeImageUpdates(
   current: Image[],
   updates: ReadonlyMap<string, Image>,
   tagFilter?: GlanceTagFilter,
+  ownerProjectId?: string,
 ) {
   let changed = false;
   const next: Image[] = [];
 
   for (const image of current) {
     const updated = updates.get(image.id) ?? image;
-    if (
-      tagFilter &&
-      !imageMatchesGlanceTagFilter(updated.tags ?? [], tagFilter)
-    ) {
+    if (!matchesImageCatalogFilters(updated, tagFilter, ownerProjectId)) {
       changed = true;
       continue;
     }

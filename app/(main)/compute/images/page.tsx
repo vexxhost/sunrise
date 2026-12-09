@@ -6,12 +6,17 @@ import { ImageActions } from '@/components/Image/ImageActions';
 import { ImageViewNav } from '@/components/Image/ImageViewNav';
 import { isCreateActionRequested } from '@/lib/create-actions';
 import {
+  GLANCE_IMAGE_OWNERSHIP_PARAM,
+  GLANCE_IMAGE_OWNERSHIP_PROJECT,
+} from '@/lib/openstack/glance-image-catalog';
+import {
   parseGlanceTagFilterSearchParams,
   type GlanceTagFilterSearchParams,
 } from '@/lib/openstack/glance-tag-filters';
 
 type ImageSearchParams = GlanceTagFilterSearchParams & {
   create?: string | string[];
+  [GLANCE_IMAGE_OWNERSHIP_PARAM]?: string | string[];
 };
 
 export default async function Page({
@@ -26,6 +31,8 @@ export default async function Page({
     'image',
   );
   const parsedTagFilter = parseGlanceTagFilterSearchParams(pageSearchParams);
+  const ownedByProject =
+    pageSearchParams[GLANCE_IMAGE_OWNERSHIP_PARAM] === GLANCE_IMAGE_OWNERSHIP_PROJECT;
 
   return (
     <DataTableHydrationBoundary
@@ -42,7 +49,7 @@ export default async function Page({
         imageCatalogQueryOptions(
           session.regionId,
           session.projectId,
-          parsedTagFilter.filter,
+          { tagFilter: parsedTagFilter.filter, ownedByProject },
         ),
       ]}
     >
@@ -52,6 +59,7 @@ export default async function Page({
         projectId={session.projectId}
         tagFilter={parsedTagFilter.filter}
         tagFilterError={parsedTagFilter.error}
+        ownedByProject={ownedByProject}
       />
     </DataTableHydrationBoundary>
   );

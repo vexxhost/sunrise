@@ -31,10 +31,12 @@ import {
   canDeleteImage,
   canEditImage,
   isImageTransitioning,
+  isProjectOwnedImage,
   mergeImageUpdates,
 } from "@/lib/openstack/image-lifecycle";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ImageTagFilterControl } from "@/components/Image/ImageTagFilter";
+import { ImageOwnershipFilter } from "@/components/Image/ImageOwnershipFilter";
 import { ImageResourceTagList } from "@/components/Image/ImageResourceTag";
 import type { GlanceTagFilter } from "@/lib/openstack/glance-tag-filters";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
@@ -51,7 +53,7 @@ function formatImageStatus(status: Image["status"]) {
   return titleCase(status.replace(/_/g, " "));
 }
 
-const columns: ColumnDef<Image>[] = [
+const imageColumns = (projectId?: string): ColumnDef<Image>[] => [
   {
     accessorKey: "name",
     header: "Name",
@@ -158,7 +160,16 @@ const columns: ColumnDef<Image>[] = [
           break;
       }
 
-      return <Badge variant={variant}>{visibility}</Badge>;
+      return (
+        <div className="flex flex-col items-start gap-0.5">
+          <Badge variant={variant}>{visibility}</Badge>
+          {projectId && row.original.owner ? (
+            <span className="text-xs text-muted-foreground" title={row.original.owner}>
+              {isProjectOwnedImage(row.original, projectId) ? "This project" : "Other project"}
+            </span>
+          ) : null}
+        </div>
+      );
     },
     meta: {
       fieldType: "string",
@@ -353,6 +364,7 @@ interface ImagesClientProps {
   projectId?: string;
   tagFilter?: GlanceTagFilter;
   tagFilterError?: string;
+  ownedByProject?: boolean;
 }
 
 export function ImagesClient({
@@ -360,11 +372,18 @@ export function ImagesClient({
   projectId,
   tagFilter,
   tagFilterError,
+  ownedByProject = false,
 }: ImagesClientProps) {
   const queryClient = useQueryClient();
+  const columns = useMemo(() => imageColumns(projectId), [projectId]);
+  const catalogFilters = useMemo(
+    () => ({ tagFilter, ownedByProject }),
+    [tagFilter, ownedByProject],
+  );
+  const ownerProjectId = ownedByProject ? projectId : undefined;
   const imageListOptions = useMemo(
-    () => imageCatalogQueryOptions(regionId, projectId, tagFilter),
-    [projectId, regionId, tagFilter],
+    () => imageCatalogQueryOptions(regionId, projectId, catalogFilters),
+    [projectId, regionId, catalogFilters],
   );
   const {
     data: catalog,
@@ -386,7 +405,7 @@ export function ImagesClient({
         throw new Error("Select a project and region.");
       const page = await listGlanceImageCatalogPage(
         { regionId, projectId },
-        tagFilter,
+        catalogFilters,
         request.marker,
       );
       if (page.nextMarker && request.loadedMarkers.includes(page.nextMarker)) {
@@ -488,6 +507,7 @@ export function ImagesClient({
             existing.images,
             activeVisibleImageUpdates.updates,
             tagFilter,
+            ownerProjectId,
           );
           return images === existing.images
             ? existing
@@ -499,6 +519,7 @@ export function ImagesClient({
     activeVisibleImageUpdates,
     imageListOptions.queryKey,
     queryClient,
+    ownerProjectId,
     tagFilter,
   ]);
 
@@ -511,6 +532,9 @@ export function ImagesClient({
               filter={tagFilter}
               initialError={tagFilterError}
             />
+            {projectId && regionId ? (
+              <ImageOwnershipFilter active={ownedByProject} />
+            ) : null}
             {nextMarker ? (
               <Button
                 size="lg"

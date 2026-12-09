@@ -75,18 +75,59 @@ describe("Images catalog reads", () => {
         next: next(2),
       })
       .mockResolvedValueOnce({ images: [] });
-    const first = await listGlanceImageCatalogPage(scope, filter);
+    const first = await listGlanceImageCatalogPage(scope, { tagFilter: filter });
     expect(first).toEqual({
       images: [image(1, "Matching", filter.tags)],
       nextMarker: id(2),
     });
-    await listGlanceImageCatalogPage(scope, filter, first.nextMarker);
+    await listGlanceImageCatalogPage(scope, { tagFilter: filter }, first.nextMarker);
     const url = new URL(
       mocks.openstackRequest.mock.lastCall![0].path,
       "https://glance.invalid",
     );
     expect(url.searchParams.getAll("tag")).toEqual(filter.tags);
     expect(url.searchParams.get("marker")).toBe(id(2));
+  });
+
+  it("requests only the active owner on every page and still checks ownership and tags on returned rows", async () => {
+    const filters = { ownedByProject: true, tagFilter: { tags: ["env:test"] } };
+    const owned = {
+      ...image(1, "Owned and tagged", ["env:test"]),
+      owner: "11111111-2222-4333-8444-555555555555",
+    };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        images: [
+          owned,
+          { ...image(2, "Owned without tag"), owner: scope.projectId },
+          { ...image(3, "No owner", ["env:test"]), owner: null },
+          { ...image(4, "Not owned", ["env:test"]), owner: "another-project" },
+        ],
+        next: `${next(4)}&owner=another-project`,
+      })
+      .mockResolvedValueOnce({ images: [] });
+
+    const first = await listGlanceImageCatalogPage(scope, filters);
+    expect(first).toEqual({ images: [owned], nextMarker: id(4) });
+    await listGlanceImageCatalogPage(scope, filters, first.nextMarker);
+    const [pageOne, pageTwo] = mocks.openstackRequest.mock.calls.map(
+      ([request]) => new URL(request.path, "https://glance.invalid").searchParams,
+    );
+    for (const page of [pageOne, pageTwo]) {
+      expect(page.getAll("owner")).toEqual([scope.projectId]);
+      expect(page.getAll("tag")).toEqual(["env:test"]);
+    }
+    expect(pageOne.has("marker")).toBe(false);
+    expect(pageTwo.get("marker")).toBe(id(4));
+  });
+
+  it("does not accept an owner ID from the caller", async () => {
+    await expect(listGlanceImageCatalogPage(scope, {
+      ownedByProject: true,
+      // @ts-expect-error Only the server-scoped project may become the owner filter.
+      owner: "another-project",
+    })).rejects.toThrow();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -119,7 +160,7 @@ describe("Images catalog reads", () => {
       projectId: "another-project",
     });
     await expect(
-      listGlanceImageCatalogPage(scope, undefined, id(1)),
+      listGlanceImageCatalogPage(scope, { ownedByProject: true }, id(1)),
     ).rejects.toThrow("active project and region");
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });
