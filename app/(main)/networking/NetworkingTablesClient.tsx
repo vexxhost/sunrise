@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
+import { DataTableHeader } from "@/components/DataTable/Header";
 import {
   AllocateFloatingIpAction,
   CreateNetworkAction,
@@ -20,6 +21,7 @@ import {
   CreateRouterAction,
   CreateSecurityGroupAction,
 } from "@/components/Network/NetworkingCreateActions";
+import { NetworkViewNav } from "@/components/Network/NetworkViewNav";
 import { Badge } from "@/components/ui/badge";
 import {
   externalNetworksQueryOptions,
@@ -280,8 +282,9 @@ export function NetworksTableClient({
 
   return (
     <>
-      <TableIntro
-        action={
+      <DataTableHeader
+        resourceName="network"
+        actions={
           <CreateNetworkAction
             projectId={projectId}
             regionId={regionId}
@@ -294,9 +297,8 @@ export function NetworksTableClient({
             vlanTransparencySupport={vlanTransparencySupport}
           />
         }
-      >
-        Project-owned layer 2 networks and their address spaces.
-      </TableIntro>
+      />
+      <NetworkViewNav current="owned" />
       <DataTable
         additionalFilters={
           <NeutronTagFilterControl
