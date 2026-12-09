@@ -13,6 +13,8 @@ import { listProjectFloatingIpPortForwardings } from "@/lib/openstack/neutron-po
 import { listProjectRouterConntrackHelpers } from "@/lib/openstack/neutron-router-conntrack-helper-actions";
 import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availability-actions";
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
+import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
+import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
 import {
   listNovaNetworkCatalog,
   type NovaNetworkCatalog,
@@ -96,6 +98,14 @@ export function addressGroupsQueryOptions(
         rbacSharingSupported,
       ),
     enabled: !!regionId && !!projectId,
+  });
+}
+
+export function neutronRbacInventoryQueryOptions(regionId: string, projectId: string) {
+  return queryOptions({
+    queryKey: [regionId, projectId, NEUTRON_RBAC_INVENTORY_QUERY],
+    queryFn: () => listNeutronRbacInventory({ regionId, projectId }),
+    retry: false,
   });
 }
 

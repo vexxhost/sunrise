@@ -32,6 +32,7 @@ export type NavigationDestinationId =
   | "networking.load-balancers"
   | "networking.security-groups"
   | "networking.address-groups"
+  | "networking.rbac-policies"
   | "kubernetes.clusters"
   | "kubernetes.templates"
   | "object-storage.buckets"
@@ -308,6 +309,18 @@ const definitions: NavigationDestinationDefinition[] = [
     group: "Networking",
     icon: "security-group",
     keywords: ["neutron", "firewall", "cidr", "ip sets", "address groups"],
+    catalogIdentities: neutron,
+  },
+  {
+    id: "networking.rbac-policies",
+    label: "RBAC Policies",
+    description: "Neutron resource sharing and external gateway grants.",
+    href: "/networking/rbac-policies",
+    service: "networking",
+    policyService: "network",
+    group: "Networking",
+    icon: "security-group",
+    keywords: ["neutron", "access control", "sharing", "delegation", "rbac"],
     catalogIdentities: neutron,
   },
   {

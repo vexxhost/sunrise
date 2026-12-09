@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
@@ -112,6 +113,10 @@ export function NetworkProjectSharing({
         const result = await changeNetworkProjectShare(scope, networkId, change, access);
         if (result.ok) {
           show(null);
+          void queryClient.invalidateQueries({
+            predicate: ({ queryKey }) =>
+              queryKey[0] === scope.regionId && queryKey[2] === NEUTRON_RBAC_INVENTORY_QUERY,
+          });
           if (gateway) {
             await Promise.all([
               queryClient.invalidateQueries({
