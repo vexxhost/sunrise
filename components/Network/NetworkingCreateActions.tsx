@@ -17,7 +17,7 @@ import {
   type AllowedAddressPairInput,
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
-import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import { NetworkPickerLabel, NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
   QOS_POLICY_CLOUD_DEFAULT,
@@ -54,7 +54,7 @@ import {
   networksQueryOptions,
   portsQueryOptions,
   qosPoliciesQueryOptions,
-  securityGroupsQueryOptions,
+  portSecurityGroupChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
 import {
@@ -833,7 +833,7 @@ export function CreatePortAction({
     enabled: open,
   });
   const groups = useQuery({
-    ...securityGroupsQueryOptions(regionId, projectId),
+    ...portSecurityGroupChoicesQueryOptions(regionId, projectId),
     enabled: open && securityGroupsAvailable,
   });
   const qosPolicies = useQuery({
@@ -1210,7 +1210,7 @@ export function CreatePortAction({
                       >
                         <Checkbox
                           checked={securityGroupIds.includes(group.id)}
-                          disabled={pending}
+                          disabled={pending || groups.isError}
                           onCheckedChange={(checked) =>
                             setSecurityGroupIds((current) =>
                               checked === true
@@ -1219,12 +1219,18 @@ export function CreatePortAction({
                             )
                           }
                         />
-                        <span className="truncate">
-                          {group.name || group.id}
-                        </span>
+                        <NetworkPickerLabel network={group} unnamed="Unnamed security group" />
                       </label>
                     ))}
-                    {!groups.isLoading && !groups.data?.length ? (
+                    {groups.isError ? (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        Could not load security groups.
+                      </p>
+                    ) : groups.isLoading ? (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        Loading security groups...
+                      </p>
+                    ) : !groups.data?.length ? (
                       <p className="text-sm text-muted-foreground">
                         No security groups available.
                       </p>

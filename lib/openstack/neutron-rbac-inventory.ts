@@ -11,6 +11,18 @@ import {
 
 export const NEUTRON_RBAC_INVENTORY_QUERY = "neutron-rbac-inventory";
 
+export const neutronGrantResourceLabels = {
+  network: "Network",
+  address_group: "Address group",
+  security_group: "Security group",
+} as const;
+
+export type NeutronGrantResource = keyof typeof neutronGrantResourceLabels;
+
+export function isNeutronGrantResource(value: string): value is NeutronGrantResource {
+  return Object.hasOwn(neutronGrantResourceLabels, value);
+}
+
 export type NeutronRbacDirection =
   "Outgoing" | "Incoming" | "All-project grant";
 
@@ -34,13 +46,15 @@ export function manageableNeutronRbacAccess(
   projectId: string,
   roles: KeystoneRole[],
   addressGroupSharingSupported = false,
+  securityGroupSharingSupported = false,
 ) {
   const owner = normalizeMutationProjectId(projectId);
   if (
     !owner ||
     (policy.objectType !== "network" &&
       !(
-        policy.objectType === "address_group" && addressGroupSharingSupported
+        (policy.objectType === "address_group" && addressGroupSharingSupported) ||
+        (policy.objectType === "security_group" && securityGroupSharingSupported)
       )) ||
     normalizeMutationProjectId(policy.ownerProjectId) !== owner ||
     !networkShareProjectId.safeParse(policy.targetProjectId).success ||

@@ -13,14 +13,14 @@ import { listProjectFloatingIpPortForwardings } from "@/lib/openstack/neutron-po
 import { listProjectRouterConntrackHelpers } from "@/lib/openstack/neutron-router-conntrack-helper-actions";
 import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availability-actions";
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
-import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
+import { NEUTRON_RBAC_INVENTORY_QUERY, type NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
 import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
 import {
-  listAddressGroupProjectShares,
+  listNeutronGroupProjectShares,
+  listOwnedNeutronGrantChoices,
   listNetworkProjectShares,
-  listOwnedAddressGroupGrantChoices,
-  listOwnedNetworkGrantChoices,
 } from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { listPortSecurityGroupChoices } from "@/lib/openstack/neutron-port-security-group-actions";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkProjectAccess, NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import {
@@ -117,27 +117,33 @@ export function neutronRbacInventoryQueryOptions(regionId: string, projectId: st
   });
 }
 
-export function ownedNetworkGrantChoicesQueryOptions(scope: NetworkSharingScope) {
+export function ownedNeutronGrantChoicesQueryOptions(scope: NetworkSharingScope, resource: NeutronGrantResource) {
+  const catalog = {
+    network: "networks",
+    address_group: "project-network-address-groups",
+    security_group: "security-groups",
+  }[resource];
   return queryOptions({
-    queryKey: [scope.regionId, scope.projectId, "networks", "rbac-grant-catalog"],
-    queryFn: () => listOwnedNetworkGrantChoices(scope),
+    queryKey: [scope.regionId, scope.projectId, catalog, "rbac-grant-catalog"],
+    queryFn: () => listOwnedNeutronGrantChoices(scope, resource),
     retry: false,
   });
 }
 
-export function ownedAddressGroupGrantChoicesQueryOptions(scope: NetworkSharingScope) {
+export function neutronGroupProjectSharesQueryOptions(scope: NetworkSharingScope, id: string, resource: Exclude<NeutronGrantResource, "network">) {
   return queryOptions({
-    queryKey: [scope.regionId, scope.projectId, "project-network-address-groups", "rbac-grant-catalog"],
-    queryFn: () => listOwnedAddressGroupGrantChoices(scope),
+    queryKey: [scope.regionId, scope.projectId, resource === "address_group" ? "network-address-group" : "security-group", id, "project-shares"],
+    queryFn: () => listNeutronGroupProjectShares(scope, id, resource),
     retry: false,
   });
 }
 
-export function addressGroupProjectSharesQueryOptions(scope: NetworkSharingScope, id: string) {
-  return queryOptions({
-    queryKey: [scope.regionId, scope.projectId, "network-address-group", id, "project-shares"],
-    queryFn: () => listAddressGroupProjectShares(scope, id),
-    retry: false,
+export function invalidateSecurityGroupRbacQueries(queryClient: QueryClient, regionId: string, id: string) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [region, , resource, groupId] }) =>
+      region === regionId && (resource === NEUTRON_RBAC_INVENTORY_QUERY ||
+        resource === "security-groups" ||
+        (resource === "security-group" && groupId === id)),
   });
 }
 
@@ -751,6 +757,14 @@ export function securityGroupsQueryOptions(
       return data.security_groups;
     },
     enabled: !!regionId && !!projectId,
+  });
+}
+
+export function portSecurityGroupChoicesQueryOptions(regionId: string, projectId: string) {
+  return queryOptions({
+    queryKey: [regionId, projectId, "security-groups", "port-choices"],
+    queryFn: () => listPortSecurityGroupChoices({ regionId, projectId }),
+    retry: false,
   });
 }
 

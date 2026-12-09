@@ -20,11 +20,13 @@ import {
 import {
   invalidateAddressGroupRbacQueries,
   invalidateNetworkRbacQueries,
+  invalidateSecurityGroupRbacQueries,
 } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   changeAddressGroupProjectShare,
   changeNetworkProjectShare,
+  changeSecurityGroupProjectShare,
 } from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
   networkShareProjectId,
@@ -32,7 +34,11 @@ import {
   type NetworkProjectShareChange,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
-import type { NeutronRbacPolicy } from "@/lib/openstack/neutron-rbac-inventory";
+import {
+  isNeutronGrantResource,
+  neutronGrantResourceLabels,
+  type NeutronRbacPolicy,
+} from "@/lib/openstack/neutron-rbac-inventory";
 
 export function NeutronRbacPolicyActions({
   access,
@@ -59,7 +65,9 @@ export function NeutronRbacPolicyActions({
   const normalize = normalizeMutationProjectId;
   const active = normalize(scope.projectId);
   const subject = dialog?.policy ?? policy;
-  const addressGroup = subject.objectType === "address_group";
+  const resourceLabel = isNeutronGrantResource(subject.objectType)
+    ? neutronGrantResourceLabels[subject.objectType]
+    : "Resource";
   const current = normalize(subject.targetProjectId);
   const currentName =
     projects.find(({ id }) => normalize(id) === current)?.name ||
@@ -83,7 +91,7 @@ export function NeutronRbacPolicyActions({
     : !target.success
       ? "Enter a valid Keystone project ID."
       : normalize(target.data) === active
-        ? `Choose a project other than the ${addressGroup ? "address group" : "network"} owner.`
+        ? `Choose a project other than the ${resourceLabel.toLowerCase()} owner.`
         : normalize(target.data) === current
           ? "Choose a different target project."
           : "";
@@ -91,14 +99,10 @@ export function NeutronRbacPolicyActions({
   const gateway = (dialog?.access ?? access) === "gateway";
   const accessLabel = gateway
     ? "Gateway access"
-    : addressGroup
-      ? "Address group sharing"
-      : "Network sharing";
+    : `${resourceLabel} sharing`;
   const revokeLabel = gateway
     ? "Revoke gateway access"
-    : addressGroup
-      ? "Revoke address group sharing"
-      : "Revoke network sharing";
+    : `Revoke ${resourceLabel.toLowerCase()} sharing`;
 
   function show(next: "retarget" | "revoke" | null) {
     setDialog(next && { kind: next, policy, access });
@@ -109,7 +113,7 @@ export function NeutronRbacPolicyActions({
 
   function submit() {
     if (
-      !dialog ||
+      !dialog || !isNeutronGrantResource(dialog.policy.objectType) ||
       inFlight.current ||
       (retarget && (!target.success || targetError))
     )
@@ -133,6 +137,8 @@ export function NeutronRbacPolicyActions({
                 dialog.policy.objectId,
                 change,
               )
+            : dialog.policy.objectType === "security_group"
+            ? await changeSecurityGroupProjectShare(scope, dialog.policy.objectId, change)
             : await changeNetworkProjectShare(
                 scope,
                 dialog.policy.objectId,
@@ -141,7 +147,9 @@ export function NeutronRbacPolicyActions({
               );
         if (result.ok) {
           show(null);
-          if (dialog.policy.objectType === "address_group")
+          if (dialog.policy.objectType === "security_group")
+            await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, dialog.policy.objectId);
+          else if (dialog.policy.objectType === "address_group")
             await invalidateAddressGroupRbacQueries(
               queryClient,
               scope.regionId,

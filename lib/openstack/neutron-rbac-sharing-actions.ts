@@ -20,6 +20,13 @@ import { assertOwnedNeutronAddressGroup } from "./neutron-address-group-ownershi
 import { neutronAddressGroupRbacSupported } from "./neutron-address-group-rbac-support";
 import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
 import {
+  isNeutronGrantResource,
+  neutronGrantResourceLabels,
+  type NeutronGrantResource as GrantResource,
+} from "./neutron-rbac-inventory";
+import { neutronSecurityGroupRbacSupported } from "./neutron-security-group-rbac-support";
+import { assertOwnedNeutronSecurityGroup } from "./neutron-security-group-ownership";
+import {
   networkProjectAccess,
   networkProjectPolicyActions,
   networkShareProjectId,
@@ -36,8 +43,12 @@ import { openstackRequest } from "./request-server";
 const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
 const networksPath = "/v2.0/networks";
-const addressGroupsPath = "/v2.0/address-groups";
-type GrantResource = "network" | "address_group";
+const securityGroupsPath = "/v2.0/security-groups";
+const resourceCollections = {
+  network: { path: networksPath, key: "networks" },
+  address_group: { path: "/v2.0/address-groups", key: "address_groups" },
+  security_group: { path: securityGroupsPath, key: "security_groups" },
+} as const satisfies Record<GrantResource, { path: string; key: string }>;
 const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
@@ -116,6 +127,28 @@ async function assertAddressGroupSharingSupport(scope: NetworkSharingScope) {
   }
 }
 
+async function assertGrantSupport(scope: NetworkSharingScope, resource: GrantResource) {
+  if (resource === "address_group") await assertAddressGroupSharingSupport(scope);
+  if (resource === "security_group" &&
+    !neutronSecurityGroupRbacSupported(await discoverNetworkCapabilities(scope.regionId))) {
+    throw new OpenStackRequestError(404, "Security group sharing is unavailable in this region");
+  }
+}
+
+async function assertGrantOwner(
+  scope: NetworkSharingScope,
+  id: string,
+  access: NetworkProjectAccess,
+  resource: GrantResource,
+) {
+  if (resource === "network") return assertNetworkOwner(scope, id, access);
+  await assertGrantSupport(scope, resource);
+  if (resource === "address_group")
+    return assertOwnedNeutronAddressGroup(scope.regionId, scope.projectId, id);
+
+  return assertOwnedNeutronSecurityGroup(scope.regionId, scope.projectId, id);
+}
+
 function policyShare(
   policy: z.infer<typeof policySchema>,
   scope: NetworkSharingScope,
@@ -174,12 +207,11 @@ async function networkReadScope(expectedScope: NetworkSharingScope): Promise<Net
   return { projectId, regionId };
 }
 
-async function listOwnedGrantChoices(expected: NetworkSharingScope, resource: GrantResource): Promise<NetworkGrantChoice[]> {
+export async function listOwnedNeutronGrantChoices(expected: NetworkSharingScope, resource: GrantResource): Promise<NetworkGrantChoice[]> {
   const scope = await networkReadScope(expected);
-  const addressGroup = resource === "address_group";
-  const path = addressGroup ? addressGroupsPath : networksPath;
-  const key = addressGroup ? "address_groups" : "networks";
-  if (addressGroup) await assertAddressGroupSharingSupport(scope);
+  if (!isNeutronGrantResource(resource)) throw new Error("Invalid Neutron grant resource.");
+  const { path, key } = resourceCollections[resource];
+  await assertGrantSupport(scope, resource);
   const query = new URLSearchParams({ project_id: scope.projectId, limit: "100", sort_key: "id", sort_dir: "asc" });
   const choices = new Map<string, NetworkGrantChoice>();
   const seen = new Set<string>();
@@ -197,19 +229,15 @@ async function listOwnedGrantChoices(expected: NetworkSharingScope, resource: Gr
     }
     const marker = neutronCatalogNextMarker(page[`${key}_links`], path, choicesPage.at(-1)?.id);
     if (!marker) return [...choices.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-    if (seen.has(marker)) throw new Error("Repeated Neutron network catalog marker.");
+    if (seen.has(marker)) throw new Error("Repeated Neutron grant catalog marker.");
     seen.add(marker);
     query.set("marker", marker);
   }
-  throw new Error("Neutron network catalog exceeded its page budget.");
+  throw new Error("Neutron grant catalog exceeded its page budget.");
 }
 
 export async function listOwnedNetworkGrantChoices(expected: NetworkSharingScope) {
-  return listOwnedGrantChoices(expected, "network");
-}
-
-export async function listOwnedAddressGroupGrantChoices(expected: NetworkSharingScope) {
-  return listOwnedGrantChoices(expected, "address_group");
+  return listOwnedNeutronGrantChoices(expected, "network");
 }
 
 export async function listNetworkProjectShares(
@@ -224,12 +252,18 @@ export async function listNetworkProjectShares(
   return readShares(scope, id, mode, "network");
 }
 
-export async function listAddressGroupProjectShares(expectedScope: NetworkSharingScope, groupId: string) {
+export async function listNeutronGroupProjectShares(
+  expectedScope: NetworkSharingScope,
+  groupId: string,
+  resource: Exclude<GrantResource, "network">,
+) {
   const scope = await networkReadScope(expectedScope);
   const id = uuid.parse(groupId);
-  await assertAddressGroupSharingSupport(scope);
-  await assertOwnedNeutronAddressGroup(scope.regionId, scope.projectId, id);
-  return readShares(scope, id, "shared", "address_group");
+  if (resource !== "address_group" && resource !== "security_group") {
+    throw new Error("Invalid Neutron grant resource.");
+  }
+  await assertGrantOwner(scope, id, "shared", resource);
+  return readShares(scope, id, "shared", resource);
 }
 
 async function changeProjectShare(
@@ -245,13 +279,14 @@ async function changeProjectShare(
   const id = uuid.safeParse(networkId);
   const change = changeSchema.safeParse(input);
   const mode = networkProjectAccess.safeParse(access);
-  const addressGroup = resource === "address_group";
-  const label = addressGroup ? "address group" : "network";
+  const resourceLabel = isNeutronGrantResource(resource) ? neutronGrantResourceLabels[resource] : null;
+  const label = resourceLabel?.toLowerCase();
   const validation = (message: string) => mutationFailure(
     { code: "validation-failed", message, retryable: false },
     guarded.context.scope,
   );
-  if (!id.success || !change.success || !mode.success) {
+  if (!label || !id.success || !change.success || !mode.success ||
+    (resource !== "network" && mode.data !== "shared")) {
     return validation(`Choose a valid ${label}, access type, and target project.`);
   }
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
@@ -262,10 +297,10 @@ async function changeProjectShare(
   }
   const scope = { projectId, regionId };
   const gateway = mode.data === "gateway";
-  if (gateway || addressGroup) {
+  if (gateway || resource !== "network") {
     const { keystoneProjectRoles } = await getSession();
     if (gateway ? !hasNeutronAdministratorRole(keystoneProjectRoles) : !hasNeutronNetworkSharingRole(keystoneProjectRoles)) {
-      return mutationFailure(mutationErrorForStatus(403, gateway ? "manage gateway access" : "manage address group sharing"), scope);
+      return mutationFailure(mutationErrorForStatus(403, gateway ? "manage gateway access" : `manage ${label} sharing`), scope);
     }
   }
   const command = change.data;
@@ -288,18 +323,18 @@ async function changeProjectShare(
       : (command.kind === "grant" ? `share this ${label}` : `revoke this ${label} share`);
 
   try {
-    if (addressGroup) {
-      await assertAddressGroupSharingSupport(scope);
-      await assertOwnedNeutronAddressGroup(regionId, projectId, id.data);
-    } else await assertNetworkOwner(scope, id.data, mode.data);
-    const networkPaths = ["/networking/networks", "/networking/networks/shared", `/networking/networks/${id.data}`];
-    const groupPaths = ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"];
+    await assertGrantOwner(scope, id.data, mode.data, resource);
+    const resourcePaths = {
+      network: ["/networking/networks", "/networking/networks/shared", `/networking/networks/${id.data}`],
+      address_group: ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"],
+      security_group: ["/networking/security-groups", `/networking/security-groups/${id.data}`, "/networking/ports"],
+    };
     const mutation = {
       ...service,
       scope,
       actionLabel: verb,
       invalidates: [
-        ...(addressGroup ? groupPaths : networkPaths),
+        ...resourcePaths[resource],
         "/networking/rbac-policies",
         ...(gateway ? ["/networking/routers", "/networking/floating-ips"] : []),
       ],
@@ -327,7 +362,7 @@ async function changeProjectShare(
           // target_tenant is the original wire field, retained by Neutron 2025.2.
           target_tenant: grantTarget,
         } },
-        successMessage: gateway ? "Gateway access granted." : addressGroup ? "Address group shared." : "Network shared.",
+        successMessage: gateway ? "Gateway access granted." : `${resourceLabel} shared.`,
         transform: (payload) => {
           const { rbac_policy: created } = onePolicySchema.parse(payload);
           const share = policyShare(created, scope, id.data, mode.data, resource);
@@ -368,7 +403,7 @@ async function changeProjectShare(
           ...mutation,
           method: "DELETE",
           path,
-          successMessage: gateway ? "Gateway access revoked." : addressGroup ? "Address group sharing revoked." : "Network sharing revoked.",
+          successMessage: gateway ? "Gateway access revoked." : `${resourceLabel} sharing revoked.`,
         });
     if (!result.ok && result.error.status === 409) {
       const blocked = replacement ? "Neutron blocked the target change." : "Neutron blocked revocation.";
@@ -376,8 +411,10 @@ async function changeProjectShare(
         ...result.error,
         message: gateway
           ? `${blocked} Check for router gateways still using this network, then try again.`
-          : addressGroup
+          : resource === "address_group"
             ? `${blocked} Check whether the current target project still has security group rules using this address group.`
+            : resource === "security_group"
+            ? `${blocked} Check whether the current target project still has ports using this security group.`
             : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
       }, scope);
     }
@@ -411,4 +448,8 @@ export async function changeNetworkProjectShare(
 
 export async function changeAddressGroupProjectShare(expectedScope: NetworkSharingScope, groupId: string, input: NetworkProjectShareChange) {
   return changeProjectShare(expectedScope, groupId, input, "shared", "address_group");
+}
+
+export async function changeSecurityGroupProjectShare(expectedScope: NetworkSharingScope, groupId: string, input: NetworkProjectShareChange) {
+  return changeProjectShare(expectedScope, groupId, input, "shared", "security_group");
 }

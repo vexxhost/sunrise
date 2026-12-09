@@ -72,6 +72,7 @@ import {
   deletePortAction,
   deleteRouterAction,
   deleteSecurityGroupAction,
+  deleteSecurityGroupRuleAction,
   deleteSubnetAction,
   removeRouterInterfaceAction,
   removeAddressGroupAddressesAction,
@@ -100,8 +101,13 @@ describe("Neutron mutation actions", () => {
       keystoneProjectToken: "project-token",
       keystoneProjectRoles: [{ name: "admin" }],
     });
-    mocks.openstackRequest.mockResolvedValue({
-      subnet: { id: "subnet-a", project_id: scope.projectId },
+    mocks.openstackRequest.mockImplementation(async ({ path }: { path: string }) => {
+      const id = decodeURIComponent(path.split("/").at(-1) ?? "");
+      if (path.startsWith("/v2.0/security-group-rules/"))
+        return { security_group_rule: { id, security_group_id: "group-a" } };
+      if (path.startsWith("/v2.0/security-groups/"))
+        return { security_group: { id, project_id: scope.projectId } };
+      return { subnet: { id: "subnet-a", project_id: scope.projectId } };
     });
     mocks.discoverNetworkCapabilities.mockResolvedValue({
       discoveryStatus: "available",
@@ -3088,6 +3094,33 @@ describe("Neutron mutation actions", () => {
       ok: false,
       error: { code: "validation-failed" },
     });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("keeps a shared security group and its rules read-only even for a scoped admin", async () => {
+    const shared = { security_group: { id: "group-a", project_id: "another-project" } };
+    const original = {
+      securityGroupId: "group-a",
+      description: "Shared rule",
+      direction: "ingress" as const,
+      ethertype: "IPv4" as const,
+    };
+    mocks.openstackRequest.mockResolvedValueOnce(shared);
+    await expect(updateSecurityGroupAction(scope, "group-a", { description: "changed" })).resolves.toMatchObject({
+      ok: false, error: { status: 403 },
+    });
+    mocks.openstackRequest.mockResolvedValueOnce(shared);
+    await expect(deleteSecurityGroupAction(scope, "group-a")).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    mocks.openstackRequest.mockResolvedValueOnce(shared);
+    await expect(createSecurityGroupRuleAction(scope, original)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    for (const change of [
+      () => replaceSecurityGroupRuleAction(scope, "rule-original", original, { ...original, description: "Updated" }),
+      () => deleteSecurityGroupRuleAction(scope, "rule-original"),
+    ]) {
+      mocks.openstackRequest.mockResolvedValueOnce({ security_group_rule: { id: "rule-original", security_group_id: "group-a" } })
+        .mockResolvedValueOnce(shared);
+      await expect(change()).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    }
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

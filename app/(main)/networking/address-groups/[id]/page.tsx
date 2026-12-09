@@ -5,6 +5,7 @@ import {
   projectAddressGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { hasNeutronNetworkSharingRole } from "@/lib/openstack/neutron-access";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import {
   discoverNetworkCapabilities,
@@ -65,6 +66,7 @@ export default async function Page({
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <AddressGroupDetailClient
+        canManageSharing={hasNeutronNetworkSharingRole(session.keystoneProjectRoles)}
         id={id}
         owned={owned}
         projectId={session.projectId}

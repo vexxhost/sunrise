@@ -4,9 +4,11 @@ import { normalizeMutationProjectId } from "@/lib/mutations";
 import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 import type { Network } from "@/types/openstack";
 
-type PickerNetwork = Pick<Network, "id"> & { name: string | null } & Partial<
-    Pick<Network, "project_id" | "tenant_id">
-  >;
+type PickerNetwork = Pick<Network, "id"> & {
+  name: string | null;
+  project_id?: string | null;
+  tenant_id?: string | null;
+};
 
 export function NetworkPickerLabel({
   network,

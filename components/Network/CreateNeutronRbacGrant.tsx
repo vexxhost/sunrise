@@ -22,18 +22,23 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  addressGroupProjectSharesQueryOptions,
   invalidateAddressGroupRbacQueries,
   invalidateNetworkRbacQueries,
+  invalidateSecurityGroupRbacQueries,
+  neutronGroupProjectSharesQueryOptions,
   networkProjectSharesQueryOptions,
-  ownedAddressGroupGrantChoicesQueryOptions,
-  ownedNetworkGrantChoicesQueryOptions,
+  ownedNeutronGrantChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   changeAddressGroupProjectShare,
   changeNetworkProjectShare,
+  changeSecurityGroupProjectShare,
 } from "@/lib/openstack/neutron-rbac-sharing-actions";
+import {
+  neutronGrantResourceLabels,
+  type NeutronGrantResource,
+} from "@/lib/openstack/neutron-rbac-inventory";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
@@ -42,10 +47,12 @@ import {
 
 export function CreateNeutronRbacGrant({
   canShareAddressGroups,
+  canShareSecurityGroups,
   canGrantGateway,
   scope,
 }: {
   canShareAddressGroups: boolean;
+  canShareSecurityGroups: boolean;
   canGrantGateway: boolean;
   scope: NetworkSharingScope;
 }) {
@@ -53,37 +60,33 @@ export function CreateNeutronRbacGrant({
   const queryClient = useQueryClient();
   const field = useId();
   const [open, setOpen] = useState(false);
-  const [type, setType] = useState<"network" | "address_group">("network");
+  const [type, setType] = useState<NeutronGrantResource>("network");
   const [access, setAccess] = useState<NetworkProjectAccess>("shared");
-  const [networkId, setNetworkId] = useState("");
+  const [resourceId, setResourceId] = useState("");
   const [selection, setSelection] = useState("");
   const [manualId, setManualId] = useState("");
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
-  const addressGroup = type === "address_group";
-  const resourceLabel = addressGroup ? "Address group" : "Network";
-  const resourceName = addressGroup ? "address group" : "network";
-  const resourcePlaceholder = addressGroup
-    ? "Select an address group"
-    : "Select a network";
-  const title = canShareAddressGroups
+  const resourceLabel = neutronGrantResourceLabels[type];
+  const resourceName = resourceLabel.toLowerCase();
+  const resourcePlaceholder = `Select ${type === "address_group" ? "an" : "a"} ${resourceName}`;
+  const canShareGroups = canShareAddressGroups || canShareSecurityGroups;
+  const title = canShareGroups
     ? "Create RBAC grant"
     : "Create network grant";
   const catalog = useQuery({
-    ...(addressGroup
-      ? ownedAddressGroupGrantChoicesQueryOptions(scope)
-      : ownedNetworkGrantChoicesQueryOptions(scope)),
+    ...ownedNeutronGrantChoicesQueryOptions(scope, type),
     enabled: open,
   });
-  const gateway = !addressGroup && access === "gateway";
+  const gateway = type === "network" && access === "gateway";
   const choices = (catalog.data ?? []).filter(
     (network) => !gateway || typeof network["router:external"] === "boolean",
   );
-  const selected = choices.find(({ id }) => id === networkId);
+  const selected = choices.find(({ id }) => id === resourceId);
   const shares = useQuery({
-    ...(addressGroup
-      ? addressGroupProjectSharesQueryOptions(scope, selected?.id ?? "")
+    ...(type !== "network"
+      ? neutronGroupProjectSharesQueryOptions(scope, selected?.id ?? "", type)
       : networkProjectSharesQueryOptions(scope, selected?.id ?? "", access)),
     enabled: open && !!selected && !catalog.isError,
   });
@@ -133,7 +136,7 @@ export function CreateNeutronRbacGrant({
     setOpen(next);
     setType("network");
     setAccess("shared");
-    setNetworkId("");
+    setResourceId("");
     resetTarget();
   }
 
@@ -152,12 +155,16 @@ export function CreateNeutronRbacGrant({
     start(async () => {
       try {
         const grant = { kind: "grant", targetProjectId: target.data } as const;
-        const result = addressGroup
+        const result = type === "address_group"
           ? await changeAddressGroupProjectShare(scope, selected.id, grant)
+          : type === "security_group"
+          ? await changeSecurityGroupProjectShare(scope, selected.id, grant)
           : await changeNetworkProjectShare(scope, selected.id, grant, access);
         if (result.ok) {
           show(false);
-          if (addressGroup)
+          if (type === "security_group")
+            await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, selected.id);
+          else if (type === "address_group")
             await invalidateAddressGroupRbacQueries(
               queryClient,
               scope.regionId,
@@ -193,8 +200,10 @@ export function CreateNeutronRbacGrant({
           open
           title={title}
           description={
-            addressGroup
+            type === "address_group"
               ? "Allow another project to reference an owned address group in security group rules."
+              : type === "security_group"
+              ? "Allow another project to use an owned security group on its ports without editing the group."
               : "Grant another project access to a network owned by this project."
           }
           confirmLabel="Create grant"
@@ -207,7 +216,7 @@ export function CreateNeutronRbacGrant({
           error={error || targetError}
         >
           <div className="min-w-0 space-y-4">
-            {canShareAddressGroups ? (
+            {canShareGroups ? (
               <div className="space-y-1.5">
                 <Label htmlFor={`${field}-type`}>Resource type</Label>
                 <Select
@@ -215,7 +224,7 @@ export function CreateNeutronRbacGrant({
                   onValueChange={(next: typeof type) => {
                     setType(next);
                     setAccess("shared");
-                    setNetworkId("");
+                    setResourceId("");
                     resetTarget();
                   }}
                   disabled={pending}
@@ -225,12 +234,13 @@ export function CreateNeutronRbacGrant({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="network">Network</SelectItem>
-                    <SelectItem value="address_group">Address group</SelectItem>
+                    {canShareAddressGroups ? <SelectItem value="address_group">Address group</SelectItem> : null}
+                    {canShareSecurityGroups ? <SelectItem value="security_group">Security group</SelectItem> : null}
                   </SelectContent>
                 </Select>
               </div>
             ) : null}
-            {canGrantGateway && !addressGroup ? (
+            {canGrantGateway && type === "network" ? (
               <div className="space-y-1.5">
                 <Label htmlFor={`${field}-access`}>Access type</Label>
                 <Select
@@ -241,7 +251,7 @@ export function CreateNeutronRbacGrant({
                       next === "gateway" &&
                       typeof selected?.["router:external"] !== "boolean"
                     )
-                      setNetworkId("");
+                      setResourceId("");
                     resetTarget();
                   }}
                   disabled={pending}
@@ -259,16 +269,16 @@ export function CreateNeutronRbacGrant({
               </div>
             ) : null}
             <div className="space-y-1.5">
-              <Label htmlFor={`${field}-network`}>{resourceLabel}</Label>
+              <Label htmlFor={`${field}-resource`}>{resourceLabel}</Label>
               <Select
                 value={selected?.id ?? ""}
                 onValueChange={(next) => {
-                  setNetworkId(next);
+                  setResourceId(next);
                   resetTarget();
                 }}
                 disabled={pending || !catalog.isSuccess || !choices.length}
               >
-                <SelectTrigger className="h-14" id={`${field}-network`}>
+                <SelectTrigger className="h-14" id={`${field}-resource`}>
                   <SelectValue
                     placeholder={
                       catalog.isPending
@@ -282,9 +292,7 @@ export function CreateNeutronRbacGrant({
                     <NetworkPickerSelectItem
                       key={network.id}
                       network={network}
-                      unnamed={
-                        addressGroup ? "Unnamed address group" : undefined
-                      }
+                      unnamed={`Unnamed ${resourceName}`}
                     />
                   ))}
                 </SelectContent>

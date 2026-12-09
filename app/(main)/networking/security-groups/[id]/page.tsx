@@ -10,7 +10,9 @@ import { getSession } from "@/lib/session";
 import { SecurityGroupDetailClient } from "./SecurityGroupDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { hasNeutronNetworkSharingRole } from "@/lib/openstack/neutron-access";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
+import { neutronSecurityGroupRbacSupported } from "@/lib/openstack/neutron-security-group-rbac-support";
 import {
   discoverNetworkCapabilities,
   NEUTRON_ADDRESS_GROUP_EXTENSION,
@@ -98,9 +100,11 @@ export default async function Page({
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <SecurityGroupDetailClient
         addressGroupSupport={addressGroupSupport}
+        canManageSharing={hasNeutronNetworkSharingRole(session.keystoneProjectRoles)}
         id={id}
         projectId={session.projectId}
         rbacSharingSupported={rbacSharingSupported}
+        securityGroupSharingSupported={neutronSecurityGroupRbacSupported(capabilities)}
         regionId={session.regionId}
         statefulSupport={statefulSupport}
         tagSupport={tagSupport}

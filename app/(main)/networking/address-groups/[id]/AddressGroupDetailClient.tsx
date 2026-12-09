@@ -7,6 +7,7 @@ import {
   AddressGroupAddressActions,
   AddressGroupDetailActions,
 } from "@/components/Network/AddressGroupDetailActions";
+import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { addressGroupQueryOptions } from "@/hooks/queries/useNetworks";
@@ -27,12 +28,14 @@ function DetailRow({
 }
 
 export function AddressGroupDetailClient({
+  canManageSharing,
   id,
   owned,
   projectId,
   rbacSharingSupported,
   regionId,
 }: {
+  canManageSharing: boolean;
   id: string;
   owned: boolean;
   projectId: string;
@@ -78,6 +81,16 @@ export function AddressGroupDetailClient({
           <Badge variant="outline">Read-only context</Badge>
         )}
       </div>
+      {owned && rbacSharingSupported ? (
+        <NeutronProjectSharing
+          key={`${regionId}:${projectId}:${group.data.id}:sharing`}
+          canManage={canManageSharing}
+          resource="address_group"
+          resourceId={group.data.id}
+          resourceName={group.data.name}
+          scope={{ regionId, projectId }}
+        />
+      ) : null}
       <section className="space-y-3">
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold">Addresses</h3>

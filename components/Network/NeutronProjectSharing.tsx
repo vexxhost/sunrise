@@ -7,28 +7,45 @@ import { RefreshCw, Router, Share2, Unlink2 } from "lucide-react";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { manualNetworkGrantTarget, NetworkGrantTargetPicker } from "@/components/Network/NetworkGrantTargetPicker";
+import { NeutronRbacPolicyActions } from "@/components/Network/NeutronRbacPolicyActions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import { invalidateNetworkRbacQueries, networkProjectSharesQueryOptions } from "@/hooks/queries/useNetworks";
+import {
+  invalidateAddressGroupRbacQueries,
+  invalidateNetworkRbacQueries,
+  invalidateSecurityGroupRbacQueries,
+  networkProjectSharesQueryOptions,
+  neutronGroupProjectSharesQueryOptions,
+} from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   networkShareProjectId,
+  networkProjectPolicyActions,
   type NetworkProjectAccess,
   type NetworkProjectShare,
   type NetworkProjectShareChange,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
-import { changeNetworkProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { neutronGrantResourceLabels, type NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
+import {
+  changeAddressGroupProjectShare,
+  changeNetworkProjectShare,
+  changeSecurityGroupProjectShare,
+} from "@/lib/openstack/neutron-rbac-sharing-actions";
 
-export function NetworkProjectSharing({
+export function NeutronProjectSharing({
   scope,
-  networkId,
-  access = "shared",
+  resource,
+  resourceId,
+  resourceName,
+  access: requestedAccess = "shared",
   canManage = true,
 }: {
   scope: NetworkSharingScope;
-  networkId: string;
+  resource: NeutronGrantResource;
+  resourceId: string;
+  resourceName?: string;
   access?: NetworkProjectAccess;
   canManage?: boolean;
 }) {
@@ -41,14 +58,19 @@ export function NetworkProjectSharing({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
-  const query = useQuery(networkProjectSharesQueryOptions(scope, networkId, access));
+  const access = resource === "network" ? requestedAccess : "shared";
+  const query = useQuery(resource === "network"
+    ? networkProjectSharesQueryOptions(scope, resourceId, access)
+    : neutronGroupProjectSharesQueryOptions(scope, resourceId, resource));
   const gateway = access === "gateway";
-  const title = gateway ? "Gateway access" : "Network sharing";
-  const grantLabel = gateway ? "Grant gateway access" : "Share network";
-  const revokeLabel = gateway ? "Revoke gateway access" : "Revoke network sharing";
+  const label = neutronGrantResourceLabels[resource];
+  const noun = label.toLowerCase();
+  const title = gateway ? "Gateway access" : `${label} sharing`;
+  const grantLabel = gateway ? "Grant gateway access" : `Share ${noun}`;
+  const revokeLabel = gateway ? "Revoke gateway access" : `Revoke ${noun} sharing`;
   const existingGrant = gateway
     ? "That project already has an explicit gateway grant."
-    : "This network is already shared with that project.";
+    : `This ${noun} is already shared with that project.`;
   const normalize = normalizeMutationProjectId;
   const ownerId = normalize(scope.projectId);
   const names = new Map(projects.map(({ id, name }) => [normalize(id), name]));
@@ -66,7 +88,7 @@ export function NetworkProjectSharing({
   const targetError = value && !target.success
     ? "Enter a valid Keystone project ID."
     : targetId === ownerId
-      ? "Choose a project other than the network owner."
+      ? `Choose a project other than the ${noun} owner.`
       : existing.has(targetId) ? existingGrant : "";
 
   function show(next: typeof dialog) {
@@ -93,10 +115,18 @@ export function NetworkProjectSharing({
     setError("");
     start(async () => {
       try {
-        const result = await changeNetworkProjectShare(scope, networkId, change, access);
+        const result = resource === "network"
+          ? await changeNetworkProjectShare(scope, resourceId, change, access)
+          : resource === "address_group"
+            ? await changeAddressGroupProjectShare(scope, resourceId, change)
+            : await changeSecurityGroupProjectShare(scope, resourceId, change);
         if (result.ok) {
           show(null);
-          await invalidateNetworkRbacQueries(queryClient, scope.regionId, networkId, access);
+          if (resource === "network")
+            await invalidateNetworkRbacQueries(queryClient, scope.regionId, resourceId, access);
+          else if (resource === "address_group")
+            await invalidateAddressGroupRbacQueries(queryClient, scope.regionId, resourceId);
+          else await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, resourceId);
         } else {
           setError(result.error.message);
           await query.refetch();
@@ -114,12 +144,17 @@ export function NetworkProjectSharing({
   const revokeTarget = dialog && dialog !== "grant"
     ? names.get(normalize(dialog.targetProjectId)) || dialog.targetProjectId
     : "";
+  const grantDescriptions: Record<NeutronGrantResource, string> = {
+    network: "The selected project can use this network and create ports on it.",
+    address_group: "The selected project can reference this address group in security group rules without changing its addresses.",
+    security_group: "The selected project can use this security group on its ports without changing the group or its rules.",
+  };
   const description = dialog === "grant"
     ? gateway
       ? query.data?.sharedWithAll
         ? "All projects already have gateway access. This adds an explicit grant without restricting all-project access."
         : "Allow the selected project to use this network for router gateways. If the network is internal, Neutron marks it external. This does not configure an uplink."
-      : "The selected project can use this network and create ports on it."
+      : grantDescriptions[resource]
     : gateway
       ? `Remove the gateway grant for ${revokeTarget}. Other grants may still allow access. If this is the last gateway grant, Neutron marks the network internal.`
       : `Remove the grant for ${revokeTarget}. Other grants may still allow access.`;
@@ -133,8 +168,8 @@ export function NetworkProjectSharing({
             type="button"
             variant="outline"
             size="icon-sm"
-            aria-label={gateway ? "Refresh gateway access" : "Refresh network sharing"}
-            title={gateway ? "Refresh gateway access" : "Refresh network sharing"}
+            aria-label={`Refresh ${title.toLowerCase()}`}
+            title={`Refresh ${title.toLowerCase()}`}
             loading={query.isFetching && !query.isPending}
             disabled={query.isPending || pending}
             onClick={() => void query.refetch()}
@@ -158,9 +193,9 @@ export function NetworkProjectSharing({
         {query.isPending || query.isError || (!shares.length && !query.data?.sharedWithAll) ? (
           <p role={query.isError ? "alert" : "status"} className="px-3 py-2.5 text-sm text-muted-foreground">
             {query.isPending
-              ? gateway ? "Loading gateway access." : "Loading network sharing."
+              ? `Loading ${title.toLowerCase()}.`
               : query.isError
-                ? gateway ? "Could not load gateway access." : "Could not load network sharing."
+                ? `Could not load ${title.toLowerCase()}.`
                 : gateway ? "No gateway grants." : "Not shared with any project."}
           </p>
         ) : null}
@@ -183,7 +218,22 @@ export function NetworkProjectSharing({
                   <CopyButton value={targetProjectId} label="Copy project ID" />
                 </div>
               </div>
-              {canRevoke ? (
+              {canRevoke && resource !== "network" ? (
+                <NeutronRbacPolicyActions
+                  access="shared"
+                  scope={scope}
+                  policy={{
+                    id: share.id,
+                    objectId: resourceId,
+                    objectType: resource,
+                    action: networkProjectPolicyActions.shared,
+                    ownerProjectId: scope.projectId,
+                    targetProjectId,
+                    direction: "Outgoing",
+                    resource: { name: resourceName || null },
+                  }}
+                />
+              ) : canRevoke ? (
                 <Button
                   type="button"
                   variant="ghost"
