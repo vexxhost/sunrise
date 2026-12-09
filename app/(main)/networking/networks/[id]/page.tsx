@@ -21,6 +21,7 @@ import {
   NEUTRON_NETWORK_MTU_WRITABLE_EXTENSION,
   NEUTRON_PORT_SECURITY_EXTENSION,
   NEUTRON_QOS_EXTENSION,
+  NEUTRON_RBAC_POLICIES_EXTENSION,
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
   NEUTRON_SUBNET_DNS_PUBLISH_FIXED_IP_EXTENSION,
   NEUTRON_VLAN_TRANSPARENCY_EXTENSION,
@@ -86,6 +87,11 @@ export default async function Page({
     NEUTRON_QOS_EXTENSION,
     "Network QoS policies",
   );
+  const rbacSupport = extensionSupport(
+    capabilities,
+    NEUTRON_RBAC_POLICIES_EXTENSION,
+    "Network project sharing",
+  );
   const subnetDnsPublishSupport = extensionSupport(
     capabilities,
     NEUTRON_SUBNET_DNS_PUBLISH_FIXED_IP_EXTENSION,
@@ -123,6 +129,7 @@ export default async function Page({
         regionId={session.regionId}
         portSecuritySupport={portSecuritySupport}
         qosSupport={qosSupport}
+        rbacSupport={rbacSupport}
         tagSupport={tagSupport}
         vlanTransparencySupport={vlanTransparencySupport}
         subnetDnsPublishSupport={subnetDnsPublishSupport}
