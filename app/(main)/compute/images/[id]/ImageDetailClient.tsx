@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import bytes from "bytes";
 import { imageQueryOptions } from "@/hooks/queries/useImages";
 import type { Image } from "@/types/openstack";
@@ -18,9 +18,10 @@ import { ImageResourceTag } from "@/components/Image/ImageResourceTag";
 import { ImageSharing } from "@/components/Image/ImageSharing";
 import { Badge } from "@/components/ui/badge";
 import { imageOperatingSystem } from "@/lib/openstack/image-metadata";
+import { canDownloadImage, glanceImageDownloadHref } from "@/lib/openstack/glance-image-download";
 import { novaImageSource, soleNovaBootSnapshotId } from "@/lib/openstack/nova-image-source";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   ImageMutationDialog,
   type ImageMutationKind,
@@ -138,6 +139,18 @@ export function ImageDetailClient({
           <p className="truncate font-mono text-sm text-muted-foreground">{image.id}</p>
         </div>
         <div className="flex gap-2">
+          {projectId && regionId && canDownloadImage(image) ? (
+            <a
+              href={glanceImageDownloadHref(image.id, projectId, regionId)}
+              className={buttonVariants({ variant: "outline", size: "icon-lg" })}
+              aria-label="Download image"
+              title="Download image"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Download />
+            </a>
+          ) : null}
           <EditActionButton
             className="h-10"
             label="Edit image"
