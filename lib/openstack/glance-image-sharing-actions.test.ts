@@ -26,6 +26,7 @@ vi.mock("./mutations", () => ({
 import {
   changeGlanceImageSharing,
   getGlanceImageSharing,
+  listGlanceIncomingSharesPage,
 } from "./glance-image-sharing-actions";
 import type { GlanceImageSharingChange } from "./glance-image-sharing";
 import { OpenStackRequestError } from "./request";
@@ -103,6 +104,119 @@ describe("Glance image sharing", () => {
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
       expect.objectContaining({ path: `${imagePath}/members/${unrelated.projectId}` }),
     );
+  });
+
+  it("lists only verified grants to the active project from Glance's shared catalog", async () => {
+    useScope(recipient);
+    const privateId = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2d";
+    const ownedId = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2e";
+    const deletedId = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2f";
+    mocks.openstackRequest.mockResolvedValueOnce({
+      images: [
+        { ...image, name: "Granted image", internal_property: "not returned" },
+        { ...image, id: privateId, visibility: "private" },
+        { ...image, id: ownedId, owner: recipient.projectId },
+        { ...image, id: deletedId, status: "pending_delete" },
+        { ...image, id: otherImageId },
+      ],
+      next: `/v2/images?marker=${otherImageId}`,
+    });
+    mocks.openstackRequest
+      .mockResolvedValueOnce(member)
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Not Found"));
+
+    await expect(listGlanceIncomingSharesPage(recipient, null)).resolves.toEqual({
+      shares: [{
+        id: imageId,
+        name: "Granted image",
+        ownerProjectId: owner.projectId,
+        status: "pending",
+      }],
+      nextMarker: otherImageId,
+    });
+    expect(mocks.openstackRequest.mock.calls.map(([request]) => request.path)).toEqual([
+      "/v2/images?visibility=shared&member_status=all&limit=25&sort=created_at%3Adesc%2Cid%3Adesc",
+      `${imagePath}/members/${recipient.projectId}`,
+      `/v2/images/${otherImageId}/members/${recipient.projectId}`,
+    ]);
+  });
+
+  it("preserves continuation when a candidate page has no incoming grants", async () => {
+    useScope(unrelated);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ images: [image], next: `/v2/images?marker=${imageId}` })
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Not Found"));
+    await expect(listGlanceIncomingSharesPage(unrelated, otherImageId)).resolves.toEqual({
+      shares: [],
+      nextMarker: imageId,
+    });
+    expect(mocks.openstackRequest.mock.calls[0][0].path).toContain(`&marker=${otherImageId}`);
+  });
+
+  it.each(["accepted", "rejected"] as const)("shows verified %s memberships", async (status) => {
+    useScope(recipient);
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ images: [image] })
+      .mockResolvedValueOnce({ ...member, status });
+    await expect(listGlanceIncomingSharesPage(recipient, null)).resolves.toMatchObject({
+      shares: [{ status }],
+      nextMarker: null,
+    });
+  });
+
+  it("never looks up memberships with a stale project scope or an invalid marker", async () => {
+    await expect(listGlanceIncomingSharesPage(recipient, null)).rejects.toThrow("active project and region");
+    await expect(listGlanceIncomingSharesPage(owner, "wrong-marker")).rejects.toThrow();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it("rejects a repeated continuation before looking up candidates", async () => {
+    useScope(recipient);
+    mocks.openstackRequest.mockResolvedValueOnce({
+      images: [image],
+      next: `/v2/images?marker=${imageId}`,
+    });
+    await expect(listGlanceIncomingSharesPage(recipient, imageId)).rejects.toThrow("Repeated Glance");
+    expect(mocks.openstackRequest).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { ...member, member_id: unrelated.projectId },
+    { ...member, image_id: otherImageId },
+  ])("rejects a mismatched membership payload", async (payload) => {
+    useScope(recipient);
+    mocks.openstackRequest.mockResolvedValueOnce({ images: [image] }).mockResolvedValueOnce(payload);
+    await expect(listGlanceIncomingSharesPage(recipient, null)).rejects.toThrow("Invalid Glance image membership");
+  });
+
+  it("does not report an empty list when membership reads fail", async () => {
+    useScope(recipient);
+    const error = new OpenStackRequestError(503, "Service Unavailable");
+    mocks.openstackRequest.mockResolvedValueOnce({ images: [image] }).mockRejectedValueOnce(error);
+    await expect(listGlanceIncomingSharesPage(recipient, null)).rejects.toBe(error);
+  });
+
+  it("bounds and deduplicates per-page membership lookups", async () => {
+    useScope(recipient);
+    const images = Array.from({ length: 24 }, (_, i) => ({
+      ...image,
+      id: `e3dbac25-f2d4-40f3-aaee-f648dbfe${String(i).padStart(4, "0")}`,
+    }));
+    let active = 0;
+    let peak = 0;
+    mocks.openstackRequest.mockResolvedValueOnce({ images: [...images, images[0]] });
+    mocks.openstackRequest.mockImplementation(async ({ path }) => {
+      active++;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active--;
+      return { ...member, image_id: path.split("/")[3] };
+    });
+    await expect(listGlanceIncomingSharesPage(recipient, null)).resolves.toMatchObject({
+      shares: images.map(({ id }) => ({ id, status: "pending" })),
+    });
+    expect(peak).toBe(5);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(25);
   });
 
   it("grants a membership without changing image visibility", async () => {
