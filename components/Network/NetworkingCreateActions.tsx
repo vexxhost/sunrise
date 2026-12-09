@@ -17,6 +17,7 @@ import {
   type AllowedAddressPairInput,
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
   QOS_POLICY_CLOUD_DEFAULT,
@@ -938,8 +939,8 @@ export function CreatePortAction({
         Create port
       </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submit}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+          <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <EthernetPort className="size-5" />
@@ -968,14 +969,15 @@ export function CreatePortAction({
                   disabled={pending || networks.isLoading}
                   onValueChange={setNetworkId}
                 >
-                  <SelectTrigger id="port-network">
+                  <SelectTrigger className="h-14" id="port-network">
                     <SelectValue placeholder="Select a network" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)]">
                     {(networks.data ?? []).map((network) => (
-                      <SelectItem key={network.id} value={network.id}>
-                        {network.name || network.id}
-                      </SelectItem>
+                      <NetworkPickerSelectItem
+                        key={network.id}
+                        network={network}
+                      />
                     ))}
                   </SelectContent>
                 </Select>
@@ -1450,8 +1452,8 @@ export function AllocateFloatingIpAction({
         Allocate floating IP
       </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submit}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+          <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <Globe2 className="size-5" />
@@ -1470,14 +1472,15 @@ export function AllocateFloatingIpAction({
                   disabled={pending || externalNetworks.isLoading}
                   onValueChange={setFloatingNetworkId}
                 >
-                  <SelectTrigger id="floating-network">
+                  <SelectTrigger className="h-14" id="floating-network">
                     <SelectValue placeholder="Select an external network" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)]">
                     {(externalNetworks.data ?? []).map((network) => (
-                      <SelectItem key={network.id} value={network.id}>
-                        {network.name || network.id}
-                      </SelectItem>
+                      <NetworkPickerSelectItem
+                        key={network.id}
+                        network={network}
+                      />
                     ))}
                   </SelectContent>
                 </Select>

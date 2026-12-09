@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cable, Plug, Trash2, Unplug } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import {
@@ -442,8 +443,8 @@ export function RouterDetailActions({
         open={dialog === "gateway"}
         onOpenChange={(open) => !open && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submitGateway}>
+        <DialogContent className="sm:max-w-xl">
+          <form className="min-w-0 space-y-5" onSubmit={submitGateway}>
             <DialogHeader>
               <DialogTitle>External gateway</DialogTitle>
               <DialogDescription>
@@ -462,17 +463,18 @@ export function RouterDetailActions({
                   disabled={pending}
                   onValueChange={setGatewayNetworkId}
                 >
-                  <SelectTrigger id="router-gateway">
+                  <SelectTrigger className="h-14" id="router-gateway">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)]">
                     {!multihomingAvailable ? (
                       <SelectItem value="none">No external gateway</SelectItem>
                     ) : null}
                     {externalNetworks.map((network) => (
-                      <SelectItem key={network.id} value={network.id}>
-                        {network.name || network.id}
-                      </SelectItem>
+                      <NetworkPickerSelectItem
+                        key={network.id}
+                        network={network}
+                      />
                     ))}
                   </SelectContent>
                 </Select>
@@ -560,8 +562,8 @@ export function RouterDetailActions({
         open={dialog === "addGateway"}
         onOpenChange={(open) => !open && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submitAdditionalGateway}>
+        <DialogContent className="sm:max-w-xl">
+          <form className="min-w-0 space-y-5" onSubmit={submitAdditionalGateway}>
             <DialogHeader>
               <DialogTitle>Add external gateway</DialogTitle>
               <DialogDescription>
@@ -578,14 +580,12 @@ export function RouterDetailActions({
                 disabled={pending}
                 onValueChange={setAdditionalGatewayNetworkId}
               >
-                <SelectTrigger id="router-additional-gateway">
+                <SelectTrigger className="h-14" id="router-additional-gateway">
                   <SelectValue placeholder="Select an external network" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="w-[var(--radix-select-trigger-width)]">
                   {externalNetworks.map((network) => (
-                    <SelectItem key={network.id} value={network.id}>
-                      {network.name || network.id}
-                    </SelectItem>
+                    <NetworkPickerSelectItem key={network.id} network={network} />
                   ))}
                 </SelectContent>
               </Select>

@@ -4,6 +4,7 @@ import { useId, useRef, useState, useTransition } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Plus } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import {
@@ -233,7 +234,7 @@ export function AssociateFloatingIpDialog({
             Enabled services may become reachable from the public network.
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={submit}>
+        <form className="min-w-0 space-y-4" onSubmit={submit}>
           {portChoices ? (
             <div className="space-y-2">
               <Label htmlFor={`${id}-port`}>Instance port and fixed IP</Label>
@@ -284,10 +285,10 @@ export function AssociateFloatingIpDialog({
                 (!availableAddresses.length && !publicNetworks.length)
               }
             >
-              <SelectTrigger id={`${id}-source`}>
+              <SelectTrigger className="h-14" id={`${id}-source`}>
                 <SelectValue placeholder="Select an address or pool" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-[var(--radix-select-trigger-width)]">
                 {availableAddresses.length > 0 ? (
                   <SelectGroup>
                     <SelectLabel>Floating IP addresses</SelectLabel>
@@ -301,10 +302,12 @@ export function AssociateFloatingIpDialog({
                 {publicNetworks.length > 0 ? (
                   <SelectGroup>
                     <SelectLabel>Floating IP pools</SelectLabel>
-                    {publicNetworks.map(({ id, name }) => (
-                      <SelectItem key={id} value={`network:${id}`}>
-                        {name || id}
-                      </SelectItem>
+                    {publicNetworks.map((network) => (
+                      <NetworkPickerSelectItem
+                        key={network.id}
+                        network={network}
+                        value={`network:${network.id}`}
+                      />
                     ))}
                   </SelectGroup>
                 ) : null}

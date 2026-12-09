@@ -9,6 +9,7 @@ import {
   ChevronsUpDown,
   RefreshCw,
 } from "lucide-react";
+import { useCloudContext } from "@/components/cloud/CloudContext";
 import { ImageSelectOption } from "@/components/Image/ImageSelectOption";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/openstack/glance-image-picker";
 import { novaDiskImageBlocker } from "@/lib/openstack/nova-image-source";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 
 export function GlanceImagePicker({
   id,
@@ -48,6 +50,7 @@ export function GlanceImagePicker({
   disabled?: boolean;
   placeholder?: string;
 }) {
+  const { projects } = useCloudContext();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
@@ -107,7 +110,11 @@ export function GlanceImagePicker({
           variant="outline"
         >
           {value ? (
-            <ImageSelectOption image={value} source={value.source} />
+            <ImageSelectOption
+              image={value}
+              ownerLabel={resourcePickerOwnerLabel(value.owner, projects)}
+              source={value.source}
+            />
           ) : (
             <span className="text-muted-foreground">{placeholder}</span>
           )}
@@ -138,7 +145,11 @@ export function GlanceImagePicker({
                   changeOpen(false);
                 }}
               >
-                <ImageSelectOption image={image} source={image.source} />
+                <ImageSelectOption
+                  image={image}
+                  ownerLabel={resourcePickerOwnerLabel(image.owner, projects)}
+                  source={image.source}
+                />
                 {value?.id === image.id ? (
                   <Check
                     className="mt-2 size-4 shrink-0"
