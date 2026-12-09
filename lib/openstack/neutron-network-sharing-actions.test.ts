@@ -34,6 +34,7 @@ const policy = {
 };
 const grant = { kind: "grant", targetProjectId: target } as const;
 const revoke = { kind: "revoke", targetProjectId: target, policyId } as const;
+const retarget = { kind: "retarget", targetProjectId: target, newTargetProjectId: otherProject, policyId } as const;
 const gatewayNetwork = { network: { ...network.network, "router:external": false } };
 const gatewayPolicy = { ...policy, action: "access_as_external" };
 
@@ -163,6 +164,55 @@ describe("Neutron targeted network sharing", () => {
     }));
   });
 
+  it("changes only the target of an existing network grant, retaining the policy ID", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network)
+      .mockResolvedValueOnce({ rbac_policies: [policy] })
+      .mockResolvedValueOnce({ rbac_policy: policy });
+    const change = { ...retarget, newTargetProjectId: "33333333-4444-4555-8666-777777777777" };
+    await expect(changeNetworkProjectShare(scope, networkId, change)).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      scope,
+      method: "PUT",
+      path: `/v2.0/rbac-policies/${policyId}`,
+      body: { rbac_policy: { target_tenant: otherProject } },
+      invalidates: expect.arrayContaining(["/networking/rbac-policies", "/networking/networks/shared"]),
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ rbac_policy: { ...policy, target_tenant: otherProject } })).toBeNull();
+    expect(() => transform({ rbac_policy: policy })).toThrow("Unexpected Neutron RBAC update response");
+  });
+
+  it.each(["*", target, scope.projectId, "not-a-project-id"])("does not retarget to a wildcard, unchanged, self or invalid ID: %s", async (newTargetProjectId) => {
+    await expect(changeNetworkProjectShare(scope, networkId, { ...retarget, newTargetProjectId })).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects replacing a target that already has the same access type", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network)
+      .mockResolvedValueOnce({ rbac_policies: [{ ...policy, target_tenant: otherProject }] });
+    await expect(changeNetworkProjectShare(scope, networkId, retarget)).resolves.toMatchObject({
+      ok: false, error: { message: "This network is already shared with that project." },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { target_tenant: "*" },
+    { target_tenant: otherProject },
+    { action: "access_as_external" },
+    { object_type: "security_group" },
+    { project_id: otherProject },
+  ])("does not retarget a stale or mismatched policy: %o", async (patch) => {
+    mocks.openstackRequest.mockResolvedValueOnce(network)
+      .mockResolvedValueOnce({ rbac_policies: [policy] })
+      .mockResolvedValueOnce({ rbac_policy: { ...policy, ...patch } });
+    await expect(changeNetworkProjectShare(scope, networkId, retarget)).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("reads gateway grants separately from ordinary network sharing, including wildcard context", async () => {
     mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork).mockResolvedValueOnce({
       rbac_policies: [
@@ -196,14 +246,32 @@ describe("Neutron targeted network sharing", () => {
     }));
   });
 
-  it("does not grant or revoke gateway access without the admin role in the active scope", async () => {
-    for (const command of [grant, revoke]) {
+  it("does not grant, retarget, or revoke gateway access without the admin role in the active scope", async () => {
+    for (const command of [grant, revoke, retarget]) {
       await expect(changeNetworkProjectShare(scope, networkId, command, "gateway")).resolves.toMatchObject({
         ok: false, error: { code: "permission-denied" },
       });
     }
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("retargets only the gateway policy and lets Neutron block it when a router depends on the grant", async () => {
+    useAdminScope();
+    mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork)
+      .mockResolvedValueOnce({ rbac_policies: [gatewayPolicy] })
+      .mockResolvedValueOnce({ rbac_policy: gatewayPolicy });
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: false, error: { code: "conflict", status: 409, message: "Conflict", requestId: "req-router" },
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, retarget, "gateway")).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringMatching(/blocked the target change.*router gateways/), requestId: "req-router" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "PUT",
+      path: `/v2.0/rbac-policies/${policyId}`,
+      body: { rbac_policy: { target_tenant: otherProject } },
+    }));
   });
 
   it("rejects gateway writes for another project's network even as an admin", async () => {

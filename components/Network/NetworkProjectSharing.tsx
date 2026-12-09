@@ -6,20 +6,12 @@ import { RefreshCw, Router, Share2, Unlink2 } from "lucide-react";
 
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { manualNetworkGrantTarget, NetworkGrantTargetPicker } from "@/components/Network/NetworkGrantTargetPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { invalidateNetworkRbacQueries } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
@@ -31,8 +23,6 @@ import {
   changeNetworkProjectShare,
   listNetworkProjectShares,
 } from "@/lib/openstack/neutron-network-sharing-actions";
-
-const custom = "custom";
 
 export function NetworkProjectSharing({
   scope,
@@ -76,7 +66,7 @@ export function NetworkProjectSharing({
     normalize(id) !== ownerId &&
     (id === selection || !existing.has(normalize(id))),
   );
-  const useManual = !candidates.length || selection === custom;
+  const useManual = !candidates.length || selection === manualNetworkGrantTarget;
   const value = useManual ? manualId : selection;
   const target = networkShareProjectId.safeParse(value);
   const targetId = target.success ? normalize(target.data) : "";
@@ -113,24 +103,11 @@ export function NetworkProjectSharing({
         const result = await changeNetworkProjectShare(scope, networkId, change, access);
         if (result.ok) {
           show(null);
-          void queryClient.invalidateQueries({
-            predicate: ({ queryKey }) =>
-              queryKey[0] === scope.regionId && queryKey[2] === NEUTRON_RBAC_INVENTORY_QUERY,
-          });
-          if (gateway) {
-            await Promise.all([
-              queryClient.invalidateQueries({
-                queryKey: [scope.regionId, scope.projectId, "network", networkId],
-                exact: true,
-              }),
-              queryClient.invalidateQueries({
-                predicate: ({ queryKey }) =>
-                  queryKey[0] === scope.regionId && queryKey[2] === "external-networks",
-              }),
-            ]);
-          }
-        } else setError(result.error.message);
-        await query.refetch();
+          await invalidateNetworkRbacQueries(queryClient, scope.regionId, networkId, access);
+        } else {
+          setError(result.error.message);
+          await query.refetch();
+        }
       } catch {
         setError("Could not confirm the sharing change. Refresh before retrying.");
         await query.refetch();
@@ -245,39 +222,15 @@ export function NetworkProjectSharing({
           onOpenChange={(open) => !open && !inFlight.current && show(null)}
         >
           {dialog === "grant" ? (
-            <div className="space-y-3">
-              {candidates.length ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${field}-project`}>Target project</Label>
-                  <Select value={selection} onValueChange={setSelection} disabled={pending}>
-                    <SelectTrigger id={`${field}-project`} className="w-full">
-                      <SelectValue placeholder="Select a project" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {candidates.map(({ id, name }) => (
-                        <SelectItem key={id} value={id}>{name} ({id.slice(0, 8)})</SelectItem>
-                      ))}
-                      <SelectItem value={custom}>Enter project ID</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-              {useManual ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${field}-id`}>Target project ID</Label>
-                  <Input
-                    id={`${field}-id`}
-                    value={manualId}
-                    className="font-mono"
-                    disabled={pending}
-                    aria-invalid={Boolean(targetError)}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => setManualId(event.target.value)}
-                  />
-                </div>
-              ) : null}
-            </div>
+            <NetworkGrantTargetPicker
+              candidates={candidates}
+              disabled={pending}
+              invalid={Boolean(targetError)}
+              manualId={manualId}
+              onManualIdChange={setManualId}
+              onSelectionChange={setSelection}
+              selection={selection}
+            />
           ) : null}
         </MutationConfirmationDialog>
       ) : null}
