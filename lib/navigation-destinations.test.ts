@@ -64,6 +64,28 @@ describe("navigation destinations", () => {
     ).toBe(true);
   });
 
+  it("includes the RBAC inventory only for enabled Networking and finds it by delegation", () => {
+    const destinations = buildNavigationDestinations(null, "RegionOne");
+    const rbac = destinations.find(
+      ({ id }) => id === "networking.rbac-policies",
+    );
+    expect(rbac).toMatchObject({
+      href: "/networking/rbac-policies",
+      service: "networking",
+    });
+    expect(
+      commandPaletteFilter(rbac?.keywords.join(" ") ?? "", "delegation"),
+    ).toBeGreaterThan(0);
+    const disabled = buildNavigationDestinations(
+      null,
+      "RegionOne",
+      parseServicePolicy({ disabledServices: "network" }),
+    );
+    expect(disabled).not.toContainEqual(
+      expect.objectContaining({ id: "networking.rbac-policies" }),
+    );
+  });
+
   it("removes disabled services and S3-only pages in Swift mode", () => {
     const swiftCatalog = [
       ...catalog,

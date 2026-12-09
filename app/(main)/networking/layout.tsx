@@ -90,6 +90,15 @@ function networkingSidebarSections(
               },
             ]
           : []),
+        ...(visibleDestinations.has("networking.rbac-policies")
+          ? [
+              {
+                name: "RBAC Policies",
+                href: "/networking/rbac-policies",
+                icon: "ShieldCheck",
+              },
+            ]
+          : []),
       ],
     },
   ];

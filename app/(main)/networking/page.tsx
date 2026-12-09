@@ -4,6 +4,7 @@ import {
   Network,
   Router,
   Shield,
+  ShieldCheck,
   Waypoints,
   Workflow,
 } from "lucide-react";
@@ -210,6 +211,12 @@ export default async function NetworkingPage() {
                   "Manage reusable ingress and egress rules applied to ports.",
                 meta: currentMeta(securityGroups),
                 createAction: createById.get("security-group"),
+              },
+              {
+                name: "RBAC Policies",
+                href: "/networking/rbac-policies",
+                icon: ShieldCheck,
+                description: "Inspect project sharing and external gateway grants.",
               },
               {
                 name: "Network topology",
