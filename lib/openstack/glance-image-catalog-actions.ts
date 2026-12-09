@@ -4,9 +4,7 @@ import { z } from "zod";
 import type { Image } from "@/types/openstack";
 import {
   GLANCE_TAG_FILTER_MAX_TAGS,
-  imageMatchesGlanceTagFilter,
   withGlanceTagFilter,
-  type GlanceTagFilter,
 } from "./glance-tag-filters";
 import {
   glanceImageId,
@@ -14,16 +12,24 @@ import {
   glanceNextImageMarker,
   type GlanceImageReadScope,
 } from "./glance-image-read";
-import type { GlanceImageCatalogPage } from "./glance-image-catalog";
+import type {
+  GlanceImageCatalogFilters,
+  GlanceImageCatalogPage,
+} from "./glance-image-catalog";
+import { matchesImageCatalogFilters } from "./image-lifecycle";
 import { OpenStackPayloadError } from "./request";
 
 const filterSchema = z.strictObject({
-  tags: z.array(z.string()).max(GLANCE_TAG_FILTER_MAX_TAGS),
-});
+  tagFilter: z.strictObject({
+    tags: z.array(z.string()).max(GLANCE_TAG_FILTER_MAX_TAGS),
+  }).optional(),
+  ownedByProject: z.boolean().optional(),
+}).default({});
 const imageFields = z.object({
   id: glanceImageId,
   name: z.string().nullish(),
   status: z.string().min(1),
+  owner: z.string().nullish(),
   tags: z.array(z.string()).optional(),
 });
 const response = z.object({
@@ -35,17 +41,19 @@ const response = z.object({
 
 export async function listGlanceImageCatalogPage(
   scope: GlanceImageReadScope,
-  filter?: GlanceTagFilter,
+  filters?: GlanceImageCatalogFilters,
   pageMarker?: string | null,
 ): Promise<GlanceImageCatalogPage> {
   const marker = glanceImageId.nullish().parse(pageMarker);
-  const parsedFilter = filterSchema.optional().parse(filter);
+  const { tagFilter, ownedByProject } = filterSchema.parse(filters);
+  const read = await glanceImageRead(scope);
+  const ownerProjectId = ownedByProject ? scope.projectId : undefined;
   const query = withGlanceTagFilter(
     new URLSearchParams({ limit: "50", sort: "created_at:desc,id:desc" }),
-    parsedFilter,
+    tagFilter,
   );
+  if (ownerProjectId) query.set("owner", ownerProjectId);
   if (marker) query.set("marker", marker);
-  const read = await glanceImageRead(scope);
   const page = response.parse(await read(`/v2/images?${query}`));
   const nextMarker = page.next
     ? glanceNextImageMarker(page.next, page.images.at(-1)?.id)
@@ -54,9 +62,9 @@ export async function listGlanceImageCatalogPage(
     throw new OpenStackPayloadError("Repeated Glance image pagination marker");
   }
   return {
-    images: parsedFilter
+    images: tagFilter || ownerProjectId
       ? page.images.filter((image) =>
-          imageMatchesGlanceTagFilter(image.tags ?? [], parsedFilter),
+          matchesImageCatalogFilters(image, tagFilter, ownerProjectId),
         )
       : page.images,
     nextMarker,

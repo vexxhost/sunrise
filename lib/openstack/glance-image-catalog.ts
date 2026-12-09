@@ -1,4 +1,13 @@
 import type { Image } from "@/types/openstack";
+import type { GlanceTagFilter } from "./glance-tag-filters";
+
+export const GLANCE_IMAGE_OWNERSHIP_PARAM = "ownership";
+export const GLANCE_IMAGE_OWNERSHIP_PROJECT = "project";
+
+export type GlanceImageCatalogFilters = {
+  tagFilter?: GlanceTagFilter;
+  ownedByProject?: boolean;
+};
 
 export type GlanceImageCatalogPage = {
   images: Image[];

@@ -6,7 +6,7 @@ import { queryOptions } from '@tanstack/react-query';
 import { openstack } from '@/lib/openstack/actions';
 import type { Image, ImageListResponse } from '@/types/openstack';
 import { listGlanceImageCatalogPage } from '@/lib/openstack/glance-image-catalog-actions';
-import type { GlanceImageCatalog } from '@/lib/openstack/glance-image-catalog';
+import type { GlanceImageCatalog, GlanceImageCatalogFilters } from '@/lib/openstack/glance-image-catalog';
 import {
   glanceTagFilterApiPath,
   glanceTagFilterQueryKey,
@@ -56,21 +56,21 @@ export function imagesQueryOptions(
 export function imageCatalogQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
-  tagFilter?: GlanceTagFilter,
+  filters?: GlanceImageCatalogFilters,
 ) {
   return queryOptions({
     queryKey: [
       regionId,
       projectId,
       'images',
-      { catalog: true },
-      ...glanceTagFilterQueryKey(tagFilter),
+      { catalog: true, ownedByProject: filters?.ownedByProject === true },
+      ...glanceTagFilterQueryKey(filters?.tagFilter),
     ],
     queryFn: async (): Promise<GlanceImageCatalog> => {
       const generation = crypto.randomUUID();
       const page =
         regionId && projectId
-          ? await listGlanceImageCatalogPage({ regionId, projectId }, tagFilter)
+          ? await listGlanceImageCatalogPage({ regionId, projectId }, filters)
           : { images: [], nextMarker: null };
       return { ...page, generation, loadedMarkers: [] };
     },

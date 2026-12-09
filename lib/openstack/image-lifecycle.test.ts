@@ -88,6 +88,16 @@ describe("Glance polling updates", () => {
     expect(result).toEqual([updated]);
   });
 
+  it("removes a polled image whose owner changed out of the selected project", () => {
+    const updated = image({ id: first.id, owner: "other-project", tags: first.tags });
+    expect(mergeImageUpdates(
+      [first, second],
+      new Map([[updated.id, updated]]),
+      { tags: ["env:test"] },
+      "project-a",
+    )).toEqual([second]);
+  });
+
   it("ignores updates for images outside the current result", () => {
     const current = [first];
     const other = image({ id: "image-c", tags: ["env:test"] });
