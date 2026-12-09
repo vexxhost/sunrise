@@ -15,6 +15,7 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ImageImportActivity } from "@/components/Image/ImageImportActivity";
 import { ImageResourceTag } from "@/components/Image/ImageResourceTag";
+import { ImageSharing } from "@/components/Image/ImageSharing";
 import { Badge } from "@/components/ui/badge";
 import { imageOperatingSystem } from "@/lib/openstack/image-metadata";
 import { novaImageSource, soleNovaBootSnapshotId } from "@/lib/openstack/nova-image-source";
@@ -206,6 +207,16 @@ export function ImageDetailClient({
           <DetailField label="Created">{image.created_at}</DetailField>
           <DetailField label="Updated">{image.updated_at}</DetailField>
         </DetailSection>
+
+        {regionId && projectId && image.visibility === "shared" ? (
+          <ImageSharing
+            key={`${regionId}:${projectId}:${image.id}`}
+            imageId={image.id}
+            isOwner={isProjectOwnedImage(image, projectId)}
+            projectId={projectId}
+            regionId={regionId}
+          />
+        ) : null}
 
         {regionId && projectId && isProjectOwnedImage(image, projectId) ? (
           <ImageImportActivity
