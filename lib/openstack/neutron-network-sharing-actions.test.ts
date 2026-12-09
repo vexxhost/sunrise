@@ -4,6 +4,7 @@ import { defaultServicePolicy } from "@/lib/service-policy";
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
+  discoverNetworkCapabilities: vi.fn(),
   getServicePolicy: vi.fn(),
   openstackRequest: vi.fn(),
   executeOpenStackMutation: vi.fn(),
@@ -11,9 +12,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePolicy }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
+vi.mock("./capabilities-server", () => ({
+  discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
+  NEUTRON_ADDRESS_GROUP_EXTENSION: "address-group",
+  NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION: "rbac-address-group",
+  NEUTRON_RBAC_POLICIES_EXTENSION: "rbac-policies",
+}));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 
-import { changeNetworkProjectShare, listNetworkProjectShares, listOwnedNetworkGrantChoices } from "./neutron-network-sharing-actions";
+import { changeAddressGroupProjectShare, changeNetworkProjectShare, listAddressGroupProjectShares, listNetworkProjectShares, listOwnedAddressGroupGrantChoices, listOwnedNetworkGrantChoices } from "./neutron-rbac-sharing-actions";
 import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -356,5 +363,78 @@ describe("Neutron targeted network sharing", () => {
       method: "DELETE",
       path: `/v2.0/rbac-policies/${policyId}`,
     }));
+  });
+});
+
+describe("Neutron address group sharing", () => {
+  const group = { address_group: { id: networkId, project_id: scope.projectId } };
+  const groupPolicy = { ...policy, object_type: "address_group" };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useAdminScope();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["address-group", "rbac-address-group", "rbac-policies"] });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("lists only owned address groups and filters grants for the exact resource and shared action", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ address_groups: [{ ...group.address_group, name: "Owned" }, { id: otherNetworkId, project_id: otherProject }] })
+      .mockResolvedValueOnce(group)
+      .mockResolvedValueOnce({ rbac_policies: [groupPolicy, policy, { ...groupPolicy, action: "access_as_external" }] });
+    await expect(listOwnedAddressGroupGrantChoices(scope)).resolves.toMatchObject([{ id: networkId, name: "Owned" }]);
+    await expect(listAddressGroupProjectShares(scope, networkId)).resolves.toEqual({ shares: [{ id: policyId, targetProjectId: target }], sharedWithAll: false });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: expect.stringContaining("&object_type=address_group&") }));
+  });
+
+  it("writes a targeted address group grant with no network or gateway attributes", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(group).mockResolvedValueOnce({ rbac_policies: [policy] });
+    await expect(changeAddressGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: true });
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "POST",
+      body: { rbac_policy: { action: "access_as_shared", object_type: "address_group", object_id: networkId, target_tenant: target } },
+    }));
+    expect(transform({ rbac_policy: groupPolicy })).toBeNull();
+    expect(() => transform({ rbac_policy: policy })).toThrow();
+  });
+
+  it.each([revoke, retarget])("keeps native dependency checks for $kind", async (command) => {
+    mocks.openstackRequest.mockResolvedValueOnce(group);
+    if (command.kind === "retarget") mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [] });
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policy: groupPolicy });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: false, error: { code: "conflict", status: 409, message: "Conflict" } });
+    await expect(changeAddressGroupProjectShare(scope, networkId, command)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining("security group rules using this address group") },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: command.kind === "retarget" ? "PUT" : "DELETE",
+      path: `/v2.0/rbac-policies/${policyId}`,
+    }));
+  });
+
+  it("rejects unsupported, foreign, and wildcard grants before a write", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: ["address-group"] });
+    await expect(changeAddressGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: false });
+    mocks.openstackRequest.mockResolvedValueOnce({ address_group: { ...group.address_group, project_id: otherProject } });
+    await expect(changeAddressGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: false, error: { code: "permission-denied" } });
+    mocks.openstackRequest.mockResolvedValueOnce(group).mockResolvedValueOnce({ rbac_policy: { ...groupPolicy, target_tenant: "*" } });
+    await expect(changeAddressGroupProjectShare(scope, networkId, revoke)).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("works on ML2/OVN without the dedicated alias only when the scoped typed read succeeds", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["address-group", "rbac-policies"] });
+    const probe = `/v2.0/rbac-policies?project_id=${scope.projectId}&object_type=address_group&fields=object_type`;
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [{ object_type: "network" }] });
+    await expect(changeAddressGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: false });
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: probe }));
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [] })
+      .mockResolvedValueOnce(group).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeAddressGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: probe }));
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
   });
 });

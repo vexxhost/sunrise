@@ -16,9 +16,12 @@ import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-f
 import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
 import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
 import {
+  listAddressGroupProjectShares,
   listNetworkProjectShares,
+  listOwnedAddressGroupGrantChoices,
   listOwnedNetworkGrantChoices,
-} from "@/lib/openstack/neutron-network-sharing-actions";
+} from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkProjectAccess, NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import {
   listNovaNetworkCatalog,
@@ -122,6 +125,31 @@ export function ownedNetworkGrantChoicesQueryOptions(scope: NetworkSharingScope)
   });
 }
 
+export function ownedAddressGroupGrantChoicesQueryOptions(scope: NetworkSharingScope) {
+  return queryOptions({
+    queryKey: [scope.regionId, scope.projectId, "project-network-address-groups", "rbac-grant-catalog"],
+    queryFn: () => listOwnedAddressGroupGrantChoices(scope),
+    retry: false,
+  });
+}
+
+export function addressGroupProjectSharesQueryOptions(scope: NetworkSharingScope, id: string) {
+  return queryOptions({
+    queryKey: [scope.regionId, scope.projectId, "network-address-group", id, "project-shares"],
+    queryFn: () => listAddressGroupProjectShares(scope, id),
+    retry: false,
+  });
+}
+
+export function invalidateAddressGroupRbacQueries(queryClient: QueryClient, regionId: string, id: string) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [region, , resource, groupId] }) =>
+      region === regionId && (resource === NEUTRON_RBAC_INVENTORY_QUERY ||
+        resource === "network-address-groups" || resource === "project-network-address-groups" ||
+        (resource === "network-address-group" && groupId === id)),
+  });
+}
+
 export function networkProjectSharesQueryOptions(scope: NetworkSharingScope, networkId: string, access: NetworkProjectAccess) {
   return queryOptions({
     queryKey: [scope.regionId, scope.projectId, "network", networkId, "project-shares", access],
@@ -165,7 +193,7 @@ export function isOwnedAddressGroup(
   projectGroups: AddressGroup[],
 ) {
   if (group.project_id || group.tenant_id) {
-    return group.project_id === projectId || group.tenant_id === projectId;
+    return neutronResourceOwnedByProject(group, projectId);
   }
   return projectGroups.some((candidate) => candidate.id === group.id);
 }

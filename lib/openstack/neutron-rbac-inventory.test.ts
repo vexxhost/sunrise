@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  manageableNetworkRbacAccess,
+  manageableNeutronRbacAccess,
   type NeutronRbacPolicy,
 } from "./neutron-rbac-inventory";
 
@@ -21,21 +21,39 @@ const role = (name: string) => [{ id: `${name}-role`, name }];
 describe("RBAC inventory write affordances", () => {
   it("offers normal sharing to an owner member or admin and gateway access to admin only", () => {
     const gateway = { ...policy, action: "access_as_external" };
-    expect(manageableNetworkRbacAccess(policy, owner, role("member"))).toBe(
+    expect(manageableNeutronRbacAccess(policy, owner, role("member"))).toBe(
       "shared",
     );
-    expect(manageableNetworkRbacAccess(policy, owner, role("admin"))).toBe(
+    expect(manageableNeutronRbacAccess(policy, owner, role("admin"))).toBe(
       "shared",
     );
     expect(
-      manageableNetworkRbacAccess(policy, owner, role("reader")),
+      manageableNeutronRbacAccess(policy, owner, role("reader")),
     ).toBeNull();
     expect(
-      manageableNetworkRbacAccess(gateway, owner, role("member")),
+      manageableNeutronRbacAccess(gateway, owner, role("member")),
     ).toBeNull();
-    expect(manageableNetworkRbacAccess(gateway, owner, role("admin"))).toBe(
+    expect(manageableNeutronRbacAccess(gateway, owner, role("admin"))).toBe(
       "gateway",
     );
+  });
+
+  it("only offers address group sharing to its owner when supported, never gateway access", () => {
+    const group = { ...policy, objectType: "address_group" };
+    expect(
+      manageableNeutronRbacAccess(group, owner, role("member"), true),
+    ).toBe("shared");
+    expect(
+      manageableNeutronRbacAccess(group, target, role("admin"), true),
+    ).toBeNull();
+    expect(
+      manageableNeutronRbacAccess(
+        { ...group, action: "access_as_external" },
+        owner,
+        role("admin"),
+        true,
+      ),
+    ).toBeNull();
   });
 
   it.each([
@@ -50,7 +68,7 @@ describe("RBAC inventory write affordances", () => {
     "keeps wildcard, self, foreign, or unsupported policies read-only: %o",
     (patch) => {
       expect(
-        manageableNetworkRbacAccess(
+        manageableNeutronRbacAccess(
           { ...policy, ...patch },
           owner,
           role("admin"),

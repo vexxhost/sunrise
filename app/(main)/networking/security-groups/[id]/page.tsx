@@ -10,10 +10,10 @@ import { getSession } from "@/lib/session";
 import { SecurityGroupDetailClient } from "./SecurityGroupDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import {
   discoverNetworkCapabilities,
   NEUTRON_ADDRESS_GROUP_EXTENSION,
-  NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION,
   NEUTRON_SECURITY_GROUP_REMOTE_ADDRESS_GROUP_EXTENSION,
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
   NEUTRON_STATEFUL_SECURITY_GROUP_EXTENSION,
@@ -79,11 +79,11 @@ export default async function Page({
     remoteAddressGroupSupport,
   );
   const rbacSharingSupported =
-    extensionSupport(
+    addressGroupSupport.status !== "unsupported" &&
+    (await neutronAddressGroupRbacSupported(
+      { projectId: session.projectId, regionId: session.regionId },
       capabilities,
-      NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION,
-      "Address group sharing",
-    ).status !== "unsupported";
+    ));
   if (addressGroupSupport.status !== "unsupported") {
     await queryClient.prefetchQuery(
       addressGroupsQueryOptions(

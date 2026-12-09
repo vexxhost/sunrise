@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
 import { getServicePolicy } from "@/lib/deployment-config";
+import { discoverNetworkCapabilities } from "@/lib/openstack/capabilities-server";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
@@ -14,7 +15,9 @@ import {
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { executeOpenStackMutation } from "./mutations";
-import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { hasNeutronAdministratorRole, hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { assertOwnedNeutronAddressGroup } from "./neutron-address-group-ownership";
+import { neutronAddressGroupRbacSupported } from "./neutron-address-group-rbac-support";
 import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
 import {
   networkProjectAccess,
@@ -33,6 +36,8 @@ import { openstackRequest } from "./request-server";
 const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
 const networksPath = "/v2.0/networks";
+const addressGroupsPath = "/v2.0/address-groups";
+type GrantResource = "network" | "address_group";
 const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
@@ -45,13 +50,10 @@ const networkIdentity = z.object({
   "router:external": z.boolean().optional(),
 });
 const networkSchema = z.object({ network: networkIdentity });
-const grantCatalogSchema = z.object({
-  networks: z.array(networkIdentity.extend({
-    name: z.string().nullish(),
-    "router:external": z.boolean().nullish(),
-  })),
-  networks_links: z.unknown().optional(),
-});
+const grantChoicesSchema = z.array(networkIdentity.extend({
+  name: z.string().nullish(),
+  "router:external": z.boolean().nullish(),
+}));
 const policySchema = z.object({
   id: uuid,
   object_id: uuid,
@@ -108,14 +110,21 @@ async function assertNetworkOwner(
   }
 }
 
+async function assertAddressGroupSharingSupport(scope: NetworkSharingScope) {
+  if (!(await neutronAddressGroupRbacSupported(scope, await discoverNetworkCapabilities(scope.regionId)))) {
+    throw new OpenStackRequestError(404, "Address group sharing is unavailable in this region");
+  }
+}
+
 function policyShare(
   policy: z.infer<typeof policySchema>,
   scope: NetworkSharingScope,
   networkId: string,
   access: NetworkProjectAccess,
+  resource: GrantResource,
 ): NetworkProjectShare | null {
   if (
-    policy.object_type !== "network" ||
+    policy.object_type !== resource ||
     policy.object_id !== networkId ||
     policy.action !== policyActions[access] ||
     !neutronResourceOwnedByProject(policy, scope.projectId)
@@ -135,10 +144,11 @@ async function readShares(
   scope: NetworkSharingScope,
   networkId: string,
   access: NetworkProjectAccess,
+  resource: GrantResource,
 ): Promise<NetworkProjectShares> {
   const query = new URLSearchParams({
     project_id: scope.projectId,
-    object_type: "network",
+    object_type: resource,
     object_id: networkId,
     action: policyActions[access],
   });
@@ -146,7 +156,7 @@ async function readShares(
   const shares = new Map<string, NetworkProjectShare>();
   let sharedWithAll = false;
   for (const policy of payload.rbac_policies) {
-    const share = policyShare(policy, scope, networkId, access);
+    const share = policyShare(policy, scope, networkId, access, resource);
     if (!share) continue;
     if (share.targetProjectId === "*") sharedWithAll = true;
     else shares.set(share.id, share);
@@ -164,14 +174,19 @@ async function networkReadScope(expectedScope: NetworkSharingScope): Promise<Net
   return { projectId, regionId };
 }
 
-export async function listOwnedNetworkGrantChoices(expected: NetworkSharingScope): Promise<NetworkGrantChoice[]> {
+async function listOwnedGrantChoices(expected: NetworkSharingScope, resource: GrantResource): Promise<NetworkGrantChoice[]> {
   const scope = await networkReadScope(expected);
+  const addressGroup = resource === "address_group";
+  const path = addressGroup ? addressGroupsPath : networksPath;
+  const key = addressGroup ? "address_groups" : "networks";
+  if (addressGroup) await assertAddressGroupSharingSupport(scope);
   const query = new URLSearchParams({ project_id: scope.projectId, limit: "100", sort_key: "id", sort_dir: "asc" });
   const choices = new Map<string, NetworkGrantChoice>();
   const seen = new Set<string>();
   for (let pageIndex = 0; pageIndex < 25; pageIndex++) {
-    const page = grantCatalogSchema.parse(await read(scope, `${networksPath}?${query}`));
-    for (const network of page.networks) {
+    const page = z.record(z.string(), z.unknown()).parse(await read(scope, `${path}?${query}`));
+    const choicesPage = grantChoicesSchema.parse(page[key]);
+    for (const network of choicesPage) {
       if (!neutronResourceOwnedByProject(network, scope.projectId)) continue;
       choices.set(network.id, {
         id: network.id,
@@ -180,13 +195,21 @@ export async function listOwnedNetworkGrantChoices(expected: NetworkSharingScope
         "router:external": network["router:external"] ?? undefined,
       });
     }
-    const marker = neutronCatalogNextMarker(page.networks_links, networksPath, page.networks.at(-1)?.id);
+    const marker = neutronCatalogNextMarker(page[`${key}_links`], path, choicesPage.at(-1)?.id);
     if (!marker) return [...choices.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     if (seen.has(marker)) throw new Error("Repeated Neutron network catalog marker.");
     seen.add(marker);
     query.set("marker", marker);
   }
   throw new Error("Neutron network catalog exceeded its page budget.");
+}
+
+export async function listOwnedNetworkGrantChoices(expected: NetworkSharingScope) {
+  return listOwnedGrantChoices(expected, "network");
+}
+
+export async function listOwnedAddressGroupGrantChoices(expected: NetworkSharingScope) {
+  return listOwnedGrantChoices(expected, "address_group");
 }
 
 export async function listNetworkProjectShares(
@@ -198,14 +221,23 @@ export async function listNetworkProjectShares(
   const id = uuid.parse(networkId);
   const mode = networkProjectAccess.parse(access);
   await assertNetworkOwner(scope, id, mode);
-  return readShares(scope, id, mode);
+  return readShares(scope, id, mode, "network");
 }
 
-export async function changeNetworkProjectShare(
+export async function listAddressGroupProjectShares(expectedScope: NetworkSharingScope, groupId: string) {
+  const scope = await networkReadScope(expectedScope);
+  const id = uuid.parse(groupId);
+  await assertAddressGroupSharingSupport(scope);
+  await assertOwnedNeutronAddressGroup(scope.regionId, scope.projectId, id);
+  return readShares(scope, id, "shared", "address_group");
+}
+
+async function changeProjectShare(
   expectedScope: NetworkSharingScope,
   networkId: string,
   input: NetworkProjectShareChange,
-  access: NetworkProjectAccess = "shared",
+  access: NetworkProjectAccess,
+  resource: GrantResource,
 ): Promise<MutationResult<null>> {
   const guarded = await guardMutationContext(expectedScope);
   if (!guarded.ok) return guarded.result;
@@ -213,12 +245,14 @@ export async function changeNetworkProjectShare(
   const id = uuid.safeParse(networkId);
   const change = changeSchema.safeParse(input);
   const mode = networkProjectAccess.safeParse(access);
+  const addressGroup = resource === "address_group";
+  const label = addressGroup ? "address group" : "network";
   const validation = (message: string) => mutationFailure(
     { code: "validation-failed", message, retryable: false },
     guarded.context.scope,
   );
   if (!id.success || !change.success || !mode.success) {
-    return validation("Choose a valid network, access type, and target project.");
+    return validation(`Choose a valid ${label}, access type, and target project.`);
   }
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
     return mutationFailure(
@@ -228,18 +262,21 @@ export async function changeNetworkProjectShare(
   }
   const scope = { projectId, regionId };
   const gateway = mode.data === "gateway";
-  if (gateway && !hasNeutronAdministratorRole((await getSession()).keystoneProjectRoles)) {
-    return mutationFailure(mutationErrorForStatus(403, "manage gateway access"), scope);
+  if (gateway || addressGroup) {
+    const { keystoneProjectRoles } = await getSession();
+    if (gateway ? !hasNeutronAdministratorRole(keystoneProjectRoles) : !hasNeutronNetworkSharingRole(keystoneProjectRoles)) {
+      return mutationFailure(mutationErrorForStatus(403, gateway ? "manage gateway access" : "manage address group sharing"), scope);
+    }
   }
   const command = change.data;
   if (sameProject(command.targetProjectId, projectId)) {
-    return validation("Choose a project other than the network owner.");
+    return validation(`Choose a project other than the ${label} owner.`);
   }
   const replacement = command.kind === "retarget"
     ? normalizeMutationProjectId(command.newTargetProjectId)
     : undefined;
   if (replacement && sameProject(replacement, projectId)) {
-    return validation("Choose a project other than the network owner.");
+    return validation(`Choose a project other than the ${label} owner.`);
   }
   if (replacement && sameProject(replacement, command.targetProjectId)) {
     return validation("Choose a different target project.");
@@ -248,18 +285,21 @@ export async function changeNetworkProjectShare(
     ? "change the target project"
     : gateway
       ? (command.kind === "grant" ? "grant gateway access" : "revoke gateway access")
-      : (command.kind === "grant" ? "share this network" : "revoke this network share");
+      : (command.kind === "grant" ? `share this ${label}` : `revoke this ${label} share`);
 
   try {
-    await assertNetworkOwner(scope, id.data, mode.data);
+    if (addressGroup) {
+      await assertAddressGroupSharingSupport(scope);
+      await assertOwnedNeutronAddressGroup(regionId, projectId, id.data);
+    } else await assertNetworkOwner(scope, id.data, mode.data);
+    const networkPaths = ["/networking/networks", "/networking/networks/shared", `/networking/networks/${id.data}`];
+    const groupPaths = ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"];
     const mutation = {
       ...service,
       scope,
       actionLabel: verb,
       invalidates: [
-        "/networking/networks",
-        "/networking/networks/shared",
-        `/networking/networks/${id.data}`,
+        ...(addressGroup ? groupPaths : networkPaths),
         "/networking/rbac-policies",
         ...(gateway ? ["/networking/routers", "/networking/floating-ips"] : []),
       ],
@@ -268,11 +308,11 @@ export async function changeNetworkProjectShare(
     const grantTarget = normalizeMutationProjectId(command.targetProjectId);
     const newTarget = command.kind === "grant" ? grantTarget : replacement;
     if (newTarget) {
-      const { shares } = await readShares(scope, id.data, mode.data);
+      const { shares } = await readShares(scope, id.data, mode.data, resource);
       if (shares.some((share) => sameProject(share.targetProjectId, newTarget))) {
         return validation(gateway
           ? "That project already has an explicit gateway grant."
-          : "This network is already shared with that project.");
+          : `This ${label} is already shared with that project.`);
       }
     }
     if (command.kind === "grant") {
@@ -281,16 +321,16 @@ export async function changeNetworkProjectShare(
         method: "POST",
         path: policiesPath,
         body: { rbac_policy: {
-          object_type: "network",
+          object_type: resource,
           object_id: id.data,
           action: policyActions[mode.data],
           // target_tenant is the original wire field, retained by Neutron 2025.2.
           target_tenant: grantTarget,
         } },
-        successMessage: gateway ? "Gateway access granted." : "Network shared.",
+        successMessage: gateway ? "Gateway access granted." : addressGroup ? "Address group shared." : "Network shared.",
         transform: (payload) => {
           const { rbac_policy: created } = onePolicySchema.parse(payload);
-          const share = policyShare(created, scope, id.data, mode.data);
+          const share = policyShare(created, scope, id.data, mode.data, resource);
           if (!share || !sameProject(share.targetProjectId, grantTarget)) {
             throw new OpenStackPayloadError("Unexpected Neutron RBAC create response");
           }
@@ -301,12 +341,12 @@ export async function changeNetworkProjectShare(
 
     const path = `${policiesPath}/${command.policyId}`;
     const { rbac_policy: policy } = onePolicySchema.parse(await read(scope, path));
-    const share = policyShare(policy, scope, id.data, mode.data);
+    const share = policyShare(policy, scope, id.data, mode.data, resource);
     if (
       share?.id !== command.policyId ||
       !sameProject(share.targetProjectId, command.targetProjectId)
     ) {
-      return validation("This grant no longer matches the selected network and project. Refresh and try again.");
+      return validation(`This grant no longer matches the selected ${label} and project. Refresh and try again.`);
     }
     const result = replacement
       ? await executeOpenStackMutation({
@@ -317,7 +357,7 @@ export async function changeNetworkProjectShare(
           successMessage: "Target project changed.",
           transform: (payload) => {
             const { rbac_policy: updated } = onePolicySchema.parse(payload);
-            const updatedShare = policyShare(updated, scope, id.data, mode.data);
+            const updatedShare = policyShare(updated, scope, id.data, mode.data, resource);
             if (updatedShare?.id !== command.policyId || !sameProject(updatedShare.targetProjectId, replacement)) {
               throw new OpenStackPayloadError("Unexpected Neutron RBAC update response");
             }
@@ -328,7 +368,7 @@ export async function changeNetworkProjectShare(
           ...mutation,
           method: "DELETE",
           path,
-          successMessage: gateway ? "Gateway access revoked." : "Network sharing revoked.",
+          successMessage: gateway ? "Gateway access revoked." : addressGroup ? "Address group sharing revoked." : "Network sharing revoked.",
         });
     if (!result.ok && result.error.status === 409) {
       const blocked = replacement ? "Neutron blocked the target change." : "Neutron blocked revocation.";
@@ -336,7 +376,9 @@ export async function changeNetworkProjectShare(
         ...result.error,
         message: gateway
           ? `${blocked} Check for router gateways still using this network, then try again.`
-          : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
+          : addressGroup
+            ? `${blocked} Check whether the current target project still has security group rules using this address group.`
+            : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
       }, scope);
     }
     return result;
@@ -350,10 +392,23 @@ export async function changeNetworkProjectShare(
         code: "service-error",
         message: gateway
           ? "Could not verify gateway access with Neutron. Refresh and try again."
-          : "Could not verify network sharing with Neutron. Refresh and try again.",
+          : `Could not verify ${label} sharing with Neutron. Refresh and try again.`,
         retryable: true,
       },
       scope,
     );
   }
+}
+
+export async function changeNetworkProjectShare(
+  expectedScope: NetworkSharingScope,
+  networkId: string,
+  input: NetworkProjectShareChange,
+  access: NetworkProjectAccess = "shared",
+) {
+  return changeProjectShare(expectedScope, networkId, input, access, "network");
+}
+
+export async function changeAddressGroupProjectShare(expectedScope: NetworkSharingScope, groupId: string, input: NetworkProjectShareChange) {
+  return changeProjectShare(expectedScope, groupId, input, "shared", "address_group");
 }

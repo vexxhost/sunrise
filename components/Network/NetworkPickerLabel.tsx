@@ -4,15 +4,20 @@ import { normalizeMutationProjectId } from "@/lib/mutations";
 import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 import type { Network } from "@/types/openstack";
 
-type PickerNetwork = Pick<Network, "id" | "name"> &
-  Partial<Pick<Network, "project_id" | "tenant_id">>;
+type PickerNetwork = Pick<Network, "id"> & { name: string | null } & Partial<
+    Pick<Network, "project_id" | "tenant_id">
+  >;
 
 export function NetworkPickerLabel({
   network,
   fullId = false,
+  unnamed = "Unnamed network",
+  detail,
 }: {
   network: PickerNetwork;
   fullId?: boolean;
+  unnamed?: string;
+  detail?: string;
 }) {
   const { projects } = useCloudContext();
   const projectId = network.project_id?.trim();
@@ -24,19 +29,20 @@ export function NetworkPickerLabel({
       normalizeMutationProjectId(tenantId)
       ? undefined
       : projectId || tenantId;
-  const name = network.name?.trim() || "Unnamed network";
+  const name = network.name?.trim() || unnamed;
   const owner = resourcePickerOwnerLabel(ownerId, projects);
+  const metadata = detail ? `${owner} · ${detail}` : owner;
 
   return (
     <span
       className="block min-w-0 text-left"
-      title={`${name}\n${owner}\n${network.id}`}
+      title={`${name}\n${metadata}\n${network.id}`}
     >
       {fullId ? (
         <>
           <span className="block [overflow-wrap:anywhere]">{name}</span>
           <span className="flex flex-wrap gap-x-2 text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">
-            <span>{owner}</span>
+            <span>{metadata}</span>
             <span className="font-mono">{network.id}</span>
           </span>
         </>
@@ -50,7 +56,7 @@ export function NetworkPickerLabel({
             </span>
           </span>
           <span className="block truncate text-xs font-normal text-muted-foreground">
-            {owner}
+            {metadata}
           </span>
         </>
       )}
@@ -61,13 +67,17 @@ export function NetworkPickerLabel({
 export function NetworkPickerSelectItem({
   network,
   value = network.id,
+  unnamed,
+  detail,
 }: {
   network: PickerNetwork;
   value?: string;
+  unnamed?: string;
+  detail?: string;
 }) {
   return (
     <SelectItem className="[&>span:last-child]:min-w-0" value={value}>
-      <NetworkPickerLabel network={network} />
+      <NetworkPickerLabel network={network} unnamed={unnamed} detail={detail} />
     </SelectItem>
   );
 }

@@ -2712,6 +2712,9 @@ describe("Neutron mutation actions", () => {
   });
 
   it("maps address group lifecycle operations to their Neutron APIs", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      address_group: { id: "group-a", project_id: scope.projectId },
+    });
     await createAddressGroupAction(scope, {
       name: "trusted-clients",
       description: "Known client networks",
@@ -2777,6 +2780,30 @@ describe("Neutron mutation actions", () => {
         path: "/v2.0/address-groups/group-a",
       }),
     );
+  });
+
+  it("keeps shared address group content read-only even with a scoped admin", async () => {
+    mocks.openstackRequest.mockResolvedValue({ address_group: { id: "group-a", project_id: "different-project" } });
+    const addresses = { addresses: ["192.0.2.0/24"] };
+    for (const result of [
+      await updateAddressGroupAction(scope, "group-a", { name: "changed", description: "" }),
+      await addAddressGroupAddressesAction(scope, "group-a", addresses),
+      await removeAddressGroupAddressesAction(scope, "group-a", addresses),
+      await deleteAddressGroupAction(scope, "group-a"),
+    ]) expect(result).toMatchObject({ ok: false, error: { code: "permission-denied", message: expect.stringContaining("owning project") } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(4);
+  });
+
+  it("confirms address group ownership through an exact, project-filtered list when detail omits it", async () => {
+    const detail = { address_group: { id: "group-a", tenant_id: "" } };
+    mocks.openstackRequest.mockResolvedValueOnce(detail).mockResolvedValueOnce({ address_groups: [{ id: "group-a", project_id: scope.projectId }] });
+    await expect(deleteAddressGroupAction(scope, "group-a")).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: `/v2.0/address-groups?id=group-a&project_id=${scope.projectId}` }));
+
+    mocks.openstackRequest.mockResolvedValueOnce(detail).mockResolvedValueOnce({ address_groups: [{ id: "group-a", project_id: "other" }, { id: "group-b", project_id: scope.projectId }] });
+    await expect(deleteAddressGroupAction(scope, "group-a")).resolves.toMatchObject({ ok: false, error: { code: "permission-denied" } });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
   });
 
   it("rejects invalid, duplicate, and unsupported address groups", async () => {

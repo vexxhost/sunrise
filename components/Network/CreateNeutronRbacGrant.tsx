@@ -22,22 +22,30 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  addressGroupProjectSharesQueryOptions,
+  invalidateAddressGroupRbacQueries,
   invalidateNetworkRbacQueries,
   networkProjectSharesQueryOptions,
+  ownedAddressGroupGrantChoicesQueryOptions,
   ownedNetworkGrantChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import { changeNetworkProjectShare } from "@/lib/openstack/neutron-network-sharing-actions";
+import {
+  changeAddressGroupProjectShare,
+  changeNetworkProjectShare,
+} from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
 
-export function CreateNetworkRbacGrant({
+export function CreateNeutronRbacGrant({
+  canShareAddressGroups,
   canGrantGateway,
   scope,
 }: {
+  canShareAddressGroups: boolean;
   canGrantGateway: boolean;
   scope: NetworkSharingScope;
 }) {
@@ -45,6 +53,7 @@ export function CreateNetworkRbacGrant({
   const queryClient = useQueryClient();
   const field = useId();
   const [open, setOpen] = useState(false);
+  const [type, setType] = useState<"network" | "address_group">("network");
   const [access, setAccess] = useState<NetworkProjectAccess>("shared");
   const [networkId, setNetworkId] = useState("");
   const [selection, setSelection] = useState("");
@@ -52,18 +61,31 @@ export function CreateNetworkRbacGrant({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
-  const networks = useQuery({
-    ...ownedNetworkGrantChoicesQueryOptions(scope),
+  const addressGroup = type === "address_group";
+  const resourceLabel = addressGroup ? "Address group" : "Network";
+  const resourceName = addressGroup ? "address group" : "network";
+  const resourcePlaceholder = addressGroup
+    ? "Select an address group"
+    : "Select a network";
+  const title = canShareAddressGroups
+    ? "Create RBAC grant"
+    : "Create network grant";
+  const catalog = useQuery({
+    ...(addressGroup
+      ? ownedAddressGroupGrantChoicesQueryOptions(scope)
+      : ownedNetworkGrantChoicesQueryOptions(scope)),
     enabled: open,
   });
-  const gateway = access === "gateway";
-  const choices = (networks.data ?? []).filter(
+  const gateway = !addressGroup && access === "gateway";
+  const choices = (catalog.data ?? []).filter(
     (network) => !gateway || typeof network["router:external"] === "boolean",
   );
   const selected = choices.find(({ id }) => id === networkId);
   const shares = useQuery({
-    ...networkProjectSharesQueryOptions(scope, selected?.id ?? "", access),
-    enabled: open && !!selected && !networks.isError,
+    ...(addressGroup
+      ? addressGroupProjectSharesQueryOptions(scope, selected?.id ?? "")
+      : networkProjectSharesQueryOptions(scope, selected?.id ?? "", access)),
+    enabled: open && !!selected && !catalog.isError,
   });
 
   const normalize = normalizeMutationProjectId;
@@ -90,13 +112,13 @@ export function CreateNetworkRbacGrant({
     : !target.success
       ? "Enter a valid Keystone project ID."
       : targetId === ownerId
-        ? "Choose a project other than the network owner."
+        ? `Choose a project other than the ${resourceName} owner.`
         : existing.has(targetId)
           ? "That project already has this grant."
           : "";
   const ready =
-    networks.isSuccess &&
-    !networks.isFetching &&
+    catalog.isSuccess &&
+    !catalog.isFetching &&
     !!selected &&
     shares.isSuccess &&
     !shares.isFetching;
@@ -109,6 +131,7 @@ export function CreateNetworkRbacGrant({
 
   function show(next: boolean) {
     setOpen(next);
+    setType("network");
     setAccess("shared");
     setNetworkId("");
     resetTarget();
@@ -128,20 +151,25 @@ export function CreateNetworkRbacGrant({
     setError("");
     start(async () => {
       try {
-        const result = await changeNetworkProjectShare(
-          scope,
-          selected.id,
-          { kind: "grant", targetProjectId: target.data },
-          access,
-        );
+        const grant = { kind: "grant", targetProjectId: target.data } as const;
+        const result = addressGroup
+          ? await changeAddressGroupProjectShare(scope, selected.id, grant)
+          : await changeNetworkProjectShare(scope, selected.id, grant, access);
         if (result.ok) {
           show(false);
-          await invalidateNetworkRbacQueries(
-            queryClient,
-            scope.regionId,
-            selected.id,
-            access,
-          );
+          if (addressGroup)
+            await invalidateAddressGroupRbacQueries(
+              queryClient,
+              scope.regionId,
+              selected.id,
+            );
+          else
+            await invalidateNetworkRbacQueries(
+              queryClient,
+              scope.regionId,
+              selected.id,
+              access,
+            );
         } else {
           setError(result.error.message);
         }
@@ -158,13 +186,17 @@ export function CreateNetworkRbacGrant({
   return (
     <>
       <Button type="button" onClick={() => show(true)}>
-        <Plus /> Create network grant
+        <Plus /> {title}
       </Button>
       {open ? (
         <MutationConfirmationDialog
           open
-          title="Create network grant"
-          description="Grant another project access to a network owned by this project."
+          title={title}
+          description={
+            addressGroup
+              ? "Allow another project to reference an owned address group in security group rules."
+              : "Grant another project access to a network owned by this project."
+          }
           confirmLabel="Create grant"
           pending={pending}
           confirmDisabled={!ready || !target.success || !!targetError}
@@ -175,7 +207,30 @@ export function CreateNetworkRbacGrant({
           error={error || targetError}
         >
           <div className="min-w-0 space-y-4">
-            {canGrantGateway ? (
+            {canShareAddressGroups ? (
+              <div className="space-y-1.5">
+                <Label htmlFor={`${field}-type`}>Resource type</Label>
+                <Select
+                  value={type}
+                  onValueChange={(next: typeof type) => {
+                    setType(next);
+                    setAccess("shared");
+                    setNetworkId("");
+                    resetTarget();
+                  }}
+                  disabled={pending}
+                >
+                  <SelectTrigger id={`${field}-type`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="network">Network</SelectItem>
+                    <SelectItem value="address_group">Address group</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+            {canGrantGateway && !addressGroup ? (
               <div className="space-y-1.5">
                 <Label htmlFor={`${field}-access`}>Access type</Label>
                 <Select
@@ -204,21 +259,21 @@ export function CreateNetworkRbacGrant({
               </div>
             ) : null}
             <div className="space-y-1.5">
-              <Label htmlFor={`${field}-network`}>Network</Label>
+              <Label htmlFor={`${field}-network`}>{resourceLabel}</Label>
               <Select
                 value={selected?.id ?? ""}
                 onValueChange={(next) => {
                   setNetworkId(next);
                   resetTarget();
                 }}
-                disabled={pending || !networks.isSuccess || !choices.length}
+                disabled={pending || !catalog.isSuccess || !choices.length}
               >
                 <SelectTrigger className="h-14" id={`${field}-network`}>
                   <SelectValue
                     placeholder={
-                      networks.isPending
-                        ? "Loading networks"
-                        : "Select a network"
+                      catalog.isPending
+                        ? "Loading resources"
+                        : resourcePlaceholder
                     }
                   />
                 </SelectTrigger>
@@ -227,37 +282,40 @@ export function CreateNetworkRbacGrant({
                     <NetworkPickerSelectItem
                       key={network.id}
                       network={network}
+                      unnamed={
+                        addressGroup ? "Unnamed address group" : undefined
+                      }
                     />
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            {networks.isError || (selected && shares.isError) ? (
+            {catalog.isError || (selected && shares.isError) ? (
               <div className="flex flex-wrap items-start gap-2">
                 <MutationAlert>
-                  {networks.isError
-                    ? "Could not load owned networks."
-                    : "Could not verify existing grants for this network."}
+                  {catalog.isError
+                    ? `Could not load owned ${resourceName}s.`
+                    : `Could not verify existing grants for this ${resourceName}.`}
                 </MutationAlert>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  loading={networks.isFetching || shares.isFetching}
+                  loading={catalog.isFetching || shares.isFetching}
                   onClick={() =>
-                    void (networks.isError
-                      ? networks.refetch()
+                    void (catalog.isError
+                      ? catalog.refetch()
                       : shares.refetch())
                   }
                 >
                   <RefreshCw /> Retry
                 </Button>
               </div>
-            ) : networks.isSuccess && !choices.length ? (
+            ) : catalog.isSuccess && !choices.length ? (
               <p role="status" className="text-sm text-muted-foreground">
                 {gateway
                   ? "No owned networks report external gateway support."
-                  : "This project does not own any networks."}
+                  : `This project does not own any ${resourceName}s.`}
               </p>
             ) : selected ? (
               shares.isPending ? (
@@ -270,7 +328,7 @@ export function CreateNetworkRbacGrant({
                     <MutationAlert variant="info">
                       {gateway
                         ? "All projects already have gateway access."
-                        : "This network is already shared with all projects."}{" "}
+                        : `This ${resourceName} is already shared with all projects.`}{" "}
                       This grant will not restrict that access.
                     </MutationAlert>
                   ) : gateway ? (

@@ -17,9 +17,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { invalidateNetworkRbacQueries } from "@/hooks/queries/useNetworks";
+import {
+  invalidateAddressGroupRbacQueries,
+  invalidateNetworkRbacQueries,
+} from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import { changeNetworkProjectShare } from "@/lib/openstack/neutron-network-sharing-actions";
+import {
+  changeAddressGroupProjectShare,
+  changeNetworkProjectShare,
+} from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
@@ -28,7 +34,7 @@ import {
 } from "@/lib/openstack/neutron-network-sharing";
 import type { NeutronRbacPolicy } from "@/lib/openstack/neutron-rbac-inventory";
 
-export function NetworkRbacPolicyActions({
+export function NeutronRbacPolicyActions({
   access,
   policy,
   scope,
@@ -53,6 +59,7 @@ export function NetworkRbacPolicyActions({
   const normalize = normalizeMutationProjectId;
   const active = normalize(scope.projectId);
   const subject = dialog?.policy ?? policy;
+  const addressGroup = subject.objectType === "address_group";
   const current = normalize(subject.targetProjectId);
   const currentName =
     projects.find(({ id }) => normalize(id) === current)?.name ||
@@ -76,15 +83,22 @@ export function NetworkRbacPolicyActions({
     : !target.success
       ? "Enter a valid Keystone project ID."
       : normalize(target.data) === active
-        ? "Choose a project other than the network owner."
+        ? `Choose a project other than the ${addressGroup ? "address group" : "network"} owner.`
         : normalize(target.data) === current
           ? "Choose a different target project."
           : "";
   const retarget = dialog?.kind === "retarget";
   const gateway = (dialog?.access ?? access) === "gateway";
+  const accessLabel = gateway
+    ? "Gateway access"
+    : addressGroup
+      ? "Address group sharing"
+      : "Network sharing";
   const revokeLabel = gateway
     ? "Revoke gateway access"
-    : "Revoke network sharing";
+    : addressGroup
+      ? "Revoke address group sharing"
+      : "Revoke network sharing";
 
   function show(next: "retarget" | "revoke" | null) {
     setDialog(next && { kind: next, policy, access });
@@ -112,20 +126,34 @@ export function NetworkRbacPolicyActions({
     setError("");
     start(async () => {
       try {
-        const result = await changeNetworkProjectShare(
-          scope,
-          dialog.policy.objectId,
-          change,
-          dialog.access,
-        );
+        const result =
+          dialog.policy.objectType === "address_group"
+            ? await changeAddressGroupProjectShare(
+                scope,
+                dialog.policy.objectId,
+                change,
+              )
+            : await changeNetworkProjectShare(
+                scope,
+                dialog.policy.objectId,
+                change,
+                dialog.access,
+              );
         if (result.ok) {
           show(null);
-          await invalidateNetworkRbacQueries(
-            queryClient,
-            scope.regionId,
-            dialog.policy.objectId,
-            dialog.access,
-          );
+          if (dialog.policy.objectType === "address_group")
+            await invalidateAddressGroupRbacQueries(
+              queryClient,
+              scope.regionId,
+              dialog.policy.objectId,
+            );
+          else
+            await invalidateNetworkRbacQueries(
+              queryClient,
+              scope.regionId,
+              dialog.policy.objectId,
+              dialog.access,
+            );
         } else {
           setError(result.error.message);
         }
@@ -148,7 +176,7 @@ export function NetworkRbacPolicyActions({
             size="icon-sm"
             variant="ghost"
             title="Policy actions"
-            aria-label={`${gateway ? "Gateway access" : "Network sharing"} actions for ${resourceName}: ${currentName}`}
+            aria-label={`${accessLabel} actions for ${resourceName}: ${currentName}`}
             disabled={pending}
           >
             <Ellipsis />
@@ -180,7 +208,7 @@ export function NetworkRbacPolicyActions({
           description={
             retarget ? (
               <>
-                Move {gateway ? "gateway access" : "network sharing"} for{" "}
+                Move {accessLabel.toLowerCase()} for{" "}
                 <strong className="break-all">{resourceName}</strong> from{" "}
                 <strong className="break-all">{currentName}</strong> to another
                 project. The current project loses this grant; other grants are
@@ -188,7 +216,7 @@ export function NetworkRbacPolicyActions({
               </>
             ) : (
               <>
-                Remove {gateway ? "gateway access" : "network sharing"} for{" "}
+                Remove {accessLabel.toLowerCase()} for{" "}
                 <strong className="break-all">{currentName}</strong> on{" "}
                 <strong className="break-all">{resourceName}</strong>. Other
                 grants may still allow access.
