@@ -15,10 +15,12 @@ import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
 import {
   networkProjectAccess,
   networkProjectPolicyActions,
   networkShareProjectId,
+  type NetworkGrantChoice,
   type NetworkProjectAccess,
   type NetworkProjectShare,
   type NetworkProjectShares,
@@ -30,18 +32,25 @@ import { openstackRequest } from "./request-server";
 
 const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
+const networksPath = "/v2.0/networks";
 const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 };
-const networkSchema = z.object({
-  network: z.object({
-    id: uuid,
-    ...projectFields,
-    "router:external": z.boolean().optional(),
-  }),
+const networkIdentity = z.object({
+  id: uuid,
+  ...projectFields,
+  "router:external": z.boolean().optional(),
+});
+const networkSchema = z.object({ network: networkIdentity });
+const grantCatalogSchema = z.object({
+  networks: z.array(networkIdentity.extend({
+    name: z.string().nullish(),
+    "router:external": z.boolean().nullish(),
+  })),
+  networks_links: z.unknown().optional(),
 });
 const policySchema = z.object({
   id: uuid,
@@ -87,7 +96,7 @@ async function assertNetworkOwner(
   networkId: string,
   access: NetworkProjectAccess,
 ) {
-  const payload = networkSchema.safeParse(await read(scope, `/v2.0/networks/${networkId}`));
+  const payload = networkSchema.safeParse(await read(scope, `${networksPath}/${networkId}`));
   if (!payload.success || payload.data.network.id !== networkId) {
     throw new OpenStackPayloadError("Invalid Neutron network response");
   }
@@ -145,18 +154,47 @@ async function readShares(
   return { shares: [...shares.values()], sharedWithAll };
 }
 
-export async function listNetworkProjectShares(
-  expectedScope: NetworkSharingScope,
-  networkId: string,
-  access: NetworkProjectAccess = "shared",
-): Promise<NetworkProjectShares> {
+async function networkReadScope(expectedScope: NetworkSharingScope): Promise<NetworkSharingScope> {
   const guarded = await guardMutationContext(expectedScope);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
   const { projectId, regionId } = guarded.context.scope;
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
     throw new Error("Networking is unavailable in this region.");
   }
-  const scope = { projectId, regionId };
+  return { projectId, regionId };
+}
+
+export async function listOwnedNetworkGrantChoices(expected: NetworkSharingScope): Promise<NetworkGrantChoice[]> {
+  const scope = await networkReadScope(expected);
+  const query = new URLSearchParams({ project_id: scope.projectId, limit: "100", sort_key: "id", sort_dir: "asc" });
+  const choices = new Map<string, NetworkGrantChoice>();
+  const seen = new Set<string>();
+  for (let pageIndex = 0; pageIndex < 25; pageIndex++) {
+    const page = grantCatalogSchema.parse(await read(scope, `${networksPath}?${query}`));
+    for (const network of page.networks) {
+      if (!neutronResourceOwnedByProject(network, scope.projectId)) continue;
+      choices.set(network.id, {
+        id: network.id,
+        name: network.name?.trim() ?? "",
+        project_id: scope.projectId,
+        "router:external": network["router:external"] ?? undefined,
+      });
+    }
+    const marker = neutronCatalogNextMarker(page.networks_links, networksPath, page.networks.at(-1)?.id);
+    if (!marker) return [...choices.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    if (seen.has(marker)) throw new Error("Repeated Neutron network catalog marker.");
+    seen.add(marker);
+    query.set("marker", marker);
+  }
+  throw new Error("Neutron network catalog exceeded its page budget.");
+}
+
+export async function listNetworkProjectShares(
+  expectedScope: NetworkSharingScope,
+  networkId: string,
+  access: NetworkProjectAccess = "shared",
+): Promise<NetworkProjectShares> {
+  const scope = await networkReadScope(expectedScope);
   const id = uuid.parse(networkId);
   const mode = networkProjectAccess.parse(access);
   await assertNetworkOwner(scope, id, mode);
@@ -227,7 +265,8 @@ export async function changeNetworkProjectShare(
       ],
       transform: () => null,
     };
-    const newTarget = command.kind === "grant" ? command.targetProjectId : replacement;
+    const grantTarget = normalizeMutationProjectId(command.targetProjectId);
+    const newTarget = command.kind === "grant" ? grantTarget : replacement;
     if (newTarget) {
       const { shares } = await readShares(scope, id.data, mode.data);
       if (shares.some((share) => sameProject(share.targetProjectId, newTarget))) {
@@ -246,9 +285,17 @@ export async function changeNetworkProjectShare(
           object_id: id.data,
           action: policyActions[mode.data],
           // target_tenant is the original wire field, retained by Neutron 2025.2.
-          target_tenant: command.targetProjectId,
+          target_tenant: grantTarget,
         } },
         successMessage: gateway ? "Gateway access granted." : "Network shared.",
+        transform: (payload) => {
+          const { rbac_policy: created } = onePolicySchema.parse(payload);
+          const share = policyShare(created, scope, id.data, mode.data);
+          if (!share || !sameProject(share.targetProjectId, grantTarget)) {
+            throw new OpenStackPayloadError("Unexpected Neutron RBAC create response");
+          }
+          return null;
+        },
       });
     }
 

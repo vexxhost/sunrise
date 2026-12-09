@@ -13,7 +13,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePo
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 
-import { changeNetworkProjectShare, listNetworkProjectShares } from "./neutron-network-sharing-actions";
+import { changeNetworkProjectShare, listNetworkProjectShares, listOwnedNetworkGrantChoices } from "./neutron-network-sharing-actions";
 import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -111,6 +111,46 @@ describe("Neutron targeted network sharing", () => {
         target_tenant: target,
       } },
     }));
+  });
+
+  it("normalizes a dashed project ID for grant creation and verifies the returned policy matches", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeNetworkProjectShare(scope, networkId, { ...grant, targetProjectId: "22222222-3333-4444-8555-666666666666" })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      body: { rbac_policy: { action: "access_as_shared", object_type: "network", object_id: networkId, target_tenant: target } },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ rbac_policy: policy })).toBeNull();
+    expect(() => transform({ rbac_policy: { ...policy, target_tenant: otherProject } })).toThrow("Unexpected Neutron RBAC create response");
+    expect(() => transform({ rbac_policy: gatewayPolicy })).toThrow("Unexpected Neutron RBAC create response");
+  });
+
+  it("lists only validated owned networks, including legacy owner fields, across catalog pages", async () => {
+    const foreign = { id: otherNetworkId, name: "Foreign network", project_id: otherProject, "router:external": true };
+    const owned = { ...network.network, name: " Owned ", "router:external": false };
+    const legacy = { id: policyId, name: "Legacy", tenant_id: scope.projectId, "router:external": null };
+    mocks.openstackRequest.mockResolvedValueOnce({
+      networks: [owned, foreign],
+      networks_links: [{ rel: "next", href: `https://alternate.invalid/network/v2.0/networks?marker=${otherNetworkId}&project_id=${otherProject}` }],
+    }).mockResolvedValueOnce({ networks: [legacy, owned, { ...foreign, project_id: scope.projectId, tenant_id: otherProject }] });
+    await expect(listOwnedNetworkGrantChoices(scope)).resolves.toEqual([
+      { id: policyId, name: "Legacy", project_id: scope.projectId, "router:external": undefined },
+      { id: networkId, name: "Owned", project_id: scope.projectId, "router:external": false },
+    ]);
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `/v2.0/networks?project_id=${scope.projectId}&limit=100&sort_key=id&sort_dir=asc&marker=${otherNetworkId}`,
+      errorMode: "throw",
+    }));
+  });
+
+  it("reports an unavailable or repeated catalog rather than presenting it as empty", async () => {
+    const page = { networks: [network.network], networks_links: [{ rel: "next", href: `/v2.0/networks?marker=${networkId}` }] };
+    mocks.openstackRequest.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+    await expect(listOwnedNetworkGrantChoices(scope)).rejects.toThrow("Repeated Neutron network catalog marker");
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(listOwnedNetworkGrantChoices(scope)).rejects.toMatchObject({ status: 403 });
+    await expect(listOwnedNetworkGrantChoices({ ...scope, projectId: otherProject })).rejects.toThrow();
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(3);
   });
 
   it.each(["*", "not-a-project-id", scope.projectId])("never grants an invalid or self target: %s", async (targetProjectId) => {

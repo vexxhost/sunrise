@@ -23,6 +23,13 @@ export type NetworkProjectShares = {
   sharedWithAll: boolean;
 };
 
+export type NetworkGrantChoice = {
+  id: string;
+  name: string;
+  project_id: string;
+  "router:external"?: boolean;
+};
+
 export type NetworkProjectShareChange =
   | { kind: "grant"; targetProjectId: string }
   | { kind: "revoke"; targetProjectId: string; policyId: string }

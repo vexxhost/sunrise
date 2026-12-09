@@ -1,3 +1,14 @@
+import { normalizeMutationProjectId } from "@/lib/mutations";
+import type { KeystoneRole } from "@/types/openstack";
+import {
+  hasNeutronAdministratorRole,
+  hasNeutronNetworkSharingRole,
+} from "./neutron-access";
+import {
+  networkProjectPolicyActions,
+  networkShareProjectId,
+} from "./neutron-network-sharing";
+
 export const NEUTRON_RBAC_INVENTORY_QUERY = "neutron-rbac-inventory";
 
 export type NeutronRbacDirection =
@@ -17,13 +28,6 @@ export type NeutronRbacPolicy = {
 export type NeutronRbacInventory =
   | { ok: true; policies: NeutronRbacPolicy[] }
   | { ok: false; message: string; retryable: boolean };
-import { normalizeMutationProjectId } from "@/lib/mutations";
-import type { KeystoneRole } from "@/types/openstack";
-import { hasNeutronAdministratorRole } from "./neutron-access";
-import {
-  networkProjectPolicyActions,
-  networkShareProjectId,
-} from "./neutron-network-sharing";
 
 export function manageableNetworkRbacAccess(
   policy: NeutronRbacPolicy,
@@ -40,14 +44,10 @@ export function manageableNetworkRbacAccess(
   )
     return null;
 
-  const admin = hasNeutronAdministratorRole(roles);
   if (policy.action === networkProjectPolicyActions.gateway)
-    return admin ? "gateway" : null;
-  const member = roles.some(
-    ({ name }) => name.trim().toLowerCase() === "member",
-  );
+    return hasNeutronAdministratorRole(roles) ? "gateway" : null;
   return policy.action === networkProjectPolicyActions.shared &&
-    (admin || member)
+    hasNeutronNetworkSharingRole(roles)
     ? "shared"
     : null;
 }

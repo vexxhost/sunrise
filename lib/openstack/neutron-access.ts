@@ -9,6 +9,12 @@ export function hasNeutronAdministratorRole(
   );
 }
 
+export function hasNeutronNetworkSharingRole(roles: KeystoneRole[] | undefined) {
+  return hasNeutronAdministratorRole(roles) || Boolean(
+    roles?.some(({ name }) => name.trim().toLowerCase() === "member"),
+  );
+}
+
 export function neutronResourceOwnedByProject(
   resource: { project_id?: string | null; tenant_id?: string | null },
   projectId: string,

@@ -10,7 +10,7 @@ import { manualNetworkGrantTarget, NetworkGrantTargetPicker } from "@/components
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import { invalidateNetworkRbacQueries } from "@/hooks/queries/useNetworks";
+import { invalidateNetworkRbacQueries, networkProjectSharesQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   networkShareProjectId,
@@ -19,10 +19,7 @@ import {
   type NetworkProjectShareChange,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
-import {
-  changeNetworkProjectShare,
-  listNetworkProjectShares,
-} from "@/lib/openstack/neutron-network-sharing-actions";
+import { changeNetworkProjectShare } from "@/lib/openstack/neutron-network-sharing-actions";
 
 export function NetworkProjectSharing({
   scope,
@@ -44,11 +41,7 @@ export function NetworkProjectSharing({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
-  const query = useQuery({
-    queryKey: [scope.regionId, scope.projectId, "network", networkId, "project-shares", access],
-    queryFn: () => listNetworkProjectShares(scope, networkId, access),
-    retry: false,
-  });
+  const query = useQuery(networkProjectSharesQueryOptions(scope, networkId, access));
   const gateway = access === "gateway";
   const title = gateway ? "Gateway access" : "Network sharing";
   const grantLabel = gateway ? "Grant gateway access" : "Share network";
