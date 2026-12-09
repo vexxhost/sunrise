@@ -7,7 +7,6 @@ import { Check, RefreshCw, Share2, Unlink2, X } from "lucide-react";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { DetailSection } from "@/components/Instance/DetailFields";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
+  glanceIncomingSharesKey,
   glanceMemberProjectId,
   type GlanceImageSharingChange,
 } from "@/lib/openstack/glance-image-sharing";
@@ -28,22 +28,9 @@ import {
   changeGlanceImageSharing,
   getGlanceImageSharing,
 } from "@/lib/openstack/glance-image-sharing-actions";
-import type { MemberStatus } from "@/types/openstack";
+import { ImageSharingStatusBadge } from "./ImageSharingStatusBadge";
 
 const customProject = "custom";
-const statusLabels: Record<MemberStatus, string> = {
-  pending: "Pending",
-  accepted: "Accepted",
-  rejected: "Declined",
-};
-
-function StatusBadge({ status }: { status: MemberStatus }) {
-  return (
-    <Badge variant={status === "accepted" ? "default" : "outline"}>
-      {statusLabels[status]}
-    </Badge>
-  );
-}
 
 type SharingDialog =
   | { kind: "grant" }
@@ -131,12 +118,16 @@ export function ImageSharing({
         const result = await changeGlanceImageSharing(scope, imageId, change);
         if (!result.ok) {
           setError(result.error.message);
-          await query.refetch();
+          await Promise.all([
+            query.refetch(),
+            queryClient.invalidateQueries({ queryKey: glanceIncomingSharesKey(regionId, projectId) }),
+          ]);
           return;
         }
         await Promise.all([
           query.refetch(),
           queryClient.invalidateQueries({ queryKey: [regionId, projectId, "images"] }),
+          queryClient.invalidateQueries({ queryKey: glanceIncomingSharesKey(regionId, projectId) }),
         ]);
         show(null);
       } catch {
@@ -194,7 +185,7 @@ export function ImageSharing({
     >
       {recipient ? (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-          <StatusBadge status={recipient.status} />
+          <ImageSharingStatusBadge status={recipient.status} />
           <div className="flex flex-wrap gap-2">
             {recipient.status !== "accepted" ? (
               <Button
@@ -243,7 +234,7 @@ export function ImageSharing({
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <StatusBadge status={member.status} />
+                  <ImageSharingStatusBadge status={member.status} />
                   <Button
                     type="button"
                     size="icon-sm"

@@ -3,6 +3,7 @@ import { ImagesClient } from './ImagesClient';
 import { imageCatalogQueryOptions } from '@/hooks/queries/useImages';
 import { DataTableHydrationBoundary } from '@/components/DataTable/HydrationBoundary';
 import { ImageActions } from '@/components/Image/ImageActions';
+import { ImageViewNav } from '@/components/Image/ImageViewNav';
 import { isCreateActionRequested } from '@/lib/create-actions';
 import {
   parseGlanceTagFilterSearchParams,
@@ -45,6 +46,7 @@ export default async function Page({
         ),
       ]}
     >
+      <ImageViewNav current="images" />
       <ImagesClient
         regionId={session.regionId}
         projectId={session.projectId}

@@ -13,6 +13,7 @@ import {
 import {
   glanceImageId,
   glanceImageRead,
+  glanceNextImageMarker,
   type GlanceImageReadScope,
 } from "./glance-image-read";
 import {
@@ -20,6 +21,8 @@ import {
   type GlanceImageMember,
   type GlanceImageSharing,
   type GlanceImageSharingChange,
+  type GlanceIncomingShare,
+  type GlanceIncomingSharesPage,
 } from "./glance-image-sharing";
 import { executeOpenStackMutation } from "./mutations";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
@@ -37,6 +40,15 @@ const memberSchema = z.object({
   status: z.enum(["pending", "accepted", "rejected"]),
 });
 const membersSchema = z.object({ members: z.array(memberSchema) });
+const incomingPageSize = 25;
+const membershipConcurrency = 5;
+const incomingPageSchema = z.object({
+  images: z.array(imageSchema.extend({
+    owner: glanceMemberProjectId.nullable(),
+    name: z.string().nullish(),
+  })).max(incomingPageSize),
+  next: z.string().min(1).nullish(),
+});
 const changeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("grant"), projectId: glanceMemberProjectId }),
   z.strictObject({ kind: z.literal("revoke"), projectId: glanceMemberProjectId }),
@@ -69,7 +81,11 @@ async function readSharingTarget(scope: GlanceImageReadScope, id: string) {
 
 type SharingTarget = NonNullable<Awaited<ReturnType<typeof readSharingTarget>>>;
 
-async function readMember(target: SharingTarget, id: string, projectId: string) {
+async function readMember(
+  target: Pick<SharingTarget, "read" | "membersPath">,
+  id: string,
+  projectId: string,
+) {
   const member = memberSchema.safeParse(
     await target.read(`${target.membersPath}/${encodeURIComponent(projectId)}`),
   );
@@ -82,6 +98,71 @@ async function readMember(target: SharingTarget, id: string, projectId: string) 
     return null;
   }
   return { projectId: member.data.member_id, status: member.data.status };
+}
+
+export async function listGlanceIncomingSharesPage(
+  scope: GlanceImageReadScope,
+  pageMarker: string | null,
+): Promise<GlanceIncomingSharesPage> {
+  const marker = glanceImageId.nullable().parse(pageMarker);
+  const read = await glanceImageRead(scope);
+  const projectId = glanceMemberProjectId.parse(scope.projectId);
+  const projectKey = normalizeMutationProjectId(projectId);
+  const query = new URLSearchParams({
+    visibility: "shared",
+    member_status: "all",
+    limit: String(incomingPageSize),
+    sort: "created_at:desc,id:desc",
+  });
+  if (marker) query.set("marker", marker);
+  const page = incomingPageSchema.parse(await read(`/v2/images?${query}`));
+  const nextMarker = page.next
+    ? glanceNextImageMarker(page.next, page.images.at(-1)?.id)
+    : null;
+  if (nextMarker && nextMarker === marker) {
+    throw new OpenStackPayloadError("Repeated Glance image pagination marker.");
+  }
+
+  // Glance does not apply the member-status filter to its admin catalog.
+  const candidates = new Map<string, { id: string; name: string | null; ownerProjectId: string }>();
+  for (const { id, owner, name, visibility, status } of page.images) {
+    if (
+      id !== marker &&
+      owner &&
+      normalizeMutationProjectId(owner) !== projectKey &&
+      visibility === "shared" &&
+      status !== "deleted" &&
+      status !== "pending_delete"
+    ) {
+      candidates.set(id, { id, name: name ?? null, ownerProjectId: owner });
+    }
+  }
+  const shares: GlanceIncomingShare[] = [];
+  const images = [...candidates.values()];
+  for (let i = 0; i < images.length; i += membershipConcurrency) {
+    const batch = await Promise.all(
+      images.slice(i, i + membershipConcurrency).map(async (image) => {
+        try {
+          const member = await readMember(
+            { read, membersPath: `/v2/images/${image.id}/members` },
+            image.id,
+            projectId,
+          );
+          if (!member) {
+            throw new OpenStackPayloadError("Invalid Glance image membership response");
+          }
+          return { ...image, status: member.status };
+        } catch (error) {
+          if (error instanceof OpenStackRequestError && error.status === 404) return null;
+          throw error;
+        }
+      }),
+    );
+    for (const share of batch) {
+      if (share) shares.push(share);
+    }
+  }
+  return { shares, nextMarker };
 }
 
 export async function getGlanceImageSharing(

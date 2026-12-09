@@ -18,3 +18,19 @@ export type GlanceImageSharing =
 export type GlanceImageSharingChange =
   | { kind: "grant" | "revoke"; projectId: string }
   | { kind: "respond"; status: "accepted" | "rejected" };
+
+export type GlanceIncomingShare = {
+  id: string;
+  name: string | null;
+  ownerProjectId: string;
+  status: MemberStatus;
+};
+
+export type GlanceIncomingSharesPage = {
+  shares: GlanceIncomingShare[];
+  nextMarker: string | null;
+};
+
+export function glanceIncomingSharesKey(regionId: string, projectId: string) {
+  return [regionId, projectId, "glance-incoming-shares"] as const;
+}

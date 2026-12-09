@@ -54,6 +54,7 @@ const serviceNames: Record<string, string> = {
   volumes: "Volumes",
   snapshots: "Snapshots",
   images: "Images",
+  "incoming-shares": "Incoming Shares",
   "key-pairs": "Key Pairs",
   "security-groups": "Security Groups",
   "address-groups": "Address Groups",
