@@ -72,6 +72,8 @@ export const NEUTRON_NETWORK_IP_AVAILABILITY_DETAILS_EXTENSION =
 export const NEUTRON_NETWORK_MTU_WRITABLE_EXTENSION = "net-mtu-writable";
 export const NEUTRON_PORT_SECURITY_EXTENSION = "port-security";
 export const NEUTRON_QOS_EXTENSION = "qos";
+export const NEUTRON_QOS_BANDWIDTH_DIRECTION_EXTENSION = "qos-bw-limit-direction";
+export const NEUTRON_QOS_RULE_TYPE_DETAILS_EXTENSION = "qos-rule-type-details";
 export const NEUTRON_QOS_FLOATING_IP_EXTENSION = "qos-fip";
 export const NEUTRON_QOS_FLOATING_IP_NETWORK_POLICY_EXTENSION =
   "qos-fip-network-policy";

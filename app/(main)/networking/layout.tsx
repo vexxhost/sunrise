@@ -67,6 +67,9 @@ function networkingSidebarSections(
               },
             ]
           : []),
+        ...(visibleDestinations.has("networking.qos-policies")
+          ? [{ name: "QoS Policies", href: "/networking/qos-policies", icon: "Gauge" }]
+          : []),
       ],
     },
     {

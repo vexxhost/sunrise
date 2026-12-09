@@ -12,11 +12,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
-  invalidateAddressGroupRbacQueries,
-  invalidateNetworkRbacQueries,
-  invalidateSecurityGroupRbacQueries,
+  invalidateNeutronGrantQueries,
   networkProjectSharesQueryOptions,
-  neutronGroupProjectSharesQueryOptions,
+  neutronResourceProjectSharesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
@@ -27,12 +25,8 @@ import {
   type NetworkProjectShareChange,
   type NetworkSharingScope,
 } from "@/lib/openstack/neutron-network-sharing";
-import { neutronGrantResourceLabels, type NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
-import {
-  changeAddressGroupProjectShare,
-  changeNetworkProjectShare,
-  changeSecurityGroupProjectShare,
-} from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { neutronGrantResourceLabels, neutronGrantResourceNoun, type NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
+import { changeNeutronProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 
 export function NeutronProjectSharing({
   scope,
@@ -61,10 +55,10 @@ export function NeutronProjectSharing({
   const access = resource === "network" ? requestedAccess : "shared";
   const query = useQuery(resource === "network"
     ? networkProjectSharesQueryOptions(scope, resourceId, access)
-    : neutronGroupProjectSharesQueryOptions(scope, resourceId, resource));
+    : neutronResourceProjectSharesQueryOptions(scope, resourceId, resource));
   const gateway = access === "gateway";
   const label = neutronGrantResourceLabels[resource];
-  const noun = label.toLowerCase();
+  const noun = neutronGrantResourceNoun(resource);
   const title = gateway ? "Gateway access" : `${label} sharing`;
   const grantLabel = gateway ? "Grant gateway access" : `Share ${noun}`;
   const revokeLabel = gateway ? "Revoke gateway access" : `Revoke ${noun} sharing`;
@@ -115,18 +109,10 @@ export function NeutronProjectSharing({
     setError("");
     start(async () => {
       try {
-        const result = resource === "network"
-          ? await changeNetworkProjectShare(scope, resourceId, change, access)
-          : resource === "address_group"
-            ? await changeAddressGroupProjectShare(scope, resourceId, change)
-            : await changeSecurityGroupProjectShare(scope, resourceId, change);
+        const result = await changeNeutronProjectShare(scope, resourceId, change, access, resource);
         if (result.ok) {
           show(null);
-          if (resource === "network")
-            await invalidateNetworkRbacQueries(queryClient, scope.regionId, resourceId, access);
-          else if (resource === "address_group")
-            await invalidateAddressGroupRbacQueries(queryClient, scope.regionId, resourceId);
-          else await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, resourceId);
+          await invalidateNeutronGrantQueries(queryClient, scope.regionId, resource, resourceId, access);
         } else {
           setError(result.error.message);
           await query.refetch();
@@ -148,6 +134,7 @@ export function NeutronProjectSharing({
     network: "The selected project can use this network and create ports on it.",
     address_group: "The selected project can reference this address group in security group rules without changing its addresses.",
     security_group: "The selected project can use this security group on its ports without changing the group or its rules.",
+    qos_policy: "The selected project can apply this QoS policy without changing its rules.",
   };
   const description = dialog === "grant"
     ? gateway

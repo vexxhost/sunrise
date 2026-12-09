@@ -1,5 +1,6 @@
 import {
   Cable,
+  Gauge,
   Globe2,
   Network,
   Router,
@@ -181,6 +182,12 @@ export default async function NetworkingPage() {
                   "Inspect virtual interfaces, fixed addresses, and device ownership.",
                 meta: currentMeta(ports),
                 createAction: createById.get("port"),
+              },
+              {
+                name: "QoS Policies",
+                href: "/networking/qos-policies",
+                icon: Gauge,
+                description: "Manage reusable quality of service policies and their project access.",
               },
             ]}
           />

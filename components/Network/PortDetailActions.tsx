@@ -50,7 +50,7 @@ import {
   detachPortAction,
 } from "@/lib/openstack/nova-actions";
 import type { Port, Server } from "@/types/openstack";
-import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-port-security-group-actions";
+import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";

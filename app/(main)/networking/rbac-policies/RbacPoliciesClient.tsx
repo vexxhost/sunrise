@@ -16,6 +16,7 @@ import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   manageableNeutronRbacAccess,
+  type NeutronGrantResource,
   type NeutronRbacPolicy,
 } from "@/lib/openstack/neutron-rbac-inventory";
 import {
@@ -36,6 +37,7 @@ const linkKinds = new Map<string, ResourceDetailKind>([
   ["network", "network"],
   ["security_group", "security-group"],
   ["address_group", "address-group"],
+  ["qos_policy", "qos-policy"],
 ]);
 
 const actionLabels = new Map([
@@ -44,13 +46,11 @@ const actionLabels = new Map([
 ]);
 
 export function RbacPoliciesClient({
-  addressGroupSharingSupported,
-  securityGroupSharingSupported,
+  supportedResources,
   regionId,
   projectId,
 }: {
-  addressGroupSharingSupported: boolean;
-  securityGroupSharingSupported: boolean;
+  supportedResources: NeutronGrantResource[];
   regionId: string;
   projectId: string;
 }) {
@@ -163,8 +163,7 @@ export function RbacPoliciesClient({
             policy,
             projectId,
             roles,
-            addressGroupSharingSupported,
-            securityGroupSharingSupported,
+            supportedResources,
           );
           return access ? (
             <NeutronRbacPolicyActions
@@ -178,7 +177,7 @@ export function RbacPoliciesClient({
         },
       },
     ];
-  }, [addressGroupSharingSupported, securityGroupSharingSupported, projectId, projects, regionId, roles]);
+  }, [supportedResources, projectId, projects, regionId, roles]);
 
   if (query.isPending)
     return (

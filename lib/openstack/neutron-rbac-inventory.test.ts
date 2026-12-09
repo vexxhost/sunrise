@@ -41,26 +41,33 @@ describe("RBAC inventory write affordances", () => {
   it("only offers address group sharing to its owner when supported, never gateway access", () => {
     const group = { ...policy, objectType: "address_group" };
     expect(
-      manageableNeutronRbacAccess(group, owner, role("member"), true),
+      manageableNeutronRbacAccess(group, owner, role("member"), ["address_group"]),
     ).toBe("shared");
     expect(
-      manageableNeutronRbacAccess(group, target, role("admin"), true),
+      manageableNeutronRbacAccess(group, target, role("admin"), ["address_group"]),
     ).toBeNull();
     expect(
       manageableNeutronRbacAccess(
         { ...group, action: "access_as_external" },
         owner,
         role("admin"),
-        true,
+        ["address_group"],
       ),
     ).toBeNull();
   });
 
   it("only offers shared access for targeted security group policies owned by the active project", () => {
     const group = { ...policy, objectType: "security_group" };
-    expect(manageableNeutronRbacAccess(group, owner, role("member"), false, true)).toBe("shared");
-    expect(manageableNeutronRbacAccess(group, target, role("admin"), false, true)).toBeNull();
-    expect(manageableNeutronRbacAccess({ ...group, action: "access_as_external" }, owner, role("admin"), false, true)).toBeNull();
+    expect(manageableNeutronRbacAccess(group, owner, role("member"), ["security_group"])).toBe("shared");
+    expect(manageableNeutronRbacAccess(group, target, role("admin"), ["security_group"])).toBeNull();
+    expect(manageableNeutronRbacAccess({ ...group, action: "access_as_external" }, owner, role("admin"), ["security_group"])).toBeNull();
+  });
+
+  it("offers QoS grant actions only for supported and owned policies", () => {
+    const qos = { ...policy, objectType: "qos_policy" };
+    expect(manageableNeutronRbacAccess(qos, owner, role("member"), ["qos_policy"])).toBe("shared");
+    expect(manageableNeutronRbacAccess(qos, target, role("admin"), ["qos_policy"])).toBeNull();
+    expect(manageableNeutronRbacAccess(qos, owner, role("admin"))).toBeNull();
   });
 
   it.each([

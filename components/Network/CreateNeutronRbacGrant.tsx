@@ -22,21 +22,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  invalidateAddressGroupRbacQueries,
-  invalidateNetworkRbacQueries,
-  invalidateSecurityGroupRbacQueries,
-  neutronGroupProjectSharesQueryOptions,
+  invalidateNeutronGrantQueries,
+  neutronResourceProjectSharesQueryOptions,
   networkProjectSharesQueryOptions,
   ownedNeutronGrantChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import {
-  changeAddressGroupProjectShare,
-  changeNetworkProjectShare,
-  changeSecurityGroupProjectShare,
-} from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { changeNeutronProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
   neutronGrantResourceLabels,
+  neutronGrantResourceNoun,
   type NeutronGrantResource,
 } from "@/lib/openstack/neutron-rbac-inventory";
 import {
@@ -46,13 +41,11 @@ import {
 } from "@/lib/openstack/neutron-network-sharing";
 
 export function CreateNeutronRbacGrant({
-  canShareAddressGroups,
-  canShareSecurityGroups,
+  supportedResources,
   canGrantGateway,
   scope,
 }: {
-  canShareAddressGroups: boolean;
-  canShareSecurityGroups: boolean;
+  supportedResources: NeutronGrantResource[];
   canGrantGateway: boolean;
   scope: NetworkSharingScope;
 }) {
@@ -69,10 +62,11 @@ export function CreateNeutronRbacGrant({
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
   const resourceLabel = neutronGrantResourceLabels[type];
-  const resourceName = resourceLabel.toLowerCase();
+  const resourceName = neutronGrantResourceNoun(type);
+  const pluralName = type === "qos_policy" ? "QoS policies" : `${resourceName}s`;
   const resourcePlaceholder = `Select ${type === "address_group" ? "an" : "a"} ${resourceName}`;
-  const canShareGroups = canShareAddressGroups || canShareSecurityGroups;
-  const title = canShareGroups
+  const canChooseResourceType = supportedResources.length > 1;
+  const title = canChooseResourceType
     ? "Create RBAC grant"
     : "Create network grant";
   const catalog = useQuery({
@@ -86,7 +80,7 @@ export function CreateNeutronRbacGrant({
   const selected = choices.find(({ id }) => id === resourceId);
   const shares = useQuery({
     ...(type !== "network"
-      ? neutronGroupProjectSharesQueryOptions(scope, selected?.id ?? "", type)
+      ? neutronResourceProjectSharesQueryOptions(scope, selected?.id ?? "", type)
       : networkProjectSharesQueryOptions(scope, selected?.id ?? "", access)),
     enabled: open && !!selected && !catalog.isError,
   });
@@ -155,28 +149,10 @@ export function CreateNeutronRbacGrant({
     start(async () => {
       try {
         const grant = { kind: "grant", targetProjectId: target.data } as const;
-        const result = type === "address_group"
-          ? await changeAddressGroupProjectShare(scope, selected.id, grant)
-          : type === "security_group"
-          ? await changeSecurityGroupProjectShare(scope, selected.id, grant)
-          : await changeNetworkProjectShare(scope, selected.id, grant, access);
+        const result = await changeNeutronProjectShare(scope, selected.id, grant, access, type);
         if (result.ok) {
           show(false);
-          if (type === "security_group")
-            await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, selected.id);
-          else if (type === "address_group")
-            await invalidateAddressGroupRbacQueries(
-              queryClient,
-              scope.regionId,
-              selected.id,
-            );
-          else
-            await invalidateNetworkRbacQueries(
-              queryClient,
-              scope.regionId,
-              selected.id,
-              access,
-            );
+          await invalidateNeutronGrantQueries(queryClient, scope.regionId, type, selected.id, access);
         } else {
           setError(result.error.message);
         }
@@ -190,6 +166,12 @@ export function CreateNeutronRbacGrant({
     });
   }
 
+  const descriptions: Record<NeutronGrantResource, string> = {
+    network: "Grant another project access to a network owned by this project.",
+    address_group: "Allow another project to reference an owned address group in security group rules.",
+    security_group: "Allow another project to use an owned security group on its ports without editing the group.",
+    qos_policy: "Allow another project to apply a QoS policy owned by this project without changing its rules.",
+  };
   return (
     <>
       <Button type="button" onClick={() => show(true)}>
@@ -199,13 +181,7 @@ export function CreateNeutronRbacGrant({
         <MutationConfirmationDialog
           open
           title={title}
-          description={
-            type === "address_group"
-              ? "Allow another project to reference an owned address group in security group rules."
-              : type === "security_group"
-              ? "Allow another project to use an owned security group on its ports without editing the group."
-              : "Grant another project access to a network owned by this project."
-          }
+          description={descriptions[type]}
           confirmLabel="Create grant"
           pending={pending}
           confirmDisabled={!ready || !target.success || !!targetError}
@@ -216,7 +192,7 @@ export function CreateNeutronRbacGrant({
           error={error || targetError}
         >
           <div className="min-w-0 space-y-4">
-            {canShareGroups ? (
+            {canChooseResourceType ? (
               <div className="space-y-1.5">
                 <Label htmlFor={`${field}-type`}>Resource type</Label>
                 <Select
@@ -233,9 +209,9 @@ export function CreateNeutronRbacGrant({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="network">Network</SelectItem>
-                    {canShareAddressGroups ? <SelectItem value="address_group">Address group</SelectItem> : null}
-                    {canShareSecurityGroups ? <SelectItem value="security_group">Security group</SelectItem> : null}
+                    {supportedResources.map((resource) => (
+                      <SelectItem key={resource} value={resource}>{neutronGrantResourceLabels[resource]}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -302,7 +278,7 @@ export function CreateNeutronRbacGrant({
               <div className="flex flex-wrap items-start gap-2">
                 <MutationAlert>
                   {catalog.isError
-                    ? `Could not load owned ${resourceName}s.`
+                    ? `Could not load owned ${pluralName}.`
                     : `Could not verify existing grants for this ${resourceName}.`}
                 </MutationAlert>
                 <Button
@@ -323,7 +299,7 @@ export function CreateNeutronRbacGrant({
               <p role="status" className="text-sm text-muted-foreground">
                 {gateway
                   ? "No owned networks report external gateway support."
-                  : `This project does not own any ${resourceName}s.`}
+                  : `This project does not own any ${pluralName}.`}
               </p>
             ) : selected ? (
               shares.isPending ? (
