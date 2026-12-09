@@ -1,8 +1,8 @@
 "use client";
 
 import { useId, useRef, useState, useTransition } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { RefreshCw, Share2, Unlink2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw, Router, Share2, Unlink2 } from "lucide-react";
 
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -21,6 +21,7 @@ import {
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   networkShareProjectId,
+  type NetworkProjectAccess,
   type NetworkProjectShare,
   type NetworkProjectShareChange,
   type NetworkSharingScope,
@@ -35,11 +36,16 @@ const custom = "custom";
 export function NetworkProjectSharing({
   scope,
   networkId,
+  access = "shared",
+  canManage = true,
 }: {
   scope: NetworkSharingScope;
   networkId: string;
+  access?: NetworkProjectAccess;
+  canManage?: boolean;
 }) {
   const { projects } = useCloudContext();
+  const queryClient = useQueryClient();
   const field = useId();
   const [dialog, setDialog] = useState<"grant" | NetworkProjectShare | null>(null);
   const [selection, setSelection] = useState("");
@@ -48,10 +54,17 @@ export function NetworkProjectSharing({
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
   const query = useQuery({
-    queryKey: [scope.regionId, scope.projectId, "network", networkId, "project-shares"],
-    queryFn: () => listNetworkProjectShares(scope, networkId),
+    queryKey: [scope.regionId, scope.projectId, "network", networkId, "project-shares", access],
+    queryFn: () => listNetworkProjectShares(scope, networkId, access),
     retry: false,
   });
+  const gateway = access === "gateway";
+  const title = gateway ? "Gateway access" : "Network sharing";
+  const grantLabel = gateway ? "Grant gateway access" : "Share network";
+  const revokeLabel = gateway ? "Revoke gateway access" : "Revoke network sharing";
+  const existingGrant = gateway
+    ? "That project already has an explicit gateway grant."
+    : "This network is already shared with that project.";
   const normalize = normalizeMutationProjectId;
   const ownerId = normalize(scope.projectId);
   const names = new Map(projects.map(({ id, name }) => [normalize(id), name]));
@@ -70,7 +83,7 @@ export function NetworkProjectSharing({
     ? "Enter a valid Keystone project ID."
     : targetId === ownerId
       ? "Choose a project other than the network owner."
-      : existing.has(targetId) ? "This network is already shared with that project." : "";
+      : existing.has(targetId) ? existingGrant : "";
 
   function show(next: typeof dialog) {
     setDialog(next);
@@ -80,7 +93,7 @@ export function NetworkProjectSharing({
   }
 
   function submit() {
-    if (!dialog || inFlight.current) return;
+    if (!dialog || !canManage || inFlight.current) return;
     let change: NetworkProjectShareChange;
     if (dialog === "grant") {
       if (!target.success || targetError || !query.isSuccess) return;
@@ -96,9 +109,22 @@ export function NetworkProjectSharing({
     setError("");
     start(async () => {
       try {
-        const result = await changeNetworkProjectShare(scope, networkId, change);
-        if (result.ok) show(null);
-        else setError(result.error.message);
+        const result = await changeNetworkProjectShare(scope, networkId, change, access);
+        if (result.ok) {
+          show(null);
+          if (gateway) {
+            await Promise.all([
+              queryClient.invalidateQueries({
+                queryKey: [scope.regionId, scope.projectId, "network", networkId],
+                exact: true,
+              }),
+              queryClient.invalidateQueries({
+                predicate: ({ queryKey }) =>
+                  queryKey[0] === scope.regionId && queryKey[2] === "external-networks",
+              }),
+            ]);
+          }
+        } else setError(result.error.message);
         await query.refetch();
       } catch {
         setError("Could not confirm the sharing change. Refresh before retrying.");
@@ -109,47 +135,58 @@ export function NetworkProjectSharing({
     });
   }
 
-  const command = dialog === "grant" ? "Share network" : "Revoke network sharing";
+  const command = dialog === "grant" ? grantLabel : revokeLabel;
+  const revokeTarget = dialog && dialog !== "grant"
+    ? names.get(normalize(dialog.targetProjectId)) || dialog.targetProjectId
+    : "";
   const description = dialog === "grant"
-    ? "The selected project can use this network and create ports on it."
-    : dialog
-      ? `Remove the grant for ${names.get(normalize(dialog.targetProjectId)) || dialog.targetProjectId}. Other grants may still allow access.`
-      : "";
+    ? gateway
+      ? query.data?.sharedWithAll
+        ? "All projects already have gateway access. This adds an explicit grant without restricting all-project access."
+        : "Allow the selected project to use this network for router gateways. If the network is internal, Neutron marks it external. This does not configure an uplink."
+      : "The selected project can use this network and create ports on it."
+    : gateway
+      ? `Remove the gateway grant for ${revokeTarget}. Other grants may still allow access. If this is the last gateway grant, Neutron marks the network internal.`
+      : `Remove the grant for ${revokeTarget}. Other grants may still allow access.`;
 
   return (
     <section aria-labelledby={`${field}-heading`} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id={`${field}-heading`} className="text-sm font-semibold">Network sharing</h3>
+        <h3 id={`${field}-heading`} className="text-sm font-semibold">{title}</h3>
         <div className="flex gap-2">
           <Button
             type="button"
             variant="outline"
             size="icon-sm"
-            aria-label="Refresh network sharing"
-            title="Refresh network sharing"
+            aria-label={gateway ? "Refresh gateway access" : "Refresh network sharing"}
+            title={gateway ? "Refresh gateway access" : "Refresh network sharing"}
             loading={query.isFetching && !query.isPending}
             disabled={query.isPending || pending}
             onClick={() => void query.refetch()}
           >
             <RefreshCw />
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!query.isSuccess || pending}
-            onClick={() => show("grant")}
-          >
-            <Share2 /> Share network
-          </Button>
+          {canManage ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!query.isSuccess || pending}
+              onClick={() => show("grant")}
+            >
+              {gateway ? <Router /> : <Share2 />} {grantLabel}
+            </Button>
+          ) : null}
         </div>
       </div>
       <div className="divide-y rounded-md border">
         {query.isPending || query.isError || (!shares.length && !query.data?.sharedWithAll) ? (
           <p role={query.isError ? "alert" : "status"} className="px-3 py-2.5 text-sm text-muted-foreground">
             {query.isPending
-              ? "Loading network sharing."
-              : query.isError ? "Could not load network sharing." : "Not shared with any project."}
+              ? gateway ? "Loading gateway access." : "Loading network sharing."
+              : query.isError
+                ? gateway ? "Could not load gateway access." : "Could not load network sharing."
+                : gateway ? "No gateway grants." : "Not shared with any project."}
           </p>
         ) : null}
         {query.isSuccess && query.data.sharedWithAll ? (
@@ -161,7 +198,7 @@ export function NetworkProjectSharing({
         {query.isSuccess && shares.map((share) => {
           const targetProjectId = share.targetProjectId;
           const name = names.get(normalize(targetProjectId));
-          const canRevoke = normalize(targetProjectId) !== ownerId && networkShareProjectId.safeParse(targetProjectId).success;
+          const canRevoke = canManage && normalize(targetProjectId) !== ownerId && networkShareProjectId.safeParse(targetProjectId).success;
           return (
             <div key={share.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
               <div className="min-w-0">
@@ -177,8 +214,8 @@ export function NetworkProjectSharing({
                   variant="ghost"
                   tone="danger"
                   size="icon-sm"
-                  title="Revoke network sharing"
-                  aria-label={`Revoke network sharing for ${name || targetProjectId}`}
+                  title={revokeLabel}
+                  aria-label={`${revokeLabel} for ${name || targetProjectId}`}
                   disabled={pending}
                   onClick={() => show(share)}
                 >

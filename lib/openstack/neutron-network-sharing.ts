@@ -5,6 +5,8 @@ export const networkShareProjectId = z.string().trim().regex(
 );
 
 export type NetworkSharingScope = { projectId: string; regionId: string };
+export const networkProjectAccess = z.enum(["shared", "gateway"]);
+export type NetworkProjectAccess = z.infer<typeof networkProjectAccess>;
 
 export type NetworkProjectShare = {
   id: string;

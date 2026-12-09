@@ -13,9 +13,11 @@ import { getSession } from "@/lib/session";
 import { NetworkDetailClient } from "./NetworkDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { hasNeutronAdministratorRole } from "@/lib/openstack/neutron-access";
 import {
   discoverNetworkCapabilities,
   NEUTRON_DNS_INTEGRATION_EXTENSION,
+  NEUTRON_EXTERNAL_NETWORK_EXTENSION,
   NEUTRON_NETWORK_AVAILABILITY_ZONE_EXTENSION,
   NEUTRON_NETWORK_IP_AVAILABILITY_EXTENSION,
   NEUTRON_NETWORK_MTU_WRITABLE_EXTENSION,
@@ -92,6 +94,11 @@ export default async function Page({
     NEUTRON_RBAC_POLICIES_EXTENSION,
     "Network project sharing",
   );
+  const gatewayAccessSupport = extensionSupport(
+    capabilities,
+    NEUTRON_EXTERNAL_NETWORK_EXTENSION,
+    "External networks",
+  );
   const subnetDnsPublishSupport = extensionSupport(
     capabilities,
     NEUTRON_SUBNET_DNS_PUBLISH_FIXED_IP_EXTENSION,
@@ -130,6 +137,8 @@ export default async function Page({
         portSecuritySupport={portSecuritySupport}
         qosSupport={qosSupport}
         rbacSupport={rbacSupport}
+        gatewayAccessSupported={gatewayAccessSupport.status === "supported"}
+        canManageGatewayAccess={hasNeutronAdministratorRole(session.keystoneProjectRoles)}
         tagSupport={tagSupport}
         vlanTransparencySupport={vlanTransparencySupport}
         subnetDnsPublishSupport={subnetDnsPublishSupport}

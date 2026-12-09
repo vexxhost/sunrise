@@ -34,6 +34,17 @@ const policy = {
 };
 const grant = { kind: "grant", targetProjectId: target } as const;
 const revoke = { kind: "revoke", targetProjectId: target, policyId } as const;
+const gatewayNetwork = { network: { ...network.network, "router:external": false } };
+const gatewayPolicy = { ...policy, action: "access_as_external" };
+
+function useAdminScope(projectId = scope.projectId) {
+  mocks.getSession.mockResolvedValue({
+    ...scope,
+    projectId,
+    keystoneProjectToken: "project-token",
+    keystoneProjectRoles: [{ id: "admin-role", name: "admin" }],
+  });
+}
 
 describe("Neutron targeted network sharing", () => {
   beforeEach(() => {
@@ -147,6 +158,93 @@ describe("Neutron targeted network sharing", () => {
     });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       scope,
+      method: "DELETE",
+      path: `/v2.0/rbac-policies/${policyId}`,
+    }));
+  });
+
+  it("reads gateway grants separately from ordinary network sharing, including wildcard context", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork).mockResolvedValueOnce({
+      rbac_policies: [
+        policy,
+        gatewayPolicy,
+        { ...gatewayPolicy, id: wildcardId, target_tenant: "*" },
+      ],
+    });
+    await expect(listNetworkProjectShares(scope, networkId, "gateway")).resolves.toEqual({
+      shares: [{ id: policyId, targetProjectId: target }],
+      sharedWithAll: true,
+    });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: expect.stringContaining("&action=access_as_external"),
+    }));
+  });
+
+  it("uses only a targeted native grant when the owning admin enables gateway access", async () => {
+    useAdminScope();
+    mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeNetworkProjectShare(scope, networkId, grant, "gateway")).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "POST",
+      path: "/v2.0/rbac-policies",
+      body: { rbac_policy: {
+        object_type: "network",
+        object_id: networkId,
+        action: "access_as_external",
+        target_tenant: target,
+      } },
+    }));
+  });
+
+  it("does not grant or revoke gateway access without the admin role in the active scope", async () => {
+    for (const command of [grant, revoke]) {
+      await expect(changeNetworkProjectShare(scope, networkId, command, "gateway")).resolves.toMatchObject({
+        ok: false, error: { code: "permission-denied" },
+      });
+    }
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects gateway writes for another project's network even as an admin", async () => {
+    useAdminScope();
+    mocks.openstackRequest.mockResolvedValue({
+      network: { id: networkId, project_id: otherProject, "router:external": true },
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, grant, "gateway")).resolves.toMatchObject({
+      ok: false, error: { code: "permission-denied" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unsupported gateway grant when Neutron does not expose external network state", async () => {
+    useAdminScope();
+    mocks.openstackRequest.mockResolvedValueOnce(network);
+    await expect(changeNetworkProjectShare(scope, networkId, grant, "gateway")).resolves.toMatchObject({ ok: false });
+    expect(mocks.openstackRequest).toHaveBeenCalledOnce();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([policy, { ...gatewayPolicy, target_tenant: "*" }])(
+    "does not revoke ordinary sharing or wildcard access from the gateway panel",
+    async (rbac_policy) => {
+      useAdminScope();
+      mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork).mockResolvedValueOnce({ rbac_policy });
+      await expect(changeNetworkProjectShare(scope, networkId, revoke, "gateway")).resolves.toMatchObject({ ok: false });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the native gateway dependency conflict separate from ordinary port dependencies", async () => {
+    useAdminScope();
+    mocks.openstackRequest.mockResolvedValueOnce(gatewayNetwork).mockResolvedValueOnce({ rbac_policy: gatewayPolicy });
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: false, error: { code: "conflict", status: 409, message: "Conflict", requestId: "req-router" },
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, revoke, "gateway")).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining("router gateways"), requestId: "req-router" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       method: "DELETE",
       path: `/v2.0/rbac-policies/${policyId}`,
     }));
