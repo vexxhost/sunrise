@@ -7,7 +7,7 @@ import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
-import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
+import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import type {
   NeutronRbacInventory,
@@ -17,7 +17,6 @@ import { OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const policyPath = "/v2.0/rbac-policies";
-const pageBudget = 25;
 const resourceLookupLimit = 50;
 const id = z.uuid().toLowerCase();
 const projectIdField = z.string().trim().min(1).max(255).nullish();
@@ -70,24 +69,11 @@ function read(regionId: string, path: string, query: URLSearchParams) {
 
 async function readPolicies(regionId: string, filter: Record<string, string>) {
   // Neutron's RBAC controller can reject explicit pagination or sorting.
-  const query = new URLSearchParams(filter);
-  const records = new Map<string, z.infer<typeof policySchema>>();
-  const seenMarkers = new Set<string>();
-  for (let pageIndex = 0; pageIndex < pageBudget; pageIndex++) {
+  const records = await readNeutronCatalogPages(policyPath, new URLSearchParams(filter), async (query) => {
     const page = pageSchema.parse(await read(regionId, policyPath, query));
-    for (const policy of page.rbac_policies) records.set(policy.id, policy);
-    const marker = neutronCatalogNextMarker(
-      page.rbac_policies_links,
-      policyPath,
-      page.rbac_policies.at(-1)?.id,
-    );
-    if (!marker) return [...records.values()];
-    if (seenMarkers.has(marker))
-      throw new Error("Repeated Neutron RBAC page marker");
-    seenMarkers.add(marker);
-    query.set("marker", marker);
-  }
-  throw new Error("Neutron RBAC inventory exceeded its page budget");
+    return { rows: page.rbac_policies, links: page.rbac_policies_links };
+  });
+  return [...new Map(records.map((policy) => [policy.id, policy])).values()];
 }
 
 function normalizePolicy(

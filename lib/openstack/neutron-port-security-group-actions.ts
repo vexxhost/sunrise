@@ -6,27 +6,34 @@ import { normalizeMutationProjectId } from "@/lib/mutations";
 import { getSession } from "@/lib/session";
 import { discoverNetworkCapabilities } from "./capabilities-server";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { neutronSecurityGroupRbacSupported } from "./neutron-security-group-rbac-support";
 import { openstackRequest } from "./request-server";
 
+const id = z.uuid().toLowerCase();
 const securityGroup = z.object({
-  id: z.uuid(),
+  id,
   name: z.string().nullish().transform((name) => name ?? ""),
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 });
-const groups = z.object({ security_groups: z.array(securityGroup) });
+const groups = z.object({
+  security_groups: z.array(securityGroup),
+  security_groups_links: z.unknown().optional(),
+});
 const policies = z.object({
   rbac_policies: z.array(z.object({
+    id,
     object_type: z.string(),
-    object_id: z.uuid(),
+    object_id: id,
     action: z.string(),
     target_project: z.string().nullish(),
     target_tenant: z.string().nullish(),
     project_id: z.string().nullish(),
     tenant_id: z.string().nullish(),
   })),
+  rbac_policies_links: z.unknown().optional(),
 });
 
 export type PortSecurityGroupChoice = z.output<typeof securityGroup>;
@@ -49,7 +56,12 @@ export async function listPortSecurityGroupChoices(expected: NetworkSharingScope
   const fields = ["id", "name", "project_id", "tenant_id"];
   async function listGroups(filters: [string, string][] = []) {
     const query = new URLSearchParams([...fields.map((field): [string, string] => ["fields", field]), ...filters]);
-    return groups.parse(await read(groupPath, query)).security_groups;
+    const records = await readNeutronCatalogPages(groupPath, query, async (pageQuery) => {
+      const { security_groups: rows, security_groups_links: links } =
+        groups.parse(await read(groupPath, pageQuery));
+      return { rows, links };
+    });
+    return [...new Map(records.map((row) => [row.id, row])).values()];
   }
   const supportsSharing = neutronSecurityGroupRbacSupported(await discoverNetworkCapabilities(regionId));
   const admin = hasNeutronAdministratorRole(keystoneProjectRoles);
@@ -67,9 +79,14 @@ export async function listPortSecurityGroupChoices(expected: NetworkSharingScope
       action: "access_as_shared",
       target_project: target,
     });
-    const { rbac_policies } = policies.parse(await read("/v2.0/rbac-policies", query));
+    const policyPath = "/v2.0/rbac-policies";
+    const grants = await readNeutronCatalogPages(policyPath, query, async (pageQuery) => {
+      const { rbac_policies: rows, rbac_policies_links: links } =
+        policies.parse(await read(policyPath, pageQuery));
+      return { rows, links };
+    });
     const normalizeTarget = (value: string) => value === "*" ? value : normalizeMutationProjectId(value);
-    return rbac_policies.filter((policy) => {
+    return grants.filter((policy) => {
       const aliases = [policy.target_project, policy.target_tenant].filter((value) => value != null);
       return policy.object_type === "security_group" &&
         policy.action === "access_as_shared" &&

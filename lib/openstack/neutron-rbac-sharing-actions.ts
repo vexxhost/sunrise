@@ -18,7 +18,7 @@ import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronAdministratorRole, hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
 import { assertOwnedNeutronAddressGroup } from "./neutron-address-group-ownership";
 import { neutronAddressGroupRbacSupported } from "./neutron-address-group-rbac-support";
-import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
+import { neutronCatalogNextMarker, readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import {
   isNeutronGrantResource,
   neutronGrantResourceLabels,
@@ -74,7 +74,10 @@ const policySchema = z.object({
   target_project: z.string().nullish(),
   target_tenant: z.string().nullish(),
 });
-const policiesSchema = z.object({ rbac_policies: z.array(policySchema) });
+const policiesSchema = z.object({
+  rbac_policies: z.array(policySchema),
+  rbac_policies_links: z.unknown().optional(),
+});
 const onePolicySchema = z.object({ rbac_policy: policySchema });
 const changeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("grant"), targetProjectId: networkShareProjectId }),
@@ -185,10 +188,13 @@ async function readShares(
     object_id: networkId,
     action: policyActions[access],
   });
-  const payload = policiesSchema.parse(await read(scope, `${policiesPath}?${query}`));
+  const policies = await readNeutronCatalogPages(policiesPath, query, async (pageQuery) => {
+    const page = policiesSchema.parse(await read(scope, `${policiesPath}?${pageQuery}`));
+    return { rows: page.rbac_policies, links: page.rbac_policies_links };
+  });
   const shares = new Map<string, NetworkProjectShare>();
   let sharedWithAll = false;
-  for (const policy of payload.rbac_policies) {
+  for (const policy of policies) {
     const share = policyShare(policy, scope, networkId, access, resource);
     if (!share) continue;
     if (share.targetProjectId === "*") sharedWithAll = true;

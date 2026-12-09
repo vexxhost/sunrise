@@ -80,6 +80,25 @@ describe("Neutron security group sharing", () => {
     expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform({ rbac_policy: groupPolicy })).toBeNull();
   });
 
+  it("finds an existing grant on a later page before writing", async () => {
+    const first = { ...groupPolicy, id: wildcardId, target_tenant: "*" };
+    mocks.openstackRequest.mockResolvedValueOnce(group).mockResolvedValueOnce({
+      rbac_policies: [first],
+      rbac_policies_links: [{
+        rel: "next",
+        href: `/v2.0/rbac-policies?marker=${first.id}`,
+      }],
+    }).mockResolvedValueOnce({ rbac_policies: [groupPolicy] });
+
+    await expect(changeSecurityGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({
+      ok: false, error: { message: "This security group is already shared with that project." },
+    });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `/v2.0/rbac-policies?project_id=${scope.projectId}&object_type=security_group&object_id=${networkId}&action=access_as_shared&marker=${first.id}`,
+    }));
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("does not grant access to groups owned by another project", async () => {
     mocks.openstackRequest.mockResolvedValue({ security_group: { id: networkId, tenant_id: otherProject } });
     await expect(changeSecurityGroupProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: false, error: { status: 403 } });

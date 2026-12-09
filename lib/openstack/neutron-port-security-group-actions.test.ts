@@ -24,6 +24,7 @@ const shared = { id: "09f8cb85-4fc7-4199-ac2f-d5ec3197738a", tenant_id: owner, n
 const global = { id: "52ecd461-4713-40ae-aab3-b7238453c065", project_id: owner, name: "global" };
 const other = { id: "e0b0ce55-3714-4e56-a29e-293124fa9fc5", project_id: unrelated, name: "other" };
 const policy = {
+  id: "e10a4489-9af7-45f2-882f-a47f7ffc8c2c",
   object_type: "security_group",
   object_id: shared.id,
   action: "access_as_shared",
@@ -73,6 +74,71 @@ describe("port security group choices", () => {
     await expect(listPortSecurityGroupChoices(scope)).resolves.toEqual([owned, shared]);
     expect(mocks.openstackRequest).toHaveBeenCalledOnce();
     expect(mocks.openstackRequest.mock.calls[0][0].path).not.toContain("project_id=");
+  });
+
+  it("follows all owned, targeted, wildcard, and shared lookup pages without widening filters", async () => {
+    const laterOwned = { ...owned, id: "08f18629-4ab8-4394-90f0-dcf66123bd01" };
+    const wildcard = { ...policy, target_tenant: "*", object_id: global.id };
+    const next = (path: string, marker: string) => [{
+      rel: "next",
+      href: `https://alternate.invalid/network${path}.json?marker=${marker}&project_id=${unrelated}&target_project=${unrelated}&id=${other.id}`,
+    }];
+    mocks.openstackRequest.mockImplementation(async ({ path }: { path: string }) => {
+      const { pathname, searchParams } = new URL(path, "https://neutron.invalid");
+      const marker = searchParams.get("marker");
+      if (pathname === "/v2.0/rbac-policies") {
+        expect(searchParams.get("object_type")).toBe("security_group");
+        expect(searchParams.get("action")).toBe("access_as_shared");
+        expect(searchParams.has("project_id")).toBe(false);
+        const target = searchParams.get("target_project");
+        expect([scope.projectId, "*"]).toContain(target);
+        if (marker) {
+          expect(marker).toBe(policy.id);
+          return { rbac_policies: [{
+            ...(target === "*" ? wildcard : policy),
+            id: "f1982702-40eb-4bcf-8b64-ecd6b6ebbcfd",
+          }] };
+        }
+        return {
+          rbac_policies: [{ ...policy, action: "invalid" }],
+          rbac_policies_links: next(pathname, policy.id),
+        };
+      }
+      expect(pathname).toBe("/v2.0/security-groups");
+      expect(searchParams.getAll("fields")).toEqual(["id", "name", "project_id", "tenant_id"]);
+      if (searchParams.has("project_id")) {
+        expect(searchParams.get("project_id")).toBe(scope.projectId);
+        expect(searchParams.has("id")).toBe(false);
+        return marker ? { security_groups: [laterOwned] } : {
+          security_groups: [owned],
+          security_groups_links: next(pathname, owned.id),
+        };
+      }
+      expect(searchParams.getAll("id")).toEqual([shared.id, global.id]);
+      return marker ? { security_groups: [global, other] } : {
+        security_groups: [shared],
+        security_groups_links: next(pathname, shared.id),
+      };
+    });
+    await expect(listPortSecurityGroupChoices(scope)).resolves.toEqual([owned, laterOwned, shared, global]);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(8);
+  });
+
+  it("follows the member catalog without adding a project filter and rejects a repeated marker", async () => {
+    useRole("member");
+    const first = {
+      security_groups: [owned],
+      security_groups_links: [{ rel: "next", href: `/v2.0/security-groups?marker=${owned.id}&project_id=${unrelated}` }],
+    };
+    mocks.openstackRequest.mockResolvedValueOnce(first).mockResolvedValueOnce({ security_groups: [shared] });
+    await expect(listPortSecurityGroupChoices(scope)).resolves.toEqual([owned, shared]);
+    const next = mocks.openstackRequest.mock.calls[1][0].path;
+    expect(next).toContain(`marker=${owned.id}`);
+    expect(next).not.toContain("project_id=");
+
+    mocks.openstackRequest.mockResolvedValue(first);
+    await expect(listPortSecurityGroupChoices(scope)).rejects.toThrow("Repeated Neutron catalog page marker.");
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(4);
   });
 
   it("keeps the catalog owner-only when the extension is not available", async () => {

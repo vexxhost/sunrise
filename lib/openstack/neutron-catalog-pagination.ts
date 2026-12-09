@@ -28,3 +28,25 @@ export function neutronCatalogNextMarker(
   }
   return marker.data;
 }
+
+export async function readNeutronCatalogPages<Row extends { id: string }>(
+  path: string,
+  filters: URLSearchParams,
+  readPage: (query: URLSearchParams) => Promise<{ rows: Row[]; links?: unknown }>,
+) {
+  const query = new URLSearchParams(filters);
+  const seenMarkers = new Set<string>();
+  const records: Row[] = [];
+  for (let pageIndex = 0; pageIndex < 25; pageIndex++) {
+    const { rows, links } = await readPage(query);
+    for (const row of rows) records.push(row);
+    // Keep the original filters; the link only supplies a validated cursor.
+    const marker = neutronCatalogNextMarker(links, path, rows.at(-1)?.id);
+    if (!marker) return records;
+    if (seenMarkers.has(marker))
+      throw new Error("Repeated Neutron catalog page marker.");
+    seenMarkers.add(marker);
+    query.set("marker", marker);
+  }
+  throw new Error("Neutron catalog exceeded its page budget.");
+}
