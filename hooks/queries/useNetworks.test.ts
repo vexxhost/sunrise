@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
 vi.mock("@/lib/openstack/neutron-address-group-actions", () => ({
@@ -22,8 +23,10 @@ import {
   availableNetworkZoneNames,
   isOwnedAddressGroup,
   instanceNetworkCatalogQueryOptions,
+  invalidateNetworkRbacQueries,
   networkIpAvailabilityQueryOptions,
   networkAvailabilityZonesQueryOptions,
+  neutronRbacInventoryQueryOptions,
   portsQueryOptions,
   projectNetworksQueryOptions,
   projectAddressGroupsQueryOptions,
@@ -64,6 +67,60 @@ describe("Neutron query options", () => {
     mockedListProjectNeutronResourcesByTags.mockReset();
     mockedNovaNetworkCatalog.mockReset();
   });
+
+  it.each(["shared", "gateway"] as const)(
+    "invalidates %s grant views without touching other networks or regions",
+    async (access) => {
+      const client = new QueryClient();
+      const region = "RegionOne";
+      const inventory = neutronRbacInventoryQueryOptions(
+        region,
+        "recipient",
+      ).queryKey;
+      const changed = [
+        region,
+        "owner",
+        "network",
+        "network-a",
+        "project-shares",
+        access,
+      ];
+      const other = [region, "owner", "network", "network-b"];
+      const differentRegion = neutronRbacInventoryQueryOptions(
+        "RegionTwo",
+        "recipient",
+      ).queryKey;
+      const shared = [region, "recipient", "shared-networks"];
+      const external = [region, "recipient", "external-networks"];
+      const nova = instanceNetworkCatalogQueryOptions(
+        region,
+        "recipient",
+        "networks",
+      ).queryKey;
+      try {
+        for (const key of [
+          inventory,
+          changed,
+          other,
+          differentRegion,
+          shared,
+          external,
+          nova,
+        ])
+          client.setQueryData(key, []);
+        await invalidateNetworkRbacQueries(client, region, "network-a", access);
+        const stale = (key: readonly unknown[]) =>
+          client.getQueryState(key)?.isInvalidated;
+        expect([inventory, changed, nova].every(stale)).toBe(true);
+        expect(stale(other)).toBe(false);
+        expect(stale(differentRegion)).toBe(false);
+        expect(stale(shared)).toBe(access === "shared");
+        expect(stale(external)).toBe(access === "gateway");
+      } finally {
+        client.clear();
+      }
+    },
+  );
 
   it("loads network IP availability through the scoped action", async () => {
     mockedGetNetworkIpAvailability.mockResolvedValue({

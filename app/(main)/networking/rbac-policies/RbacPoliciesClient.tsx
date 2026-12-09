@@ -9,11 +9,15 @@ import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { NetworkRbacPolicyActions } from "@/components/Network/NetworkRbacPolicyActions";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import type { NeutronRbacPolicy } from "@/lib/openstack/neutron-rbac-inventory";
+import {
+  manageableNetworkRbacAccess,
+  type NeutronRbacPolicy,
+} from "@/lib/openstack/neutron-rbac-inventory";
 import {
   resourceDetailHref,
   type ResourceDetailKind,
@@ -46,7 +50,10 @@ export function RbacPoliciesClient({
   regionId: string;
   projectId: string;
 }) {
-  const { projects } = useCloudContext();
+  const {
+    projects,
+    user: { roles },
+  } = useCloudContext();
   const query = useQuery(neutronRbacInventoryQueryOptions(regionId, projectId));
   const columns = useMemo<ColumnDef<NeutronRbacPolicy>[]>(() => {
     const names = new Map(
@@ -142,8 +149,26 @@ export function RbacPoliciesClient({
       },
       { accessorKey: "direction", header: "Direction", meta: text },
       { accessorKey: "id", header: "ID", meta: text },
+      {
+        id: "manage",
+        header: "Actions",
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row: { original: policy } }) => {
+          const access = manageableNetworkRbacAccess(policy, projectId, roles);
+          return access ? (
+            <NetworkRbacPolicyActions
+              access={access}
+              policy={policy}
+              scope={{ projectId, regionId }}
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">Read-only</span>
+          );
+        },
+      },
     ];
-  }, [projects]);
+  }, [projectId, projects, regionId, roles]);
 
   if (query.isPending)
     return (

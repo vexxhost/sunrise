@@ -17,6 +17,7 @@ import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
 import {
   networkProjectAccess,
+  networkProjectPolicyActions,
   networkShareProjectId,
   type NetworkProjectAccess,
   type NetworkProjectShare,
@@ -29,7 +30,7 @@ import { openstackRequest } from "./request-server";
 
 const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
-const policyActions = { shared: "access_as_shared", gateway: "access_as_external" } as const;
+const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
   project_id: z.string().nullish(),
@@ -58,6 +59,12 @@ const changeSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("revoke"),
     targetProjectId: networkShareProjectId,
+    policyId: uuid,
+  }),
+  z.strictObject({
+    kind: z.literal("retarget"),
+    targetProjectId: networkShareProjectId,
+    newTargetProjectId: networkShareProjectId,
     policyId: uuid,
   }),
 ]);
@@ -190,9 +197,20 @@ export async function changeNetworkProjectShare(
   if (sameProject(command.targetProjectId, projectId)) {
     return validation("Choose a project other than the network owner.");
   }
-  const verb = gateway
-    ? (command.kind === "grant" ? "grant gateway access" : "revoke gateway access")
-    : (command.kind === "grant" ? "share this network" : "revoke this network share");
+  const replacement = command.kind === "retarget"
+    ? normalizeMutationProjectId(command.newTargetProjectId)
+    : undefined;
+  if (replacement && sameProject(replacement, projectId)) {
+    return validation("Choose a project other than the network owner.");
+  }
+  if (replacement && sameProject(replacement, command.targetProjectId)) {
+    return validation("Choose a different target project.");
+  }
+  const verb = command.kind === "retarget"
+    ? "change the target project"
+    : gateway
+      ? (command.kind === "grant" ? "grant gateway access" : "revoke gateway access")
+      : (command.kind === "grant" ? "share this network" : "revoke this network share");
 
   try {
     await assertNetworkOwner(scope, id.data, mode.data);
@@ -202,18 +220,23 @@ export async function changeNetworkProjectShare(
       actionLabel: verb,
       invalidates: [
         "/networking/networks",
+        "/networking/networks/shared",
         `/networking/networks/${id.data}`,
+        "/networking/rbac-policies",
         ...(gateway ? ["/networking/routers", "/networking/floating-ips"] : []),
       ],
       transform: () => null,
     };
-    if (command.kind === "grant") {
+    const newTarget = command.kind === "grant" ? command.targetProjectId : replacement;
+    if (newTarget) {
       const { shares } = await readShares(scope, id.data, mode.data);
-      if (shares.some((share) => sameProject(share.targetProjectId, command.targetProjectId))) {
+      if (shares.some((share) => sameProject(share.targetProjectId, newTarget))) {
         return validation(gateway
           ? "That project already has an explicit gateway grant."
           : "This network is already shared with that project.");
       }
+    }
+    if (command.kind === "grant") {
       return await executeOpenStackMutation({
         ...mutation,
         method: "POST",
@@ -238,18 +261,35 @@ export async function changeNetworkProjectShare(
     ) {
       return validation("This grant no longer matches the selected network and project. Refresh and try again.");
     }
-    const result = await executeOpenStackMutation({
-      ...mutation,
-      method: "DELETE",
-      path,
-      successMessage: gateway ? "Gateway access revoked." : "Network sharing revoked.",
-    });
+    const result = replacement
+      ? await executeOpenStackMutation({
+          ...mutation,
+          method: "PUT",
+          path,
+          body: { rbac_policy: { target_tenant: replacement } },
+          successMessage: "Target project changed.",
+          transform: (payload) => {
+            const { rbac_policy: updated } = onePolicySchema.parse(payload);
+            const updatedShare = policyShare(updated, scope, id.data, mode.data);
+            if (updatedShare?.id !== command.policyId || !sameProject(updatedShare.targetProjectId, replacement)) {
+              throw new OpenStackPayloadError("Unexpected Neutron RBAC update response");
+            }
+            return null;
+          },
+        })
+      : await executeOpenStackMutation({
+          ...mutation,
+          method: "DELETE",
+          path,
+          successMessage: gateway ? "Gateway access revoked." : "Network sharing revoked.",
+        });
     if (!result.ok && result.error.status === 409) {
+      const blocked = replacement ? "Neutron blocked the target change." : "Neutron blocked revocation.";
       return mutationFailure({
         ...result.error,
         message: gateway
-          ? "Neutron blocked revocation. Check for router gateways still using this network, then try again."
-          : "Neutron blocked revocation. Check whether the target project still has ports on this network, then try again.",
+          ? `${blocked} Check for router gateways still using this network, then try again.`
+          : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
       }, scope);
     }
     return result;

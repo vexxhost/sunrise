@@ -2,7 +2,7 @@
  * TanStack Query options for Neutron (Network) API
  */
 
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { openstack } from "@/lib/openstack/actions";
 import {
   getProjectVisibleAddressGroup,
@@ -15,6 +15,7 @@ import { getNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availabilit
 import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-filter-actions";
 import { NEUTRON_RBAC_INVENTORY_QUERY } from "@/lib/openstack/neutron-rbac-inventory";
 import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
+import type { NetworkProjectAccess } from "@/lib/openstack/neutron-network-sharing";
 import {
   listNovaNetworkCatalog,
   type NovaNetworkCatalog,
@@ -106,6 +107,24 @@ export function neutronRbacInventoryQueryOptions(regionId: string, projectId: st
     queryKey: [regionId, projectId, NEUTRON_RBAC_INVENTORY_QUERY],
     queryFn: () => listNeutronRbacInventory({ regionId, projectId }),
     retry: false,
+  });
+}
+
+export function invalidateNetworkRbacQueries(
+  queryClient: QueryClient,
+  regionId: string,
+  networkId: string,
+  access: NetworkProjectAccess,
+) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [region, , resource, id] }) =>
+      region === regionId &&
+      (resource === NEUTRON_RBAC_INVENTORY_QUERY ||
+        (resource === "network" && id === networkId) ||
+        resource === "networks" ||
+        (access === "shared" && resource === "shared-networks") ||
+        (access === "gateway" &&
+          (resource === "external-networks" || resource === "project-networks"))),
   });
 }
 
