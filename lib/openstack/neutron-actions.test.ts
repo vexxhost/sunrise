@@ -3,8 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   discoverNetworkCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(),
+  getSession: vi.fn(),
+  openstackRequest: vi.fn(),
 }));
 
+vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
+vi.mock("@/lib/openstack/request-server", () => ({
+  openstackRequest: mocks.openstackRequest,
+}));
 vi.mock("@/lib/openstack/mutations", () => ({
   executeOpenStackMutation: mocks.executeOpenStackMutation,
 }));
@@ -89,6 +95,14 @@ const scope = { projectId: "project-a", regionId: "RegionOne" };
 describe("Neutron mutation actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getSession.mockResolvedValue({
+      ...scope,
+      keystoneProjectToken: "project-token",
+      keystoneProjectRoles: [{ name: "admin" }],
+    });
+    mocks.openstackRequest.mockResolvedValue({
+      subnet: { id: "subnet-a", project_id: scope.projectId },
+    });
     mocks.discoverNetworkCapabilities.mockResolvedValue({
       discoveryStatus: "available",
       extensions: [
@@ -3176,5 +3190,64 @@ describe("Neutron mutation actions", () => {
         invalidates: ["/networking", "/networking/topology"],
       }),
     );
+  });
+
+  it("does not edit or delete another project's subnet with a scoped admin token", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      subnet: { id: "subnet-a", project_id: "project-b", shared: true },
+    });
+    const updated = await updateSubnetAction(scope, "subnet-a", {
+      name: "Application subnet",
+      description: "",
+      cidr: "192.0.2.0/24",
+      ipVersion: 4,
+      gatewayIp: "192.0.2.1",
+      disableGateway: false,
+      enableDhcp: true,
+      allocationPools: [],
+      dnsNameservers: [],
+      hostRoutes: [],
+    });
+    const deleted = await deleteSubnetAction(scope, "subnet-a");
+    for (const result of [updated, deleted]) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "permission-denied", message: expect.stringContaining("owning project") },
+      });
+    }
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/v2.0/subnets/subnet-a",
+      errorMode: "throw",
+    }));
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("accepts legacy ownership metadata for the matching subnet", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      subnet: { id: "subnet-a", tenant_id: "projecta" },
+    });
+    await expect(deleteSubnetAction(scope, "subnet-a")).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { id: "different-subnet", project_id: scope.projectId },
+    { id: "subnet-a" },
+    { id: "subnet-a", project_id: scope.projectId, tenant_id: "project-b" },
+  ])("blocks subnet deletion when identity or ownership is uncertain: %o", async (subnet) => {
+    mocks.openstackRequest.mockResolvedValue({ subnet });
+    await expect(deleteSubnetAction(scope, "subnet-a")).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not check or change subnet ownership after a project switch", async () => {
+    mocks.getSession.mockResolvedValue({
+      ...scope, projectId: "project-b", keystoneProjectToken: "project-token",
+    });
+    await expect(deleteSubnetAction(scope, "subnet-a")).resolves.toMatchObject({
+      ok: false, error: { code: "context-changed" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 });

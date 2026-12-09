@@ -1,3 +1,4 @@
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import type { KeystoneRole } from "@/types/openstack";
 
 export function hasNeutronAdministratorRole(
@@ -6,4 +7,14 @@ export function hasNeutronAdministratorRole(
   return Boolean(
     roles?.some((role) => role.name.trim().toLowerCase() === "admin"),
   );
+}
+
+export function neutronResourceOwnedByProject(
+  resource: { project_id?: string | null; tenant_id?: string | null },
+  projectId: string,
+) {
+  const project = normalizeMutationProjectId(projectId);
+  const owners = [resource.project_id, resource.tenant_id].filter((id) => id != null);
+  return Boolean(project) && owners.length > 0 &&
+    owners.every((id) => normalizeMutationProjectId(id) === project);
 }

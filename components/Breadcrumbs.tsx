@@ -96,7 +96,9 @@ export function Breadcrumbs() {
             ? `/${segments.slice(0, index).join("/")}#${segment}`
             : "/" + segments.slice(0, index + 1).join("/");
           const isLast = index === segments.length - 1;
-          const label = serviceNames[segment] || segment;
+          const label = segment === "shared" && segments[0] === "networking" && segments[1] === "networks"
+            ? "Shared networks"
+            : serviceNames[segment] || segment;
 
           return (
             <Fragment key={segment + index}>

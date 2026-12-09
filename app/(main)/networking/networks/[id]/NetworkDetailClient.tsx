@@ -20,6 +20,7 @@ import {
   routersQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
@@ -97,9 +98,7 @@ export function NetworkDetailClient({
     () => new Map(routers.data.map((router) => [router.id, router])),
     [routers.data],
   );
-  const owned =
-    network.data.project_id === projectId ||
-    network.data.tenant_id === projectId;
+  const owned = neutronResourceOwnedByProject(network.data, projectId);
   const showProjectSharing = owned && rbacSupport.status === "supported";
   const showSubnetDnsPublication =
     subnetDnsPublishSupport.status !== "unsupported" ||
@@ -218,7 +217,9 @@ export function NetworkDetailClient({
             subnetDnsPublishSupport={subnetDnsPublishSupport}
           />
         ) : (
-          <Badge variant="outline">Read-only context</Badge>
+          <Badge variant="outline">
+            {network.data.shared ? "Shared network" : "Read-only context"}
+          </Badge>
         )}
       </div>
 
@@ -344,14 +345,18 @@ export function NetworkDetailClient({
                     </span>
                   ) : null}
                   <div className="flex justify-end">
-                    <SubnetDetailActions
-                      projectId={projectId}
-                      regionId={regionId}
-                      routerInterfaces={routerInterfaces}
-                      routers={routers.data}
-                      subnet={subnet}
-                      subnetDnsPublishSupport={subnetDnsPublishSupport}
-                    />
+                    {neutronResourceOwnedByProject(subnet, projectId) ? (
+                      <SubnetDetailActions
+                        projectId={projectId}
+                        regionId={regionId}
+                        routerInterfaces={routerInterfaces}
+                        routers={routers.data}
+                        subnet={subnet}
+                        subnetDnsPublishSupport={subnetDnsPublishSupport}
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Read-only</span>
+                    )}
                   </div>
                 </div>
               );

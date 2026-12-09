@@ -1,9 +1,12 @@
 "use server";
 
 import { isIP } from "node:net";
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
+import { guardMutationContext } from "@/lib/mutation-context";
 import {
+  mutationErrorForStatus,
   mutationFailure,
   type MutationResult,
   type MutationScope,
@@ -47,6 +50,7 @@ import {
   NEUTRON_VLAN_TRANSPARENCY_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 import { getAllowedAddressPairMulticastErrors } from "@/lib/openstack/neutron-allowed-address-pairs";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import {
   NEUTRON_PORT_HARDWARE_OFFLOAD_TYPES,
   NEUTRON_PORT_NUMA_AFFINITY_POLICIES,
@@ -57,6 +61,8 @@ import {
   usesIpv6AutoAddressing,
 } from "@/lib/openstack/neutron-ipv6";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
+import { OpenStackRequestError } from "@/lib/openstack/request";
+import { openstackRequest } from "@/lib/openstack/request-server";
 import type {
   AddressGroup,
   FloatingIp,
@@ -1014,6 +1020,56 @@ export async function createSubnetAction(
   });
 }
 
+const subnetIdentitySchema = z.object({
+  subnet: z.object({
+    id: z.string(),
+    project_id: z.string().nullish(),
+    tenant_id: z.string().nullish(),
+  }),
+});
+
+async function subnetOwnershipFailure(
+  expectedScope: MutationScope,
+  id: string,
+  verb: "edit" | "delete",
+) {
+  const guarded = await guardMutationContext(expectedScope);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded.context;
+  try {
+    const result = subnetIdentitySchema.safeParse(await openstackRequest({
+      ...NEUTRON_SERVICE,
+      regionId: scope.regionId!,
+      path: `/v2.0/subnets/${encodeURIComponent(id)}`,
+      errorMode: "throw",
+    }));
+    if (!result.success || result.data.subnet.id !== id) {
+      return mutationFailure({
+        code: "invalid-response",
+        message: "Could not verify the subnet owner. Refresh and try again.",
+        retryable: true,
+      }, scope);
+    }
+    if (!neutronResourceOwnedByProject(result.data.subnet, scope.projectId)) {
+      return mutationFailure({
+        ...mutationErrorForStatus(403, `${verb} this subnet`),
+        message: `Switch to the owning project to ${verb} this subnet.`,
+      }, scope);
+    }
+    return null;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      return mutationFailure(mutationErrorForStatus(error.status, `${verb} this subnet`), scope);
+    }
+    return mutationFailure({
+      code: "service-error",
+      message: "Could not verify the subnet owner. Refresh and try again.",
+      retryable: true,
+    }, scope);
+  }
+}
+
 export async function updateSubnetAction(
   scope: MutationScope,
   id: string,
@@ -1023,6 +1079,8 @@ export async function updateSubnetAction(
   if (!parsedId.ok) return parsedId.result;
   const parsed = parse(subnetUpdateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
+  const ownershipFailure = await subnetOwnershipFailure(scope, parsedId.value, "edit");
+  if (ownershipFailure) return ownershipFailure;
   const value = parsed.value;
   const unsupported = await unsupportedNetworkExtensionsFailure(scope, [
     ...(value.dnsPublishFixedIp === undefined
@@ -1064,6 +1122,8 @@ export async function updateSubnetAction(
 export async function deleteSubnetAction(scope: MutationScope, id: string) {
   const parsed = parseId(scope, id);
   if (!parsed.ok) return parsed.result;
+  const ownershipFailure = await subnetOwnershipFailure(scope, parsed.value, "delete");
+  if (ownershipFailure) return ownershipFailure;
   return executeOpenStackMutation({
     actionLabel: "delete this subnet",
     scope,
