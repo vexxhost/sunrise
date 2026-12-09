@@ -6,6 +6,7 @@ import { GitBranch, Network as NetworkIcon } from "lucide-react";
 
 import { NetworkDetailActions } from "@/components/Network/NetworkDetailActions";
 import { NetworkIpAvailabilitySection } from "@/components/Network/NetworkIpAvailabilitySection";
+import { NetworkProjectSharing } from "@/components/Network/NetworkProjectSharing";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
 import { SubnetDetailActions } from "@/components/Network/SubnetDetailActions";
@@ -31,6 +32,7 @@ interface NetworkDetailClientProps {
   ipAvailabilitySupport: OpenStackFeatureSupport;
   portSecuritySupport: OpenStackFeatureSupport;
   qosSupport: OpenStackFeatureSupport;
+  rbacSupport: OpenStackFeatureSupport;
   tagSupport: OpenStackFeatureSupport;
   projectId: string;
   regionId: string;
@@ -62,6 +64,7 @@ export function NetworkDetailClient({
   mtuSupport,
   portSecuritySupport,
   qosSupport,
+  rbacSupport,
   tagSupport,
   projectId,
   regionId,
@@ -97,6 +100,7 @@ export function NetworkDetailClient({
   const owned =
     network.data.project_id === projectId ||
     network.data.tenant_id === projectId;
+  const showProjectSharing = owned && rbacSupport.status === "supported";
   const showSubnetDnsPublication =
     subnetDnsPublishSupport.status !== "unsupported" ||
     subnets.data.some((subnet) => subnet.dns_publish_fixed_ip !== undefined);
@@ -153,7 +157,9 @@ export function NetworkDetailClient({
               ),
             ],
           ] as Array<[string, React.ReactNode]>)),
-      ["Shared", network.data.shared ? "Yes" : "No"],
+      ...(!showProjectSharing
+        ? ([["Shared", network.data.shared ? "Yes" : "No"]] as Array<[string, React.ReactNode]>)
+        : []),
       ["External", network.data["router:external"] ? "Yes" : "No"],
       ...(availabilityZoneSupport.status === "unsupported"
         ? []
@@ -176,6 +182,7 @@ export function NetworkDetailClient({
       portSecuritySupport.status,
       qosPolicies.data,
       qosSupport.status,
+      showProjectSharing,
       vlanTransparencySupport.status,
     ],
   );
@@ -219,6 +226,13 @@ export function NetworkDetailClient({
         <h3 className="text-sm font-semibold">Network details</h3>
         <DetailGrid rows={networkRows} />
       </section>
+      {showProjectSharing ? (
+        <NetworkProjectSharing
+          key={`${regionId}:${projectId}:${id}`}
+          scope={{ regionId, projectId }}
+          networkId={id}
+        />
+      ) : null}
       <NeutronResourceTagsSection
         owned={owned}
         projectId={projectId}

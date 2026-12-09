@@ -1,0 +1,154 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { defaultServicePolicy } from "@/lib/service-policy";
+
+const mocks = vi.hoisted(() => ({
+  getSession: vi.fn(),
+  getServicePolicy: vi.fn(),
+  openstackRequest: vi.fn(),
+  executeOpenStackMutation: vi.fn(),
+}));
+vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
+vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePolicy }));
+vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
+vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
+
+import { changeNetworkProjectShare, listNetworkProjectShares } from "./neutron-network-sharing-actions";
+import { OpenStackRequestError } from "./request";
+
+const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
+const target = "22222222333344448555666666666666";
+const otherProject = "33333333444445558666777777777777";
+const networkId = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c";
+const otherNetworkId = "09f8cb85-4fc7-4199-ac2f-d5ec3197738a";
+const policyId = "52ecd461-4713-40ae-aab3-b7238453c065";
+const wildcardId = "e0b0ce55-3714-4e56-a29e-293124fa9fc5";
+const network = { network: { id: networkId, project_id: scope.projectId } };
+const policy = {
+  id: policyId,
+  object_id: networkId,
+  object_type: "network",
+  action: "access_as_shared",
+  project_id: scope.projectId,
+  target_tenant: target,
+};
+const grant = { kind: "grant", targetProjectId: target } as const;
+const revoke = { kind: "revoke", targetProjectId: target, policyId } as const;
+
+describe("Neutron targeted network sharing", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.getSession.mockResolvedValue({ ...scope, keystoneProjectToken: "project-token" });
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("only lists the active owner's network grants and reports the wildcard separately", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({
+      rbac_policies: [
+        policy,
+        { ...policy, id: wildcardId, target_tenant: "*", target_project: "*" },
+        { ...policy, object_id: otherNetworkId },
+        { ...policy, project_id: otherProject },
+        { ...policy, action: "access_as_external" },
+        { ...policy, object_type: "security_group" },
+      ],
+    });
+    await expect(listNetworkProjectShares(scope, networkId)).resolves.toEqual({
+      shares: [{ id: policyId, targetProjectId: target }],
+      sharedWithAll: true,
+    });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `/v2.0/rbac-policies?project_id=${scope.projectId}&object_type=network&object_id=${networkId}&action=access_as_shared`,
+      errorMode: "throw",
+    }));
+  });
+
+  it("separates policy permission errors from an empty list", async () => {
+    const error = new OpenStackRequestError(403, "Permission denied");
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockRejectedValueOnce(error);
+    await expect(listNetworkProjectShares(scope, networkId)).rejects.toBe(error);
+  });
+
+  it("does not fetch policies or change access on an admin-visible network not owned by the active project", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      network: { id: networkId, project_id: otherProject },
+    });
+    await expect(listNetworkProjectShares(scope, networkId)).rejects.toMatchObject({ status: 403 });
+    await expect(changeNetworkProjectShare(scope, networkId, grant)).resolves.toMatchObject({
+      ok: false, error: { code: "permission-denied" },
+    });
+    expect(mocks.openstackRequest.mock.calls.map(([request]) => request.path)).toEqual([
+      `/v2.0/networks/${networkId}`,
+      `/v2.0/networks/${networkId}`,
+    ]);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("grants access only through a targeted shared-network policy", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeNetworkProjectShare(scope, networkId, grant)).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(expect.objectContaining({
+      scope,
+      method: "POST",
+      path: "/v2.0/rbac-policies",
+      body: { rbac_policy: {
+        object_type: "network",
+        object_id: networkId,
+        action: "access_as_shared",
+        target_tenant: target,
+      } },
+    }));
+  });
+
+  it.each(["*", "not-a-project-id", scope.projectId])("never grants an invalid or self target: %s", async (targetProjectId) => {
+    await expect(changeNetworkProjectShare(scope, networkId, { ...grant, targetProjectId })).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not create duplicate grants or trust a stale project scope", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({
+      rbac_policies: [{ ...policy, target_tenant: undefined, target_project: target }],
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, grant)).resolves.toMatchObject({
+      ok: false, error: { message: "This network is already shared with that project." },
+    });
+    await expect(changeNetworkProjectShare({ ...scope, projectId: otherProject }, networkId, grant)).resolves.toMatchObject({
+      ok: false, error: { code: "context-changed" },
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { object_id: otherNetworkId },
+    { target_tenant: "*" },
+    { target_tenant: otherProject },
+    { action: "access_as_external" },
+    { project_id: otherProject },
+  ])("does not delete a grant that differs from the intended owner, target or action: %o", async (patch) => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({
+      rbac_policy: { ...policy, ...patch },
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, revoke)).resolves.toMatchObject({ ok: false });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("revokes only the matching policy and surfaces a dependency conflict without deleting ports", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(network).mockResolvedValueOnce({ rbac_policy: policy });
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: false, error: { code: "conflict", status: 409, message: "Conflict", requestId: "req-example" },
+    });
+    await expect(changeNetworkProjectShare(scope, networkId, revoke)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining("still has ports"), requestId: "req-example" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      scope,
+      method: "DELETE",
+      path: `/v2.0/rbac-policies/${policyId}`,
+    }));
+  });
+});
