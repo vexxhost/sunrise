@@ -19,6 +19,7 @@ const osProperty = z.union([z.string(), z.number()]).nullish().catch(undefined);
 const imageSchema = z.object({
   id: uuid,
   name: z.string().nullish(),
+  owner: z.string().nullish().catch(undefined),
   status: z.string(),
   os_hidden: z.boolean().nullish(),
   visibility: z.string().nullish(),

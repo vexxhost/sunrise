@@ -5,6 +5,7 @@ import {
   formatImageSelectionSize,
   ImageSelectOption,
 } from "@/components/Image/ImageSelectOption";
+import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 import type { Image } from "@/types/openstack";
 
 function image(size: number | null) {
@@ -22,7 +23,10 @@ describe("image selection details", () => {
     expect(formatImageSelectionSize(1_610_612_736)).toBe("1.5 GB");
 
     const html = renderToStaticMarkup(
-      <ImageSelectOption image={image(1_610_612_736)} />,
+      <ImageSelectOption
+        image={image(1_610_612_736)}
+        ownerLabel="Owner: demo"
+      />,
     );
 
     expect(html).toContain("1.5 GB");
@@ -34,22 +38,53 @@ describe("image selection details", () => {
     expect(formatImageSelectionSize(Number.NaN)).toBe("Size unavailable");
 
     const html = renderToStaticMarkup(
-      <ImageSelectOption image={image(null)} />,
+      <ImageSelectOption image={image(null)} ownerLabel="Owner unavailable" />,
     );
     expect(html).toContain("Size unavailable");
   });
 
   it("distinguishes a bootable Nova snapshot from a volume-backed template", () => {
     const disk = renderToStaticMarkup(
-      <ImageSelectOption image={image(1_610_612_736)} source="disk-snapshot" />,
+      <ImageSelectOption
+        image={image(1_610_612_736)}
+        ownerLabel="Owner: demo"
+        source="disk-snapshot"
+      />,
     );
     const volume = renderToStaticMarkup(
-      <ImageSelectOption image={image(0)} source="volume-snapshot" />,
+      <ImageSelectOption
+        image={image(0)}
+        ownerLabel="Owner: demo"
+        source="volume-snapshot"
+      />,
     );
     expect(disk).toContain("Instance snapshot");
     expect(disk).toContain("1.5 GB");
     expect(volume).toContain("Volume-backed snapshot");
     expect(volume).toContain("Restore from a Cinder volume snapshot instead.");
     expect(volume).not.toContain("0 B");
+  });
+
+  it("shows the image owner and full image ID, including an unknown project ID", () => {
+    const owner = "57eaa7624238486ca5afbc960ab34254";
+    const choice = { ...image(null), owner };
+    const known = renderToStaticMarkup(
+      <ImageSelectOption
+        image={choice}
+        ownerLabel={resourcePickerOwnerLabel(owner, [
+          { id: owner, name: "Demo" },
+        ])}
+      />,
+    );
+    const unknown = renderToStaticMarkup(
+      <ImageSelectOption
+        image={choice}
+        ownerLabel={resourcePickerOwnerLabel(owner, [])}
+      />,
+    );
+    expect(known).toContain("Owner: Demo");
+    expect(unknown).toContain(`Owner: ${owner}`);
+    expect(known).toContain(choice.id);
+    expect(unknown).toContain(choice.id);
   });
 });

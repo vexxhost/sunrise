@@ -6,6 +6,7 @@ export type GlanceImageChoice = {
   id: string;
   source?: NovaImageSource;
   name?: string | null;
+  owner?: string | null;
   disk_format?: string | null;
   visibility?: string | null;
   size?: number | null;

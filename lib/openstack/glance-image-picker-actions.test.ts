@@ -137,6 +137,28 @@ describe("Glance image picker reads", () => {
     });
   });
 
+  it("keeps ownership from Glance for same-named images and direct UUID lookups", async () => {
+    const shared = {
+      ...image(12, "cirros"),
+      visibility: "shared",
+      owner: scope.projectId,
+    };
+    const ownerless = { ...image(13, "cirros"), owner: null };
+    const malformed = { ...image(14, "cirros"), owner: 123 };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ images: [shared, ownerless, malformed] })
+      .mockResolvedValueOnce(shared);
+    const page = await listGlanceImageChoices(scope, "cirros");
+    expect(page.images.map(({ id, owner }) => [id, owner])).toEqual([
+      [id(12), scope.projectId],
+      [id(13), null],
+      [id(14), undefined],
+    ]);
+    await expect(getGlanceImageChoice(scope, id(12))).resolves.toEqual(
+      page.images[0],
+    );
+  });
+
   it("does not offer a hidden or deactivated image through its direct UUID", async () => {
     mocks.openstackRequest
       .mockResolvedValueOnce({ ...image(8, "Hidden"), os_hidden: true })

@@ -19,11 +19,13 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { useCloudContext } from "@/components/cloud/CloudContext";
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { InstanceLaunchPorts } from "@/components/Instance/InstanceLaunchPorts";
 import { InstanceBlockStorageSourcePicker } from "@/components/Instance/InstanceBlockStorageSourcePicker";
 import { InstanceServerGroupPicker } from "@/components/Instance/InstanceServerGroupPicker";
+import { NetworkPickerLabel } from "@/components/Network/NetworkPickerLabel";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -104,6 +106,7 @@ import {
   type NovaLaunchNetworkMode,
 } from "@/lib/openstack/nova-launch";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 import type {
   Flavor,
   Network,
@@ -227,6 +230,7 @@ export function InstanceActions({
   projectId,
   regionId,
 }: InstanceActionsProps) {
+  const { projects } = useCloudContext();
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
@@ -955,9 +959,20 @@ export function InstanceActions({
     });
   };
 
-  const selectedNetworkNames = visibleNetworks
-    .filter(({ id }) => form.networkIds.includes(id))
-    .map(({ id, name }) => name || id);
+  const selectedNetworks = visibleNetworks.filter(({ id }) =>
+    form.networkIds.includes(id),
+  );
+  const selectedNetworksReview = selectedNetworks.length ? (
+    <ul className="space-y-2">
+      {selectedNetworks.map((network) => (
+        <li key={network.id}>
+          <NetworkPickerLabel fullId network={network} />
+        </li>
+      ))}
+    </ul>
+  ) : (
+    "None selected"
+  );
   const selectedSecurityGroupNames = form.securityGroupIds.map(
     (id) => securityGroupLabels.get(id) ?? id,
   );
@@ -1688,7 +1703,7 @@ export function InstanceActions({
                                 visibleNetworks.map((network) => (
                                   <label
                                     key={network.id}
-                                    className="flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-muted"
+                                    className="flex min-h-12 cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted"
                                   >
                                     <Checkbox
                                       checked={form.networkIds.includes(
@@ -1705,9 +1720,7 @@ export function InstanceActions({
                                       }
                                       disabled={isPending}
                                     />
-                                    <span className="truncate">
-                                      {network.name || network.id}
-                                    </span>
+                                    <NetworkPickerLabel network={network} />
                                   </label>
                                 ))
                               ) : (
@@ -1986,7 +1999,28 @@ export function InstanceActions({
                     ) : (
                       <WizardReviewRow
                         label="Image"
-                        value={selectedImage?.name || selectedImage?.id || "-"}
+                        value={
+                          selectedImage ? (
+                            <span className="block">
+                              <span className="block [overflow-wrap:anywhere]">
+                                {selectedImage.name || "Unnamed image"}
+                              </span>
+                              <span className="flex flex-wrap gap-x-2 text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">
+                                <span>
+                                  {resourcePickerOwnerLabel(
+                                    selectedImage.owner,
+                                    projects,
+                                  )}
+                                </span>
+                                <span className="font-mono">
+                                  {selectedImage.id}
+                                </span>
+                              </span>
+                            </span>
+                          ) : (
+                            "-"
+                          )
+                        }
                       />
                     )}
                     {allocatesBootVolume ? (
@@ -2057,7 +2091,7 @@ export function InstanceActions({
                       label={usesExistingPorts ? "Ports" : "Networks"}
                       value={
                         form.networkMode === "selected"
-                          ? selectedNetworkNames.join(", ") || "None selected"
+                          ? selectedNetworksReview
                           : usesExistingPorts
                             ? selectedPortNames.join(", ") || "None selected"
                             : novaLaunchNetworkLabels[form.networkMode]

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check, ChevronsUpDown, ImageIcon } from "lucide-react";
 import bytes from "bytes";
 
+import { useCloudContext } from "@/components/cloud/CloudContext";
 import { OsIcon } from "@/components/icons/OsIcon";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +25,7 @@ import {
   type NovaImageSource,
 } from "@/lib/openstack/nova-image-source";
 import { cn } from "@/lib/utils";
+import { resourcePickerOwnerLabel } from "@/lib/resource-picker-identity";
 import type { Image } from "@/types/openstack";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 
@@ -39,9 +41,11 @@ export function formatImageSelectionSize(
 
 export function ImageSelectOption({
   image,
+  ownerLabel,
   source,
 }: {
   image: GlanceImageChoice;
+  ownerLabel: string;
   source?: NovaImageSource;
 }) {
   const metadata = imageOperatingSystemMetadata(image);
@@ -72,7 +76,10 @@ export function ImageSelectOption({
         )}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium">
+        <span
+          className="block truncate font-medium"
+          title={image.name ?? undefined}
+        >
           {image.name || "Unnamed image"}
         </span>
         {sourceLabel ? (
@@ -84,7 +91,16 @@ export function ImageSelectOption({
         <span className="block truncate text-xs text-muted-foreground">
           {details.join(" · ")}
         </span>
-        <span className="block truncate font-mono text-[11px] text-muted-foreground/80">
+        <span
+          className="block truncate text-xs text-muted-foreground"
+          title={ownerLabel}
+        >
+          {ownerLabel}
+        </span>
+        <span
+          className="block truncate font-mono text-[11px] text-muted-foreground/80"
+          title={image.id}
+        >
           {image.id}
         </span>
       </span>
@@ -109,6 +125,7 @@ export function ImagePicker({
   placeholder?: string;
   value: string;
 }) {
+  const { projects } = useCloudContext();
   const [open, setOpen] = useState(false);
   const selected = images.find((image) => image.id === value);
 
@@ -128,7 +145,10 @@ export function ImagePicker({
           variant="outline"
         >
           {selected ? (
-            <ImageSelectOption image={selected} />
+            <ImageSelectOption
+              image={selected}
+              ownerLabel={resourcePickerOwnerLabel(selected.owner, projects)}
+            />
           ) : value ? (
             <span className="min-w-0 truncate font-mono text-xs">{value}</span>
           ) : (
@@ -147,28 +167,31 @@ export function ImagePicker({
             <CommandEmpty>No images found.</CommandEmpty>
             {images.map((image) => {
               const metadata = imageOperatingSystemMetadata(image);
-              const searchValue = [
-                image.name,
-                image.id,
+              const ownerLabel = resourcePickerOwnerLabel(
+                image.owner,
+                projects,
+              );
+              const searchKeywords = [
+                image.name || "Unnamed image",
                 metadata?.label,
                 image.disk_format,
                 formatImageSelectionSize(image.size),
                 image.visibility,
-              ]
-                .filter(Boolean)
-                .join(" ");
+                ownerLabel,
+              ].filter((keyword): keyword is string => Boolean(keyword));
 
               return (
                 <CommandItem
                   className="items-start gap-3 py-2"
                   key={image.id}
+                  keywords={searchKeywords}
                   onSelect={() => {
                     onValueChange(image.id);
                     setOpen(false);
                   }}
-                  value={searchValue}
+                  value={image.id}
                 >
-                  <ImageSelectOption image={image} />
+                  <ImageSelectOption image={image} ownerLabel={ownerLabel} />
                   <Check
                     className={cn(
                       "mt-2 size-4 shrink-0",
