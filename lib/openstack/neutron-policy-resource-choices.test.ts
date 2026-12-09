@@ -12,9 +12,10 @@ vi.mock("./capabilities-server", () => ({
   NEUTRON_RBAC_POLICIES_EXTENSION: "rbac-policies",
   NEUTRON_RBAC_SECURITY_GROUPS_EXTENSION: "rbac-security-groups",
   NEUTRON_SECURITY_GROUP_EXTENSION: "security-group",
+  NEUTRON_QOS_EXTENSION: "qos",
 }));
 
-import { listPortSecurityGroupChoices } from "./neutron-port-security-group-actions";
+import { listPortSecurityGroupChoices, listQosPolicyChoices } from "./neutron-policy-resource-choices";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const owner = "22222222333344448555666666666666";
@@ -152,5 +153,52 @@ describe("port security group choices", () => {
     await expect(listPortSecurityGroupChoices({ ...scope, projectId: unrelated })).rejects.toThrow();
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
     expect(mocks.discoverNetworkCapabilities).not.toHaveBeenCalled();
+  });
+});
+
+describe("QoS policy choices", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useRole("admin");
+    mocks.discoverNetworkCapabilities.mockResolvedValue({
+      discoveryStatus: "available", extensions: ["qos", "rbac-policies"],
+    });
+  });
+
+  it("uses only owned policies and actual grants, even for an admin", async () => {
+    const granted = { ...policy, object_type: "qos_policy" };
+    mocks.openstackRequest.mockResolvedValueOnce({ policies: [owned, other] })
+      .mockResolvedValueOnce({ rbac_policies: [granted, { ...granted, object_id: other.id, target_tenant: unrelated }] })
+      .mockResolvedValueOnce({ rbac_policies: [{ ...granted, object_id: global.id, target_tenant: "*" }] })
+      .mockResolvedValueOnce({ policies: [shared, global, other] });
+    await expect(listQosPolicyChoices(scope)).resolves.toEqual([owned, shared, global]);
+    expect(mocks.openstackRequest.mock.calls[0][0].path).toContain(`/v2.0/qos/policies?fields=id&fields=name&fields=project_id&fields=tenant_id&project_id=${scope.projectId}`);
+    expect(mocks.openstackRequest.mock.calls[1][0].path).toContain("object_type=qos_policy");
+    expect(mocks.openstackRequest.mock.calls[3][0].path).toContain(`id=${shared.id}&id=${global.id}`);
+  });
+
+  it("follows native QoS policy collection pagination", async () => {
+    useRole("member");
+    mocks.openstackRequest.mockResolvedValueOnce({
+      policies: [owned],
+      policies_links: [{ rel: "next", href: `/v2.0/qos/policies?marker=${owned.id}&project_id=${unrelated}` }],
+    }).mockResolvedValueOnce({ policies: [shared] });
+    await expect(listQosPolicyChoices(scope)).resolves.toEqual([owned, shared]);
+    expect(mocks.openstackRequest.mock.calls[1][0].path).toContain(`marker=${owned.id}`);
+    expect(mocks.openstackRequest.mock.calls[1][0].path).not.toContain("project_id=");
+  });
+
+  it("limits a detail lookup to the exact QoS policy ID in both catalogs", async () => {
+    const granted = { ...policy, object_type: "qos_policy" };
+    mocks.openstackRequest.mockResolvedValueOnce({ policies: [owned, other] })
+      .mockResolvedValueOnce({ rbac_policies: [granted, { ...granted, object_id: other.id }] })
+      .mockResolvedValueOnce({ rbac_policies: [] })
+      .mockResolvedValueOnce({ policies: [shared, other] });
+    await expect(listQosPolicyChoices(scope, shared.id)).resolves.toEqual([shared]);
+    expect(mocks.openstackRequest.mock.calls[0][0].path).toContain(`id=${shared.id}`);
+    expect(mocks.openstackRequest.mock.calls[1][0].path).toContain(`object_id=${shared.id}`);
+    expect(mocks.openstackRequest.mock.calls[2][0].path).toContain(`object_id=${shared.id}`);
+    expect(mocks.openstackRequest.mock.calls[3][0].path).toContain(`id=${shared.id}`);
+    expect(mocks.openstackRequest.mock.calls[3][0].path).not.toContain(other.id);
   });
 });

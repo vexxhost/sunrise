@@ -19,10 +19,11 @@ vi.mock("./capabilities-server", () => ({
   NEUTRON_RBAC_POLICIES_EXTENSION: "rbac-policies",
   NEUTRON_RBAC_SECURITY_GROUPS_EXTENSION: "rbac-security-groups",
   NEUTRON_SECURITY_GROUP_EXTENSION: "security-group",
+  NEUTRON_QOS_EXTENSION: "qos",
 }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 
-import { changeAddressGroupProjectShare, changeNetworkProjectShare, changeSecurityGroupProjectShare, listNeutronGroupProjectShares, listNetworkProjectShares, listOwnedNeutronGrantChoices, listOwnedNetworkGrantChoices } from "./neutron-rbac-sharing-actions";
+import { changeAddressGroupProjectShare, changeNeutronProjectShare, changeNetworkProjectShare, changeSecurityGroupProjectShare, listNeutronResourceProjectShares, listNetworkProjectShares, listOwnedNeutronGrantChoices, listOwnedNetworkGrantChoices } from "./neutron-rbac-sharing-actions";
 import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -55,6 +56,64 @@ function useAdminScope(projectId = scope.projectId) {
     keystoneProjectRoles: [{ id: "admin-role", name: "admin" }],
   });
 }
+
+describe("Neutron QoS policy sharing", () => {
+  const qos = { id: networkId, project_id: scope.projectId, name: "test-qos" };
+  const qosGrant = { ...policy, object_type: "qos_policy" };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useAdminScope();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({
+      discoveryStatus: "available", extensions: ["qos", "rbac-policies"],
+    });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("only lists verified owned QoS policies for grant creation", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      policies: [qos, { id: otherNetworkId, project_id: otherProject }],
+    });
+    await expect(listOwnedNeutronGrantChoices(scope, "qos_policy")).resolves.toMatchObject([{ id: networkId, name: "test-qos" }]);
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: expect.stringContaining(`/v2.0/qos/policies?project_id=${scope.projectId}`),
+    }));
+  });
+
+  it("writes native targeted shared access without changing QoS policy attributes", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ policy: qos }).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "qos_policy")).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "POST",
+      path: "/v2.0/rbac-policies",
+      body: { rbac_policy: { action: "access_as_shared", object_type: "qos_policy", object_id: networkId, target_tenant: target } },
+    }));
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform({ rbac_policy: qosGrant })).toBeNull();
+  });
+
+  it("rejects foreign QoS owners and non-shared access", async () => {
+    mocks.openstackRequest.mockResolvedValue({ policy: { ...qos, tenant_id: otherProject } });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "gateway", "qos_policy")).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "qos_policy")).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("requires both QoS and RBAC capabilities", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["qos"] });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "qos_policy")).resolves.toMatchObject({ ok: false, error: { status: 404 } });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it("keeps a native policy in use and preserves the dependency conflict", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ policy: qos }).mockResolvedValueOnce({ rbac_policy: qosGrant });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: false, error: { status: 409, message: "Conflict", requestId: "req-qos" } });
+    await expect(changeNeutronProjectShare(scope, networkId, revoke, "shared", "qos_policy")).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining("ports or networks"), requestId: "req-qos" },
+    });
+  });
+});
 
 describe("Neutron security group sharing", () => {
   const group = { security_group: { id: networkId, project_id: scope.projectId } };
@@ -459,7 +518,7 @@ describe("Neutron address group sharing", () => {
       .mockResolvedValueOnce(group)
       .mockResolvedValueOnce({ rbac_policies: [groupPolicy, policy, { ...groupPolicy, action: "access_as_external" }] });
     await expect(listOwnedNeutronGrantChoices(scope, "address_group")).resolves.toMatchObject([{ id: networkId, name: "Owned" }]);
-    await expect(listNeutronGroupProjectShares(scope, networkId, "address_group")).resolves.toEqual({ shares: [{ id: policyId, targetProjectId: target }], sharedWithAll: false });
+    await expect(listNeutronResourceProjectShares(scope, networkId, "address_group")).resolves.toEqual({ shares: [{ id: policyId, targetProjectId: target }], sharedWithAll: false });
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: expect.stringContaining("&object_type=address_group&") }));
   });
 

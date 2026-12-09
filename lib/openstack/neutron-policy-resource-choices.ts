@@ -8,20 +8,18 @@ import { discoverNetworkCapabilities } from "./capabilities-server";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
+import { neutronQosRbacSupported } from "./neutron-qos-rbac-support";
 import { neutronSecurityGroupRbacSupported } from "./neutron-security-group-rbac-support";
 import { openstackRequest } from "./request-server";
 
 const id = z.uuid().toLowerCase();
-const securityGroup = z.object({
+const resourceChoice = z.object({
   id,
   name: z.string().nullish().transform((name) => name ?? ""),
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 });
-const groups = z.object({
-  security_groups: z.array(securityGroup),
-  security_groups_links: z.unknown().optional(),
-});
+const choicesSchema = z.array(resourceChoice);
 const policies = z.object({
   rbac_policies: z.array(z.object({
     id,
@@ -36,14 +34,33 @@ const policies = z.object({
   rbac_policies_links: z.unknown().optional(),
 });
 
-export type PortSecurityGroupChoice = z.output<typeof securityGroup>;
+export type PortSecurityGroupChoice = z.output<typeof resourceChoice>;
+export type QosPolicyChoice = z.output<typeof resourceChoice>;
 
-export async function listPortSecurityGroupChoices(expected: NetworkSharingScope) {
+const catalogs = {
+  security_group: {
+    path: "/v2.0/security-groups",
+    key: "security_groups",
+    supportsSharing: neutronSecurityGroupRbacSupported,
+  },
+  qos_policy: {
+    path: "/v2.0/qos/policies",
+    key: "policies",
+    supportsSharing: neutronQosRbacSupported,
+  },
+} as const;
+
+async function listChoices(
+  expected: NetworkSharingScope,
+  objectType: keyof typeof catalogs,
+  resourceId?: string,
+) {
   const guarded = await guardMutationContext(expected);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
   const { projectId, regionId } = guarded.context.scope;
   if (!regionId) throw new Error("No active Neutron region.");
   const { keystoneProjectRoles } = await getSession();
+  const requestedId = resourceId === undefined ? undefined : id.parse(resourceId);
   const read = (path: string, query: URLSearchParams) =>
     openstackRequest({
       regionId,
@@ -52,33 +69,35 @@ export async function listPortSecurityGroupChoices(expected: NetworkSharingScope
       path: `${path}?${query}`,
       errorMode: "throw",
     });
-  const groupPath = "/v2.0/security-groups";
+  const { path, key, supportsSharing } = catalogs[objectType];
   const fields = ["id", "name", "project_id", "tenant_id"];
-  async function listGroups(filters: [string, string][] = []) {
+  async function listResources(filters: [string, string][] = []) {
     const query = new URLSearchParams([...fields.map((field): [string, string] => ["fields", field]), ...filters]);
-    const records = await readNeutronCatalogPages(groupPath, query, async (pageQuery) => {
-      const { security_groups: rows, security_groups_links: links } =
-        groups.parse(await read(groupPath, pageQuery));
-      return { rows, links };
+    if (requestedId) query.set("id", requestedId);
+    const records = await readNeutronCatalogPages(path, query, async (pageQuery) => {
+      const page = z.record(z.string(), z.unknown()).parse(await read(path, pageQuery));
+      return { rows: choicesSchema.parse(page[key]), links: page[`${key}_links`] };
     });
-    return [...new Map(records.map((row) => [row.id, row])).values()];
+    const matches = requestedId ? records.filter((row) => row.id === requestedId) : records;
+    return [...new Map(matches.map((row) => [row.id, row])).values()];
   }
-  const supportsSharing = neutronSecurityGroupRbacSupported(await discoverNetworkCapabilities(regionId));
+  const sharingAvailable = supportsSharing(await discoverNetworkCapabilities(regionId));
   const admin = hasNeutronAdministratorRole(keystoneProjectRoles);
 
   // Neutron scopes a member's catalog itself. Admin listings can include
   // unrelated projects, so only include foreign groups with a verified grant.
-  if (supportsSharing && !admin) return listGroups();
-  const owned = (await listGroups([["project_id", projectId]])).filter(
-    (group) => neutronResourceOwnedByProject(group, projectId),
+  if (sharingAvailable && !admin) return listResources();
+  const owned = (await listResources([["project_id", projectId]])).filter(
+    (resource) => neutronResourceOwnedByProject(resource, projectId),
   );
-  if (!supportsSharing) return owned;
+  if (!sharingAvailable || (requestedId && owned.length)) return owned;
   const destinations = await Promise.all([projectId, "*"].map(async (target) => {
     const query = new URLSearchParams({
-      object_type: "security_group",
+      object_type: objectType,
       action: "access_as_shared",
       target_project: target,
     });
+    if (requestedId) query.set("object_id", requestedId);
     const policyPath = "/v2.0/rbac-policies";
     const grants = await readNeutronCatalogPages(policyPath, query, async (pageQuery) => {
       const { rbac_policies: rows, rbac_policies_links: links } =
@@ -88,7 +107,8 @@ export async function listPortSecurityGroupChoices(expected: NetworkSharingScope
     const normalizeTarget = (value: string) => value === "*" ? value : normalizeMutationProjectId(value);
     return grants.filter((policy) => {
       const aliases = [policy.target_project, policy.target_tenant].filter((value) => value != null);
-      return policy.object_type === "security_group" &&
+      return policy.object_type === objectType &&
+        (!requestedId || policy.object_id === requestedId) &&
         policy.action === "access_as_shared" &&
         aliases.length > 0 &&
         aliases.every((value) => normalizeTarget(value) === normalizeTarget(target));
@@ -102,16 +122,24 @@ export async function listPortSecurityGroupChoices(expected: NetworkSharingScope
     owners.add(owner);
     byId.set(policy.object_id, owners);
   }
-  const choices = new Map(owned.map((group) => [group.id, group]));
+  const choices = new Map(owned.map((resource) => [resource.id, resource]));
   const ids = [...byId.keys()].filter((id) => !choices.has(id));
   for (let offset = 0; offset < ids.length; offset += 50) {
     const batch = ids.slice(offset, offset + 50);
-    for (const group of await listGroups(batch.map((id) => ["id", id]))) {
-      if (batch.includes(group.id) &&
-        [...(byId.get(group.id) ?? [])].some((owner) => neutronResourceOwnedByProject(group, owner))) {
-        choices.set(group.id, group);
+    for (const resource of await listResources(batch.map((id) => ["id", id]))) {
+      if (batch.includes(resource.id) &&
+        [...(byId.get(resource.id) ?? [])].some((owner) => neutronResourceOwnedByProject(resource, owner))) {
+        choices.set(resource.id, resource);
       }
     }
   }
   return [...choices.values()];
+}
+
+export async function listPortSecurityGroupChoices(expected: NetworkSharingScope) {
+  return listChoices(expected, "security_group");
+}
+
+export async function listQosPolicyChoices(expected: NetworkSharingScope, policyId?: string) {
+  return listChoices(expected, "qos_policy", policyId);
 }

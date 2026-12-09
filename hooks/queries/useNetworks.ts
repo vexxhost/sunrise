@@ -16,11 +16,11 @@ import { listProjectNeutronResourcesByTags } from "@/lib/openstack/neutron-tag-f
 import { NEUTRON_RBAC_INVENTORY_QUERY, type NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
 import { listNeutronRbacInventory } from "@/lib/openstack/neutron-rbac-inventory-actions";
 import {
-  listNeutronGroupProjectShares,
+  listNeutronResourceProjectShares,
   listOwnedNeutronGrantChoices,
   listNetworkProjectShares,
 } from "@/lib/openstack/neutron-rbac-sharing-actions";
-import { listPortSecurityGroupChoices } from "@/lib/openstack/neutron-port-security-group-actions";
+import { listPortSecurityGroupChoices, listQosPolicyChoices } from "@/lib/openstack/neutron-policy-resource-choices";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkProjectAccess, NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import {
@@ -39,7 +39,6 @@ import type {
   Network,
   NeutronAvailabilityZone,
   Port,
-  QosPolicy,
   Router,
   SecurityGroup,
   Subnet,
@@ -122,6 +121,7 @@ export function ownedNeutronGrantChoicesQueryOptions(scope: NetworkSharingScope,
     network: "networks",
     address_group: "project-network-address-groups",
     security_group: "security-groups",
+    qos_policy: "network-qos-policies",
   }[resource];
   return queryOptions({
     queryKey: [scope.regionId, scope.projectId, catalog, "rbac-grant-catalog"],
@@ -130,10 +130,15 @@ export function ownedNeutronGrantChoicesQueryOptions(scope: NetworkSharingScope,
   });
 }
 
-export function neutronGroupProjectSharesQueryOptions(scope: NetworkSharingScope, id: string, resource: Exclude<NeutronGrantResource, "network">) {
+export function neutronResourceProjectSharesQueryOptions(scope: NetworkSharingScope, id: string, resource: Exclude<NeutronGrantResource, "network">) {
+  const key = {
+    address_group: "network-address-group",
+    security_group: "security-group",
+    qos_policy: "network-qos-policy",
+  }[resource];
   return queryOptions({
-    queryKey: [scope.regionId, scope.projectId, resource === "address_group" ? "network-address-group" : "security-group", id, "project-shares"],
-    queryFn: () => listNeutronGroupProjectShares(scope, id, resource),
+    queryKey: [scope.regionId, scope.projectId, key, id, "project-shares"],
+    queryFn: () => listNeutronResourceProjectShares(scope, id, resource),
     retry: false,
   });
 }
@@ -180,6 +185,30 @@ export function invalidateNetworkRbacQueries(
         (access === "gateway" &&
           (resource === "external-networks" || resource === "project-networks"))),
   });
+}
+
+export function invalidateNeutronGrantQueries(
+  queryClient: QueryClient,
+  regionId: string,
+  resource: NeutronGrantResource,
+  id: string,
+  access: NetworkProjectAccess,
+) {
+  switch (resource) {
+    case "network":
+      return invalidateNetworkRbacQueries(queryClient, regionId, id, access);
+    case "address_group":
+      return invalidateAddressGroupRbacQueries(queryClient, regionId, id);
+    case "security_group":
+      return invalidateSecurityGroupRbacQueries(queryClient, regionId, id);
+    case "qos_policy":
+      return queryClient.invalidateQueries({
+        predicate: ({ queryKey: [region, , catalog, policyId] }) =>
+          region === regionId && (catalog === NEUTRON_RBAC_INVENTORY_QUERY ||
+            catalog === "network-qos-policies" ||
+            (catalog === "network-qos-policy" && policyId === id)),
+      });
+  }
 }
 
 export function projectAddressGroupsQueryOptions(
@@ -285,16 +314,7 @@ export function qosPoliciesQueryOptions(
 ) {
   return queryOptions({
     queryKey: [regionId, projectId, "network-qos-policies"],
-    queryFn: async () => {
-      const data = await openstack<{ policies: QosPolicy[] }>({
-        regionId: regionId!,
-        serviceType: "network",
-        serviceName: "neutron",
-        path: "/v2.0/qos/policies",
-      });
-
-      return data?.policies ?? [];
-    },
+    queryFn: () => listQosPolicyChoices({ regionId: regionId!, projectId: projectId! }),
     enabled: !!regionId && !!projectId,
   });
 }

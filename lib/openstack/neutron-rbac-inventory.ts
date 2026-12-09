@@ -15,12 +15,18 @@ export const neutronGrantResourceLabels = {
   network: "Network",
   address_group: "Address group",
   security_group: "Security group",
+  qos_policy: "QoS policy",
 } as const;
 
 export type NeutronGrantResource = keyof typeof neutronGrantResourceLabels;
 
 export function isNeutronGrantResource(value: string): value is NeutronGrantResource {
   return Object.hasOwn(neutronGrantResourceLabels, value);
+}
+
+export function neutronGrantResourceNoun(resource: NeutronGrantResource) {
+  const label = neutronGrantResourceLabels[resource];
+  return resource === "qos_policy" ? label : label.toLowerCase();
 }
 
 export type NeutronRbacDirection =
@@ -45,17 +51,13 @@ export function manageableNeutronRbacAccess(
   policy: NeutronRbacPolicy,
   projectId: string,
   roles: KeystoneRole[],
-  addressGroupSharingSupported = false,
-  securityGroupSharingSupported = false,
+  supportedResources: readonly NeutronGrantResource[] = ["network"],
 ) {
   const owner = normalizeMutationProjectId(projectId);
   if (
     !owner ||
-    (policy.objectType !== "network" &&
-      !(
-        (policy.objectType === "address_group" && addressGroupSharingSupported) ||
-        (policy.objectType === "security_group" && securityGroupSharingSupported)
-      )) ||
+    !isNeutronGrantResource(policy.objectType) ||
+    !supportedResources.includes(policy.objectType) ||
     normalizeMutationProjectId(policy.ownerProjectId) !== owner ||
     !networkShareProjectId.safeParse(policy.targetProjectId).success ||
     normalizeMutationProjectId(policy.targetProjectId) === owner

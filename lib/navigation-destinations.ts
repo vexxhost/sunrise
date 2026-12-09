@@ -32,6 +32,7 @@ export type NavigationDestinationId =
   | "networking.load-balancers"
   | "networking.security-groups"
   | "networking.address-groups"
+  | "networking.qos-policies"
   | "networking.rbac-policies"
   | "kubernetes.clusters"
   | "kubernetes.templates"
@@ -309,6 +310,18 @@ const definitions: NavigationDestinationDefinition[] = [
     group: "Networking",
     icon: "security-group",
     keywords: ["neutron", "firewall", "cidr", "ip sets", "address groups"],
+    catalogIdentities: neutron,
+  },
+  {
+    id: "networking.qos-policies",
+    label: "QoS Policies",
+    description: "Neutron quality of service policies and project sharing.",
+    href: "/networking/qos-policies",
+    service: "networking",
+    policyService: "network",
+    group: "Networking",
+    icon: "network",
+    keywords: ["qos", "quality of service", "bandwidth", "traffic policies"],
     catalogIdentities: neutron,
   },
   {

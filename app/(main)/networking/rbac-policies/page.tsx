@@ -5,6 +5,8 @@ import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import { neutronSecurityGroupRbacSupported } from "@/lib/openstack/neutron-security-group-rbac-support";
+import { neutronQosRbacSupported } from "@/lib/openstack/neutron-qos-rbac-support";
+import type { NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
 import {
   hasNeutronAdministratorRole,
   hasNeutronNetworkSharingRole,
@@ -40,7 +42,10 @@ export default async function RbacPoliciesPage() {
     { projectId, regionId },
     capabilities,
   );
-  const securityGroupSharingSupported = neutronSecurityGroupRbacSupported(capabilities);
+  const supportedResources: NeutronGrantResource[] = ["network"];
+  if (addressGroupSharingSupported) supportedResources.push("address_group");
+  if (neutronSecurityGroupRbacSupported(capabilities)) supportedResources.push("security_group");
+  if (neutronQosRbacSupported(capabilities)) supportedResources.push("qos_policy");
   if (support.status !== "unsupported") {
     await queryClient.prefetchQuery(
       neutronRbacInventoryQueryOptions(regionId, projectId),
@@ -56,8 +61,7 @@ export default async function RbacPoliciesPage() {
         hasNeutronNetworkSharingRole(keystoneProjectRoles) ? (
           <CreateNeutronRbacGrant
             key={`${regionId}:${projectId}`}
-            canShareAddressGroups={addressGroupSharingSupported}
-            canShareSecurityGroups={securityGroupSharingSupported}
+            supportedResources={supportedResources}
             scope={{ regionId, projectId }}
             canGrantGateway={
               gatewaySupported &&
@@ -74,8 +78,7 @@ export default async function RbacPoliciesPage() {
         <QueryHydrationBoundary key={cacheIdentity} state={state}>
           <RbacPoliciesClient
             key={`${regionId}:${projectId}`}
-            addressGroupSharingSupported={addressGroupSharingSupported}
-            securityGroupSharingSupported={securityGroupSharingSupported}
+            supportedResources={supportedResources}
             regionId={regionId}
             projectId={projectId}
           />

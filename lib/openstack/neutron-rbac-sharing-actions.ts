@@ -22,8 +22,10 @@ import { neutronCatalogNextMarker, readNeutronCatalogPages } from "./neutron-cat
 import {
   isNeutronGrantResource,
   neutronGrantResourceLabels,
+  neutronGrantResourceNoun,
   type NeutronGrantResource as GrantResource,
 } from "./neutron-rbac-inventory";
+import { neutronQosRbacSupported } from "./neutron-qos-rbac-support";
 import { neutronSecurityGroupRbacSupported } from "./neutron-security-group-rbac-support";
 import { assertOwnedNeutronSecurityGroup } from "./neutron-security-group-ownership";
 import {
@@ -44,10 +46,12 @@ const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
 const networksPath = "/v2.0/networks";
 const securityGroupsPath = "/v2.0/security-groups";
+const qosPoliciesPath = "/v2.0/qos/policies";
 const resourceCollections = {
   network: { path: networksPath, key: "networks" },
   address_group: { path: "/v2.0/address-groups", key: "address_groups" },
   security_group: { path: securityGroupsPath, key: "security_groups" },
+  qos_policy: { path: qosPoliciesPath, key: "policies" },
 } as const satisfies Record<GrantResource, { path: string; key: string }>;
 const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
@@ -61,6 +65,7 @@ const networkIdentity = z.object({
   "router:external": z.boolean().optional(),
 });
 const networkSchema = z.object({ network: networkIdentity });
+const qosPolicySchema = z.object({ policy: z.object({ id: uuid, ...projectFields }) });
 const grantChoicesSchema = z.array(networkIdentity.extend({
   name: z.string().nullish(),
   "router:external": z.boolean().nullish(),
@@ -136,6 +141,10 @@ async function assertGrantSupport(scope: NetworkSharingScope, resource: GrantRes
     !neutronSecurityGroupRbacSupported(await discoverNetworkCapabilities(scope.regionId))) {
     throw new OpenStackRequestError(404, "Security group sharing is unavailable in this region");
   }
+  if (resource === "qos_policy" &&
+    !neutronQosRbacSupported(await discoverNetworkCapabilities(scope.regionId))) {
+    throw new OpenStackRequestError(404, "QoS policy sharing is unavailable in this region");
+  }
 }
 
 async function assertGrantOwner(
@@ -149,7 +158,14 @@ async function assertGrantOwner(
   if (resource === "address_group")
     return assertOwnedNeutronAddressGroup(scope.regionId, scope.projectId, id);
 
-  return assertOwnedNeutronSecurityGroup(scope.regionId, scope.projectId, id);
+  if (resource === "security_group")
+    return assertOwnedNeutronSecurityGroup(scope.regionId, scope.projectId, id);
+
+  const parsed = qosPolicySchema.safeParse(await read(scope, `${qosPoliciesPath}/${id}`));
+  if (!parsed.success || parsed.data.policy.id !== id)
+    throw new OpenStackPayloadError("Invalid Neutron QoS policy response");
+  if (!neutronResourceOwnedByProject(parsed.data.policy, scope.projectId))
+    throw new OpenStackRequestError(403, "QoS policy not owned by the active project");
 }
 
 function policyShare(
@@ -258,21 +274,21 @@ export async function listNetworkProjectShares(
   return readShares(scope, id, mode, "network");
 }
 
-export async function listNeutronGroupProjectShares(
+export async function listNeutronResourceProjectShares(
   expectedScope: NetworkSharingScope,
   groupId: string,
   resource: Exclude<GrantResource, "network">,
 ) {
   const scope = await networkReadScope(expectedScope);
   const id = uuid.parse(groupId);
-  if (resource !== "address_group" && resource !== "security_group") {
+  if (!isNeutronGrantResource(resource)) {
     throw new Error("Invalid Neutron grant resource.");
   }
   await assertGrantOwner(scope, id, "shared", resource);
   return readShares(scope, id, "shared", resource);
 }
 
-async function changeProjectShare(
+export async function changeNeutronProjectShare(
   expectedScope: NetworkSharingScope,
   networkId: string,
   input: NetworkProjectShareChange,
@@ -286,14 +302,14 @@ async function changeProjectShare(
   const change = changeSchema.safeParse(input);
   const mode = networkProjectAccess.safeParse(access);
   const resourceLabel = isNeutronGrantResource(resource) ? neutronGrantResourceLabels[resource] : null;
-  const label = resourceLabel?.toLowerCase();
+  const label = isNeutronGrantResource(resource) ? neutronGrantResourceNoun(resource) : null;
   const validation = (message: string) => mutationFailure(
     { code: "validation-failed", message, retryable: false },
     guarded.context.scope,
   );
   if (!label || !id.success || !change.success || !mode.success ||
     (resource !== "network" && mode.data !== "shared")) {
-    return validation(`Choose a valid ${label}, access type, and target project.`);
+    return validation(`Choose a valid ${label ?? "resource"}, access type, and target project.`);
   }
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
     return mutationFailure(
@@ -334,6 +350,7 @@ async function changeProjectShare(
       network: ["/networking/networks", "/networking/networks/shared", `/networking/networks/${id.data}`],
       address_group: ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"],
       security_group: ["/networking/security-groups", `/networking/security-groups/${id.data}`, "/networking/ports"],
+      qos_policy: ["/networking/qos-policies", `/networking/qos-policies/${id.data}`, "/networking/networks", "/networking/ports", "/networking/routers", "/networking/floating-ips"],
     };
     const mutation = {
       ...service,
@@ -421,6 +438,8 @@ async function changeProjectShare(
             ? `${blocked} Check whether the current target project still has security group rules using this address group.`
             : resource === "security_group"
             ? `${blocked} Check whether the current target project still has ports using this security group.`
+            : resource === "qos_policy"
+            ? `${blocked} Check whether the current target project still has resources using this QoS policy, such as ports or networks.`
             : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
       }, scope);
     }
@@ -449,13 +468,13 @@ export async function changeNetworkProjectShare(
   input: NetworkProjectShareChange,
   access: NetworkProjectAccess = "shared",
 ) {
-  return changeProjectShare(expectedScope, networkId, input, access, "network");
+  return changeNeutronProjectShare(expectedScope, networkId, input, access, "network");
 }
 
 export async function changeAddressGroupProjectShare(expectedScope: NetworkSharingScope, groupId: string, input: NetworkProjectShareChange) {
-  return changeProjectShare(expectedScope, groupId, input, "shared", "address_group");
+  return changeNeutronProjectShare(expectedScope, groupId, input, "shared", "address_group");
 }
 
 export async function changeSecurityGroupProjectShare(expectedScope: NetworkSharingScope, groupId: string, input: NetworkProjectShareChange) {
-  return changeProjectShare(expectedScope, groupId, input, "shared", "security_group");
+  return changeNeutronProjectShare(expectedScope, groupId, input, "shared", "security_group");
 }

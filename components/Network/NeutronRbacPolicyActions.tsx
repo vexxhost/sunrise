@@ -17,17 +17,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  invalidateAddressGroupRbacQueries,
-  invalidateNetworkRbacQueries,
-  invalidateSecurityGroupRbacQueries,
-} from "@/hooks/queries/useNetworks";
+import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import {
-  changeAddressGroupProjectShare,
-  changeNetworkProjectShare,
-  changeSecurityGroupProjectShare,
-} from "@/lib/openstack/neutron-rbac-sharing-actions";
+import { changeNeutronProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
   networkShareProjectId,
   type NetworkProjectAccess,
@@ -37,6 +29,7 @@ import {
 import {
   isNeutronGrantResource,
   neutronGrantResourceLabels,
+  neutronGrantResourceNoun,
   type NeutronRbacPolicy,
 } from "@/lib/openstack/neutron-rbac-inventory";
 
@@ -68,6 +61,9 @@ export function NeutronRbacPolicyActions({
   const resourceLabel = isNeutronGrantResource(subject.objectType)
     ? neutronGrantResourceLabels[subject.objectType]
     : "Resource";
+  const resourceNoun = isNeutronGrantResource(subject.objectType)
+    ? neutronGrantResourceNoun(subject.objectType)
+    : "resource";
   const current = normalize(subject.targetProjectId);
   const currentName =
     projects.find(({ id }) => normalize(id) === current)?.name ||
@@ -91,7 +87,7 @@ export function NeutronRbacPolicyActions({
     : !target.success
       ? "Enter a valid Keystone project ID."
       : normalize(target.data) === active
-        ? `Choose a project other than the ${resourceLabel.toLowerCase()} owner.`
+        ? `Choose a project other than the ${resourceNoun} owner.`
         : normalize(target.data) === current
           ? "Choose a different target project."
           : "";
@@ -102,7 +98,8 @@ export function NeutronRbacPolicyActions({
     : `${resourceLabel} sharing`;
   const revokeLabel = gateway
     ? "Revoke gateway access"
-    : `Revoke ${resourceLabel.toLowerCase()} sharing`;
+    : `Revoke ${resourceNoun} sharing`;
+  const accessNoun = gateway ? "gateway access" : `${resourceNoun} sharing`;
 
   function show(next: "retarget" | "revoke" | null) {
     setDialog(next && { kind: next, policy, access });
@@ -118,6 +115,7 @@ export function NeutronRbacPolicyActions({
       (retarget && (!target.success || targetError))
     )
       return;
+    const resource = dialog.policy.objectType;
     const grant = {
       policyId: dialog.policy.id,
       targetProjectId: dialog.policy.targetProjectId,
@@ -130,38 +128,10 @@ export function NeutronRbacPolicyActions({
     setError("");
     start(async () => {
       try {
-        const result =
-          dialog.policy.objectType === "address_group"
-            ? await changeAddressGroupProjectShare(
-                scope,
-                dialog.policy.objectId,
-                change,
-              )
-            : dialog.policy.objectType === "security_group"
-            ? await changeSecurityGroupProjectShare(scope, dialog.policy.objectId, change)
-            : await changeNetworkProjectShare(
-                scope,
-                dialog.policy.objectId,
-                change,
-                dialog.access,
-              );
+        const result = await changeNeutronProjectShare(scope, dialog.policy.objectId, change, dialog.access, resource);
         if (result.ok) {
           show(null);
-          if (dialog.policy.objectType === "security_group")
-            await invalidateSecurityGroupRbacQueries(queryClient, scope.regionId, dialog.policy.objectId);
-          else if (dialog.policy.objectType === "address_group")
-            await invalidateAddressGroupRbacQueries(
-              queryClient,
-              scope.regionId,
-              dialog.policy.objectId,
-            );
-          else
-            await invalidateNetworkRbacQueries(
-              queryClient,
-              scope.regionId,
-              dialog.policy.objectId,
-              dialog.access,
-            );
+          await invalidateNeutronGrantQueries(queryClient, scope.regionId, resource, dialog.policy.objectId, dialog.access);
         } else {
           setError(result.error.message);
         }
@@ -216,7 +186,7 @@ export function NeutronRbacPolicyActions({
           description={
             retarget ? (
               <>
-                Move {accessLabel.toLowerCase()} for{" "}
+                Move {accessNoun} for{" "}
                 <strong className="break-all">{resourceName}</strong> from{" "}
                 <strong className="break-all">{currentName}</strong> to another
                 project. The current project loses this grant; other grants are
@@ -224,7 +194,7 @@ export function NeutronRbacPolicyActions({
               </>
             ) : (
               <>
-                Remove {accessLabel.toLowerCase()} for{" "}
+                Remove {accessNoun} for{" "}
                 <strong className="break-all">{currentName}</strong> on{" "}
                 <strong className="break-all">{resourceName}</strong>. Other
                 grants may still allow access.

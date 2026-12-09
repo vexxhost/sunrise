@@ -8,7 +8,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { QosPolicy } from "@/types/openstack";
+import { NetworkPickerLabel } from "@/components/Network/NetworkPickerLabel";
+import type { QosPolicyChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 
 export const QOS_POLICY_CLOUD_DEFAULT = "__cloud-default__";
 export const QOS_POLICY_NONE = "__none__";
@@ -41,7 +42,7 @@ export function changedQosPolicyIdFromSelection(
 }
 
 export function qosPolicyLabel(
-  policies: QosPolicy[],
+  policies: QosPolicyChoice[],
   policyId: string | null | undefined,
 ) {
   if (!policyId) return "None";
@@ -69,7 +70,7 @@ export function QosPolicySelect({
   id: string;
   loading: boolean;
   onValueChange: (value: string) => void;
-  policies: QosPolicy[];
+  policies: QosPolicyChoice[];
   value: string;
 }) {
   return (
@@ -80,10 +81,10 @@ export function QosPolicySelect({
         disabled={disabled || loading}
         onValueChange={onValueChange}
       >
-        <SelectTrigger id={id}>
+        <SelectTrigger className="h-14 min-w-0" id={id}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="w-[var(--radix-select-trigger-width)]">
           <SelectItem value={emptyValue}>{emptyLabel}</SelectItem>
           {value !== QOS_POLICY_NONE &&
           value !== QOS_POLICY_CLOUD_DEFAULT &&
@@ -93,11 +94,11 @@ export function QosPolicySelect({
           {policies.map((policy) => (
             <SelectItem
               key={policy.id}
+              className="[&>span:last-child]:min-w-0"
               value={policy.id}
               textValue={policy.name || policy.id}
             >
-              {policy.name || policy.id}
-              {policy.shared ? " (shared)" : ""}
+              <NetworkPickerLabel network={policy} unnamed="Unnamed QoS policy" />
             </SelectItem>
           ))}
           {!loading && error ? (
