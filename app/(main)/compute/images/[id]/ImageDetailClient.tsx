@@ -13,6 +13,7 @@ import { RecentResourceTracker } from "@/components/resources/RecentResourceTrac
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { ImageImportActivity } from "@/components/Image/ImageImportActivity";
 import { ImageResourceTag } from "@/components/Image/ImageResourceTag";
 import { Badge } from "@/components/ui/badge";
 import { imageOperatingSystem } from "@/lib/openstack/image-metadata";
@@ -27,6 +28,7 @@ import {
   canDeleteImage,
   canEditImage,
   isImageTransitioning,
+  isProjectOwnedImage,
 } from "@/lib/openstack/image-lifecycle";
 
 interface ImageDetailClientProps {
@@ -204,6 +206,16 @@ export function ImageDetailClient({
           <DetailField label="Created">{image.created_at}</DetailField>
           <DetailField label="Updated">{image.updated_at}</DetailField>
         </DetailSection>
+
+        {regionId && projectId && isProjectOwnedImage(image, projectId) ? (
+          <ImageImportActivity
+            key={image.id}
+            imageId={image.id}
+            importing={image.status === "importing"}
+            projectId={projectId}
+            regionId={regionId}
+          />
+        ) : null}
 
         <DetailSection title="Format And Size">
           <DetailField label="Disk Format">{image.disk_format}</DetailField>
