@@ -10,6 +10,7 @@ import {
   getUserMessage,
   listManilaAvailabilityZones,
   listRecycledShares,
+  listShareDeletionLocks,
   listShareAccessRules,
   listShareExportLocations,
   listShareNetworks,
@@ -34,6 +35,12 @@ export async function listRecycledSharesAction(scope: MutationScope) {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
   return listRecycledShares();
+}
+
+export async function listShareDeletionLocksAction(scope: MutationScope) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) throw new Error(guarded.result.error.message);
+  return listShareDeletionLocks();
 }
 
 export async function listUserMessagesAction() {

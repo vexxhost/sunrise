@@ -6,7 +6,10 @@ import {
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
 import { isCreateActionRequested } from "@/lib/create-actions";
-import { manilaRecycleBinSupport } from "@/lib/openstack/capabilities-server";
+import {
+  manilaRecycleBinSupport,
+  manilaShareLocksSupport,
+} from "@/lib/openstack/capabilities-server";
 import { getSession } from "@/lib/session";
 import { SharesClient } from "./SharesClient";
 
@@ -16,10 +19,14 @@ export default async function SharesPage({
   searchParams: Promise<{ create?: string | string[] }>;
 }) {
   const session = await getSession();
-  const recycleBinAvailable =
-    !!session.projectId &&
-    !!session.regionId &&
-    (await manilaRecycleBinSupport(session.regionId)).status === "supported";
+  const [recycleSupport, lockSupport] =
+    session.projectId && session.regionId
+      ? await Promise.all([
+          manilaRecycleBinSupport(session.regionId),
+          manilaShareLocksSupport(session.regionId),
+        ])
+      : [];
+  const recycleBinAvailable = recycleSupport?.status === "supported";
   const createRequested = isCreateActionRequested(
     (await searchParams).create,
     "share",
@@ -46,6 +53,7 @@ export default async function SharesPage({
         projectId={session.projectId}
         regionId={session.regionId}
         recycleBinAvailable={recycleBinAvailable}
+        locksAvailable={lockSupport?.status === "supported"}
       />
     </DataTableHydrationBoundary>
   );

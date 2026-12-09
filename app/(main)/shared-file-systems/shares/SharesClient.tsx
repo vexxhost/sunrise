@@ -19,6 +19,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import {
   recycledSharesQueryOptions,
+  shareDeletionLocksQueryOptions,
   shareNetworksQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
@@ -33,16 +34,23 @@ import {
 } from "@/lib/openstack/manila-lifecycle";
 import type { ManilaShare } from "@/types/openstack";
 
-const columns: ColumnDef<ManilaShare>[] = [
+type ShareRow = ManilaShare & { deletionLocked: boolean };
+
+const columns: ColumnDef<ShareRow>[] = [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <ResourceLink
-        href={`/shared-file-systems/shares/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed share"}
-      </ResourceLink>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <ResourceLink
+          href={`/shared-file-systems/shares/${encodeURIComponent(row.original.id)}`}
+        >
+          {row.original.name || "Unnamed share"}
+        </ResourceLink>
+        {row.original.deletionLocked ? (
+          <Badge variant="outline">Deletion locked</Badge>
+        ) : null}
+      </div>
     ),
     meta: { fieldType: "string", visible: true },
   },
@@ -128,10 +136,12 @@ export function SharesClient({
   projectId,
   regionId,
   recycleBinAvailable,
+  locksAvailable,
 }: {
   projectId?: string;
   regionId?: string;
   recycleBinAvailable: boolean;
+  locksAvailable: boolean;
 }) {
   const queryClient = useQueryClient();
   const listQuery = useMemo(
@@ -149,7 +159,14 @@ export function SharesClient({
     ...shareNetworksQueryOptions(regionId, projectId),
     retry: false,
   });
+  const lockOptions = shareDeletionLocksQueryOptions(regionId, projectId);
+  const locksQuery = useQuery({
+    ...lockOptions,
+    enabled: lockOptions.enabled && locksAvailable,
+  });
+  const checkingLocks = locksAvailable && locksQuery.isPending;
   const tableData = useMemo(() => {
+    const lockedIds = new Set(locksQuery.data?.map((lock) => lock.resource_id));
     const networkNames = new Map(
       (networksQuery.data ?? []).map((network) => [
         network.id,
@@ -158,13 +175,14 @@ export function SharesClient({
     );
     return data.map((share) => ({
       ...share,
+      deletionLocked: lockedIds.has(share.id),
       share_network_name:
         share.share_network_name ||
         (share.share_network_id
           ? networkNames.get(share.share_network_id)
           : undefined),
     }));
-  }, [data, networksQuery.data]);
+  }, [data, locksQuery.data, networksQuery.data]);
   const [action, setAction] = useState<ShareMutationKind | null>(null);
   const [target, setTarget] = useState<ManilaShare | null>(null);
   const scope = useMemo(
@@ -172,7 +190,7 @@ export function SharesClient({
     [projectId, regionId],
   );
   const openAction = useCallback(
-    (nextAction: ShareMutationKind, shares: ManilaShare[]) => {
+    (nextAction: ShareMutationKind, shares: ShareRow[]) => {
       setTarget(shares[0] ?? null);
       setAction(nextAction);
     },
@@ -200,15 +218,15 @@ export function SharesClient({
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: ManilaShare[]) => openAction("edit", rows),
-        isDisabled: (rows: ManilaShare[]) =>
+        onClick: (rows: ShareRow[]) => openAction("edit", rows),
+        isDisabled: (rows: ShareRow[]) =>
           rows.length !== 1 || !canEditShare(rows[0]),
       },
       {
         label: "Resize",
         icon: Scaling,
-        onClick: (rows: ManilaShare[]) => openAction("resize", rows),
-        isDisabled: (rows: ManilaShare[]) =>
+        onClick: (rows: ShareRow[]) => openAction("resize", rows),
+        isDisabled: (rows: ShareRow[]) =>
           rows.length !== 1 || !canResizeShare(rows[0]),
       },
       ...(recycleBinAvailable
@@ -216,9 +234,12 @@ export function SharesClient({
             {
               label: "Move to recycle bin",
               icon: Archive,
-              onClick: (rows: ManilaShare[]) => openAction("recycle", rows),
-              isDisabled: (rows: ManilaShare[]) =>
-                rows.length !== 1 || !canRecycleShare(rows[0]),
+              onClick: (rows: ShareRow[]) => openAction("recycle", rows),
+              isDisabled: (rows: ShareRow[]) =>
+                checkingLocks ||
+                rows.length !== 1 ||
+                rows[0].deletionLocked ||
+                !canRecycleShare(rows[0]),
             },
           ]
         : []),
@@ -226,12 +247,15 @@ export function SharesClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: ManilaShare[]) => openAction("delete", rows),
-        isDisabled: (rows: ManilaShare[]) =>
-          rows.length !== 1 || !canDeleteShare(rows[0]),
+        onClick: (rows: ShareRow[]) => openAction("delete", rows),
+        isDisabled: (rows: ShareRow[]) =>
+          checkingLocks ||
+          rows.length !== 1 ||
+          rows[0].deletionLocked ||
+          !canDeleteShare(rows[0]),
       },
     ],
-    [openAction, recycleBinAvailable],
+    [checkingLocks, openAction, recycleBinAvailable],
   );
 
   return (
@@ -241,8 +265,11 @@ export function SharesClient({
         data={tableData}
         emptyIcon={FolderTree}
         getRowId={(share) => share.id}
-        isRefetching={isRefetching}
-        refetch={refetch}
+        isRefetching={isRefetching || (locksAvailable && locksQuery.isRefetching)}
+        refetch={() => {
+          void refetch();
+          if (locksAvailable) void locksQuery.refetch();
+        }}
         resourceName="share"
         rowActions={rowActions}
       />

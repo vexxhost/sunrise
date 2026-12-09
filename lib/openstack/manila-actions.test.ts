@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   getSecurityService: vi.fn(),
   getShare: vi.fn(),
+  getShareDeletionLock: vi.fn(),
   getShareNetwork: vi.fn(),
   getShareNetworkSubnet: vi.fn(),
   getShareSnapshot: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   listShares: vi.fn(),
   manilaDetailApiVersion: vi.fn(),
   manilaRecycleBinSupport: vi.fn(),
+  manilaShareLocksSupport: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -24,11 +26,13 @@ vi.mock("@/lib/mutation-context", () => ({
 vi.mock("@/lib/openstack/capabilities-server", () => ({
   manilaDetailApiVersion: mocks.manilaDetailApiVersion,
   manilaRecycleBinSupport: mocks.manilaRecycleBinSupport,
+  manilaShareLocksSupport: mocks.manilaShareLocksSupport,
 }));
 vi.mock("@/lib/openstack/manila-server", () => ({
   assertShareNetworkPlacement: mocks.assertShareNetworkPlacement,
   getSecurityService: mocks.getSecurityService,
   getShare: mocks.getShare,
+  getShareDeletionLock: mocks.getShareDeletionLock,
   getShareNetwork: mocks.getShareNetwork,
   getShareNetworkSubnet: mocks.getShareNetworkSubnet,
   getShareSnapshot: mocks.getShareSnapshot,
@@ -38,6 +42,7 @@ vi.mock("@/lib/openstack/manila-server", () => ({
 }));
 
 import {
+  addShareDeletionLockAction,
   attachShareNetworkSecurityServiceAction,
   checkShareNetworkSecurityServiceAttachAction,
   createSecurityServiceAction,
@@ -53,6 +58,7 @@ import {
   detachShareNetworkSecurityServiceAction,
   grantShareAccessAction,
   recycleShareAction,
+  removeShareDeletionLockAction,
   resizeShareAction,
   restoreShareAction,
   updateShareAction,
@@ -140,6 +146,89 @@ describe("Manila mutation actions", () => {
       status: "supported",
       requestedMicroversion: "2.69",
     });
+    mocks.manilaShareLocksSupport.mockResolvedValue({
+      status: "supported",
+      requestedMicroversion: "2.81",
+    });
+  });
+
+  const shareId = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c";
+  const lockId = "09f8cb85-4fc7-4199-ac2f-d5ec3197738a";
+  const ownedShare = { id: shareId, status: "available", project_id: scope.projectId };
+
+  it("adds a native share deletion lock with the optional reason", async () => {
+    mocks.getShare.mockResolvedValueOnce(ownedShare);
+
+    await expect(addShareDeletionLockAction(scope, shareId, "  Maintenance  ")).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "POST",
+        path: "/project-a/resource-locks",
+        apiVersion: "2.81",
+        apiVersionHeader: "X-OpenStack-Manila-API-Version",
+        body: { resource_lock: {
+          resource_id: shareId,
+          resource_type: "share",
+          resource_action: "delete",
+          lock_reason: "Maintenance",
+        } },
+      }),
+    );
+  });
+
+  it("removes only the requested lock after validating the share and the lock", async () => {
+    mocks.getShare.mockResolvedValueOnce(ownedShare);
+    mocks.getShareDeletionLock.mockResolvedValueOnce({ id: lockId });
+
+    await expect(removeShareDeletionLockAction(scope, shareId, lockId)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(mocks.getShareDeletionLock).toHaveBeenCalledExactlyOnceWith(shareId, lockId, "2.81");
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "DELETE",
+        path: `/project-a/resource-locks/${lockId}`,
+        apiVersion: "2.81",
+      }),
+    );
+  });
+
+  it.each([
+    { project_id: undefined },
+    { project_id: "project-b" },
+    { is_soft_deleted: true },
+    { status: "deleting" },
+  ])("does not add a lock to an ineligible share (%j)", async (override) => {
+    mocks.getShare.mockResolvedValueOnce({ ...ownedShare, ...override });
+    await expect(addShareDeletionLockAction(scope, shareId, "")).resolves.toMatchObject({
+      ok: false,
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not issue a mutation for a lock that fails preflight", async () => {
+    mocks.getShare.mockResolvedValueOnce(ownedShare);
+    mocks.getShareDeletionLock.mockRejectedValueOnce({ name: "OpenStackRequestError", status: 404 });
+    await expect(removeShareDeletionLockAction(scope, shareId, lockId)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not request lock actions when the region does not support them", async () => {
+    mocks.manilaShareLocksSupport.mockResolvedValueOnce({
+      status: "unsupported",
+      message: "Share deletion locks require API microversion 2.81.",
+    });
+    await expect(addShareDeletionLockAction(scope, shareId, "")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mocks.getShare).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -8,6 +8,7 @@ import {
   getUserMessageAction,
   listManilaAvailabilityZonesAction,
   listRecycledSharesAction,
+  listShareDeletionLocksAction,
   listShareAccessRulesAction,
   listShareExportLocationsAction,
   listShareNetworksAction,
@@ -40,6 +41,19 @@ export function recycledSharesQueryOptions(
     queryKey: [regionId, projectId, "manila", "recycled-shares"],
     queryFn: () =>
       listRecycledSharesAction({ regionId, projectId: projectId ?? "" }),
+    enabled: !!regionId && !!projectId,
+    retry: false,
+  });
+}
+
+export function shareDeletionLocksQueryOptions(
+  regionId?: string,
+  projectId?: string,
+) {
+  return queryOptions({
+    queryKey: [regionId, projectId, "manila", "share-deletion-locks"],
+    queryFn: () =>
+      listShareDeletionLocksAction({ regionId, projectId: projectId ?? "" }),
     enabled: !!regionId && !!projectId,
     retry: false,
   });

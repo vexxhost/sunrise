@@ -19,6 +19,7 @@ import {
   GrantShareAccessDialog,
   RevokeShareAccessDialog,
 } from "@/components/SharedFileSystem/ShareAccessDialogs";
+import { ShareDeletionLocks } from "@/components/SharedFileSystem/ShareDeletionLocks";
 import {
   ShareMutationDialog,
   type ShareMutationKind,
@@ -38,6 +39,7 @@ import {
 import {
   recycledSharesQueryOptions,
   shareAccessRulesQueryOptions,
+  shareDeletionLocksQueryOptions,
   shareExportLocationsQueryOptions,
   shareNetworksQueryOptions,
   shareQueryOptions,
@@ -46,6 +48,7 @@ import {
 import {
   canDeleteShare,
   canEditShare,
+  canLockShareDeletion,
   canManageShareAccess,
   canRecycleShare,
   canResizeShare,
@@ -56,6 +59,7 @@ import {
   shareStatusVariant,
 } from "@/lib/openstack/manila-lifecycle";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import type { ManilaShareAccessRule } from "@/types/openstack";
 
 function emptyToDash(value: unknown) {
@@ -72,10 +76,12 @@ export function ShareDetailClient({
   projectId,
   regionId,
   shareId,
+  locksAvailable,
 }: {
   projectId?: string;
   regionId?: string;
   shareId: string;
+  locksAvailable: boolean;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -95,6 +101,14 @@ export function ShareDetailClient({
     refetchOnWindowFocus: false,
   });
   const inRecycleBin = share.is_soft_deleted === true;
+  const lockOptions = shareDeletionLocksQueryOptions(regionId, projectId);
+  const locksQuery = useQuery({
+    ...lockOptions,
+    enabled: lockOptions.enabled && locksAvailable && !inRecycleBin,
+  });
+  const locks = locksQuery.data?.filter((lock) => lock.resource_id === shareId);
+  const deletionLocked = !!locks?.length;
+  const checkingLocks = locksAvailable && locksQuery.isPending;
   const exportOptions = shareExportLocationsQueryOptions(
     regionId,
     projectId,
@@ -212,6 +226,9 @@ export function ShareDetailClient({
           <p className="truncate font-mono text-sm text-muted-foreground">
             {share.id}
           </p>
+          {deletionLocked ? (
+            <Badge variant="outline">Deletion locked</Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
           <ShareSnapshotActions
@@ -246,8 +263,10 @@ export function ShareDetailClient({
             <Button
               size="icon"
               variant="outline"
-              title="Move to recycle bin"
-              disabled={!scope || !canRecycleShare(share)}
+              title={deletionLocked ? "Deletion locked" : "Move to recycle bin"}
+              disabled={
+                !scope || checkingLocks || deletionLocked || !canRecycleShare(share)
+              }
               onClick={() => setAction("recycle")}
             >
               <Archive />
@@ -257,8 +276,10 @@ export function ShareDetailClient({
           <Button
             size="icon"
             variant="outline"
-            title="Delete share"
-            disabled={!scope || !canDeleteShare(share)}
+            title={deletionLocked ? "Deletion locked" : "Delete share"}
+            disabled={
+              !scope || checkingLocks || deletionLocked || !canDeleteShare(share)
+            }
             onClick={() => setAction("delete")}
             tone="danger"
           >
@@ -269,6 +290,21 @@ export function ShareDetailClient({
       </div>
 
       <div className="space-y-6 rounded-md border bg-card p-4 text-card-foreground">
+        {locksAvailable && scope ? (
+          <ShareDeletionLocks
+            canAdd={
+              canLockShareDeletion(share) &&
+              normalizeMutationProjectId(share.project_id) ===
+                normalizeMutationProjectId(scope.projectId)
+            }
+            failed={locksQuery.isError}
+            fetching={locksQuery.isFetching}
+            locks={locks}
+            onRefresh={locksQuery.refetch}
+            scope={scope}
+            shareId={share.id}
+          />
+        ) : null}
         <DetailSection title="Share">
           <DetailField label="Name">{emptyToDash(share.name)}</DetailField>
           <DetailField label="ID" className="font-mono text-xs">
