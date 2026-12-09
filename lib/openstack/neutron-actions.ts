@@ -52,6 +52,7 @@ import {
 import { getAllowedAddressPairMulticastErrors } from "@/lib/openstack/neutron-allowed-address-pairs";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { assertOwnedNeutronAddressGroup } from "@/lib/openstack/neutron-address-group-ownership";
+import { assertOwnedNeutronSecurityGroup, neutronSecurityGroupForRule } from "@/lib/openstack/neutron-security-group-ownership";
 import {
   NEUTRON_PORT_HARDWARE_OFFLOAD_TYPES,
   NEUTRON_PORT_NUMA_AFFINITY_POLICIES,
@@ -2390,6 +2391,8 @@ export async function updateSecurityGroupAction(
         ]),
   ]);
   if (unsupported) return unsupported;
+  const ownershipFailure = await securityGroupOwnershipFailure(scope, { groupId: parsedId.value });
+  if (ownershipFailure) return ownershipFailure;
   const { stateful, ...attributes } = parsed.value;
   return executeOpenStackMutation({
     actionLabel: "edit this security group",
@@ -2415,6 +2418,8 @@ export async function deleteSecurityGroupAction(
 ) {
   const parsed = parseId(scope, id);
   if (!parsed.ok) return parsed.result;
+  const ownershipFailure = await securityGroupOwnershipFailure(scope, { groupId: parsed.value });
+  if (ownershipFailure) return ownershipFailure;
   return executeOpenStackMutation({
     actionLabel: "delete this security group",
     scope,
@@ -2437,7 +2442,41 @@ export async function createSecurityGroupRuleAction(
   if (invalid) return invalid;
   const unsupported = await remoteAddressGroupSupportFailure(scope, value);
   if (unsupported) return unsupported;
+  const ownershipFailure = await securityGroupOwnershipFailure(scope, { groupId: value.securityGroupId });
+  if (ownershipFailure) return ownershipFailure;
   return createSecurityGroupRuleMutation(scope, value, networkingInvalidates);
+}
+
+async function securityGroupOwnershipFailure(
+  expected: MutationScope,
+  resource: { groupId?: string; ruleId: string } | { groupId: string; ruleId?: never },
+) {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded.context;
+  try {
+    const regionId = scope.regionId!;
+    const groupId = resource.ruleId
+      ? await neutronSecurityGroupForRule(regionId, resource.ruleId)
+      : resource.groupId!;
+    if (resource.groupId && groupId !== resource.groupId)
+      return validationFailure(scope, "This rule no longer belongs to the selected security group. Refresh and try again.");
+    await assertOwnedNeutronSecurityGroup(regionId, scope.projectId, groupId);
+    return null;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      const failure = mutationErrorForStatus(error.status, "change this security group");
+      return mutationFailure(error.status === 403 ? {
+        ...failure, message: "Switch to the owning project to change this security group.",
+      } : failure, scope);
+    }
+    return mutationFailure({
+      code: "service-error",
+      message: "Could not verify the security group owner. Refresh and try again.",
+      retryable: true,
+    }, scope);
+  }
 }
 
 async function remoteAddressGroupSupportFailure(
@@ -2564,6 +2603,11 @@ export async function replaceSecurityGroupRuleAction(
       "A rule cannot be moved to another security group.",
     );
   }
+  const ownershipFailure = await securityGroupOwnershipFailure(scope, {
+    groupId: original.value.securityGroupId,
+    ruleId: parsedId.value,
+  });
+  if (ownershipFailure) return ownershipFailure;
 
   if (sameRuleMatch(original.value, replacement.value)) {
     const removed = await deleteSecurityGroupRuleMutation(
@@ -2636,6 +2680,8 @@ export async function deleteSecurityGroupRuleAction(
 ) {
   const parsed = parseId(scope, id);
   if (!parsed.ok) return parsed.result;
+  const ownershipFailure = await securityGroupOwnershipFailure(scope, { ruleId: parsed.value });
+  if (ownershipFailure) return ownershipFailure;
   return deleteSecurityGroupRuleMutation(
     scope,
     parsed.value,

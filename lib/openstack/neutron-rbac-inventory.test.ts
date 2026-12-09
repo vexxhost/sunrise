@@ -56,6 +56,13 @@ describe("RBAC inventory write affordances", () => {
     ).toBeNull();
   });
 
+  it("only offers shared access for targeted security group policies owned by the active project", () => {
+    const group = { ...policy, objectType: "security_group" };
+    expect(manageableNeutronRbacAccess(group, owner, role("member"), false, true)).toBe("shared");
+    expect(manageableNeutronRbacAccess(group, target, role("admin"), false, true)).toBeNull();
+    expect(manageableNeutronRbacAccess({ ...group, action: "access_as_external" }, owner, role("admin"), false, true)).toBeNull();
+  });
+
   it.each([
     { targetProjectId: "*" },
     { targetProjectId: owner },
@@ -64,6 +71,7 @@ describe("RBAC inventory write affordances", () => {
     { ownerProjectId: null },
     { action: "unknown" },
     { objectType: "address_group" },
+    { objectType: "security_group" },
   ])(
     "keeps wildcard, self, foreign, or unsupported policies read-only: %o",
     (patch) => {

@@ -6,6 +6,7 @@ import {
   SecurityGroupRuleActions,
 } from "@/components/Network/SecurityGroupDetailActions";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
+import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { Badge } from "@/components/ui/badge";
 import {
   addressGroupsQueryOptions,
@@ -15,6 +16,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { SecurityGroupRule } from "@/types/openstack";
 
 function ports(rule: {
@@ -41,17 +43,21 @@ export function securityGroupRuleRemoteType(
 
 export function SecurityGroupDetailClient({
   addressGroupSupport,
+  canManageSharing,
   id,
   projectId,
   rbacSharingSupported,
+  securityGroupSharingSupported,
   regionId,
   statefulSupport,
   tagSupport,
 }: {
   addressGroupSupport: OpenStackFeatureSupport;
+  canManageSharing: boolean;
   id: string;
   projectId: string;
   rbacSharingSupported: boolean;
+  securityGroupSharingSupported: boolean;
   regionId: string;
   statefulSupport: OpenStackFeatureSupport;
   tagSupport: OpenStackFeatureSupport;
@@ -72,8 +78,7 @@ export function SecurityGroupDetailClient({
   const groupById = new Map(
     groups.data.map((candidate) => [candidate.id, candidate]),
   );
-  const owned =
-    group.data.project_id === projectId || group.data.tenant_id === projectId;
+  const owned = neutronResourceOwnedByProject(group.data, projectId);
   return (
     <div className="space-y-6">
       <RecentResourceTracker
@@ -107,6 +112,16 @@ export function SecurityGroupDetailClient({
           <Badge variant="outline">Read-only context</Badge>
         )}
       </div>
+      {owned && securityGroupSharingSupported ? (
+        <NeutronProjectSharing
+          key={`${regionId}:${projectId}:${group.data.id}:sharing`}
+          canManage={canManageSharing}
+          resource="security_group"
+          resourceId={group.data.id}
+          resourceName={group.data.name}
+          scope={{ regionId, projectId }}
+        />
+      ) : null}
       <NeutronResourceTagsSection
         owned={owned}
         projectId={projectId}

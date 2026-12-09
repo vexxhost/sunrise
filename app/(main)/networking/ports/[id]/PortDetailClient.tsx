@@ -12,7 +12,7 @@ import {
   networkQueryOptions,
   portQueryOptions,
   qosPoliciesQueryOptions,
-  securityGroupsQueryOptions,
+  portSecurityGroupChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -99,7 +99,7 @@ export function PortDetailClient({
     networkQueryOptions(regionId, projectId, port.data.network_id),
   );
   const groups = useQuery({
-    ...securityGroupsQueryOptions(regionId, projectId),
+    ...portSecurityGroupChoicesQueryOptions(regionId, projectId),
     enabled: securityGroupSupport.status !== "unsupported",
   });
   const qosPolicies = useQuery({
@@ -174,6 +174,8 @@ export function PortDetailClient({
             portSecuritySupport={portSecuritySupport}
             qosSupport={qosSupport}
             groups={groups.data ?? []}
+            groupsError={groups.isError}
+            groupsLoading={groups.isLoading}
             servers={servers.data}
             projectId={projectId}
             regionId={regionId}

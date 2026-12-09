@@ -6,7 +6,7 @@ import { GitBranch, Network as NetworkIcon } from "lucide-react";
 
 import { NetworkDetailActions } from "@/components/Network/NetworkDetailActions";
 import { NetworkIpAvailabilitySection } from "@/components/Network/NetworkIpAvailabilitySection";
-import { NetworkProjectSharing } from "@/components/Network/NetworkProjectSharing";
+import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
 import { SubnetDetailActions } from "@/components/Network/SubnetDetailActions";
@@ -235,17 +235,19 @@ export function NetworkDetailClient({
         <DetailGrid rows={networkRows} />
       </section>
       {showProjectSharing ? (
-        <NetworkProjectSharing
+        <NeutronProjectSharing
           key={`${regionId}:${projectId}:${id}`}
           scope={{ regionId, projectId }}
-          networkId={id}
+          resource="network"
+          resourceId={id}
         />
       ) : null}
       {showGatewayAccess ? (
-        <NetworkProjectSharing
+        <NeutronProjectSharing
           key={`${regionId}:${projectId}:${id}:gateway`}
           scope={{ regionId, projectId }}
-          networkId={id}
+          resource="network"
+          resourceId={id}
           access="gateway"
           canManage={canManageGatewayAccess}
         />

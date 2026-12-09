@@ -45,10 +45,12 @@ const actionLabels = new Map([
 
 export function RbacPoliciesClient({
   addressGroupSharingSupported,
+  securityGroupSharingSupported,
   regionId,
   projectId,
 }: {
   addressGroupSharingSupported: boolean;
+  securityGroupSharingSupported: boolean;
   regionId: string;
   projectId: string;
 }) {
@@ -162,6 +164,7 @@ export function RbacPoliciesClient({
             projectId,
             roles,
             addressGroupSharingSupported,
+            securityGroupSharingSupported,
           );
           return access ? (
             <NeutronRbacPolicyActions
@@ -175,7 +178,7 @@ export function RbacPoliciesClient({
         },
       },
     ];
-  }, [addressGroupSharingSupported, projectId, projects, regionId, roles]);
+  }, [addressGroupSharingSupported, securityGroupSharingSupported, projectId, projects, regionId, roles]);
 
   if (query.isPending)
     return (

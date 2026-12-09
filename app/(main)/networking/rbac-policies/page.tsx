@@ -4,6 +4,7 @@ import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
+import { neutronSecurityGroupRbacSupported } from "@/lib/openstack/neutron-security-group-rbac-support";
 import {
   hasNeutronAdministratorRole,
   hasNeutronNetworkSharingRole,
@@ -39,6 +40,7 @@ export default async function RbacPoliciesPage() {
     { projectId, regionId },
     capabilities,
   );
+  const securityGroupSharingSupported = neutronSecurityGroupRbacSupported(capabilities);
   if (support.status !== "unsupported") {
     await queryClient.prefetchQuery(
       neutronRbacInventoryQueryOptions(regionId, projectId),
@@ -55,6 +57,7 @@ export default async function RbacPoliciesPage() {
           <CreateNeutronRbacGrant
             key={`${regionId}:${projectId}`}
             canShareAddressGroups={addressGroupSharingSupported}
+            canShareSecurityGroups={securityGroupSharingSupported}
             scope={{ regionId, projectId }}
             canGrantGateway={
               gatewaySupported &&
@@ -72,6 +75,7 @@ export default async function RbacPoliciesPage() {
           <RbacPoliciesClient
             key={`${regionId}:${projectId}`}
             addressGroupSharingSupported={addressGroupSharingSupported}
+            securityGroupSharingSupported={securityGroupSharingSupported}
             regionId={regionId}
             projectId={projectId}
           />

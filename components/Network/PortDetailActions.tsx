@@ -12,6 +12,7 @@ import {
   type AllowedAddressPairInput,
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
+import { NetworkPickerLabel } from "@/components/Network/NetworkPickerLabel";
 import {
   changedQosPolicyIdFromSelection,
   QosPolicySelect,
@@ -48,7 +49,8 @@ import {
   attachPortAction,
   detachPortAction,
 } from "@/lib/openstack/nova-actions";
-import type { Port, SecurityGroup, Server } from "@/types/openstack";
+import type { Port, Server } from "@/types/openstack";
+import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-port-security-group-actions";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
@@ -89,7 +91,9 @@ interface PortDetailActionsProps {
   dnsDomainPortsSupport: OpenStackFeatureSupport;
   dnsIntegrationSupport: OpenStackFeatureSupport;
   extraDhcpOptionsSupport: OpenStackFeatureSupport;
-  groups: SecurityGroup[];
+  groups: PortSecurityGroupChoice[];
+  groupsError: boolean;
+  groupsLoading: boolean;
   numaAffinitySupport: OpenStackFeatureSupport;
   numaSocketSupport: OpenStackFeatureSupport;
   port: Port;
@@ -113,6 +117,8 @@ export function PortDetailActions({
   dnsIntegrationSupport,
   extraDhcpOptionsSupport,
   groups,
+  groupsError,
+  groupsLoading,
   numaAffinitySupport,
   numaSocketSupport,
   port,
@@ -769,7 +775,7 @@ export function PortDetailActions({
                       >
                         <Checkbox
                           checked={securityGroupIds.includes(group.id)}
-                          disabled={pending}
+                          disabled={pending || groupsError}
                           onCheckedChange={(checked) =>
                             setSecurityGroupIds((current) =>
                               checked === true
@@ -778,11 +784,18 @@ export function PortDetailActions({
                             )
                           }
                         />
-                        <span className="truncate">
-                          {group.name || group.id}
-                        </span>
+                        <NetworkPickerLabel network={group} unnamed="Unnamed security group" />
                       </label>
                     ))}
+                    {groupsError || groupsLoading || !groups.length ? (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        {groupsError
+                          ? "Could not load security groups."
+                          : groupsLoading
+                            ? "Loading security groups..."
+                            : "No security groups available."}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
