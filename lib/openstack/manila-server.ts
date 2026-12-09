@@ -4,6 +4,7 @@ import { getSession } from "@/lib/session";
 import {
   manilaDetailApiVersion,
   manilaRecycleBinSupport,
+  manilaShareLocksSupport,
 } from "@/lib/openstack/capabilities-server";
 import { OpenStackRequestError } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
@@ -17,6 +18,7 @@ import type {
   ManilaRecycledShare,
   ManilaShare,
   ManilaShareAccessRule,
+  ManilaShareDeletionLock,
   ManilaShareNetwork,
   ManilaShareNetworkSubnet,
   ManilaSecurityService,
@@ -154,6 +156,100 @@ export async function getShare(
     }
   }
   return payload.share;
+}
+
+function isProjectShareDeletionLock(
+  lock: ManilaShareDeletionLock | undefined,
+  projectId: string,
+): lock is ManilaShareDeletionLock {
+  return (
+    !!lock?.id &&
+    !!lock.resource_id &&
+    typeof lock.project_id === "string" &&
+    normalizeProjectId(lock.project_id) === normalizeProjectId(projectId) &&
+    lock.resource_type === "share" &&
+    lock.resource_action === "delete"
+  );
+}
+
+export async function listShareDeletionLocks() {
+  const { projectId, projectPathId, regionId } = await activeManilaContext();
+  const support = await manilaShareLocksSupport(regionId);
+  if (support.status !== "supported" || !support.requestedMicroversion) {
+    throw new Error(support.message);
+  }
+  const params = new URLSearchParams({
+    project_id: projectId,
+    resource_type: "share",
+    resource_action: "delete",
+    sort_key: "id",
+    sort_dir: "asc",
+    limit: "100",
+    with_count: "true",
+  });
+  const locks = new Map<string, ManilaShareDeletionLock>();
+  const seen = new Set<string>();
+  let offset = 0;
+  for (let page = 0; page < 100; page++) {
+    params.set("offset", String(offset));
+    const payload = await manilaRequest<{
+      resource_locks?: ManilaShareDeletionLock[];
+      count?: number;
+    }>(
+      `/${projectPathId}/resource-locks?${params}`,
+      support.requestedMicroversion,
+    );
+    const entries = payload?.resource_locks;
+    if (!Array.isArray(entries)) {
+      throw new Error("Manila did not return resource locks");
+    }
+    if (entries.length === 0) return [...locks.values()];
+    const first = entries[0]?.id;
+    if (!first || seen.has(first)) {
+      throw new Error("Manila returned a repeated page of resource locks");
+    }
+    seen.add(first);
+    for (const lock of entries) {
+      if (!isProjectShareDeletionLock(lock, projectId)) continue;
+      const { id, resource_id, lock_context, lock_reason, created_at } = lock;
+      locks.set(id, {
+        id,
+        project_id: projectId,
+        resource_id,
+        resource_type: "share",
+        resource_action: "delete",
+        lock_context,
+        lock_reason,
+        created_at,
+      });
+    }
+    offset += entries.length;
+    if (typeof payload?.count === "number" && offset >= payload.count) {
+      return [...locks.values()];
+    }
+  }
+  throw new Error("The resource lock list could not be loaded in full");
+}
+
+export async function getShareDeletionLock(
+  shareId: string,
+  lockId: string,
+  apiVersion: string,
+) {
+  const { projectId, projectPathId } = await activeManilaContext();
+  const payload = await manilaRequest<{ resource_lock?: ManilaShareDeletionLock }>(
+    `/${projectPathId}/resource-locks/${resourceId(lockId, "lock ID")}`,
+    apiVersion,
+  );
+  const lock = payload?.resource_lock;
+  if (
+    !isProjectShareDeletionLock(lock, projectId) ||
+    lock.resource_id !== shareId ||
+    lock.id !== lockId
+  ) {
+    throw new OpenStackRequestError(404, "Not Found");
+  }
+  return lock;
 }
 
 export async function listUserMessages() {

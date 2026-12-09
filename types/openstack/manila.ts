@@ -99,6 +99,17 @@ export interface ManilaShare {
   replication_type?: string | null;
 }
 
+export interface ManilaShareDeletionLock {
+  id: string;
+  project_id: string;
+  resource_id: string;
+  resource_type: "share";
+  resource_action: "delete";
+  lock_context: string;
+  lock_reason?: string | null;
+  created_at?: string;
+}
+
 export type ManilaRecycledShare = Pick<
   ManilaShare,
   "id" | "name" | "size" | "status" | "is_soft_deleted" | "scheduled_to_be_deleted_at"

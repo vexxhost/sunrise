@@ -7,6 +7,17 @@ import type {
 const STABLE_SHARE_STATUSES = new Set(["available", "error", "inactive"]);
 const DELETABLE_SHARE_STATUSES = new Set(["available", "error", "inactive"]);
 const STABLE_SNAPSHOT_STATUSES = new Set(["available", "error"]);
+const UNLOCKABLE_SHARE_STATUSES = new Set([
+  "deleted",
+  "deleting",
+  "error_deleting",
+  "deferred_deleting",
+  "error_deferred_deleting",
+  "unmanaging",
+  "manage_error_unmanaging",
+  "unmanage_error",
+  "unmanaged",
+]);
 const TRANSITIONAL_ACCESS_RULE_STATES = new Set([
   "new",
   "queued_to_apply",
@@ -78,6 +89,15 @@ export function canRestoreShare(
   share: Pick<ManilaShare, "status" | "is_soft_deleted">,
 ) {
   return share.is_soft_deleted === true && canDeleteShare(share);
+}
+
+export function canLockShareDeletion(
+  share: Pick<ManilaShare, "status" | "is_soft_deleted">,
+) {
+  return (
+    !share.is_soft_deleted &&
+    !UNLOCKABLE_SHARE_STATUSES.has(normalizeManilaStatus(share.status))
+  );
 }
 
 export function shareStatusVariant(status: string) {

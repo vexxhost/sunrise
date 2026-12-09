@@ -27,6 +27,7 @@ import {
   magnumDetailApiVersion,
   manilaDetailApiVersion,
   manilaRecycleBinSupport,
+  manilaShareLocksSupport,
 } from "@/lib/openstack/capabilities-server";
 
 describe("OpenStack capability discovery", () => {
@@ -380,6 +381,33 @@ describe("OpenStack capability discovery", () => {
     vi.stubEnv("SUNRISE_API_MICROVERSION_SHARE_REGIONONE", "2.68");
     await expect(manilaRecycleBinSupport("RegionOne")).resolves.toMatchObject({
       status: "unsupported",
+    });
+  });
+
+  it("gates resource locks independently from the recycle bin", async () => {
+    mocks.getServiceEndpoint.mockResolvedValue(
+      "https://share.example.test/v2/project-a",
+    );
+    mocks.openstackRequest.mockResolvedValue({
+      version: {
+        min_version: "2.0",
+        status: "CURRENT",
+        version: "2.91",
+      },
+    });
+
+    vi.stubEnv("SUNRISE_API_MICROVERSION_SHARE_REGIONONE", "2.80");
+    await expect(manilaShareLocksSupport("RegionOne")).resolves.toMatchObject({
+      status: "unsupported",
+    });
+    await expect(manilaRecycleBinSupport("RegionOne")).resolves.toMatchObject({
+      status: "supported",
+    });
+
+    vi.stubEnv("SUNRISE_API_MICROVERSION_SHARE_REGIONONE", "2.81");
+    await expect(manilaShareLocksSupport("RegionOne")).resolves.toMatchObject({
+      status: "supported",
+      requestedMicroversion: "2.81",
     });
   });
 

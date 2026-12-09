@@ -4,6 +4,7 @@ import {
   shareQueryOptions,
 } from "@/hooks/queries/useManila";
 import { makeQueryClient } from "@/lib/query-client";
+import { manilaShareLocksSupport } from "@/lib/openstack/capabilities-server";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { getSession } from "@/lib/session";
 import { ShareDetailClient } from "./ShareDetailClient";
@@ -22,10 +23,14 @@ export default async function SharePage({
     session.projectId,
   );
 
-  await fetchOpenStackResourceOrRecover(queryClient.fetchQuery(shareQuery), {
-    kind: "share",
-    id,
-  });
+  const share = await fetchOpenStackResourceOrRecover(
+    queryClient.fetchQuery(shareQuery),
+    { kind: "share", id },
+  );
+  const locksAvailable =
+    !!session.regionId &&
+    !share.is_soft_deleted &&
+    (await manilaShareLocksSupport(session.regionId)).status === "supported";
 
   return (
     <PrefetchHydrationBoundary
@@ -36,6 +41,7 @@ export default async function SharePage({
         shareId={id}
         projectId={session.projectId}
         regionId={session.regionId}
+        locksAvailable={locksAvailable}
       />
     </PrefetchHydrationBoundary>
   );

@@ -19,6 +19,7 @@ import {
   MANILA_BASELINE_MICROVERSION,
   MANILA_DETAIL_MICROVERSION,
   MANILA_RECYCLE_BIN_MICROVERSION,
+  MANILA_RESOURCE_LOCKS_MICROVERSION,
 } from "@/lib/openstack/manila-microversions";
 import {
   MAGNUM_BASELINE_MICROVERSION,
@@ -540,6 +541,14 @@ export async function manilaRecycleBinSupport(regionId: string) {
     await discoverSharedFileSystemCapabilities(regionId),
     MANILA_RECYCLE_BIN_MICROVERSION,
     "The share recycle bin",
+  );
+}
+
+export async function manilaShareLocksSupport(regionId: string) {
+  return microversionSupport(
+    await discoverSharedFileSystemCapabilities(regionId),
+    MANILA_RESOURCE_LOCKS_MICROVERSION,
+    "Share deletion locks",
   );
 }
 

@@ -7,8 +7,10 @@ import { compareMicroversions } from "@/lib/openstack/capabilities";
 import {
   manilaDetailApiVersion,
   manilaRecycleBinSupport,
+  manilaShareLocksSupport,
 } from "@/lib/openstack/capabilities-server";
 import {
+  canLockShareDeletion,
   canRecycleShare,
   canRestoreShare,
 } from "@/lib/openstack/manila-lifecycle";
@@ -25,6 +27,7 @@ import {
   assertShareNetworkPlacement,
   getSecurityService,
   getShare,
+  getShareDeletionLock,
   getShareNetwork,
   getShareNetworkSubnet,
   getShareSnapshot,
@@ -1386,6 +1389,105 @@ export async function recycleShareAction(scope: MutationScope, shareId: string) 
 
 export async function restoreShareAction(scope: MutationScope, shareId: string) {
   return changeShareRecycleState(scope, shareId, "restore");
+}
+
+async function changeShareDeletionLock(
+  expectedScope: MutationScope,
+  shareId: string,
+  change: { kind: "add"; reason: string } | { kind: "remove"; lockId: string },
+): Promise<MutationResult<null>> {
+  const guarded = await activeMutationScope(expectedScope);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded.context;
+  if (!scope.regionId) return validationFailure(scope, "Select a region first.");
+  const id = parseInput(z.uuid().toLowerCase(), shareId, scope);
+  if (!id.ok) return id.result;
+  const input =
+    change.kind === "add"
+      ? parseInput(z.string().trim().max(1023), change.reason, scope)
+      : parseInput(z.uuid().toLowerCase(), change.lockId, scope);
+  if (!input.ok) return input.result;
+
+  const support = await manilaShareLocksSupport(scope.regionId);
+  const apiVersion = support.requestedMicroversion;
+  if (support.status !== "supported" || !apiVersion) {
+    return mutationFailure(
+      { code: "service-unavailable", message: support.message, retryable: false },
+      scope,
+    );
+  }
+  const existing = await readMutationResource(
+    () => getShare(id.value, { includeRecycled: true, apiVersion }),
+    scope,
+    "share",
+  );
+  if (!existing.ok) return existing.result;
+  if (
+    !existing.value.project_id ||
+    normalizeMutationProjectId(existing.value.project_id) !==
+      normalizeMutationProjectId(scope.projectId)
+  ) {
+    return mutationFailure(mutationErrorForStatus(404, "read this share"), scope);
+  }
+
+  if (change.kind === "remove") {
+    const lock = await readMutationResource(
+      () => getShareDeletionLock(id.value, input.value, apiVersion),
+      scope,
+      "deletion lock",
+    );
+    if (!lock.ok) return lock.result;
+  } else if (!canLockShareDeletion(existing.value)) {
+    return validationFailure(
+      scope,
+      "A deletion lock cannot be added in this share state.",
+    );
+  }
+
+  const adding = change.kind === "add";
+  return executeOpenStackMutation({
+    actionLabel: adding ? "add this deletion lock" : "remove this deletion lock",
+    scope,
+    ...MANILA_SERVICE,
+    ...manilaMicroversion(apiVersion),
+    path: projectPath(
+      scope.projectId,
+      adding ? "resource-locks" : `resource-locks/${input.value}`,
+    ),
+    method: adding ? "POST" : "DELETE",
+    body: adding
+      ? {
+          resource_lock: {
+            resource_type: "share",
+            resource_id: id.value,
+            resource_action: "delete",
+            lock_reason: input.value || undefined,
+          },
+        }
+      : undefined,
+    invalidates: [
+      "/shared-file-systems/shares",
+      `/shared-file-systems/shares/${id.value}`,
+    ],
+    successMessage: adding ? "Deletion lock added." : "Deletion lock removed.",
+    transform: () => null,
+  });
+}
+
+export async function addShareDeletionLockAction(
+  scope: MutationScope,
+  shareId: string,
+  reason: string,
+) {
+  return changeShareDeletionLock(scope, shareId, { kind: "add", reason });
+}
+
+export async function removeShareDeletionLockAction(
+  scope: MutationScope,
+  shareId: string,
+  lockId: string,
+) {
+  return changeShareDeletionLock(scope, shareId, { kind: "remove", lockId });
 }
 
 export async function grantShareAccessAction(

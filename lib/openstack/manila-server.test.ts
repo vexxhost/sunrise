@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   manilaDetailApiVersion: vi.fn(),
   manilaRecycleBinSupport: vi.fn(),
+  manilaShareLocksSupport: vi.fn(),
   openstackRequest: vi.fn(),
 }));
 
@@ -12,6 +13,7 @@ vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/openstack/capabilities-server", () => ({
   manilaDetailApiVersion: mocks.manilaDetailApiVersion,
   manilaRecycleBinSupport: mocks.manilaRecycleBinSupport,
+  manilaShareLocksSupport: mocks.manilaShareLocksSupport,
 }));
 vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
@@ -21,11 +23,13 @@ import {
   assertShareNetworkPlacement,
   getSecurityService,
   getShare,
+  getShareDeletionLock,
   getShareNetwork,
   getShareNetworkSubnet,
   getShareSnapshot,
   getUserMessage,
   listRecycledShares,
+  listShareDeletionLocks,
   listShareAccessRules,
   listSecurityServices,
   listShareNetworkSecurityServices,
@@ -46,6 +50,74 @@ describe("Manila project scoping", () => {
     mocks.manilaRecycleBinSupport.mockResolvedValue({
       status: "supported",
       requestedMicroversion: "2.69",
+    });
+    mocks.manilaShareLocksSupport.mockResolvedValue({
+      status: "supported",
+      requestedMicroversion: "2.81",
+    });
+  });
+
+  const projectLock = {
+    id: "lock-a",
+    project_id: "project-a",
+    resource_id: "share-a",
+    resource_type: "share",
+    resource_action: "delete",
+    lock_context: "user",
+  };
+
+  it("uses the real page size and filters out foreign, non-share and non-delete locks", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce({
+        resource_locks: [
+          projectLock,
+          { ...projectLock, id: "foreign", project_id: "project-b" },
+          { ...projectLock, id: "access", resource_type: "access_rule" },
+        ],
+        count: 5,
+      })
+      .mockResolvedValueOnce({
+        resource_locks: [
+          { ...projectLock, id: "other-action", resource_action: "show" },
+          { ...projectLock, id: "lock-b" },
+        ],
+        count: 5,
+      });
+
+    await expect(listShareDeletionLocks()).resolves.toEqual([
+      projectLock,
+      { ...projectLock, id: "lock-b" },
+    ]);
+    const requests = mocks.openstackRequest.mock.calls.map(([request]) => request);
+    expect(requests).toHaveLength(2);
+    for (const [index, request] of requests.entries()) {
+      expect(request).toMatchObject({
+        apiVersion: "2.81",
+        apiVersionHeader: "X-OpenStack-Manila-API-Version",
+      });
+      const url = new URL(request.path, "https://manila.test");
+      expect(url.pathname).toBe("/project-a/resource-locks");
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({
+        project_id: "project-a",
+        resource_type: "share",
+        resource_action: "delete",
+        offset: index === 0 ? "0" : "3",
+      });
+      expect(url.searchParams.has("all_projects")).toBe(false);
+    }
+  });
+
+  it.each([
+    { resource_id: "share-b" },
+    { project_id: "project-b" },
+    { resource_type: "access_rule" },
+    { resource_action: "show" },
+  ])("rejects a lock that does not match the project and share (%j)", async (override) => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      resource_lock: { ...projectLock, ...override },
+    });
+    await expect(getShareDeletionLock("share-a", "lock-a", "2.81")).rejects.toMatchObject({
+      status: 404,
     });
   });
 
