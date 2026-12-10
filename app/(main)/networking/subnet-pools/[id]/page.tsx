@@ -3,6 +3,7 @@ import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
+import { SubnetPoolScopeAction } from "@/components/Network/SubnetPoolScopeAction";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
@@ -37,9 +38,10 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
   const owned = neutronResourceOwnedByProject(pool, projectId);
   const canManage = owned && hasNeutronNetworkSharingRole(keystoneProjectRoles);
   const canAddPrefixes = canManage && extensionSupport(capabilities, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION, "Adding subnet pool prefixes").status === "supported";
+  const scopeSupported = extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported";
   const [sharingSupported, addressScope] = await Promise.all([
     owned && neutronSubnetPoolRbacSupported(scope, capabilities),
-    pool.address_scope_id && extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported"
+    pool.address_scope_id && scopeSupported
       ? listAddressScopeChoices(scope, pool.address_scope_id).then(([choice]) => choice).catch((error: unknown) => {
           unstable_rethrow(error);
           return undefined;
@@ -51,14 +53,17 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
     ["Project ID", pool.project_id ?? pool.tenant_id ?? "Not reported"],
     ["IP version", `IPv${pool.ip_version}`],
     ["Default pool", pool.is_default === undefined ? "Not reported" : pool.is_default ? "Yes" : "No"],
-    ["Address scope", pool.address_scope_id ? (
-      <div key="scope" className="space-y-1">
-        {addressScope ? <ResourceLink href={resourceDetailHref("address-scope", addressScope.id)} prefetch={false} className="block [overflow-wrap:anywhere]">
-          {addressScope.name || "Unnamed address scope"}
-        </ResourceLink> : null}
-        <ValueWithCopy value={pool.address_scope_id} label="Copy address scope ID" />
-      </div>
-    ) : pool.address_scope_id === null ? "None" : "Not reported"],
+    ["Address scope", <div key="scope" className="flex flex-wrap items-center justify-between gap-2">
+      {pool.address_scope_id ? (
+        <div className="min-w-0 space-y-1">
+          {addressScope ? <ResourceLink href={resourceDetailHref("address-scope", addressScope.id)} prefetch={false} className="block [overflow-wrap:anywhere]">
+            {addressScope.name || "Unnamed address scope"}
+          </ResourceLink> : null}
+          <ValueWithCopy value={pool.address_scope_id} label="Copy address scope ID" />
+        </div>
+      ) : <span>{pool.address_scope_id === null ? "None" : "Not reported"}</span>}
+      {canManage && scopeSupported ? <SubnetPoolScopeAction key={`${regionId}:${projectId}:${pool.id}`} scope={scope} pool={pool} /> : null}
+    </div>],
     ["Minimum prefix length", `/${pool.min_prefixlen}`],
     ["Default prefix length", `/${pool.default_prefixlen}`],
     ["Maximum prefix length", `/${pool.max_prefixlen}`],

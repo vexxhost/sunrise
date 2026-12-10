@@ -4,21 +4,25 @@ import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
-import { mutationErrorForStatus, mutationFailure, type MutationResult } from "@/lib/mutations";
+import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { extensionSupport } from "./capabilities";
 import {
-  discoverNetworkCapabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
+  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
+  NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
 } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
+import type { AddressScopeChoice } from "./neutron-address-scope-model";
+import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
+import { listSubnetPoolScopeChangeShares } from "./neutron-rbac-sharing-actions";
 import {
-  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolSchema, subnetPoolUpdateSchema,
-  type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput,
+  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema,
+  subnetPoolUpdateSchema, type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
 } from "./neutron-subnet-pool-model";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -204,5 +208,160 @@ export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId
     if (error instanceof OpenStackRequestError)
       return mutationFailure(mutationErrorForStatus(error.status, actionLabel), scope);
     return mutationFailure({ code: "service-error", message: "Could not verify the subnet pool. Refresh before retrying.", retryable: true }, scope);
+  }
+}
+
+const changeScopeLabel = "change this subnet pool's address scope";
+
+async function guardSubnetPoolScopeChange(expected: NetworkSharingScope, rawId: string) {
+  const guarded = await guardSubnetPoolWrite(expected, changeScopeLabel);
+  if (!guarded.ok) return guarded;
+  const { scope, capabilities } = guarded;
+  const fail = (result: ReturnType<typeof mutationFailure>) => ({ ok: false as const, result });
+  const unavailable = (message: string) => fail(mutationFailure({ code: "service-unavailable", message, retryable: true }, scope));
+  const support = extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes");
+  if (support.status !== "supported") return fail(mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope));
+  const id = idSchema.safeParse(rawId);
+  if (!id.success) return fail(validationFailure(scope, "Select a valid subnet pool."));
+
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return fail(mutationFailure(mutationErrorForStatus(403, changeScopeLabel), scope));
+    if (pool.address_scope_id === undefined || pool.shared === undefined) return unavailable("Neutron did not report this pool's scope or sharing state.");
+    const shared = () => fail(validationFailure(scope, "Sunrise does not change the address scope of a pool that is shared with other projects."));
+    if (pool.shared) return shared();
+    try {
+      const { shares, sharedWithAll } = await listSubnetPoolScopeChangeShares(scope, pool.id);
+      if (sharedWithAll || shares.length) return shared();
+    } catch (error) {
+      unstable_rethrow(error);
+      return unavailable("Could not verify this pool's sharing grants. Check its sharing settings and try again.");
+    }
+    if (pool.address_scope_id !== null) {
+      const [current] = await listAddressScopeChoices(scope, pool.address_scope_id);
+      if (current?.id !== pool.address_scope_id || !neutronResourceOwnedByProject(current, scope.projectId))
+        return fail(validationFailure(scope, "The active project must own the pool's current address scope before it can change or remove it."));
+    }
+    return { ok: true as const, scope, capabilities, pool, previousScopeId: pool.address_scope_id };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) return fail(mutationFailure(mutationErrorForStatus(error.status, changeScopeLabel), scope));
+    return unavailable("Could not verify the subnet pool or its current address scope. Refresh before retrying.");
+  }
+}
+
+export async function getSubnetPoolScopeChoices(expected: NetworkSharingScope, poolId: string): Promise<MutationResult<AddressScopeChoice[]>> {
+  const guarded = await guardSubnetPoolScopeChange(expected, poolId);
+  if (!guarded.ok) return guarded.result;
+  const { scope, pool } = guarded;
+  try {
+    const choices = (await listAddressScopeChoices(scope)).filter((choice) =>
+      choice.ip_version === pool.ip_version && neutronResourceOwnedByProject(choice, scope.projectId));
+    return mutationSuccess({ scope, data: choices, message: "Address scopes loaded." });
+  } catch (error) {
+    unstable_rethrow(error);
+    return mutationFailure({ code: "service-error", message: "Could not load eligible address scopes. Refresh before retrying.", retryable: true }, scope);
+  }
+}
+
+const poolSubnet = z.object({ id: idSchema, network_id: idSchema, subnetpool_id: z.string().toLowerCase().nullable(), ip_version: z.union([z.literal(4), z.literal(6)]) });
+const subnetList = z.object({ subnets: z.array(poolSubnet), subnets_links: z.unknown().optional() });
+const networkList = z.object({ networks: z.array(z.object({ id: idSchema, subnets: z.array(idSchema) })), networks_links: z.unknown().optional() });
+
+async function canDetachScopeFromPool(scope: NetworkSharingScope, pool: SubnetPoolChoice) {
+  const read = (path: string, query: URLSearchParams) => openstackRequest({
+    ...service, regionId: scope.regionId, path: `${path}?${query}`, errorMode: "throw",
+  });
+  const fields = ["id", "network_id", "subnetpool_id", "ip_version"].map((field): [string, string] => ["fields", field]);
+  const subnets = (filters: [string, string][]) => readNeutronCatalogPages("/v2.0/subnets", new URLSearchParams([...fields, ...filters]), async (query) => {
+    const { subnets: rows, subnets_links: links } = subnetList.parse(await read("/v2.0/subnets", query));
+    return { rows, links };
+  });
+  const allocated = (await subnets([["subnetpool_id", pool.id]])).filter((subnet) => subnet.subnetpool_id === pool.id);
+  const networkIds = [...new Set(allocated.map((subnet) => subnet.network_id))];
+
+  // Neutron skips scope affinity validation for a null destination. Verify that
+  // every same-family subnet on the affected networks belongs to this pool.
+  for (let offset = 0; offset < networkIds.length; offset += 50) {
+    const batch = networkIds.slice(offset, offset + 50);
+    const query = new URLSearchParams([["fields", "id"], ["fields", "subnets"], ...batch.map((id): [string, string] => ["id", id])]);
+    const [networks, neighbors] = await Promise.all([
+      readNeutronCatalogPages("/v2.0/networks", query, async (pageQuery) => {
+        const { networks: rows, networks_links: links } = networkList.parse(await read("/v2.0/networks", pageQuery));
+        return { rows, links };
+      }),
+      subnets(batch.map((id) => ["network_id", id])),
+    ]);
+    const networksById = new Map(networks.map((network) => [network.id, network]));
+    const subnetsById = new Map(neighbors.map((subnet) => [subnet.id, subnet]));
+    const batchIds = new Set(batch);
+    if (neighbors.some((subnet) => batchIds.has(subnet.network_id) && subnet.ip_version === pool.ip_version && subnet.subnetpool_id !== pool.id)) return false;
+    for (const id of batch) {
+      const network = networksById.get(id);
+      if (!network) throw new OpenStackPayloadError("Affected network is not visible");
+      for (const subnetId of network.subnets) {
+        const subnet = subnetsById.get(subnetId);
+        if (subnet?.network_id !== id) throw new OpenStackPayloadError("Affected subnet is not visible");
+      }
+    }
+  }
+  return true;
+}
+
+export async function updateSubnetPoolAddressScope(expected: NetworkSharingScope, poolId: string, input: UpdateSubnetPoolScopeInput): Promise<MutationResult<SubnetPoolChoice>> {
+  const parsed = subnetPoolScopeUpdateSchema.safeParse(input);
+  if (!parsed.success) return validationFailure(expected, "Select an address scope or choose no scope, then confirm the routing impact.");
+  const guarded = await guardSubnetPoolScopeChange(expected, poolId);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities, pool, previousScopeId } = guarded;
+  const { addressScopeId, revision } = parsed.data;
+  const conflict = (error = mutationErrorForStatus(412, changeScopeLabel)) => mutationFailure({
+    ...error, message: "This subnet pool changed while you were editing its scope. Refresh before trying again.",
+  }, scope);
+  if (parsed.data.previousScopeId !== previousScopeId || (revision !== undefined && pool.revision_number !== undefined && revision !== pool.revision_number)) return conflict();
+  if (addressScopeId === previousScopeId) return validationFailure(scope, "Choose a different address scope.");
+
+  try {
+    if (addressScopeId !== null) {
+      const [target] = await listAddressScopeChoices(scope, addressScopeId);
+      if (target?.id !== addressScopeId || !neutronResourceOwnedByProject(target, scope.projectId))
+        return validationFailure(scope, "Choose an address scope owned by the active project.");
+      if (target.ip_version !== pool.ip_version) return validationFailure(scope, `Choose an IPv${pool.ip_version} address scope.`);
+    } else {
+      try {
+        if (!await canDetachScopeFromPool(scope, pool))
+          return validationFailure(scope, `Cannot remove the scope while an affected network also has IPv${pool.ip_version} subnets outside this pool.`);
+      } catch (error) {
+        unstable_rethrow(error);
+        return mutationFailure({ code: "service-error", message: "Could not verify the affected subnets before removing this address scope.", retryable: true }, scope);
+      }
+    }
+    const useRevision = revision !== undefined && revision === pool.revision_number &&
+      extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
+    const scopePaths = [previousScopeId, addressScopeId].flatMap((id) => id ? [resourceDetailHref("address-scope", id)] : []);
+    const result = await executeOpenStackMutation({
+      ...service, scope, actionLabel: changeScopeLabel, method: "PUT", path: `/v2.0/subnetpools/${pool.id}`,
+      ...(useRevision ? { headers: { "If-Match": `"revision_number=${revision}"` } } : {}),
+      body: { subnetpool: { address_scope_id: addressScopeId } },
+      invalidates: ["/networking/subnet-pools", resourceDetailHref("subnet-pool", pool.id), "/networking/address-scopes", "/networking/networks", ...scopePaths],
+      successMessage: addressScopeId === null ? "Address scope removed from the subnet pool." : "Subnet pool address scope updated.",
+      transform: (payload) => {
+        const { subnetpool } = response.parse(payload);
+        if (subnetpool.id !== pool.id || !neutronResourceOwnedByProject(subnetpool, scope.projectId) ||
+          subnetpool.ip_version !== pool.ip_version || subnetpool.address_scope_id !== addressScopeId)
+          throw new OpenStackPayloadError("Unexpected subnet pool ID, ownership, IP family, or address scope");
+        return subnetpool;
+      },
+    });
+    if (!result.ok && result.error.status === 412) return conflict(result.error);
+    if (!result.ok && [400, 409].some((status) => status === result.error.status)) return mutationFailure({
+      ...result.error,
+      message: "Neutron rejected the scope change. Check for overlapping prefixes and ensure affected networks can keep all subnets of this IP family in a single address scope.",
+    }, scope);
+    return result;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) return mutationFailure(mutationErrorForStatus(error.status, changeScopeLabel), scope);
+    return mutationFailure({ code: "service-error", message: "Could not verify the destination address scope. Refresh before retrying.", retryable: true }, scope);
   }
 }

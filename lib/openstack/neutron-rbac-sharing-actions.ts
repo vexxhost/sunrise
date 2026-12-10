@@ -4,7 +4,8 @@ import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
 import { getServicePolicy } from "@/lib/deployment-config";
-import { discoverNetworkCapabilities } from "@/lib/openstack/capabilities-server";
+import { extensionSupport } from "./capabilities";
+import { discoverNetworkCapabilities, NEUTRON_RBAC_POLICIES_EXTENSION, NEUTRON_RBAC_SUBNET_POOL_EXTENSION } from "./capabilities-server";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
@@ -170,6 +171,10 @@ async function assertGrantOwner(
   if (resource === "security_group")
     return assertOwnedNeutronSecurityGroup(scope.regionId, scope.projectId, id);
 
+  return assertSimpleGrantOwner(scope, id, resource);
+}
+
+async function assertSimpleGrantOwner(scope: NetworkSharingScope, id: string, resource: keyof typeof simpleResourceCollections) {
   const { path, item } = simpleResourceCollections[resource];
   const noun = neutronGrantResourceNoun(resource);
   const parsed = z.object({ [item]: resourceIdentity }).safeParse(await read(scope, `${path}/${id}`));
@@ -208,10 +213,11 @@ async function readShares(
   networkId: string,
   access: NetworkProjectAccess,
   resource: GrantResource,
+  filterResourceType = true,
 ): Promise<NetworkProjectShares> {
   const query = new URLSearchParams({
     project_id: scope.projectId,
-    object_type: resource,
+    ...(filterResourceType ? { object_type: resource } : {}),
     object_id: networkId,
     action: policyActions[access],
   });
@@ -297,6 +303,21 @@ export async function listNeutronResourceProjectShares(
   }
   await assertGrantOwner(scope, id, "shared", resource);
   return readShares(scope, id, "shared", resource);
+}
+
+export async function listSubnetPoolScopeChangeShares(expectedScope: NetworkSharingScope, poolId: string): Promise<NetworkProjectShares> {
+  const scope = await networkReadScope(expectedScope);
+  const id = uuid.parse(poolId);
+  const capabilities = await discoverNetworkCapabilities(scope.regionId);
+  const rbac = extensionSupport(capabilities, NEUTRON_RBAC_POLICIES_EXTENSION, "Neutron RBAC policies");
+  if (rbac.status === "unknown") throw new Error("Could not verify Neutron RBAC support.");
+  if (rbac.status === "unsupported") return { shares: [], sharedWithAll: false };
+
+  await assertSimpleGrantOwner(scope, id, "subnetpool");
+  const subnetPoolRbac = extensionSupport(capabilities, NEUTRON_RBAC_SUBNET_POOL_EXTENSION, "Subnet pool sharing");
+  // Some clouds support subnet pool grants without advertising the type. The
+  // generic catalog can still verify grants by object ID without a type filter.
+  return readShares(scope, id, "shared", "subnetpool", subnetPoolRbac.status === "supported");
 }
 
 export async function changeNeutronProjectShare(
