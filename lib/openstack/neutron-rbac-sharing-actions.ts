@@ -305,7 +305,7 @@ export async function listNeutronResourceProjectShares(
   return readShares(scope, id, "shared", resource);
 }
 
-export async function listSubnetPoolScopeChangeShares(expectedScope: NetworkSharingScope, poolId: string): Promise<NetworkProjectShares> {
+export async function listVerifiedSubnetPoolShares(expectedScope: NetworkSharingScope, poolId: string): Promise<NetworkProjectShares> {
   const scope = await networkReadScope(expectedScope);
   const id = uuid.parse(poolId);
   const capabilities = await discoverNetworkCapabilities(scope.regionId);

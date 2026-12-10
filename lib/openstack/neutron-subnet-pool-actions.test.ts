@@ -4,7 +4,7 @@ import { defaultServicePolicy } from "@/lib/service-policy";
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(), getServicePolicy: vi.fn(), discoverNetworkCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(), listAddressScopeChoices: vi.fn(),
-  listSubnetPoolChoices: vi.fn(), listSubnetPoolScopeChangeShares: vi.fn(), openstackRequest: vi.fn(),
+  listSubnetPoolChoices: vi.fn(), listVerifiedSubnetPoolShares: vi.fn(), openstackRequest: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePolicy }));
@@ -17,10 +17,10 @@ vi.mock("./capabilities-server", () => ({
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices, listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
-vi.mock("./neutron-rbac-sharing-actions", () => ({ listSubnetPoolScopeChangeShares: mocks.listSubnetPoolScopeChangeShares }));
+vi.mock("./neutron-rbac-sharing-actions", () => ({ listVerifiedSubnetPoolShares: mocks.listVerifiedSubnetPoolShares }));
 
-import { addSubnetPoolPrefixes, createSubnetPool, getProjectSubnetPool, getSubnetPoolScopeChoices, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
-import { poolLengthDefaults } from "./neutron-subnet-pool-model";
+import { addSubnetPoolPrefixes, createSubnetPool, getProjectSubnetPool, getSubnetPoolScopeChoices, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
+import { poolLengthDefaults, subnetPoolPrefixRemovalError } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const addressScopeId = "09f8cb85-4fc7-4199-ac2f-d5ec3197738a";
@@ -98,6 +98,71 @@ describe("Create Neutron subnet pool", () => {
   });
 });
 
+describe("Remove a Neutron subnet pool prefix", () => {
+  const pool = { ...wire, revision_number: 4 };
+  const subset = { prefix: "192.0.2.128/25", revision: 4 };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "revision-if-match", "subnetpool-prefix-ops"] });
+    mocks.openstackRequest.mockResolvedValue({ subnetpool: pool });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValue({ shares: [], sharedWithAll: false });
+    mocks.executeOpenStackMutation.mockImplementation(async ({ transform }) => ({ ok: true, data: transform({ prefixes: ["192.0.2.0/25"] }) }));
+  });
+
+  it("requests only the selected CIDR and accepts the split list returned by Neutron", async () => {
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: true, data: { changed: true } });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/v2.0/subnetpools/${poolId}/remove_prefixes`, method: "PUT",
+      body: { prefixes: [subset.prefix] }, headers: { "If-Match": '"revision_number=4"' },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(() => transform({ prefixes: [] })).toThrow();
+  });
+
+  it("rejects out-of-pool, last-prefix, wrong-family and unaligned requests without writing", async () => {
+    for (const [prefix, reason] of [
+      ["198.51.100.0/24", "fully contained"], ["192.0.2.0/24", "Keep at least one"],
+      ["2001:db8::/64", "IPv4"], ["192.0.2.129/25", "network address"],
+    ]) {
+      await expect(removeSubnetPoolPrefix(scope, poolId, { ...subset, prefix })).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: expect.stringContaining(reason) },
+      });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("compares IPv6 CIDRs by address rather than spelling, allowing a valid subset or a whole prefix when others remain", () => {
+    const ipv6 = { ip_version: 6 as const, prefixes: ["2001:db8::/48"] };
+    expect(subnetPoolPrefixRemovalError("2001:0DB8:0:1::/64", ipv6)).toBeNull();
+    expect(subnetPoolPrefixRemovalError("2001:db8:0:1::1/64", ipv6)).toContain("network address");
+    expect(subnetPoolPrefixRemovalError("2001:db8::/48", ipv6)).toContain("Keep at least one");
+    expect(subnetPoolPrefixRemovalError("2001:db8::/48", { ...ipv6, prefixes: [...ipv6.prefixes, "2001:db8:2::/48"] })).toBeNull();
+  });
+
+  it("fails closed for stale, foreign or shared pools and when grants cannot be verified", async () => {
+    await expect(removeSubnetPoolPrefix(scope, poolId, { ...subset, revision: 3 })).resolves.toMatchObject({ ok: false, error: { status: 412 } });
+    session("admin");
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, project_id: foreign } });
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("shared with other projects") } });
+    mocks.listVerifiedSubnetPoolShares.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: false, error: { code: "service-unavailable" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("requires prefix operations and reports an allocation conflict from Neutron", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: ["subnet_allocation"] });
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: false, error: { code: "service-unavailable" } });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({ ok: false, error: { status: 400 } });
+    await expect(removeSubnetPoolPrefix(scope, poolId, subset)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("overlap any existing subnet") } });
+  });
+});
+
 describe("Change a Neutron subnet pool's address scope", () => {
   const secondId = "08f18629-4ab8-4394-90f0-dcf66123bd01";
   const pool = { ...wire, revision_number: 4, address_scope_id: null };
@@ -112,7 +177,7 @@ describe("Change a Neutron subnet pool's address scope", () => {
     mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions });
     mocks.openstackRequest.mockResolvedValue({ subnetpool: pool });
     mocks.listAddressScopeChoices.mockResolvedValue([target]);
-    mocks.listSubnetPoolScopeChangeShares.mockResolvedValue({ shares: [], sharedWithAll: false });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValue({ shares: [], sharedWithAll: false });
     mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
   });
 
@@ -165,9 +230,9 @@ describe("Change a Neutron subnet pool's address scope", () => {
   it("fails closed for shared pools, unreadable grants, and foreign current scopes", async () => {
     mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, shared: true } });
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("shared with other projects") } });
-    mocks.listSubnetPoolScopeChangeShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("shared with other projects") } });
-    mocks.listSubnetPoolScopeChangeShares.mockRejectedValueOnce(new Error("unavailable"));
+    mocks.listVerifiedSubnetPoolShares.mockRejectedValueOnce(new Error("unavailable"));
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("verify this pool's sharing") } });
     mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, address_scope_id: addressScopeId } });
     mocks.listAddressScopeChoices.mockResolvedValueOnce([{ ...target, project_id: foreign }]);

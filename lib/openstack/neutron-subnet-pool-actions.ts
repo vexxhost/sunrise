@@ -19,10 +19,11 @@ import type { AddressScopeChoice } from "./neutron-address-scope-model";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
-import { listSubnetPoolScopeChangeShares } from "./neutron-rbac-sharing-actions";
+import { listVerifiedSubnetPoolShares } from "./neutron-rbac-sharing-actions";
 import {
-  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema,
-  subnetPoolUpdateSchema, type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
+  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolPrefixRemovalError,
+  subnetPoolPrefixRemovalSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema, subnetPoolUpdateSchema,
+  type CreateSubnetPoolInput, type RemoveSubnetPoolPrefixInput, type SubnetPoolChoice, type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
 } from "./neutron-subnet-pool-model";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -211,6 +212,65 @@ export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId
   }
 }
 
+export async function removeSubnetPoolPrefix(expected: NetworkSharingScope, rawId: string, input: RemoveSubnetPoolPrefixInput): Promise<MutationResult<{ changed: boolean }>> {
+  const actionLabel = "remove a prefix from this subnet pool";
+  const guarded = await guardSubnetPoolWrite(expected, actionLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const support = extensionSupport(capabilities, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION, "Removing subnet pool prefixes");
+  if (support.status !== "supported")
+    return mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope);
+  const id = idSchema.safeParse(rawId);
+  const parsed = subnetPoolPrefixRemovalSchema.safeParse(input);
+  if (!id.success || !parsed.success) return validationFailure(scope, "Enter a valid pool prefix to remove.");
+  const { prefix, revision } = parsed.data;
+  const conflict = (error = mutationErrorForStatus(412, actionLabel)) => mutationFailure({
+    ...error, message: "This subnet pool changed. Refresh before removing a prefix.",
+  }, scope);
+
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
+    if (revision !== undefined && revision !== pool.revision_number) return conflict();
+    const prefixError = subnetPoolPrefixRemovalError(prefix, pool);
+    if (prefixError) return validationFailure(scope, prefixError);
+
+    if (pool.shared !== false) return validationFailure(scope, "Prefixes can only be removed from a verified private pool.");
+    try {
+      const { shares, sharedWithAll } = await listVerifiedSubnetPoolShares(scope, pool.id);
+      if (sharedWithAll || shares.length) return validationFailure(scope, "Prefixes cannot be removed from a pool shared with other projects.");
+    } catch (error) {
+      unstable_rethrow(error);
+      return mutationFailure({ code: "service-unavailable", message: "Could not verify this pool's sharing grants. Check its sharing settings and try again.", retryable: true }, scope);
+    }
+
+    const useRevision = revision !== undefined && extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
+    const previous = new Set(pool.prefixes);
+    const result = await executeOpenStackMutation({
+      ...service, scope, actionLabel, method: "PUT", path: `/v2.0/subnetpools/${pool.id}/remove_prefixes`,
+      ...(useRevision ? { headers: { "If-Match": `"revision_number=${revision}"` } } : {}),
+      body: { prefixes: [prefix] },
+      invalidates: ["/networking/subnet-pools", resourceDetailHref("subnet-pool", pool.id)],
+      successMessage: "Subnet pool prefix removed.",
+      transform: (payload) => {
+        const { prefixes } = z.object({ prefixes: z.array(z.string().min(1)).min(1) }).parse(payload);
+        const current = new Set(prefixes);
+        return { changed: current.size !== previous.size || prefixes.some((value) => !previous.has(value)) };
+      },
+    });
+    if (!result.ok && result.error.status === 412) return conflict(result.error);
+    if (!result.ok && (result.error.status === 400 || result.error.status === 409)) return mutationFailure({
+      ...result.error,
+      message: "Neutron rejected the removal. The range must not overlap any existing subnet allocated from this pool.",
+    }, scope);
+    return result.ok && !result.data.changed ? { ...result, message: "No address space was removed. Refresh to see the current prefixes." } : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) return mutationFailure(mutationErrorForStatus(error.status, actionLabel), scope);
+    return mutationFailure({ code: "service-error", message: "Could not verify the subnet pool. Refresh before retrying.", retryable: true }, scope);
+  }
+}
+
 const changeScopeLabel = "change this subnet pool's address scope";
 
 async function guardSubnetPoolScopeChange(expected: NetworkSharingScope, rawId: string) {
@@ -231,7 +291,7 @@ async function guardSubnetPoolScopeChange(expected: NetworkSharingScope, rawId: 
     const shared = () => fail(validationFailure(scope, "Sunrise does not change the address scope of a pool that is shared with other projects."));
     if (pool.shared) return shared();
     try {
-      const { shares, sharedWithAll } = await listSubnetPoolScopeChangeShares(scope, pool.id);
+      const { shares, sharedWithAll } = await listVerifiedSubnetPoolShares(scope, pool.id);
       if (sharedWithAll || shares.length) return shared();
     } catch (error) {
       unstable_rethrow(error);
