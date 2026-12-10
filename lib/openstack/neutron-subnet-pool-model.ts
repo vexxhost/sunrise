@@ -5,6 +5,9 @@ const id = z.uuid().toLowerCase();
 export const NEUTRON_IPV6_PD_POOL_ID = "prefix_delegation";
 const family = z.union([z.literal(4), z.literal(6)]);
 const length = z.number().int().min(0).max(128);
+const quotaError = "Enter a whole number from 0 to 2,147,483,647.";
+const prefixQuota = z.int32({ error: quotaError }).nonnegative({ error: quotaError });
+export const subnetPoolQuotaInputSchema = z.string().trim().regex(/^\d+$/, quotaError).transform(Number).pipe(prefixQuota);
 export const subnetPoolPrefixListSchema = z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64);
 export const subnetPoolPrefixRemovalSchema = z.strictObject({
   prefix: z.string().trim().min(1).max(64),
@@ -42,6 +45,7 @@ export const subnetPoolSchema = z.object({
   min_prefixlen: wireLength,
   default_prefixlen: wireLength,
   max_prefixlen: wireLength,
+  default_quota: z.union([prefixQuota, subnetPoolQuotaInputSchema]).nullish().catch(undefined),
   address_scope_id: id.nullish(),
   prefixes: z.array(z.string()).optional(),
   description: z.string().nullish(),
@@ -57,12 +61,17 @@ const editableFields = z.strictObject({
   minimum: length,
   defaultLength: length,
   maximum: length,
+  defaultQuota: prefixQuota.optional(),
 });
 
 export const subnetPoolUpdateSchema = z.strictObject({
   changes: editableFields.partial().refine((changes) => Object.values(changes).some((value) => value !== undefined), "Change at least one field."),
   revision: z.number().int().nonnegative().optional(),
-});
+  previousQuota: prefixQuota.nullish(),
+}).refine(
+  ({ changes, previousQuota }) => changes.defaultQuota === undefined || previousQuota !== undefined,
+  { message: "Refresh to verify the current prefix quota.", path: ["previousQuota"] },
+);
 
 export const subnetPoolScopeUpdateSchema = z.strictObject({
   addressScopeId: id.nullable(),
@@ -97,6 +106,12 @@ export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
 export type UpdateSubnetPoolScopeInput = z.input<typeof subnetPoolScopeUpdateSchema>;
 export type RemoveSubnetPoolPrefixInput = z.input<typeof subnetPoolPrefixRemovalSchema>;
 export type DeleteSubnetPoolInput = z.input<typeof subnetPoolDeleteSchema>;
+
+export function subnetPoolQuotaLabel(quota: number | null | undefined, ipVersion: 4 | 6) {
+  if (quota === undefined) return "Not reported";
+  if (!quota) return "No limit";
+  return `${quota.toLocaleString("en-US")} ${ipVersion === 4 ? (quota === 1 ? "IPv4 address" : "IPv4 addresses") : "/64 units"}`;
+}
 
 export function subnetPoolPrefixError(prefix: string, ipVersion: 4 | 6) {
   return !/^[\da-f:.]+\/\d+$/i.test(prefix) ? `Enter a valid IPv${ipVersion} CIDR.` : getCidrValidationError(prefix, ipVersion);

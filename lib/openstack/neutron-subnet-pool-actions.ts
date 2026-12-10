@@ -31,6 +31,10 @@ function validationFailure(scope: NetworkSharingScope, message: string) {
   return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
 }
 
+function subnetPoolQuotaMatches(actual: number | null | undefined, requested: number | undefined) {
+  return requested === undefined || actual === requested || (requested === 0 && actual === null);
+}
+
 export async function getProjectSubnetPool(scope: NetworkSharingScope, rawId: string) {
   const id = idSchema.safeParse(rawId);
   if (!id.success) throw new OpenStackRequestError(404, "Subnet pool not found");
@@ -51,7 +55,7 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
   const parsed = subnetPoolCreateSchema.safeParse(input);
   if (!parsed.success) return validationFailure(scope, parsed.error.issues[0]?.message ?? "Enter valid subnet pool settings.");
 
-  const { name, description, ipVersion, prefixes, minimum, defaultLength, maximum, addressScopeId } = parsed.data;
+  const { name, description, ipVersion, prefixes, minimum, defaultLength, maximum, addressScopeId, defaultQuota } = parsed.data;
   if (addressScopeId) {
     try {
       const [addressScope] = await listAddressScopeChoices(scope, addressScopeId);
@@ -72,6 +76,7 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
     body: { subnetpool: {
       name, description, prefixes,
       min_prefixlen: minimum, default_prefixlen: defaultLength, max_prefixlen: maximum,
+      ...(defaultQuota === undefined ? {} : { default_quota: defaultQuota }),
       ...(addressScopeId ? { address_scope_id: addressScopeId } : {}),
     } },
     invalidates: ["/networking/subnet-pools", "/networking/rbac-policies", ...(addressScopeId ? [resourceDetailHref("address-scope", addressScopeId)] : [])],
@@ -81,6 +86,8 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
       if (!neutronResourceOwnedByProject(subnetpool, scope.projectId) || subnetpool.shared || subnetpool.is_default ||
         subnetpool.ip_version !== ipVersion || (subnetpool.address_scope_id ?? null) !== (addressScopeId ?? null))
         throw new OpenStackPayloadError("Unexpected subnet pool ownership, access, or address scope");
+      if (!subnetPoolQuotaMatches(subnetpool.default_quota, defaultQuota))
+        throw new OpenStackPayloadError("Neutron did not confirm the requested prefix quota");
       return subnetpool;
     },
   });
@@ -94,7 +101,7 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
   const id = idSchema.safeParse(rawId);
   const parsed = subnetPoolUpdateSchema.safeParse(input);
   if (!id.success || !parsed.success) return validationFailure(scope, "Enter valid subnet pool changes.");
-  const { changes, revision } = parsed.data;
+  const { changes, revision, previousQuota } = parsed.data;
   const conflict = (error = mutationErrorForStatus(412, actionLabel)) => mutationFailure({
     ...error, message: "This subnet pool changed while you were editing it. Refresh before saving again.",
   }, scope);
@@ -103,6 +110,7 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
     const pool = await readSubnetPool(scope, id.data);
     if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
     if (revision !== undefined && pool.revision_number !== undefined && revision !== pool.revision_number) return conflict();
+    if (changes.defaultQuota !== undefined && previousQuota !== pool.default_quota) return conflict();
     const boundsError = poolLengthBoundsError({
       minimum: changes.minimum ?? pool.min_prefixlen,
       defaultLength: changes.defaultLength ?? pool.default_prefixlen,
@@ -121,6 +129,7 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
         ...(changes.minimum !== undefined ? { min_prefixlen: changes.minimum } : {}),
         ...(changes.defaultLength !== undefined ? { default_prefixlen: changes.defaultLength } : {}),
         ...(changes.maximum !== undefined ? { max_prefixlen: changes.maximum } : {}),
+        ...(changes.defaultQuota !== undefined ? { default_quota: changes.defaultQuota } : {}),
       } },
       invalidates: ["/networking/subnet-pools", `/networking/subnet-pools/${pool.id}`, "/networking/rbac-policies"],
       successMessage: "Subnet pool updated.",
@@ -128,6 +137,8 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
         const { subnetpool } = response.parse(payload);
         if (subnetpool.id !== pool.id || !neutronResourceOwnedByProject(subnetpool, scope.projectId))
           throw new OpenStackPayloadError("Unexpected subnet pool ID or ownership");
+        if (!subnetPoolQuotaMatches(subnetpool.default_quota, changes.defaultQuota))
+          throw new OpenStackPayloadError("Neutron did not confirm the requested prefix quota");
         return subnetpool;
       },
     });

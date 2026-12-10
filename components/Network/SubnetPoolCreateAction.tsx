@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import { SubnetPoolQuotaField } from "@/components/Network/SubnetPoolQuotaField";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -14,14 +15,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { addressScopeChoicesQueryOptions, invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { createSubnetPool } from "@/lib/openstack/neutron-subnet-pool-actions";
-import { poolLengthDefaults, subnetPoolCreateSchema } from "@/lib/openstack/neutron-subnet-pool-model";
+import { poolLengthDefaults, subnetPoolCreateSchema, subnetPoolQuotaInputSchema } from "@/lib/openstack/neutron-subnet-pool-model";
 
 const lengths = [
   ["minimum", "Minimum length"],
   ["defaultLength", "Default length"],
   ["maximum", "Maximum length"],
 ] as const;
-const initial = { name: "", description: "", ipVersion: 4 as 4 | 6, prefixes: "", minimum: "", defaultLength: "", maximum: "", addressScopeId: "none" };
+const initial = { name: "", description: "", ipVersion: 4 as 4 | 6, prefixes: "", minimum: "", defaultLength: "", maximum: "", defaultQuota: "", addressScopeId: "none" };
 
 export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scope: NetworkSharingScope; addressScopesSupported: boolean }) {
   const field = useId();
@@ -38,10 +39,13 @@ export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scop
   const number = (key: keyof typeof defaults) => form[key] ? Number(form[key]) : defaults[key];
   const addressScopeId = addressScopesSupported && form.addressScopeId !== "none" ? form.addressScopeId : undefined;
   const scopeReady = !addressScopeId || (addressScopes.isSuccess && !addressScopes.isFetching && scopes.some(({ id }) => id === addressScopeId));
+  const parsedQuota = form.defaultQuota === "" ? undefined : subnetPoolQuotaInputSchema.safeParse(form.defaultQuota);
   const parsed = subnetPoolCreateSchema.safeParse({
     name: form.name, description: form.description, ipVersion: form.ipVersion, prefixes, addressScopeId,
     minimum: number("minimum"), defaultLength: number("defaultLength"), maximum: number("maximum"),
+    defaultQuota: parsedQuota?.success ? parsedQuota.data : undefined,
   });
+  const quotaError = parsedQuota?.success === false ? parsedQuota.error.issues[0]?.message : undefined;
   const issues = parsed.success ? [] : parsed.error.issues;
   const prefixError = prefixes.length ? issues.find(({ path }) => path[0] === "prefixes")?.message : undefined;
   const lengthError = issues.find(({ path }) => lengths.some(([key]) => key === path[0]))?.message;
@@ -54,7 +58,7 @@ export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scop
   }
 
   function submit() {
-    if (!parsed.success || !scopeReady || inFlight.current) return;
+    if (!parsed.success || parsedQuota?.success === false || !scopeReady || inFlight.current) return;
     inFlight.current = true;
     setError("");
     start(async () => {
@@ -97,7 +101,7 @@ export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scop
             <div className="space-y-1.5">
               <Label htmlFor={`${field}-family`}>IP version</Label>
               <Select value={String(form.ipVersion)} disabled={pending} onValueChange={(value) => setForm({
-                ...form, ipVersion: value === "6" ? 6 : 4, minimum: "", defaultLength: "", maximum: "", addressScopeId: "none",
+                ...form, ipVersion: value === "6" ? 6 : 4, minimum: "", defaultLength: "", maximum: "", defaultQuota: "", addressScopeId: "none",
               })}>
                 <SelectTrigger id={`${field}-family`} className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="4">IPv4</SelectItem><SelectItem value="6">IPv6</SelectItem></SelectContent>
@@ -125,6 +129,8 @@ export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scop
               </div>
               {lengthError ? <p id={`${field}-length-error`} role="alert" className="text-xs text-destructive">{lengthError}</p> : null}
             </div>
+            <SubnetPoolQuotaField id={`${field}-quota`} ipVersion={form.ipVersion} value={form.defaultQuota}
+              disabled={pending} error={quotaError} optional onChange={(defaultQuota) => setForm({ ...form, defaultQuota })} />
             {addressScopesSupported ? (
               <div className="space-y-1.5">
                 <Label htmlFor={`${field}-scope`}>Address scope</Label>
@@ -148,7 +154,7 @@ export function SubnetPoolCreateAction({ scope, addressScopesSupported }: { scop
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={pending} onClick={() => show(false)}>Cancel</Button>
-              <Button type="submit" disabled={!parsed.success || !scopeReady} loading={pending}>Create subnet pool</Button>
+              <Button type="submit" disabled={!parsed.success || parsedQuota?.success === false || !scopeReady} loading={pending}>Create subnet pool</Button>
             </DialogFooter>
           </form>
         </DialogContent>

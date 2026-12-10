@@ -21,7 +21,7 @@ vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest })
 vi.mock("./neutron-rbac-sharing-actions", () => ({ listVerifiedSubnetPoolShares: mocks.listVerifiedSubnetPoolShares }));
 
 import { addSubnetPoolPrefixes, createSubnetPool, deleteSubnetPool, getProjectSubnetPool, getSubnetPoolDeleteCheck, getSubnetPoolScopeChoices, listProjectSubnetPoolAllocations, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
-import { poolLengthDefaults, subnetPoolPrefixRemovalError } from "./neutron-subnet-pool-model";
+import { poolLengthDefaults, subnetPoolPrefixRemovalError, subnetPoolQuotaInputSchema, subnetPoolQuotaLabel, subnetPoolSchema } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const addressScopeId = "09f8cb85-4fc7-4199-ac2f-d5ec3197738a";
@@ -72,10 +72,21 @@ describe("Create Neutron subnet pool", () => {
     }));
   });
 
-  it("rejects malformed or mixed-family prefixes, invalid lengths, or privileged flags", async () => {
+  it("writes the requested prefix quota and checks that Neutron applied it", async () => {
+    await expect(createSubnetPool(scope, { ...create, defaultQuota: 128 })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      body: { subnetpool: expect.objectContaining({ default_quota: 128 }) },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ subnetpool: { ...wire, default_quota: "128" } })).toMatchObject({ default_quota: 128 });
+    expect(() => transform({ subnetpool: { ...wire, default_quota: null } })).toThrow("requested prefix quota");
+  });
+
+  it("rejects malformed prefixes, invalid lengths or quotas, and privileged flags", async () => {
     const invalid = [
       { prefixes: [] }, { prefixes: ["192.0.2.0/24", "2001:db8::/48"] }, { prefixes: ["192.0.2.0/33"] },
       { defaultLength: 29 }, { maximum: 128 }, { shared: true }, { is_default: true }, { project_id: foreign },
+      { defaultQuota: -1 }, { defaultQuota: 1.5 }, { defaultQuota: 2_147_483_648 },
     ];
     for (const fields of invalid) {
       await expect(createSubnetPool(scope, { ...create, ...fields })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
@@ -96,6 +107,27 @@ describe("Create Neutron subnet pool", () => {
   it("suggests the widest supplied prefix in the selected family", () => {
     expect(poolLengthDefaults(["192.0.2.0/28", "198.51.100.0/26", "2001:db8::/32"], 4)).toEqual({ minimum: 26, defaultLength: 26, maximum: 32 });
     expect(poolLengthDefaults(["2001:db8::/48"], 6)).toEqual({ minimum: 48, defaultLength: 48, maximum: 128 });
+  });
+});
+
+describe("Subnet pool prefix quota values", () => {
+  it("distinguishes unlimited, not reported, and family-specific quota units", () => {
+    expect(subnetPoolQuotaLabel(0, 4)).toBe("No limit");
+    expect(subnetPoolQuotaLabel(null, 6)).toBe("No limit");
+    expect(subnetPoolQuotaLabel(undefined, 4)).toBe("Not reported");
+    expect(subnetPoolQuotaLabel(1024, 4)).toBe("1,024 IPv4 addresses");
+    expect(subnetPoolQuotaLabel(2, 6)).toBe("2 /64 units");
+  });
+
+  it("does not interpret unsupported or malformed quota values as unlimited", () => {
+    for (const default_quota of [undefined, "", "1e2", -1, 1.5]) {
+      expect(subnetPoolSchema.parse({ ...wire, default_quota }).default_quota).toBeUndefined();
+    }
+    for (const input of ["", "1.5", "1e2", "-1", "2147483648"]) {
+      expect(subnetPoolQuotaInputSchema.safeParse(input).success).toBe(false);
+    }
+    expect(subnetPoolQuotaInputSchema.parse(" 0 ")).toBe(0);
+    expect(subnetPoolQuotaInputSchema.parse("2147483647")).toBe(2_147_483_647);
   });
 });
 
@@ -447,6 +479,33 @@ describe("Read and edit Neutron subnet pools", () => {
       ok: false, error: { status: 412, requestId: "req-conflict", message: expect.stringContaining("changed while") },
     });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the quota with zero while preserving other pool settings", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, default_quota: 128 } });
+    await expect(updateSubnetPool(scope, poolId, {
+      changes: { defaultQuota: 0 }, previousQuota: 128, revision: 4,
+    })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/v2.0/subnetpools/${poolId}`, headers: { "If-Match": '"revision_number=4"' },
+      body: { subnetpool: { default_quota: 0 } },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ subnetpool: { ...saved, default_quota: null } })).toMatchObject({ default_quota: null });
+    expect(() => transform({ subnetpool: saved })).toThrow("requested prefix quota");
+  });
+
+  it("rejects stale, unknown, and unauthorized quota changes", async () => {
+    const changes = { defaultQuota: 128 };
+    await expect(updateSubnetPool(scope, poolId, { changes })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation"] });
+    await expect(updateSubnetPool(scope, poolId, { changes, previousQuota: null })).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, default_quota: 256 } });
+    await expect(updateSubnetPool(scope, poolId, { changes, previousQuota: 64 })).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    session("admin");
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, project_id: foreign, default_quota: null } });
+    await expect(updateSubnetPool(scope, poolId, { changes, previousQuota: null })).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("validates partial bounds against the current pool and does not send unsupported revision headers", async () => {

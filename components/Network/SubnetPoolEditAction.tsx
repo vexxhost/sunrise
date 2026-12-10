@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { SubnetPoolQuotaField } from "@/components/Network/SubnetPoolQuotaField";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -12,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { updateSubnetPool } from "@/lib/openstack/neutron-subnet-pool-actions";
-import { poolLengthBoundsError, type SubnetPoolChoice, type UpdateSubnetPoolInput } from "@/lib/openstack/neutron-subnet-pool-model";
+import { poolLengthBoundsError, subnetPoolQuotaInputSchema, type SubnetPoolChoice, type UpdateSubnetPoolInput } from "@/lib/openstack/neutron-subnet-pool-model";
 
 const lengths = [
   ["minimum", "Minimum length"],
@@ -24,6 +25,7 @@ function fields(pool: SubnetPoolChoice) {
   return {
     name: pool.name, description: pool.description ?? "",
     minimum: String(pool.min_prefixlen), defaultLength: String(pool.default_prefixlen), maximum: String(pool.max_prefixlen),
+    defaultQuota: String(pool.default_quota ?? 0),
   };
 }
 
@@ -40,13 +42,16 @@ export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: N
   const number = (key: typeof lengths[number][0]) => form[key] ? Number(form[key]) : NaN;
   const bounds = { minimum: number("minimum"), defaultLength: number("defaultLength"), maximum: number("maximum") };
   const boundsError = poolLengthBoundsError(bounds, original.ip_version);
+  const parsedQuota = original.default_quota === undefined ? undefined : subnetPoolQuotaInputSchema.safeParse(form.defaultQuota);
   const changes: UpdateSubnetPoolInput["changes"] = {};
   if (form.name.trim() !== original.name.trim()) changes.name = form.name;
   if (form.description.trim() !== (original.description ?? "").trim()) changes.description = form.description;
   if (bounds.minimum !== original.min_prefixlen) changes.minimum = bounds.minimum;
   if (bounds.defaultLength !== original.default_prefixlen) changes.defaultLength = bounds.defaultLength;
   if (bounds.maximum !== original.max_prefixlen) changes.maximum = bounds.maximum;
-  const valid = Object.keys(changes).length > 0 && !boundsError && (changes.name === undefined || Boolean(form.name.trim()));
+  if (parsedQuota?.success && parsedQuota.data !== (original.default_quota ?? 0)) changes.defaultQuota = parsedQuota.data;
+  const valid = Object.keys(changes).length > 0 && !boundsError && parsedQuota?.success !== false &&
+    (changes.name === undefined || Boolean(form.name.trim()));
 
   function show(next: boolean) {
     if (inFlight.current) return;
@@ -62,7 +67,10 @@ export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: N
     setError("");
     start(async () => {
       try {
-        const result = await updateSubnetPool(scope, original.id, { changes, revision: original.revision_number });
+        const result = await updateSubnetPool(scope, original.id, {
+          changes, revision: original.revision_number,
+          ...(changes.defaultQuota !== undefined ? { previousQuota: original.default_quota } : {}),
+        });
         if (!result.ok) {
           setError(result.error.message);
           return;
@@ -85,7 +93,7 @@ export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: N
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>Edit subnet pool</DialogTitle>
-            <DialogDescription>Prefix length limits apply to future allocations. Existing subnets and grants stay unchanged.</DialogDescription>
+            <DialogDescription>Prefix length and quota changes apply to future allocations. Existing subnets and grants stay unchanged.</DialogDescription>
             {canAddPrefixes ? <p className="text-sm text-muted-foreground">
               Use <strong>Add prefixes</strong> to expand the pool. Neutron merges adjacent CIDRs when they form one larger block.
               {pool.ip_version === 4 ? <> For example, <code>10.10.0.0/16</code> and <code>10.11.0.0/16</code> become <code>10.10.0.0/15</code>.</> : null}
@@ -116,6 +124,9 @@ export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: N
               </div>
               {boundsError ? <p id={`${field}-bounds`} role="alert" className="text-xs text-destructive">{boundsError}</p> : null}
             </div>
+            {parsedQuota ? <SubnetPoolQuotaField id={`${field}-quota`} ipVersion={original.ip_version} value={form.defaultQuota}
+              disabled={pending} error={parsedQuota.success ? undefined : parsedQuota.error.issues[0]?.message}
+              onChange={(defaultQuota) => setForm({ ...form, defaultQuota })} /> : null}
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={pending} onClick={() => show(false)}>Cancel</Button>

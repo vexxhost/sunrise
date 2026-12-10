@@ -18,7 +18,7 @@ import { hasNeutronAdministratorRole, hasNeutronNetworkSharingRole, neutronResou
 import { neutronSubnetPoolRbacSupported } from "@/lib/openstack/neutron-ipam-rbac-support";
 import { listAddressScopeChoices } from "@/lib/openstack/neutron-policy-resource-choices";
 import { getProjectSubnetPool } from "@/lib/openstack/neutron-subnet-pool-actions";
-import type { SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
+import { subnetPoolQuotaLabel, type SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
 import { OpenStackRequestError } from "@/lib/openstack/request";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
@@ -76,6 +76,7 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
     ["Minimum prefix length", `/${pool.min_prefixlen}`],
     ["Default prefix length", `/${pool.default_prefixlen}`],
     ["Maximum prefix length", `/${pool.max_prefixlen}`],
+    ["Default prefix quota", subnetPoolQuotaLabel(pool.default_quota, pool.ip_version)],
   ];
 
   return (
