@@ -3,7 +3,6 @@ import { formatDistanceToNow, parseISO } from "date-fns";
 import bytes from "bytes";
 import type { ReactNode } from "react";
 import {
-  CircleAlert,
   Cpu,
   HardDrive,
   MapPin,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 
 import SecurityGroupListByNames from "@/components/Instance/GroupList";
+import { InstanceFault } from "@/components/Instance/InstanceFault";
 import { InstanceInfo } from "@/components/Instance/InstanceInfo";
 import { ServerIPAddresses } from "@/components/Instance/IpAddressList";
 import VolumeInfo from "@/components/Instance/VolumeInfo";
@@ -82,43 +82,6 @@ function instanceAge(server: Server) {
   } catch {
     return "Unknown age";
   }
-}
-
-function ServerFault({ server }: { server: Server }) {
-  if (server.status.toUpperCase() !== "ERROR") return null;
-
-  return (
-    <section
-      className="border-y border-destructive/40 bg-destructive/5 px-4 py-3"
-      aria-labelledby="server-fault-title"
-    >
-      <div className="flex items-start gap-3">
-        <CircleAlert className="mt-0.5 size-5 shrink-0 text-destructive" />
-        <div className="min-w-0">
-          <h2
-            id="server-fault-title"
-            className="text-sm font-semibold text-destructive"
-          >
-            Instance error
-          </h2>
-          <p className="mt-1 text-sm">
-            {server.fault?.message ||
-              "Nova reported an error without additional details."}
-          </p>
-          {server.fault?.details ? (
-            <details className="mt-2 text-xs text-muted-foreground">
-              <summary className="cursor-pointer font-medium text-foreground">
-                Technical details
-              </summary>
-              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono">
-                {server.fault.details}
-              </pre>
-            </details>
-          ) : null}
-        </div>
-      </div>
-    </section>
-  );
 }
 
 export function InstanceOverview({
@@ -194,7 +157,7 @@ export function InstanceOverview({
 
   return (
     <div className="space-y-6">
-      <ServerFault server={server} />
+      <InstanceFault server={server} />
 
       <section aria-labelledby="instance-summary-title">
         <h2 id="instance-summary-title" className="sr-only">
