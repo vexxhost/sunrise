@@ -2,6 +2,7 @@ import { GitBranch } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
+import { SubnetPoolDefaultAction } from "@/components/Network/SubnetPoolDefaultAction";
 import { SubnetPoolDeleteAction } from "@/components/Network/SubnetPoolDeleteAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
 import { SubnetPoolRemovePrefixAction } from "@/components/Network/SubnetPoolRemovePrefixAction";
@@ -11,8 +12,8 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { extensionSupport } from "@/lib/openstack/capabilities";
-import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION } from "@/lib/openstack/capabilities-server";
-import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
+import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION } from "@/lib/openstack/capabilities-server";
+import { hasNeutronAdministratorRole, hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { neutronSubnetPoolRbacSupported } from "@/lib/openstack/neutron-ipam-rbac-support";
 import { listAddressScopeChoices } from "@/lib/openstack/neutron-policy-resource-choices";
 import { getProjectSubnetPool } from "@/lib/openstack/neutron-subnet-pool-actions";
@@ -39,6 +40,8 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
   }
   const owned = neutronResourceOwnedByProject(pool, projectId);
   const canManage = owned && hasNeutronNetworkSharingRole(keystoneProjectRoles);
+  const canManageDefault = owned && pool.is_default !== undefined && hasNeutronAdministratorRole(keystoneProjectRoles) &&
+    extensionSupport(capabilities, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, "Default subnet pools").status === "supported";
   const canAddPrefixes = canManage && extensionSupport(capabilities, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION, "Adding subnet pool prefixes").status === "supported";
   const scopeSupported = extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported";
   const [sharingSupported, addressScope] = await Promise.all([
@@ -54,7 +57,10 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
     ["ID", <ValueWithCopy key="pool" value={pool.id} label="Copy subnet pool ID" />],
     ["Project ID", pool.project_id ?? pool.tenant_id ?? "Not reported"],
     ["IP version", `IPv${pool.ip_version}`],
-    ["Default pool", pool.is_default === undefined ? "Not reported" : pool.is_default ? "Yes" : "No"],
+    ["Default pool", <div key="default" className="flex flex-wrap items-center justify-between gap-2">
+      <span>{pool.is_default === undefined ? "Not reported" : pool.is_default ? "Yes" : "No"}</span>
+      {canManageDefault ? <SubnetPoolDefaultAction key={`${regionId}:${projectId}:${pool.id}`} scope={scope} pool={pool} /> : null}
+    </div>],
     ["Address scope", <div key="scope" className="flex flex-wrap items-center justify-between gap-2">
       {pool.address_scope_id ? (
         <div className="min-w-0 space-y-1">
