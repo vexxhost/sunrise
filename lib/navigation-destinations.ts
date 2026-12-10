@@ -20,6 +20,7 @@ export type NavigationDestinationId =
   | "compute.instances"
   | "compute.server-groups"
   | "compute.flavors"
+  | "compute.usage"
   | "compute.images"
   | "compute.key-pairs"
   | "compute.volumes"
@@ -58,6 +59,7 @@ export type NavigationDestinationIcon =
   | "cluster-template"
   | "container"
   | "flavor"
+  | "usage"
   | "floating-ip"
   | "image"
   | "instance"
@@ -134,6 +136,18 @@ const manila = [
 const barbican = [{ serviceType: "key-manager", serviceName: "barbican" }];
 
 const definitions: NavigationDestinationDefinition[] = [
+  {
+    id: "compute.usage",
+    label: "Compute usage",
+    description: "Nova resource accounting for the active project and date range.",
+    href: "/compute/usage",
+    service: "compute",
+    policyService: "compute",
+    group: "Compute",
+    icon: "usage",
+    keywords: ["nova", "usage report", "instance hours", "resource accounting"],
+    catalogIdentities: nova,
+  },
   {
     id: "compute.instances",
     label: "Instances",

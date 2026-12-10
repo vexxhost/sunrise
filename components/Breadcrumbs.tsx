@@ -43,6 +43,7 @@ const serviceNames: Record<string, string> = {
   "server-groups": "Server Groups",
   instance: "Instance",
   "instance-flavors": "Instance Flavors",
+  usage: "Usage",
   networks: "Networks",
   resources: "Networks",
   routers: "Routers",

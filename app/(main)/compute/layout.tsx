@@ -16,7 +16,15 @@ const computeSidebarSections: Array<{
   items: PolicySidebarItem[];
 }> = [
   {
-    items: [{ name: "Overview", href: "/compute", icon: "Gauge" }],
+    items: [
+      { name: "Overview", href: "/compute", icon: "Gauge" },
+      {
+        name: "Usage",
+        href: "/compute/usage",
+        icon: "BarChart3",
+        policyService: "compute",
+      },
+    ],
   },
   {
     title: "Instances",
