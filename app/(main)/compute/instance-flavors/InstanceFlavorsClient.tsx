@@ -178,7 +178,9 @@ interface InstanceFlavorsClientProps {
 }
 
 export function InstanceFlavorsClient({ regionId, projectId }: InstanceFlavorsClientProps) {
-  const { data, isRefetching, refetch } = useSuspenseQuery(flavorsQueryOptions(regionId, projectId));
+  const { data, isRefetching, refetch } = useSuspenseQuery(
+    flavorsQueryOptions(regionId, projectId, { catalog: true }),
+  );
 
   return (
     <DataTable

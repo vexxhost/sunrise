@@ -10,7 +10,7 @@ export default async function Page() {
     <DataTableHydrationBoundary
       resourceName="instance flavor"
       queries={[
-        flavorsQueryOptions(session.regionId, session.projectId)
+        flavorsQueryOptions(session.regionId, session.projectId, { catalog: true })
       ]}
     >
       <InstanceFlavorsClient regionId={session.regionId} projectId={session.projectId} />
