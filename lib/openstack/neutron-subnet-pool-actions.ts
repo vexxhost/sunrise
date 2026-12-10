@@ -10,7 +10,7 @@ import { getSession } from "@/lib/session";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { extensionSupport } from "./capabilities";
 import {
-  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_RBAC_POLICIES_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
+  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
   NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
 } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
@@ -19,7 +19,7 @@ import type { AddressScopeChoice } from "./neutron-address-scope-model";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
-import { listNeutronResourceProjectShares } from "./neutron-rbac-sharing-actions";
+import { listSubnetPoolScopeChangeShares } from "./neutron-rbac-sharing-actions";
 import {
   poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema,
   subnetPoolUpdateSchema, type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
@@ -230,14 +230,12 @@ async function guardSubnetPoolScopeChange(expected: NetworkSharingScope, rawId: 
     if (pool.address_scope_id === undefined || pool.shared === undefined) return unavailable("Neutron did not report this pool's scope or sharing state.");
     const shared = () => fail(validationFailure(scope, "Sunrise does not change the address scope of a pool that is shared with other projects."));
     if (pool.shared) return shared();
-    if (extensionSupport(capabilities, NEUTRON_RBAC_POLICIES_EXTENSION, "Neutron RBAC policies").status === "supported") {
-      try {
-        const { shares, sharedWithAll } = await listNeutronResourceProjectShares(scope, pool.id, "subnetpool");
-        if (sharedWithAll || shares.length) return shared();
-      } catch (error) {
-        unstable_rethrow(error);
-        return unavailable("Could not verify this pool's sharing grants. Check its sharing settings and try again.");
-      }
+    try {
+      const { shares, sharedWithAll } = await listSubnetPoolScopeChangeShares(scope, pool.id);
+      if (sharedWithAll || shares.length) return shared();
+    } catch (error) {
+      unstable_rethrow(error);
+      return unavailable("Could not verify this pool's sharing grants. Check its sharing settings and try again.");
     }
     if (pool.address_scope_id !== null) {
       const [current] = await listAddressScopeChoices(scope, pool.address_scope_id);

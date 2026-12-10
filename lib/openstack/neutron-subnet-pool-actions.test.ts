@@ -4,7 +4,7 @@ import { defaultServicePolicy } from "@/lib/service-policy";
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(), getServicePolicy: vi.fn(), discoverNetworkCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(), listAddressScopeChoices: vi.fn(),
-  listSubnetPoolChoices: vi.fn(), listNeutronResourceProjectShares: vi.fn(), openstackRequest: vi.fn(),
+  listSubnetPoolChoices: vi.fn(), listSubnetPoolScopeChangeShares: vi.fn(), openstackRequest: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePolicy }));
@@ -17,7 +17,7 @@ vi.mock("./capabilities-server", () => ({
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices, listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
-vi.mock("./neutron-rbac-sharing-actions", () => ({ listNeutronResourceProjectShares: mocks.listNeutronResourceProjectShares }));
+vi.mock("./neutron-rbac-sharing-actions", () => ({ listSubnetPoolScopeChangeShares: mocks.listSubnetPoolScopeChangeShares }));
 
 import { addSubnetPoolPrefixes, createSubnetPool, getProjectSubnetPool, getSubnetPoolScopeChoices, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
 import { poolLengthDefaults } from "./neutron-subnet-pool-model";
@@ -112,7 +112,7 @@ describe("Change a Neutron subnet pool's address scope", () => {
     mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions });
     mocks.openstackRequest.mockResolvedValue({ subnetpool: pool });
     mocks.listAddressScopeChoices.mockResolvedValue([target]);
-    mocks.listNeutronResourceProjectShares.mockResolvedValue({ shares: [], sharedWithAll: false });
+    mocks.listSubnetPoolScopeChangeShares.mockResolvedValue({ shares: [], sharedWithAll: false });
     mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
   });
 
@@ -165,9 +165,9 @@ describe("Change a Neutron subnet pool's address scope", () => {
   it("fails closed for shared pools, unreadable grants, and foreign current scopes", async () => {
     mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, shared: true } });
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("shared with other projects") } });
-    mocks.listNeutronResourceProjectShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
+    mocks.listSubnetPoolScopeChangeShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("shared with other projects") } });
-    mocks.listNeutronResourceProjectShares.mockRejectedValueOnce(new Error("unavailable"));
+    mocks.listSubnetPoolScopeChangeShares.mockRejectedValueOnce(new Error("unavailable"));
     await expect(updateSubnetPoolAddressScope(scope, poolId, assign)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("verify this pool's sharing") } });
     mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, address_scope_id: addressScopeId } });
     mocks.listAddressScopeChoices.mockResolvedValueOnce([{ ...target, project_id: foreign }]);
