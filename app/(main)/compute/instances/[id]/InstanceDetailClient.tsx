@@ -4,6 +4,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Lock, RefreshCw } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InstanceOverview } from "@/components/Instance/InstanceOverview";
+import { InstanceFault } from "@/components/Instance/InstanceFault";
 import { Interfaces } from "@/components/Instance/Interfaces";
 import { InterfaceDns } from "@/components/Instance/InterfaceDns";
 import { ActionLog } from "@/components/Instance/ActionLog";
@@ -316,13 +317,16 @@ export function InstanceDetailClient({
         </TabsContent>
         <TabsContent
           value="action-log"
-          className={`${tabContentClass} rounded-md border p-4`}
+          className={`${tabContentClass} space-y-4`}
         >
-          <ActionLog
-            serverId={serverId}
-            regionId={regionId}
-            projectId={projectId}
-          />
+          <InstanceFault server={server} onActivity />
+          <div className="rounded-md border p-4">
+            <ActionLog
+              serverId={serverId}
+              regionId={regionId}
+              projectId={projectId}
+            />
+          </div>
         </TabsContent>
       </Tabs>
     </div>
