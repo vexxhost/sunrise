@@ -6,6 +6,7 @@ import { Link2, Network, Unlink } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -99,8 +100,11 @@ export function ShareNetworkSubnetCreateDialog({
   const usedZones = new Set(
     existingSubnets.map((subnet) => subnet.availability_zone ?? "default"),
   );
+  const selectedNetwork = availableNetworks.find((candidate) => candidate.id === networkId);
+  const selectedSubnet = availableSubnets.find((candidate) => candidate.id === subnetId);
   const invalid =
-    !networkId || !subnetId || usedZones.has(availabilityZone) || pending;
+    !selectedNetwork || !selectedSubnet || networks.isError || subnets.isError ||
+    usedZones.has(availabilityZone) || pending;
 
   const create = () => {
     if (invalid) return;
@@ -123,7 +127,7 @@ export function ShareNetworkSubnetCreateDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Network className="size-5" />
@@ -135,48 +139,45 @@ export function ShareNetworkSubnetCreateDialog({
             and one subnet per named zone.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-1.5">
+        <div className="min-w-0 space-y-4">
+          <div className="min-w-0 space-y-1.5">
             <Label htmlFor="add-share-network-neutron-network">
               Neutron network
             </Label>
             <Select
-              value={networkId}
+              value={selectedNetwork?.id ?? ""}
               onValueChange={(value) => {
                 setNetworkId(value);
                 setSubnetId("");
               }}
               disabled={pending || networks.isLoading}
             >
-              <SelectTrigger id="add-share-network-neutron-network">
+              <SelectTrigger id="add-share-network-neutron-network" className="h-14 min-w-0">
                 <SelectValue placeholder="Choose a private network" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-[var(--radix-select-trigger-width)]">
                 {availableNetworks.map((candidate) => (
-                  <SelectItem key={candidate.id} value={candidate.id}>
-                    {candidate.name || candidate.id}
-                  </SelectItem>
+                  <NetworkPickerSelectItem key={candidate.id} network={candidate} />
                 ))}
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label htmlFor="add-share-network-neutron-subnet">
               Neutron subnet
             </Label>
             <Select
-              value={subnetId}
+              value={selectedSubnet?.id ?? ""}
               onValueChange={setSubnetId}
-              disabled={pending || subnets.isLoading || !networkId}
+              disabled={pending || subnets.isLoading || !selectedNetwork}
             >
-              <SelectTrigger id="add-share-network-neutron-subnet">
+              <SelectTrigger id="add-share-network-neutron-subnet" className="h-14 min-w-0">
                 <SelectValue placeholder="Choose a subnet" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-[var(--radix-select-trigger-width)]">
                 {availableSubnets.map((candidate) => (
-                  <SelectItem key={candidate.id} value={candidate.id}>
-                    {candidate.name || candidate.id} · {candidate.cidr}
-                  </SelectItem>
+                  <NetworkPickerSelectItem key={candidate.id} network={candidate}
+                    unnamed="Unnamed subnet" detail={candidate.cidr} />
                 ))}
               </SelectContent>
             </Select>

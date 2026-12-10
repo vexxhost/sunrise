@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useTransition, type ReactNode } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Plus, Share2 } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { NetworkPickerLabel, NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,11 +48,11 @@ const initialForm = {
   availabilityZone: "default",
 };
 
-function ReviewRow({ label, value }: { label: string; value: string }) {
+function ReviewRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="grid gap-1 border-b px-3 py-2 last:border-b-0 sm:grid-cols-[10rem_minmax(0,1fr)]">
       <span className="text-sm text-muted-foreground">{label}</span>
-      <span className="min-w-0 break-words text-sm">{value}</span>
+      <div className="min-w-0 break-words text-sm">{value}</div>
     </div>
   );
 }
@@ -108,7 +109,13 @@ export function ShareNetworkActions({
   const selectedSubnet = availableSubnets.find(
     (subnet) => subnet.id === form.subnetId,
   );
-  const placementValid = form.networkId === "none" || form.subnetId !== "none";
+  const serviceManaged = form.networkId === "none";
+  const placementIssue = serviceManaged ? null
+    : networks.isError || subnets.isError ? "Could not verify Neutron placement."
+    : !selectedNetwork ? "The selected Neutron network is unavailable."
+    : form.subnetId === "none" ? "Select a subnet for the chosen Neutron network."
+    : !selectedSubnet ? "The selected Neutron subnet is unavailable."
+    : null;
   const quota = useProjectQuotaImpact({
     enabled: open,
     projectId,
@@ -118,9 +125,7 @@ export function ShareNetworkActions({
   });
   const reviewIssues = [
     ...(!form.name.trim() ? ["Enter a share network name."] : []),
-    ...(!placementValid
-      ? ["Select a subnet for the chosen Neutron network."]
-      : []),
+    ...(placementIssue ? [placementIssue] : []),
     ...quota.issues,
   ];
 
@@ -254,26 +259,24 @@ export function ShareNetworkActions({
               </TabsContent>
 
               <TabsContent value="placement" className="mt-0 space-y-5">
-                <div className="space-y-1.5">
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="share-network-neutron-network">
                     Neutron network
                   </Label>
                   <Select
-                    value={form.networkId}
+                    value={serviceManaged ? "none" : selectedNetwork?.id ?? ""}
                     onValueChange={setNetwork}
                     disabled={pending || networks.isLoading}
                   >
-                    <SelectTrigger id="share-network-neutron-network">
-                      <SelectValue />
+                    <SelectTrigger id="share-network-neutron-network" className="h-14 min-w-0">
+                      <SelectValue placeholder="Choose a private network" />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="w-[var(--radix-select-trigger-width)]">
                       <SelectItem value="none">
                         Service-managed default
                       </SelectItem>
                       {availableNetworks.map((network) => (
-                        <SelectItem key={network.id} value={network.id}>
-                          {network.name || network.id}
-                        </SelectItem>
+                        <NetworkPickerSelectItem key={network.id} network={network} />
                       ))}
                     </SelectContent>
                   </Select>
@@ -284,36 +287,36 @@ export function ShareNetworkActions({
                   </p>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="share-network-neutron-subnet">
                     Neutron subnet
                   </Label>
                   <Select
-                    value={form.subnetId}
+                    value={selectedSubnet?.id ?? ""}
                     onValueChange={(value) => update("subnetId", value)}
                     disabled={
-                      pending || subnets.isLoading || form.networkId === "none"
+                      pending || subnets.isLoading || !selectedNetwork
                     }
                   >
-                    <SelectTrigger id="share-network-neutron-subnet">
+                    <SelectTrigger id="share-network-neutron-subnet" className="h-14 min-w-0">
                       <SelectValue
                         placeholder={
-                          form.networkId === "none"
+                          !selectedNetwork
                             ? "Select a network first"
                             : "Choose a subnet"
                         }
                       />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="w-[var(--radix-select-trigger-width)]">
                       {availableSubnets.map((subnet) => (
-                        <SelectItem key={subnet.id} value={subnet.id}>
-                          {subnet.name || subnet.cidr} · {subnet.cidr}
-                        </SelectItem>
+                        <NetworkPickerSelectItem key={subnet.id} network={subnet}
+                          unnamed="Unnamed subnet" detail={subnet.cidr} />
                       ))}
                     </SelectContent>
                   </Select>
-                  {form.networkId !== "none" &&
+                  {selectedNetwork &&
                   !subnets.isLoading &&
+                  !subnets.isError &&
                   availableSubnets.length === 0 ? (
                     <p className="text-xs text-destructive">
                       The selected network has no project subnets available to
@@ -361,19 +364,16 @@ export function ShareNetworkActions({
                   />
                   <ReviewRow
                     label="Neutron network"
-                    value={
-                      selectedNetwork?.name ||
-                      selectedNetwork?.id ||
-                      "Service-managed default"
-                    }
+                    value={serviceManaged ? "Service-managed default"
+                      : selectedNetwork ? <NetworkPickerLabel network={selectedNetwork} fullId />
+                      : "Selected network unavailable"}
                   />
                   <ReviewRow
                     label="Neutron subnet"
-                    value={
-                      selectedSubnet
-                        ? `${selectedSubnet.name || selectedSubnet.id} (${selectedSubnet.cidr})`
-                        : "Service-managed default"
-                    }
+                    value={serviceManaged ? "Service-managed default"
+                      : selectedSubnet ? <NetworkPickerLabel network={selectedSubnet} unnamed="Unnamed subnet"
+                          detail={selectedSubnet.cidr} fullId />
+                      : form.subnetId === "none" ? "Not selected" : "Selected subnet unavailable"}
                   />
                   <ReviewRow
                     label="Availability zone"
