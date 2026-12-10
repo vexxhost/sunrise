@@ -31,6 +31,9 @@ function networkingSidebarSections(
               },
             ]
           : []),
+        ...(visibleDestinations.has("networking.subnet-pools")
+          ? [{ name: "Subnet Pools", href: "/networking/subnet-pools", icon: "ListTree" }]
+          : []),
         ...(visibleDestinations.has("networking.routers")
           ? [
               {
