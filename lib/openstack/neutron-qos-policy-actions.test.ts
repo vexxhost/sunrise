@@ -208,6 +208,45 @@ describe("Neutron QoS policies", () => {
     expect(() => transform({ dscp_marking_rule: { id: policy.id, dscp_mark: 0 } })).toThrow();
   });
 
+  it("adds, edits, and deletes minimum-bandwidth rules using the native policy subresource", async () => {
+    const rule = { type: "minimum_bandwidth", direction: "ingress", minKbps: 0 } as const;
+    const saved = { id: ruleId, type: rule.type, direction: rule.direction, min_kbps: 0 };
+    const collection = `/v2.0/qos/policies/${policy.id}/minimum_bandwidth_rules`;
+    mocks.discoverQosRuleOptions.mockResolvedValue([
+      { type: rule.type, directions: ["egress", "ingress"], rate: { min: 0, max: 50000 } },
+    ]);
+    expect(await changeQosPolicyRule(scope, policy.id, { kind: "create", rule })).toMatchObject({ ok: true });
+    mocks.openstackRequest.mockResolvedValue({ policy: { ...policy, rules: [saved] } });
+    expect(await changeQosPolicyRule(scope, policy.id, { kind: "update", ruleId, rule: { ...rule, minKbps: 2500 } }))
+      .toMatchObject({ ok: true });
+    expect(await changeQosPolicyRule(scope, policy.id, { kind: "delete", ruleId, ruleType: rule.type })).toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST", path: collection, body: { minimum_bandwidth_rule: { direction: "ingress", min_kbps: 0 } },
+    }));
+    expect(mocks.executeOpenStackMutation).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "PUT", path: `${collection}/${ruleId}`, body: { minimum_bandwidth_rule: { direction: "ingress", min_kbps: 2500 } },
+    }));
+    expect(mocks.executeOpenStackMutation).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      method: "DELETE", path: `${collection}/${ruleId}`,
+    }));
+  });
+
+  it("rejects minimum-bandwidth values outside the driver range or directions and hides unavailable types", async () => {
+    const rule = { type: "minimum_bandwidth", direction: "egress", minKbps: 2000 } as const;
+    await expect(changeQosPolicyRule(scope, policy.id, { kind: "create", rule })).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining("not available") },
+    });
+    mocks.discoverQosRuleOptions.mockResolvedValue([
+      { type: rule.type, directions: ["egress"], rate: { min: 10, max: 50000 } },
+    ]);
+    for (const input of [{ ...rule, minKbps: 9 }, { ...rule, minKbps: 50001 }, { ...rule, direction: "ingress" as const }]) {
+      await expect(changeQosPolicyRule(scope, policy.id, { kind: "create", rule: input })).resolves.toMatchObject({
+        ok: false, error: { message: expect.stringContaining("not supported") },
+      });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("deletes a matching rule even when the type is no longer available for creation", async () => {
     mocks.discoverQosRuleOptions.mockResolvedValue([]);
     mocks.openstackRequest.mockResolvedValueOnce({ policy: { ...policy, rules: [{ id: ruleId, type: "bandwidth_limit" }] } });

@@ -4,6 +4,7 @@ const request = vi.hoisted(() => vi.fn());
 vi.mock("./request-server", () => ({ openstackRequest: request }));
 vi.mock("./capabilities-server", () => ({
   NEUTRON_QOS_BANDWIDTH_DIRECTION_EXTENSION: "qos-bw-limit-direction",
+  NEUTRON_QOS_MINIMUM_BANDWIDTH_INGRESS_EXTENSION: "qos-bw-minimum-ingress",
   NEUTRON_QOS_RULE_TYPE_DETAILS_EXTENSION: "qos-rule-type-details",
 }));
 
@@ -17,7 +18,8 @@ const capabilities = {
   message: "",
   extensions: ["qos", "qos-bw-limit-direction", "qos-rule-type-details"],
 } satisfies OpenStackServiceCapabilities;
-const catalog = { rule_types: [{ type: "bandwidth_limit" }, { type: "dscp_marking" }, { type: "minimum_bandwidth" }] };
+const catalog = { rule_types: [{ type: "bandwidth_limit" }, { type: "dscp_marking" }, { type: "packet_rate_limit" }] };
+const minimumCatalog = { rule_types: [{ type: "minimum_bandwidth" }, { type: "minimum_packet_rate" }] };
 const range = (name: string, start: number, end: number) => ({
   parameter_name: name, parameter_type: "range", parameter_values: { start, end },
 });
@@ -78,6 +80,42 @@ describe("QoS rule capabilities", () => {
         ],
       })
       .mockResolvedValueOnce({ drivers: [{ supported_parameters: [choices("dscp_mark", [63])] }] });
+    await expect(discoverQosRuleOptions("RegionOne", capabilities)).resolves.toEqual([]);
+  });
+
+  it("intersects minimum-bandwidth directions and ranges, and only enables ingress with its own API extension", async () => {
+    const drivers = { drivers: [
+      { supported_parameters: [range("min_kbps", 0, 100000), choices("direction", ["ingress", "egress"])] },
+      { supported_parameters: [range("min_kbps", 10, 50000), choices("direction", ["egress", "ingress"])] },
+    ] };
+    request.mockResolvedValueOnce(minimumCatalog).mockResolvedValueOnce(drivers);
+    await expect(discoverQosRuleOptions("RegionOne", capabilities)).resolves.toEqual([
+      { type: "minimum_bandwidth", directions: ["egress"], rate: { min: 10, max: 50000 } },
+    ]);
+    request.mockResolvedValueOnce(minimumCatalog).mockResolvedValueOnce(drivers);
+    await expect(discoverQosRuleOptions("RegionOne", {
+      ...capabilities, extensions: ["qos", "qos-rule-type-details", "qos-bw-minimum-ingress"],
+    })).resolves.toEqual([
+      { type: "minimum_bandwidth", directions: ["egress", "ingress"], rate: { min: 10, max: 50000 } },
+    ]);
+    expect(request.mock.calls.map(([{ path }]) => path)).toEqual([
+      "/v2.0/qos/rule-types", "/v2.0/qos/rule-types/minimum_bandwidth",
+      "/v2.0/qos/rule-types", "/v2.0/qos/rule-types/minimum_bandwidth",
+    ]);
+  });
+
+  it("does not offer minimum-bandwidth writes without compatible driver parameters", async () => {
+    request.mockResolvedValueOnce(minimumCatalog);
+    await expect(discoverQosRuleOptions("RegionOne", { ...capabilities, extensions: ["qos"] })).resolves.toEqual([]);
+    for (const result of [
+      { drivers: [] },
+      { drivers: [{ supported_parameters: [range("min_kbps", 0, 1000)] }] },
+      { drivers: [{ supported_parameters: [range("min_kbps", 0, 1000), choices("direction", ["ingress"])] }] },
+    ]) {
+      request.mockResolvedValueOnce(minimumCatalog).mockResolvedValueOnce(result);
+      await expect(discoverQosRuleOptions("RegionOne", capabilities)).resolves.toEqual([]);
+    }
+    request.mockResolvedValueOnce(minimumCatalog).mockRejectedValueOnce(new OpenStackRequestError(403, "Restricted"));
     await expect(discoverQosRuleOptions("RegionOne", capabilities)).resolves.toEqual([]);
   });
 });
