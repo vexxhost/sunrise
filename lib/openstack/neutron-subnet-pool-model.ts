@@ -1,0 +1,59 @@
+import { z } from "zod";
+import { getCidrPrefixLength, getCidrValidationError } from "@/lib/network-address";
+
+const id = z.uuid().toLowerCase();
+const family = z.union([z.literal(4), z.literal(6)]);
+const length = z.number().int().min(0).max(128);
+// Neutron can serialize prefix lengths as decimal strings.
+const wireLength = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(length);
+
+export const subnetPoolSchema = z.object({
+  id,
+  name: z.string().nullish().transform((name) => name ?? ""),
+  project_id: z.string().nullish(),
+  tenant_id: z.string().nullish(),
+  ip_version: family,
+  min_prefixlen: wireLength,
+  default_prefixlen: wireLength,
+  max_prefixlen: wireLength,
+  address_scope_id: id.nullish(),
+  prefixes: z.array(z.string()).optional(),
+  shared: z.boolean().optional(),
+  is_default: z.boolean().optional(),
+}).refine((pool) => pool.min_prefixlen <= pool.default_prefixlen &&
+  pool.default_prefixlen <= pool.max_prefixlen && pool.max_prefixlen <= (pool.ip_version === 4 ? 32 : 128));
+
+export const subnetPoolCreateSchema = z.strictObject({
+  name: z.string().trim().min(1, "Enter a pool name.").max(255),
+  description: z.string().trim().max(255).optional(),
+  ipVersion: family,
+  prefixes: z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64),
+  minimum: length,
+  defaultLength: length,
+  maximum: length,
+  addressScopeId: id.optional(),
+}).superRefine((value, context) => {
+  for (const [index, prefix] of value.prefixes.entries()) {
+    const error = !/^[\da-f:.]+\/\d+$/i.test(prefix)
+      ? `Enter a valid IPv${value.ipVersion} CIDR.` : getCidrValidationError(prefix, value.ipVersion);
+    if (error) context.addIssue({ code: "custom", message: `Prefix ${index + 1}: ${error}`, path: ["prefixes", index] });
+  }
+  const maxLength = value.ipVersion === 4 ? 32 : 128;
+  if (value.minimum > value.defaultLength || value.defaultLength > value.maximum || value.maximum > maxLength) {
+    context.addIssue({ code: "custom", message: `Use prefix lengths from 0 to ${maxLength} with minimum ≤ default ≤ maximum.`, path: ["maximum"] });
+  }
+}).transform((value) => ({ ...value, prefixes: [...new Set(value.prefixes)] }));
+
+export type SubnetPoolChoice = z.output<typeof subnetPoolSchema>;
+export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
+
+export function poolLengthDefaults(prefixes: string[], ipVersion: 4 | 6) {
+  const maximum = ipVersion === 4 ? 32 : 128;
+  const lengths = prefixes.flatMap((prefix) => {
+    if (!prefix.trim() || getCidrValidationError(prefix, ipVersion)) return [];
+    const length = getCidrPrefixLength(prefix);
+    return length === null ? [] : [length];
+  });
+  const minimum = lengths.length ? Math.min(...lengths) : ipVersion === 4 ? 24 : 64;
+  return { minimum, defaultLength: minimum, maximum };
+}

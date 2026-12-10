@@ -1,6 +1,7 @@
 import {
   Cable,
   Gauge,
+  GitBranch,
   Globe2,
   Network,
   Router,
@@ -209,6 +210,12 @@ export default async function NetworkingPage() {
                   "Allocate public addresses and associate them with eligible ports.",
                 meta: currentMeta(floatingIps),
                 createAction: createById.get("floating-ip"),
+              },
+              {
+                name: "Subnet Pools",
+                href: "/networking/subnet-pools",
+                icon: GitBranch,
+                description: "Manage IP prefixes available for subnet allocation.",
               },
               {
                 name: "Security groups",

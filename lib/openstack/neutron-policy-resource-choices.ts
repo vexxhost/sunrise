@@ -5,13 +5,14 @@ import { guardMutationContext } from "@/lib/mutation-context";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { getSession } from "@/lib/session";
 import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
-import { discoverNetworkCapabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
+import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
-import { neutronSubnetPoolRbacSupported } from "./neutron-ipam-rbac-support";
+import { neutronAddressScopeRbacSupported, neutronSubnetPoolRbacSupported } from "./neutron-ipam-rbac-support";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { neutronQosRbacSupported } from "./neutron-qos-rbac-support";
 import { neutronSecurityGroupRbacSupported } from "./neutron-security-group-rbac-support";
+import { subnetPoolSchema } from "./neutron-subnet-pool-model";
 import { OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
@@ -22,16 +23,9 @@ const resourceChoice = z.object({
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 });
-const prefix = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
-  .pipe(z.number().int().min(0).max(128));
-const subnetPoolChoice = resourceChoice.extend({
+const addressScopeChoice = resourceChoice.extend({
   ip_version: z.union([z.literal(4), z.literal(6)]),
-  min_prefixlen: prefix,
-  default_prefixlen: prefix,
-  max_prefixlen: prefix,
-  address_scope_id: id.nullish(),
-}).refine((pool) => pool.min_prefixlen <= pool.default_prefixlen &&
-  pool.default_prefixlen <= pool.max_prefixlen && pool.max_prefixlen <= (pool.ip_version === 4 ? 32 : 128));
+});
 const policies = z.object({
   rbac_policies: z.array(z.object({
     id,
@@ -48,15 +42,16 @@ const policies = z.object({
 
 export type PortSecurityGroupChoice = z.output<typeof resourceChoice>;
 export type QosPolicyChoice = z.output<typeof resourceChoice>;
-export type SubnetPoolChoice = z.output<typeof subnetPoolChoice>;
+export type { SubnetPoolChoice } from "./neutron-subnet-pool-model";
+export type AddressScopeChoice = z.output<typeof addressScopeChoice>;
 
 type ChoiceCatalog<Row extends z.output<typeof resourceChoice>> = {
-  objectType: "security_group" | "qos_policy" | "subnetpool";
+  objectType: "security_group" | "qos_policy" | "subnetpool" | "address_scope";
   path: string;
   key: string;
   row: z.ZodType<Row>;
   fields?: string[];
-  requiresExtension?: string;
+  requiresExtension?: { alias: string; label: string };
   supportsSharing: (scope: NetworkSharingScope, capabilities: OpenStackServiceCapabilities) => boolean | Promise<boolean>;
 };
 
@@ -93,8 +88,8 @@ async function listChoices<Row extends z.output<typeof resourceChoice>>(
     return [...new Map(matches.map((row) => [row.id, row])).values()];
   }
   const capabilities = await discoverNetworkCapabilities(regionId);
-  if (requiresExtension && extensionSupport(capabilities, requiresExtension, "Subnet allocation").status !== "supported")
-    throw new OpenStackRequestError(404, "Subnet pool allocation is unavailable in this region");
+  if (requiresExtension && extensionSupport(capabilities, requiresExtension.alias, requiresExtension.label).status !== "supported")
+    throw new OpenStackRequestError(404, `${requiresExtension.label} are unavailable in this region`);
   const sharingAvailable = await supportsSharing({ projectId, regionId }, capabilities);
   const admin = hasNeutronAdministratorRole(keystoneProjectRoles);
 
@@ -169,9 +164,18 @@ export async function listSubnetPoolChoices(expected: NetworkSharingScope, poolI
     objectType: "subnetpool",
     path: "/v2.0/subnetpools",
     key: "subnetpools",
-    row: subnetPoolChoice,
-    fields: ["ip_version", "min_prefixlen", "default_prefixlen", "max_prefixlen", "address_scope_id"],
-    requiresExtension: NEUTRON_SUBNET_ALLOCATION_EXTENSION,
+    row: subnetPoolSchema,
+    fields: ["ip_version", "min_prefixlen", "default_prefixlen", "max_prefixlen", "address_scope_id", "prefixes", "is_default"],
+    requiresExtension: { alias: NEUTRON_SUBNET_ALLOCATION_EXTENSION, label: "Subnet pools" },
     supportsSharing: neutronSubnetPoolRbacSupported,
   }, poolId);
+}
+
+export async function listAddressScopeChoices(expected: NetworkSharingScope, scopeId?: string) {
+  return listChoices(expected, {
+    objectType: "address_scope", path: "/v2.0/address-scopes", key: "address_scopes", row: addressScopeChoice,
+    fields: ["ip_version"],
+    requiresExtension: { alias: NEUTRON_ADDRESS_SCOPE_EXTENSION, label: "Address scopes" },
+    supportsSharing: (_, capabilities) => neutronAddressScopeRbacSupported(capabilities),
+  }, scopeId);
 }

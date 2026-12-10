@@ -25,6 +25,7 @@ export type NavigationDestinationId =
   | "compute.volumes"
   | "compute.snapshots"
   | "networking.networks"
+  | "networking.subnet-pools"
   | "networking.topology"
   | "networking.routers"
   | "networking.ports"
@@ -226,6 +227,18 @@ const definitions: NavigationDestinationDefinition[] = [
     group: "Networking",
     icon: "network",
     keywords: ["neutron", "vpc", "subnets", "private networks"],
+    catalogIdentities: neutron,
+  },
+  {
+    id: "networking.subnet-pools",
+    label: "Subnet Pools",
+    description: "Neutron IP prefix pools for subnet allocation.",
+    href: "/networking/subnet-pools",
+    service: "networking",
+    policyService: "network",
+    group: "Networking",
+    icon: "network",
+    keywords: ["neutron", "subnet pool", "ipam", "prefix", "cidr"],
     catalogIdentities: neutron,
   },
   {

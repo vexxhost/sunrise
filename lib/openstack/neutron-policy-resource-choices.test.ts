@@ -15,9 +15,11 @@ vi.mock("./capabilities-server", () => ({
   NEUTRON_QOS_EXTENSION: "qos",
   NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation",
   NEUTRON_RBAC_SUBNET_POOL_EXTENSION: "rbac-subnetpool",
+  NEUTRON_ADDRESS_SCOPE_EXTENSION: "address-scope",
+  NEUTRON_RBAC_ADDRESS_SCOPE_EXTENSION: "rbac-address-scope",
 }));
 
-import { listPortSecurityGroupChoices, listQosPolicyChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
+import { listAddressScopeChoices, listPortSecurityGroupChoices, listQosPolicyChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const owner = "22222222333344448555666666666666";
@@ -42,6 +44,32 @@ function useRole(name: string) {
     keystoneProjectRoles: [{ id: "role", name }],
   });
 }
+
+describe("address scope choices for subnet pools", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useRole("admin");
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["address-scope", "rbac-address-scope", "rbac-policies"] });
+  });
+
+  it("includes only scopes owned by the active project or verified against a matching grant", async () => {
+    const ownScope = { ...owned, ip_version: 6 as const };
+    const recipientScope = { ...shared, ip_version: 4 as const };
+    const unrelatedScope = { ...other, ip_version: 4 as const };
+    mocks.openstackRequest.mockResolvedValueOnce({ address_scopes: [ownScope, unrelatedScope] })
+      .mockResolvedValueOnce({ rbac_policies: [{ ...policy, object_type: "address_scope" }] })
+      .mockResolvedValueOnce({ rbac_policies: [] })
+      .mockResolvedValueOnce({ address_scopes: [recipientScope, unrelatedScope] });
+    await expect(listAddressScopeChoices(scope)).resolves.toEqual([ownScope, recipientScope]);
+  });
+
+  it("cannot select an admin-visible foreign address scope after its grant was revoked", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ address_scopes: [{ ...shared, ip_version: 4 }] })
+      .mockResolvedValue({ rbac_policies: [] });
+    await expect(listAddressScopeChoices(scope, shared.id)).resolves.toEqual([]);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe("subnet pool choices", () => {
   const metadata = { ip_version: 4, min_prefixlen: 24, default_prefixlen: 26, max_prefixlen: 28, address_scope_id: null };
