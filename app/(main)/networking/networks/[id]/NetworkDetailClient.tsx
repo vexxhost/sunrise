@@ -10,6 +10,7 @@ import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharin
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import { SubnetDetailActions } from "@/components/Network/SubnetDetailActions";
+import { SubnetPoolReference } from "@/components/Network/SubnetPoolReference";
 import { Badge } from "@/components/ui/badge";
 import {
   networkQueryOptions,
@@ -18,12 +19,14 @@ import {
   portsQueryOptions,
   qosPoliciesQueryOptions,
   routersQueryOptions,
+  subnetPoolsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { NEUTRON_IPV6_PD_POOL_ID } from "@/lib/openstack/neutron-subnet-pool-model";
 
 interface NetworkDetailClientProps {
   availabilityZoneSupport: OpenStackFeatureSupport;
@@ -87,6 +90,16 @@ export function NetworkDetailClient({
   );
   const subnets = useSuspenseQuery(
     networkSubnetsQueryOptions(regionId, projectId, id),
+  );
+  const canResolveSubnetPools = subnetPoolAllocationSupported && subnets.data.some(
+    ({ subnetpool_id }) => subnetpool_id && subnetpool_id !== NEUTRON_IPV6_PD_POOL_ID,
+  );
+  const subnetPools = useQuery({
+    ...subnetPoolsQueryOptions({ regionId, projectId }),
+    enabled: canResolveSubnetPools,
+  });
+  const subnetPoolsById = new Map(
+    canResolveSubnetPools && !subnetPools.isError ? subnetPools.data?.map((pool) => [pool.id, pool]) : undefined,
   );
   const selectedSubnet = subnets.data.find((subnet) => subnet.id === selectedSubnetId)?.id;
   const selectedSubnetRow = useRef<HTMLDivElement>(null);
@@ -343,7 +356,18 @@ export function NetworkDetailClient({
                   <span className="truncate" title={subnet.name || subnet.id}>
                     {subnet.name || subnet.id}
                   </span>
-                  <span className="font-mono text-xs">{subnet.cidr}</span>
+                  <div className="min-w-0 space-y-0.5 pr-2">
+                    <span className="block font-mono text-xs [overflow-wrap:anywhere]">{subnet.cidr}</span>
+                    {subnetPoolAllocationSupported || subnet.subnetpool_id ? (
+                      <div className="text-xs text-muted-foreground">
+                        <SubnetPoolReference
+                          poolId={subnet.subnetpool_id}
+                          pool={subnetPoolsById.get(subnet.subnetpool_id?.toLowerCase() ?? "")}
+                          loading={canResolveSubnetPools && subnetPools.isLoading}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
                   <span className="truncate font-mono text-xs">
                     {subnet.allocation_pools.length
                       ? subnet.allocation_pools

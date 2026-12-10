@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getCidrPrefixLength, getCidrValidationError, ipAddressRange } from "@/lib/network-address";
 
 const id = z.uuid().toLowerCase();
+export const NEUTRON_IPV6_PD_POOL_ID = "prefix_delegation";
 const family = z.union([z.literal(4), z.literal(6)]);
 const length = z.number().int().min(0).max(128);
 export const subnetPoolPrefixListSchema = z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64);
