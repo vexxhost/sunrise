@@ -13,13 +13,14 @@ vi.mock("./capabilities-server", () => ({
   NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation", NEUTRON_REVISION_IF_MATCH_EXTENSION: "revision-if-match",
   NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION: "subnetpool-prefix-ops",
   NEUTRON_ADDRESS_SCOPE_EXTENSION: "address-scope", NEUTRON_RBAC_POLICIES_EXTENSION: "rbac-policies",
+  NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION: "default-subnetpools",
 }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices, listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 vi.mock("./neutron-rbac-sharing-actions", () => ({ listVerifiedSubnetPoolShares: mocks.listVerifiedSubnetPoolShares }));
 
-import { addSubnetPoolPrefixes, createSubnetPool, getProjectSubnetPool, getSubnetPoolScopeChoices, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
+import { addSubnetPoolPrefixes, createSubnetPool, deleteSubnetPool, getProjectSubnetPool, getSubnetPoolDeleteCheck, getSubnetPoolScopeChoices, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
 import { poolLengthDefaults, subnetPoolPrefixRemovalError } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -95,6 +96,82 @@ describe("Create Neutron subnet pool", () => {
   it("suggests the widest supplied prefix in the selected family", () => {
     expect(poolLengthDefaults(["192.0.2.0/28", "198.51.100.0/26", "2001:db8::/32"], 4)).toEqual({ minimum: 26, defaultLength: 26, maximum: 32 });
     expect(poolLengthDefaults(["2001:db8::/48"], 6)).toEqual({ minimum: 48, defaultLength: 48, maximum: 128 });
+  });
+});
+
+describe("Delete a Neutron subnet pool", () => {
+  const pool = { ...wire, address_scope_id: addressScopeId, revision_number: 4 };
+  const subnetId = "08f18629-4ab8-4394-90f0-dcf66123bd01";
+  const networkId = "e10a4489-9af7-45f2-882f-a47f7ffc8c2c";
+  const subnet = { id: subnetId, network_id: networkId, subnetpool_id: poolId, ip_version: 4, name: "Project subnet", cidr: "192.0.2.0/26", project_id: scope.projectId };
+  const confirmation = { confirmation: pool.name, revision: 4 };
+  const extensions = ["subnet_allocation", "revision-if-match", "default-subnetpools"];
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions });
+    mocks.openstackRequest.mockImplementation(async ({ path }) => path.startsWith("/v2.0/subnets?") ? { subnets: [] } : { subnetpool: pool });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValue({ shares: [], sharedWithAll: false });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("checks all allocation pages without exposing another project's subnet information", async () => {
+    session("admin");
+    const otherSubnet = { ...subnet, project_id: foreign, id: "52ecd461-4713-40ae-aab3-b7238453c065", name: "Foreign subnet" };
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: pool })
+      .mockResolvedValueOnce({ subnets: [subnet], subnets_links: [{ rel: "next", href: `/v2.0/subnets?marker=${subnetId}` }] })
+      .mockResolvedValueOnce({ subnets: [otherSubnet] });
+    await expect(getSubnetPoolDeleteCheck(scope, poolId)).resolves.toMatchObject({ ok: true, data: {
+      isDefault: false, shared: false, ownedSubnetCount: 1, hasOtherSubnets: true,
+      subnets: [{ id: subnetId, networkId, name: subnet.name, cidr: subnet.cidr }],
+    } });
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: expect.stringContaining(`subnetpool_id=${poolId}&marker=${subnetId}`) }));
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("deletes an empty private pool and refreshes the catalog and its address scope", async () => {
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "DELETE", path: `/v2.0/subnetpools/${poolId}`, headers: { "If-Match": '"revision_number=4"' },
+      invalidates: expect.arrayContaining(["/networking/subnet-pools", `/networking/address-scopes/${addressScopeId}`]),
+    }));
+  });
+
+  it("rechecks allocations and grants and refuses to delete a default pool", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: pool }).mockResolvedValueOnce({ subnets: [subnet] });
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("still has allocated subnets") } });
+    mocks.listVerifiedSubnetPoolShares.mockResolvedValueOnce({ shares: [{ targetProjectId: foreign }], sharedWithAll: false });
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("sharing grants") } });
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, is_default: true } });
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("Unset this pool as the default") } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for missing sharing or default state and unreadable dependencies", async () => {
+    for (const fields of [{ shared: undefined }, { is_default: undefined }]) {
+      mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, ...fields } });
+      await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("verify this pool's dependencies") } });
+    }
+    mocks.listVerifiedSubnetPoolShares.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("verify this pool's dependencies") } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("requires the current typed name and rejects stale or foreign pools before checking dependencies", async () => {
+    await expect(deleteSubnetPool(scope, poolId, { ...confirmation, confirmation: "Wrong" })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    await expect(deleteSubnetPool(scope, poolId, { ...confirmation, revision: 3 })).resolves.toMatchObject({ ok: false, error: { status: 412 } });
+    session("admin");
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...pool, project_id: foreign } });
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    expect(mocks.listVerifiedSubnetPoolShares).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a native race-time dependency conflict without claiming success", async () => {
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({ ok: false, error: { status: 409, code: "conflict" } });
+    await expect(deleteSubnetPool(scope, poolId, confirmation)).resolves.toMatchObject({ ok: false, error: { status: 409, message: expect.stringContaining("subnet was allocated") } });
   });
 });
 

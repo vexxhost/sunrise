@@ -2,6 +2,7 @@ import { GitBranch } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
+import { SubnetPoolDeleteAction } from "@/components/Network/SubnetPoolDeleteAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
 import { SubnetPoolRemovePrefixAction } from "@/components/Network/SubnetPoolRemovePrefixAction";
 import { SubnetPoolScopeAction } from "@/components/Network/SubnetPoolScopeAction";
@@ -81,7 +82,10 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
           </div>
           {pool.description ? <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{pool.description}</p> : null}
         </div>
-        {canManage ? <SubnetPoolEditAction key={`${regionId}:${projectId}:${pool.id}`} scope={scope} pool={pool} canAddPrefixes={canAddPrefixes} /> : null}
+        {canManage ? <div key={`${regionId}:${projectId}:${pool.id}`} className="flex flex-wrap gap-2">
+          <SubnetPoolEditAction scope={scope} pool={pool} canAddPrefixes={canAddPrefixes} />
+          <SubnetPoolDeleteAction scope={scope} pool={pool} />
+        </div> : null}
       </header>
       <section className="space-y-3">
         <h2 className="text-sm font-semibold">Pool details</h2>
