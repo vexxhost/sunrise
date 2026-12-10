@@ -165,14 +165,25 @@ describe("Read and edit Neutron subnet pools", () => {
 
   it("appends only the submitted prefixes through the native extension and accepts canonical merges", async () => {
     mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "subnetpool-prefix-ops"] });
-    await expect(addSubnetPoolPrefixes(scope, poolId, [" 198.51.100.0/25 ", "198.51.100.128/25", "198.51.100.0/25"])).resolves.toMatchObject({ ok: true });
+    mocks.executeOpenStackMutation.mockImplementationOnce(async ({ transform }) => ({ ok: true, data: transform({ prefixes: [...wire.prefixes, "198.51.100.0/24"] }) }));
+    await expect(addSubnetPoolPrefixes(scope, poolId, [" 198.51.100.0/25 ", "198.51.100.128/25", "198.51.100.0/25"])).resolves.toMatchObject({ ok: true, data: { changed: true } });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       path: `/v2.0/subnetpools/${poolId}/add_prefixes`, method: "PUT",
       body: { prefixes: ["198.51.100.0/25", "198.51.100.128/25"] },
     }));
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
-    expect(transform({ prefixes: [...wire.prefixes, "198.51.100.0/24"] })).toBeNull();
+    expect(transform({ prefixes: ["192.0.2.0/23"] })).toEqual({ changed: true });
     expect(() => transform({})).toThrow();
+  });
+
+  it("reports no new address space when Neutron returns the same prefixes in a different order", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "subnetpool-prefix-ops"] });
+    const prefixes = ["10.10.0.0/16", "192.0.2.0/24"];
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, prefixes } });
+    mocks.executeOpenStackMutation.mockImplementationOnce(async ({ transform }) => ({ ok: true, data: transform({ prefixes: prefixes.toReversed() }) }));
+    await expect(addSubnetPoolPrefixes(scope, poolId, ["10.10.0.0/24"])).resolves.toMatchObject({
+      ok: true, data: { changed: false }, message: expect.stringContaining("already covers"),
+    });
   });
 
   it("rejects adding prefixes when unsupported, invalid, or the pool belongs to another project", async () => {

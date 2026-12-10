@@ -21,6 +21,7 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
   const prefixes = text.split(/\r?\n/).map((prefix) => prefix.trim()).filter(Boolean);
@@ -37,10 +38,11 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
     setOpen(next);
     setText("");
     setError("");
+    setNotice("");
   }
 
   function submit() {
-    if (!parsed.success || prefixError || inFlight.current) return;
+    if (!parsed.success || prefixError || notice || inFlight.current) return;
     inFlight.current = true;
     setError("");
     start(async () => {
@@ -48,6 +50,11 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
         const result = await addSubnetPoolPrefixes(scope, poolId, parsed.data);
         if (!result.ok) {
           setError(result.error.message);
+          return;
+        }
+        if (!result.data.changed) {
+          setNotice(result.message);
+          router.refresh();
           return;
         }
         setOpen(false);
@@ -68,7 +75,7 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>Add prefixes</DialogTitle>
-            <DialogDescription>Existing address space and allocations stay in the pool. Neutron may merge adjacent prefixes.</DialogDescription>
+            <DialogDescription>Existing allocations stay in the pool. Neutron can merge adjacent CIDRs, and already-covered CIDRs do not add address space.</DialogDescription>
           </DialogHeader>
           <form className="min-w-0 space-y-4" onSubmit={(event) => { event.preventDefault(); submit(); }}>
             <div className="space-y-1.5">
@@ -76,13 +83,14 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
               <Textarea id={field} autoFocus required rows={4} maxLength={4160} disabled={pending} value={text}
                 className="resize-y break-all font-mono" placeholder={ipVersion === 4 ? "198.51.100.0/24" : "2001:db8::/48"}
                 aria-invalid={Boolean(prefixError)} aria-describedby={prefixError ? `${field}-error` : undefined}
-                onChange={(event) => setText(event.target.value)} />
+                onChange={(event) => { setText(event.target.value); setNotice(""); setError(""); }} />
               {prefixError ? <p id={`${field}-error`} role="alert" className="text-xs text-destructive">{prefixError}</p> : null}
             </div>
             {error ? <MutationAlert>{error}</MutationAlert> : null}
+            {notice ? <MutationAlert variant="info">{notice}</MutationAlert> : null}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={pending} onClick={() => show(false)}>Cancel</Button>
-              <Button type="submit" disabled={!parsed.success || Boolean(prefixError)} loading={pending}>Add prefixes</Button>
+              <Button type="submit" disabled={!parsed.success || Boolean(prefixError || notice)} loading={pending}>Add prefixes</Button>
             </DialogFooter>
           </form>
         </DialogContent>

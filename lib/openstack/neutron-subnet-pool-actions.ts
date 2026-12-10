@@ -164,7 +164,7 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
   }
 }
 
-export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId: string, prefixes: string[]): Promise<MutationResult<null>> {
+export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId: string, prefixes: string[]): Promise<MutationResult<{ changed: boolean }>> {
   const actionLabel = "add prefixes to this subnet pool";
   const guarded = await guardSubnetPoolWrite(expected, actionLabel);
   if (!guarded.ok) return guarded.result;
@@ -183,16 +183,21 @@ export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId
       const error = subnetPoolPrefixError(prefix, pool.ip_version);
       if (error) return validationFailure(scope, `Prefix ${index + 1}: ${error}`);
     }
-    return await executeOpenStackMutation({
+    const previousPrefixes = new Set(pool.prefixes);
+    const result = await executeOpenStackMutation({
       ...service, scope, actionLabel, method: "PUT", path: `/v2.0/subnetpools/${pool.id}/add_prefixes`,
       body: { prefixes: [...new Set(parsed.data)] },
       invalidates: ["/networking/subnet-pools", `/networking/subnet-pools/${pool.id}`],
       successMessage: "Subnet pool prefixes saved.",
       transform: (payload) => {
-        z.object({ prefixes: z.array(z.string()).min(1) }).parse(payload);
-        return null;
+        const { prefixes } = z.object({ prefixes: z.array(z.string()).min(1) }).parse(payload);
+        const currentPrefixes = new Set(prefixes);
+        return { changed: currentPrefixes.size !== previousPrefixes.size || prefixes.some((prefix) => !previousPrefixes.has(prefix)) };
       },
     });
+    return result.ok && !result.data.changed
+      ? { ...result, message: "No address space was added. The pool already covers the submitted CIDRs." }
+      : result;
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError)

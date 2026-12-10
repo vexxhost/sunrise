@@ -71,7 +71,7 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
           </div>
           {pool.description ? <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{pool.description}</p> : null}
         </div>
-        {canManage ? <SubnetPoolEditAction key={`${regionId}:${projectId}:${pool.id}`} scope={scope} pool={pool} /> : null}
+        {canManage ? <SubnetPoolEditAction key={`${regionId}:${projectId}:${pool.id}`} scope={scope} pool={pool} canAddPrefixes={canAddPrefixes} /> : null}
       </header>
       <section className="space-y-3">
         <h2 className="text-sm font-semibold">Pool details</h2>
