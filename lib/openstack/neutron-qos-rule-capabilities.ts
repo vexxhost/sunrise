@@ -4,6 +4,7 @@ import { z } from "zod";
 import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
 import {
   NEUTRON_QOS_BANDWIDTH_DIRECTION_EXTENSION,
+  NEUTRON_QOS_MINIMUM_BANDWIDTH_INGRESS_EXTENSION,
   NEUTRON_QOS_RULE_TYPE_DETAILS_EXTENSION,
 } from "./capabilities-server";
 import {
@@ -58,6 +59,15 @@ function resolveOptions(type: QosRuleType, drivers: Driver[] | null, sendDirecti
       drivers.every((driver) => choices(driver, "dscp_mark")?.includes(mark)));
     return marks.length ? { type, marks } : null;
   }
+  if (type === "minimum_bandwidth") {
+    if (!drivers) return null;
+    const directions = qosRuleDirections.filter((direction) =>
+      (direction === "egress" || sendDirection) &&
+      drivers.every((driver) => choices(driver, "direction")?.includes(direction)),
+    );
+    const rate = intersectRange(drivers, "min_kbps", { min: 0, max: qosRuleIntMax });
+    return rate && directions.length ? { type, directions, rate } : null;
+  }
   const maximum = { min: 1, max: qosRuleIntMax };
   const maximumBurst = { min: 0, max: qosRuleIntMax };
   const directions = qosRuleDirections.filter((direction) =>
@@ -75,21 +85,27 @@ export async function discoverQosRuleOptions(regionId: string, capabilities: Ope
   });
   const supports = (alias: string) => extensionSupport(capabilities, alias, "QoS rule options").status === "supported";
   const hasDetails = supports(NEUTRON_QOS_RULE_TYPE_DETAILS_EXTENSION);
-  const sendDirection = supports(NEUTRON_QOS_BANDWIDTH_DIRECTION_EXTENSION);
+  const bandwidthDirection = supports(NEUTRON_QOS_BANDWIDTH_DIRECTION_EXTENSION);
+  const minimumBandwidthIngress = supports(NEUTRON_QOS_MINIMUM_BANDWIDTH_INGRESS_EXTENSION);
   const types = [...new Set(catalog.parse(await read(path)).rule_types.map(({ type }) => type))].filter(isManagedQosRuleType);
   const available = await Promise.all(types.map(async (type) => {
     let drivers: Driver[] | null = null;
     if (hasDetails) {
       try {
         const result = await read(`${path}/${type}`);
-        const detail = z.union([z.object({ rule_type: details }), details]).parse(result);
-        drivers = ("rule_type" in detail ? detail.rule_type : detail).drivers;
+        const detail = z.union([z.object({ rule_type: details }), details]).safeParse(result);
+        if (!detail.success) {
+          if (type === "minimum_bandwidth") return null;
+          throw detail.error;
+        }
+        drivers = ("rule_type" in detail.data ? detail.data.rule_type : detail.data).drivers;
       } catch (error) {
         // Some deployments allow the catalog to project managers but reserve driver details for admins.
-        if (!(error instanceof OpenStackRequestError) || error.status !== 403) throw error;
+        if (!(error instanceof OpenStackRequestError) ||
+          (error.status !== 403 && !(type === "minimum_bandwidth" && error.status === 404))) throw error;
       }
     }
-    return resolveOptions(type, drivers, sendDirection);
+    return resolveOptions(type, drivers, type === "minimum_bandwidth" ? minimumBandwidthIngress : bandwidthDirection);
   }));
   return available.filter((option) => option !== null);
 }

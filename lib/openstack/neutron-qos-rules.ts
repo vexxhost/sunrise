@@ -1,11 +1,12 @@
 import { z } from "zod";
 
-export const qosRuleTypes = ["bandwidth_limit", "dscp_marking"] as const;
+export const qosRuleTypes = ["bandwidth_limit", "dscp_marking", "minimum_bandwidth"] as const;
 export const qosRuleDirections = ["egress", "ingress"] as const;
 export const dscpMarks = [0, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 44, 46, 48, 56] as const;
 export const qosRuleLabels = {
   bandwidth_limit: "Bandwidth limit",
   dscp_marking: "DSCP marking",
+  minimum_bandwidth: "Minimum bandwidth",
 } as const;
 
 const ruleType = z.enum(qosRuleTypes);
@@ -40,6 +41,7 @@ export type QosRuleOptions =
       rate: QosRuleRange;
       burst: QosRuleRange | null;
     }
+  | { type: "minimum_bandwidth"; directions: QosRuleDirection[]; rate: QosRuleRange }
   | { type: "dscp_marking"; marks: number[] };
 
 const qosRuleInputSchema = z.discriminatedUnion("type", [
@@ -52,6 +54,11 @@ const qosRuleInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("dscp_marking"),
     dscpMark: z.number().int().min(0).max(63),
+  }),
+  z.strictObject({
+    type: z.literal("minimum_bandwidth"),
+    direction,
+    minKbps: nonnegativeInt,
   }),
 ]);
 
@@ -75,6 +82,10 @@ function inRange(value: number, range: QosRuleRange) {
 export function qosRuleAttributes(input: QosRuleInput, options: QosRuleOptions) {
   if (input.type === "dscp_marking" && options.type === input.type && options.marks.includes(input.dscpMark)) {
     return { dscp_mark: input.dscpMark };
+  }
+  if (input.type === "minimum_bandwidth" && options.type === input.type) {
+    return options.directions.includes(input.direction) && inRange(input.minKbps, options.rate)
+      ? { min_kbps: input.minKbps, direction: input.direction } : null;
   }
   if (
     input.type !== "bandwidth_limit" || options.type !== input.type ||

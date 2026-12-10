@@ -88,11 +88,11 @@ export function QosPolicyRules({
 
   function choose(next: QosRuleOptions, existing?: QosPolicyRule) {
     setType(next.type);
-    if (next.type === "bandwidth_limit") {
+    if (next.type !== "dscp_marking") {
       setDirection(existing?.direction === "egress" || existing?.direction === "ingress"
         ? existing.direction : next.directions[0]);
     }
-    setRate(existing?.max_kbps?.toString() ?? "");
+    setRate((next.type === "minimum_bandwidth" ? existing?.min_kbps : existing?.max_kbps)?.toString() ?? "");
     setBurst(existing?.max_burst_kbps?.toString() ?? "");
     setMark(existing?.dscp_mark?.toString() ?? "");
     setError("");
@@ -123,6 +123,9 @@ export function QosPolicyRules({
         ...(burstKbits !== null ? { burstKbits } : {}),
       };
     }
+  } else if (selected?.type === "minimum_bandwidth") {
+    const minKbps = integerField(rate);
+    if (minKbps !== null) input = { type: "minimum_bandwidth", direction, minKbps };
   } else if (selected?.type === "dscp_marking") {
     const dscpMark = integerField(mark);
     if (dscpMark !== null) input = { type: "dscp_marking", dscpMark };
@@ -240,7 +243,7 @@ export function QosPolicyRules({
                   </Select>
                 </div>
               ) : null}
-              {selected?.type === "bandwidth_limit" ? (
+              {selected && selected.type !== "dscp_marking" ? (
                 <>
                   <div className="space-y-1.5">
                     <Label htmlFor={`${field}-direction`}>Traffic direction</Label>
@@ -252,14 +255,14 @@ export function QosPolicyRules({
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
+                  <div className={selected.type === "bandwidth_limit" && selected.burst ? "grid gap-4 sm:grid-cols-2" : undefined}>
                     <div className="space-y-1.5">
-                      <Label htmlFor={`${field}-rate`}>Maximum rate (kbps)</Label>
+                      <Label htmlFor={`${field}-rate`}>{selected.type === "minimum_bandwidth" ? "Minimum" : "Maximum"} rate (kbps)</Label>
                       <Input id={`${field}-rate`} type="number" inputMode="numeric" min={selected.rate.min}
                         max={selected.rate.max} required disabled={pending} value={rate}
                         onChange={(event) => setRate(event.target.value)} />
                     </div>
-                    {selected.burst ? (
+                    {selected.type === "bandwidth_limit" && selected.burst ? (
                       <div className="space-y-1.5">
                         <Label htmlFor={`${field}-burst`}>Burst size (kbit)</Label>
                         <Input id={`${field}-burst`} type="number" inputMode="numeric" min={selected.burst.min}
@@ -269,6 +272,11 @@ export function QosPolicyRules({
                       </div>
                     ) : null}
                   </div>
+                  {selected.type === "minimum_bandwidth" ? (
+                    <p className="text-sm text-muted-foreground">
+                      Enforcement depends on the network backend and port configuration.
+                    </p>
+                  ) : null}
                 </>
               ) : selected?.type === "dscp_marking" ? (
                 <div className="space-y-1.5">
