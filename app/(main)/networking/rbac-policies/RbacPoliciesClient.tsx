@@ -32,6 +32,7 @@ const linkKinds = new Map<string, ResourceDetailKind>([
   ["security_group", "security-group"],
   ["address_group", "address-group"],
   ["qos_policy", "qos-policy"],
+  ["subnetpool", "subnet-pool"],
 ]);
 
 const actionLabels = new Map([

@@ -9,12 +9,14 @@ import { IDCell } from "@/components/DataTable/IDCell";
 import { SubnetPoolCreateAction } from "@/components/Network/SubnetPoolCreateAction";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { subnetPoolsQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import type { SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: {
   scope: NetworkSharingScope;
@@ -29,11 +31,13 @@ export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: 
     return [
       { accessorKey: "name", header: "Name", meta: visible, cell: ({ row }) => (
         <div className="flex max-w-60 flex-wrap items-center gap-2">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{row.original.name || "Unnamed subnet pool"}</span>
+          <ResourceLink href={resourceDetailHref("subnet-pool", row.original.id)} prefetch={false} className="min-w-0 [overflow-wrap:anywhere]">
+            {row.original.name || "Unnamed subnet pool"}
+          </ResourceLink>
           {row.original.is_default ? <Badge variant="outline">Default pool</Badge> : null}
         </div>
       ) },
-      { accessorKey: "id", header: "ID", meta: visible },
+      { accessorKey: "id", header: "ID", meta: { ...visible, idResourceKind: "subnet-pool" } },
       { id: "family", header: "IP version", accessorFn: (row) => `IPv${row.ip_version}`, meta: visible },
       { id: "prefixes", header: "Pool prefixes", accessorFn: (row) => row.prefixes?.join(", ") || "None", meta: visible,
         cell: ({ getValue }) => <span className="block max-w-64 truncate font-mono text-xs" title={String(getValue())}>{String(getValue())}</span> },

@@ -14,6 +14,7 @@ const detailPaths = {
   "security-group": "/networking/security-groups",
   "address-group": "/networking/address-groups",
   "qos-policy": "/networking/qos-policies",
+  "subnet-pool": "/networking/subnet-pools",
   "dns-zone": "/dns/zones",
   bucket: "/object-storage/buckets",
   share: "/shared-file-systems/shares",
