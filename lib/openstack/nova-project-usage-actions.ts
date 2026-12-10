@@ -90,6 +90,7 @@ export async function getNovaProjectUsage(
   }
 
   const report: NovaUsageReport = {
+    window,
     rows: [],
     totals: { hours: 0, vcpuHours: 0, memoryGiBHours: 0, localDiskGiBHours: 0 },
   };
