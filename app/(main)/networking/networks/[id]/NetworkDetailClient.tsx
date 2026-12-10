@@ -5,6 +5,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { GitBranch, Network as NetworkIcon } from "lucide-react";
 
 import { NetworkDetailActions } from "@/components/Network/NetworkDetailActions";
+import { networkAddressScopeRows } from "@/components/Network/NetworkAddressScopeRows";
 import { NetworkIpAvailabilitySection } from "@/components/Network/NetworkIpAvailabilitySection";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
@@ -13,6 +14,7 @@ import { SubnetDetailActions } from "@/components/Network/SubnetDetailActions";
 import { SubnetPoolReference } from "@/components/Network/SubnetPoolReference";
 import { Badge } from "@/components/ui/badge";
 import {
+  addressScopeChoicesQueryOptions,
   networkQueryOptions,
   networkIpAvailabilityQueryOptions,
   networkSubnetsQueryOptions,
@@ -29,6 +31,7 @@ import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { NEUTRON_IPV6_PD_POOL_ID } from "@/lib/openstack/neutron-subnet-pool-model";
 
 interface NetworkDetailClientProps {
+  addressScopesSupported: boolean;
   availabilityZoneSupport: OpenStackFeatureSupport;
   canManageGatewayAccess: boolean;
   dnsIntegrationSupport: OpenStackFeatureSupport;
@@ -66,6 +69,7 @@ function DetailGrid({ rows }: { rows: Array<[string, React.ReactNode]> }) {
 }
 
 export function NetworkDetailClient({
+  addressScopesSupported,
   availabilityZoneSupport,
   canManageGatewayAccess,
   dnsIntegrationSupport,
@@ -88,6 +92,14 @@ export function NetworkDetailClient({
   const network = useSuspenseQuery(
     networkQueryOptions(regionId, projectId, id),
   );
+  const canResolveAddressScopes = addressScopesSupported &&
+    Boolean(network.data.ipv4_address_scope || network.data.ipv6_address_scope);
+  const addressScopes = useQuery({
+    ...addressScopeChoicesQueryOptions({ regionId, projectId }),
+    enabled: canResolveAddressScopes,
+  });
+  const visibleAddressScopes = canResolveAddressScopes && !addressScopes.isError ? addressScopes.data : undefined;
+  const loadingAddressScopes = canResolveAddressScopes && addressScopes.isLoading;
   const subnets = useSuspenseQuery(
     networkSubnetsQueryOptions(regionId, projectId, id),
   );
@@ -190,6 +202,10 @@ export function NetworkDetailClient({
         ? ([["Shared", network.data.shared ? "Yes" : "No"]] as Array<[string, React.ReactNode]>)
         : []),
       ["External", network.data["router:external"] ? "Yes" : "No"],
+      ...networkAddressScopeRows({
+        network: network.data, supported: addressScopesSupported,
+        scopes: visibleAddressScopes, loading: loadingAddressScopes,
+      }),
       ...(availabilityZoneSupport.status === "unsupported"
         ? []
         : ([
@@ -205,14 +221,17 @@ export function NetworkDetailClient({
           ] as Array<[string, React.ReactNode]>)),
     ],
     [
+      addressScopesSupported,
       availabilityZoneSupport.status,
       dnsIntegrationSupport.status,
+      loadingAddressScopes,
       network.data,
       portSecuritySupport.status,
       qosPolicies.data,
       qosSupport.status,
       showProjectSharing,
       vlanTransparencySupport.status,
+      visibleAddressScopes,
     ],
   );
 

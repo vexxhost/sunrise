@@ -275,8 +275,8 @@ export interface Network {
   shared: boolean;
   availability_zone_hints: string[];
   availability_zones: string[];
-  ipv4_address_scope: null | string;
-  ipv6_address_scope: null | string;
+  ipv4_address_scope?: null | string;
+  ipv6_address_scope?: null | string;
   "router:external": boolean;
   description: string;
   dns_domain: string;

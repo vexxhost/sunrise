@@ -16,6 +16,7 @@ import { extensionSupport } from "@/lib/openstack/capabilities";
 import { hasNeutronAdministratorRole } from "@/lib/openstack/neutron-access";
 import {
   discoverNetworkCapabilities,
+  NEUTRON_ADDRESS_SCOPE_EXTENSION,
   NEUTRON_DNS_INTEGRATION_EXTENSION,
   NEUTRON_EXTERNAL_NETWORK_EXTENSION,
   NEUTRON_NETWORK_AVAILABILITY_ZONE_EXTENSION,
@@ -133,6 +134,7 @@ export default async function Page({
       <NetworkDetailClient
         id={id}
         selectedSubnetId={typeof subnet === "string" ? subnet : undefined}
+        addressScopesSupported={extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported"}
         availabilityZoneSupport={availabilityZoneSupport}
         dnsIntegrationSupport={dnsIntegrationSupport}
         ipAvailabilitySupport={ipAvailabilitySupport}
