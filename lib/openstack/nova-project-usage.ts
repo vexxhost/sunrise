@@ -4,6 +4,7 @@ const dayMs = 86_400_000;
 export const MAX_NOVA_USAGE_DAYS = 93;
 const dateRange = z.strictObject({ from: z.iso.date(), through: z.iso.date() });
 export type NovaUsageRange = z.infer<typeof dateRange>;
+export type NovaUsageWindow = { start: string; end: string };
 export type NovaUsageRow = {
   id: string;
   name: string | null;
@@ -15,6 +16,7 @@ export type NovaUsageRow = {
   localDiskGiBHours: number;
 };
 export type NovaUsageReport = {
+  window: NovaUsageWindow;
   rows: NovaUsageRow[];
   totals: Pick<NovaUsageRow, "hours" | "vcpuHours" | "memoryGiBHours" | "localDiskGiBHours">;
 };
@@ -31,7 +33,7 @@ export function defaultNovaUsageRange(now: Date): NovaUsageRange {
 export function parseNovaUsageRange(
   input: unknown,
   now: Date,
-): { start: string; end: string } | { error: string } {
+): NovaUsageWindow | { error: string } {
   const parsed = dateRange.safeParse(input);
   if (!parsed.success) return { error: "Enter valid UTC dates." };
   const { from, through } = parsed.data;

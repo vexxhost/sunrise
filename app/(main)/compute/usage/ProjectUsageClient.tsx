@@ -3,7 +3,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { BarChart3, RefreshCw } from "lucide-react";
+import { BarChart3, Download, RefreshCw } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -19,6 +19,7 @@ import {
   type NovaUsageRow,
 } from "@/lib/openstack/nova-project-usage";
 import { getNovaProjectUsage } from "@/lib/openstack/nova-project-usage-actions";
+import { novaUsageCsv } from "@/lib/openstack/nova-project-usage-csv";
 
 const measures = [
   ["hours", "Instance hours"],
@@ -93,7 +94,8 @@ export function ProjectUsageClient({
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const report = usage.data?.ok ? usage.data.data : null;
+  const loadedUsage = usage.data?.ok ? usage.data : null;
+  const report = loadedUsage?.data;
   const error = usage.isError ? "Could not load the usage report." :
     usage.data?.ok === false ? usage.data.error.message : "";
 
@@ -110,6 +112,18 @@ export function ProjectUsageClient({
     } else {
       setRange(form);
     }
+  }
+
+  function downloadCsv() {
+    if (!loadedUsage?.data.rows.length || usage.isFetching || error) return;
+    const csv = novaUsageCsv(loadedUsage.data, loadedUsage.scope);
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    const project = loadedUsage.scope.projectId.slice(0, 8).replace(/[^A-Za-z0-9-]/g, "_");
+    link.href = url;
+    link.download = `compute-usage-${project}-${range.from}-to-${range.through}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
 
   return (
@@ -169,9 +183,21 @@ export function ProjectUsageClient({
       ) : null}
       {report && !error ? (
         <section className="min-w-0 space-y-4" aria-label="Usage report">
-          <h2 className="text-sm font-semibold">
-            {range.from} through {range.through} (UTC)
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">
+              {range.from} through {range.through} (UTC)
+            </h2>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!report.rows.length || usage.isFetching}
+              onClick={downloadCsv}
+            >
+              <Download />
+              Download CSV
+            </Button>
+          </div>
           <dl className="grid grid-cols-2 gap-4 border-y py-4 lg:grid-cols-4">
             {measures.map(([key, label]) => (
               <div key={key} className="min-w-0 space-y-1">

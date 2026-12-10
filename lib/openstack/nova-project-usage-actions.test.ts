@@ -57,6 +57,7 @@ describe("Nova usage report", () => {
     expect(report).toMatchObject({
       ok: true,
       data: {
+        window: { start: "2026-12-08T00:00:00", end: "2026-12-10T07:15:00" },
         rows: [
           { id: firstId, ended: false, hours: 2, vcpuHours: 4, memoryGiBHours: 3, localDiskGiBHours: 20 },
           { id: secondId, ended: true, hours: 2 },
