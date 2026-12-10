@@ -27,7 +27,7 @@ vi.mock("./capabilities-server", () => ({
 }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 
-import { changeAddressGroupProjectShare, changeNeutronProjectShare, changeNetworkProjectShare, changeSecurityGroupProjectShare, listNeutronResourceProjectShares, listNetworkProjectShares, listOwnedNeutronGrantChoices, listOwnedNetworkGrantChoices, listSubnetPoolScopeChangeShares } from "./neutron-rbac-sharing-actions";
+import { changeAddressGroupProjectShare, changeNeutronProjectShare, changeNetworkProjectShare, changeSecurityGroupProjectShare, listNeutronResourceProjectShares, listNetworkProjectShares, listOwnedNeutronGrantChoices, listOwnedNetworkGrantChoices, listVerifiedSubnetPoolShares } from "./neutron-rbac-sharing-actions";
 import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -61,7 +61,7 @@ function useAdminScope(projectId = scope.projectId) {
   });
 }
 
-describe("Subnet pool scope change sharing checks", () => {
+describe("Verified subnet pool sharing checks", () => {
   const pool = { subnetpool: { id: networkId, project_id: scope.projectId } };
   const poolPolicy = { ...policy, object_type: "subnetpool" };
 
@@ -75,7 +75,7 @@ describe("Subnet pool scope change sharing checks", () => {
   it("uses the generic catalog when only network RBAC is advertised", async () => {
     mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["rbac-policies"] });
     mocks.openstackRequest.mockResolvedValueOnce(pool).mockResolvedValueOnce({ rbac_policies: [policy, { ...poolPolicy, object_id: otherNetworkId }] });
-    await expect(listSubnetPoolScopeChangeShares(scope, networkId)).resolves.toEqual({ shares: [], sharedWithAll: false });
+    await expect(listVerifiedSubnetPoolShares(scope, networkId)).resolves.toEqual({ shares: [], sharedWithAll: false });
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({
       path: `/v2.0/rbac-policies?project_id=${scope.projectId}&object_id=${networkId}&action=access_as_shared`,
     }));
@@ -84,20 +84,20 @@ describe("Subnet pool scope change sharing checks", () => {
   it("still finds targeted and wildcard pool grants if the subtype alias is omitted", async () => {
     mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["rbac-policies"] });
     mocks.openstackRequest.mockResolvedValueOnce(pool).mockResolvedValueOnce({ rbac_policies: [poolPolicy, { ...poolPolicy, id: wildcardId, target_tenant: "*" }] });
-    await expect(listSubnetPoolScopeChangeShares(scope, networkId)).resolves.toEqual({ shares: [{ id: policyId, targetProjectId: target }], sharedWithAll: true });
+    await expect(listVerifiedSubnetPoolShares(scope, networkId)).resolves.toEqual({ shares: [{ id: policyId, targetProjectId: target }], sharedWithAll: true });
   });
 
   it("does not treat an unreadable catalog as no grants when subtype support is advertised", async () => {
     mocks.openstackRequest.mockResolvedValueOnce(pool).mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
-    await expect(listSubnetPoolScopeChangeShares(scope, networkId)).rejects.toMatchObject({ status: 403 });
+    await expect(listVerifiedSubnetPoolShares(scope, networkId)).rejects.toMatchObject({ status: 403 });
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: expect.stringContaining("object_type=subnetpool") }));
   });
 
   it("skips requests only when RBAC is absent, not when discovery is unavailable", async () => {
     mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: [] })
       .mockResolvedValueOnce({ discoveryStatus: "unavailable" });
-    await expect(listSubnetPoolScopeChangeShares(scope, networkId)).resolves.toEqual({ shares: [], sharedWithAll: false });
-    await expect(listSubnetPoolScopeChangeShares(scope, networkId)).rejects.toThrow("Could not verify Neutron RBAC support.");
+    await expect(listVerifiedSubnetPoolShares(scope, networkId)).resolves.toEqual({ shares: [], sharedWithAll: false });
+    await expect(listVerifiedSubnetPoolShares(scope, networkId)).rejects.toThrow("Could not verify Neutron RBAC support.");
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
   });
 });

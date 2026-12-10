@@ -3,6 +3,7 @@ import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
+import { SubnetPoolRemovePrefixAction } from "@/components/Network/SubnetPoolRemovePrefixAction";
 import { SubnetPoolScopeAction } from "@/components/Network/SubnetPoolScopeAction";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -96,7 +97,12 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
       <section className="space-y-3">
         <header className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">Pool prefixes</h2>
-          {canAddPrefixes ? <SubnetPoolAddPrefixesAction key={`${regionId}:${projectId}:${pool.id}:prefixes`} scope={scope} poolId={pool.id} ipVersion={pool.ip_version} /> : null}
+          {canAddPrefixes ? (
+            <div className="flex flex-wrap gap-2">
+              <SubnetPoolAddPrefixesAction key={`${regionId}:${projectId}:${pool.id}:add`} scope={scope} poolId={pool.id} ipVersion={pool.ip_version} />
+              {pool.shared === false && pool.prefixes?.length ? <SubnetPoolRemovePrefixAction key={`${regionId}:${projectId}:${pool.id}:remove`} scope={scope} pool={pool} /> : null}
+            </div>
+          ) : null}
         </header>
         {pool.prefixes?.length ? (
           <ul className="divide-y rounded-md border">

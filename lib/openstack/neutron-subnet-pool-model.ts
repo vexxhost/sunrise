@@ -1,10 +1,14 @@
 import { z } from "zod";
-import { getCidrPrefixLength, getCidrValidationError } from "@/lib/network-address";
+import { getCidrPrefixLength, getCidrValidationError, ipAddressRange } from "@/lib/network-address";
 
 const id = z.uuid().toLowerCase();
 const family = z.union([z.literal(4), z.literal(6)]);
 const length = z.number().int().min(0).max(128);
 export const subnetPoolPrefixListSchema = z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64);
+export const subnetPoolPrefixRemovalSchema = z.strictObject({
+  prefix: z.string().trim().min(1).max(64),
+  revision: z.number().int().nonnegative().optional(),
+});
 // Neutron can serialize prefix lengths as decimal strings.
 const wireLength = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(length);
 
@@ -70,9 +74,25 @@ export type SubnetPoolChoice = z.output<typeof subnetPoolSchema>;
 export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
 export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
 export type UpdateSubnetPoolScopeInput = z.input<typeof subnetPoolScopeUpdateSchema>;
+export type RemoveSubnetPoolPrefixInput = z.input<typeof subnetPoolPrefixRemovalSchema>;
 
 export function subnetPoolPrefixError(prefix: string, ipVersion: 4 | 6) {
   return !/^[\da-f:.]+\/\d+$/i.test(prefix) ? `Enter a valid IPv${ipVersion} CIDR.` : getCidrValidationError(prefix, ipVersion);
+}
+
+export function subnetPoolPrefixRemovalError(prefix: string, pool: Pick<SubnetPoolChoice, "ip_version" | "prefixes">) {
+  const error = subnetPoolPrefixError(prefix, pool.ip_version);
+  if (error) return error;
+  const removal = ipAddressRange(prefix);
+  if (!removal || removal.address !== removal.start) return "Enter the network address of the CIDR to remove.";
+  const current = pool.prefixes?.map(ipAddressRange);
+  if (!current?.length || current.some((range) => !range || range.bits !== removal.bits))
+    return "Could not verify the current pool prefixes. Refresh before removing a prefix.";
+  if (!current.some((range) => range && range.start <= removal.start && range.end >= removal.end))
+    return "Enter a CIDR fully contained in one of the pool's current prefixes.";
+  if (current.every((range) => range && removal.start <= range.start && removal.end >= range.end))
+    return "Keep at least one address range in the subnet pool.";
+  return null;
 }
 
 export function poolLengthDefaults(prefixes: string[], ipVersion: 4 | 6) {
