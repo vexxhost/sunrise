@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BarChart3,
   Cable,
   Camera,
   Container,
@@ -147,6 +148,7 @@ const destinationIcons: Record<
   "share-network": Share2,
   snapshot: Camera,
   topology: GitBranch,
+  usage: BarChart3,
   volume: HardDrive,
 };
 
