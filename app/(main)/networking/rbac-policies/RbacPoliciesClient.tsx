@@ -16,6 +16,7 @@ import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   manageableNeutronRbacAccess,
+  neutronGrantResourceLabels,
   type NeutronGrantResource,
   type NeutronRbacPolicy,
 } from "@/lib/openstack/neutron-rbac-inventory";
@@ -24,14 +25,7 @@ import {
   type ResourceDetailKind,
 } from "@/lib/resource-detail-paths";
 
-const typeLabels = new Map([
-  ["network", "Network"],
-  ["qos_policy", "QoS policy"],
-  ["security_group", "Security group"],
-  ["address_scope", "Address scope"],
-  ["subnetpool", "Subnet pool"],
-  ["address_group", "Address group"],
-]);
+const typeLabels = new Map(Object.entries(neutronGrantResourceLabels));
 
 const linkKinds = new Map<string, ResourceDetailKind>([
   ["network", "network"],

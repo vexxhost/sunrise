@@ -16,6 +16,8 @@ export const neutronGrantResourceLabels = {
   address_group: "Address group",
   security_group: "Security group",
   qos_policy: "QoS policy",
+  address_scope: "Address scope",
+  subnetpool: "Subnet pool",
 } as const;
 
 export type NeutronGrantResource = keyof typeof neutronGrantResourceLabels;

@@ -135,6 +135,8 @@ export function NeutronProjectSharing({
     address_group: "The selected project can reference this address group in security group rules without changing its addresses.",
     security_group: "The selected project can use this security group on its ports without changing the group or its rules.",
     qos_policy: "The selected project can apply this QoS policy without changing its rules.",
+    address_scope: "The selected project can associate its subnet pools with this address scope.",
+    subnetpool: "The selected project can allocate subnets from this subnet pool.",
   };
   const description = dialog === "grant"
     ? gateway

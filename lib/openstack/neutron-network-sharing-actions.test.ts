@@ -16,6 +16,10 @@ vi.mock("./capabilities-server", () => ({
   discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
   NEUTRON_ADDRESS_GROUP_EXTENSION: "address-group",
   NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION: "rbac-address-group",
+  NEUTRON_ADDRESS_SCOPE_EXTENSION: "address-scope",
+  NEUTRON_RBAC_ADDRESS_SCOPE_EXTENSION: "rbac-address-scope",
+  NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation",
+  NEUTRON_RBAC_SUBNET_POOL_EXTENSION: "rbac-subnetpool",
   NEUTRON_RBAC_POLICIES_EXTENSION: "rbac-policies",
   NEUTRON_RBAC_SECURITY_GROUPS_EXTENSION: "rbac-security-groups",
   NEUTRON_SECURITY_GROUP_EXTENSION: "security-group",
@@ -56,6 +60,95 @@ function useAdminScope(projectId = scope.projectId) {
     keystoneProjectRoles: [{ id: "admin-role", name: "admin" }],
   });
 }
+
+describe.each([
+  { resource: "address_scope", path: "/v2.0/address-scopes", key: "address_scopes", detail: "address_scope", dependencies: "subnet pools", extensions: ["address-scope", "rbac-address-scope"] },
+  { resource: "subnetpool", path: "/v2.0/subnetpools", key: "subnetpools", detail: "subnetpool", dependencies: "subnets allocated", extensions: ["subnet_allocation", "rbac-subnetpool"] },
+] as const)("Neutron $resource sharing", ({ resource, path, key, detail, dependencies, extensions }) => {
+  const owned = { id: networkId, project_id: scope.projectId, name: "test-resource" };
+  const selectedPolicy = { ...policy, object_type: resource };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useAdminScope();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["rbac-policies", ...extensions] });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("lists only owned resources even when scoped admin reads include foreign ones", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      [key]: [owned, { ...owned, id: otherNetworkId, tenant_id: otherProject }],
+    });
+    await expect(listOwnedNeutronGrantChoices(scope, resource)).resolves.toMatchObject([{ id: networkId, name: owned.name }]);
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: expect.stringContaining(`${path}?project_id=${scope.projectId}`),
+    }));
+  });
+
+  it("grants targeted access using the exact native resource", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ [detail]: owned }).mockResolvedValueOnce({ rbac_policies: [] });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", resource)).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({ path: `${path}/${networkId}` }));
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "POST", path: "/v2.0/rbac-policies",
+      body: { rbac_policy: { action: "access_as_shared", object_type: resource, object_id: networkId, target_tenant: target } },
+    }));
+  });
+
+  it("retargets only the native policy and preserves a dependency failure on revoke", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ [detail]: owned })
+      .mockResolvedValueOnce({ rbac_policies: [selectedPolicy] })
+      .mockResolvedValueOnce({ rbac_policy: selectedPolicy });
+    await expect(changeNeutronProjectShare(scope, networkId, retarget, "shared", resource)).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "PUT", path: `/v2.0/rbac-policies/${policyId}`, body: { rbac_policy: { target_tenant: otherProject } },
+    }));
+
+    mocks.openstackRequest.mockResolvedValueOnce({ [detail]: owned }).mockResolvedValueOnce({ rbac_policy: selectedPolicy });
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({ ok: false, error: { status: 409, message: "Conflict", requestId: "req-dependency" } });
+    await expect(changeNeutronProjectShare(scope, networkId, revoke, "shared", resource)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining(dependencies), requestId: "req-dependency" },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(expect.objectContaining({ method: "DELETE", path: `/v2.0/rbac-policies/${policyId}` }));
+  });
+
+  it("rejects foreign owners, wrong resources and unrelated actions without writing", async () => {
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "gateway", resource)).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.openstackRequest.mockResolvedValueOnce({ [detail]: { ...owned, tenant_id: otherProject } });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", resource)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    mocks.openstackRequest.mockResolvedValueOnce({ [detail]: owned }).mockResolvedValueOnce({ rbac_policy: { ...selectedPolicy, object_id: otherNetworkId } });
+    await expect(changeNeutronProjectShare(scope, networkId, revoke, "shared", resource)).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+});
+
+describe("Neutron subnet pool RBAC capability fallback", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useAdminScope();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["rbac-policies", "subnet_allocation"] });
+  });
+
+  it("probes the typed collection for older OVN without making a write", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [] }).mockResolvedValueOnce({ subnetpools: [] });
+    await expect(listOwnedNeutronGrantChoices(scope, "subnetpool")).resolves.toEqual([]);
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      path: `/v2.0/rbac-policies?project_id=${scope.projectId}&object_type=subnetpool&fields=object_type`,
+    }));
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the probe fails or returns the wrong type", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(400, "Unknown resource type"));
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "subnetpool")).resolves.toMatchObject({ ok: false, error: { status: 404 } });
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [{ object_type: "network" }] });
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "subnetpool")).resolves.toMatchObject({ ok: false, error: { status: 404 } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+});
 
 describe("Neutron QoS policy sharing", () => {
   const qos = { id: networkId, project_id: scope.projectId, name: "test-qos" };

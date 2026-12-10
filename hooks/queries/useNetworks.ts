@@ -123,6 +123,8 @@ export function ownedNeutronGrantChoicesQueryOptions(scope: NetworkSharingScope,
     address_group: "project-network-address-groups",
     security_group: "security-groups",
     qos_policy: "network-qos-policies",
+    address_scope: "address-scopes",
+    subnetpool: "subnetpools",
   }[resource];
   return queryOptions({
     queryKey: [scope.regionId, scope.projectId, catalog, "rbac-grant-catalog"],
@@ -136,6 +138,8 @@ export function neutronResourceProjectSharesQueryOptions(scope: NetworkSharingSc
     address_group: "network-address-group",
     security_group: "security-group",
     qos_policy: "network-qos-policy",
+    address_scope: "address-scope",
+    subnetpool: "subnetpool",
   }[resource];
   return queryOptions({
     queryKey: [scope.regionId, scope.projectId, key, id, "project-shares"],
@@ -202,6 +206,13 @@ export function invalidateNeutronGrantQueries(
       return invalidateAddressGroupRbacQueries(queryClient, regionId, id);
     case "security_group":
       return invalidateSecurityGroupRbacQueries(queryClient, regionId, id);
+    case "address_scope":
+    case "subnetpool":
+      return queryClient.invalidateQueries({
+        predicate: ({ queryKey: [region, , catalog, resourceId] }) =>
+          region === regionId && (catalog === NEUTRON_RBAC_INVENTORY_QUERY ||
+            (catalog === (resource === "address_scope" ? "address-scope" : "subnetpool") && resourceId === id)),
+      });
     case "qos_policy":
       return queryClient.invalidateQueries({
         predicate: ({ queryKey: [region, , catalog, policyId] }) =>
