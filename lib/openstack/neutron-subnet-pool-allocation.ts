@@ -2,6 +2,14 @@ import type { IPv6ConfigurationMode, Network, Subnet } from "@/types/openstack";
 import { usesIpv6AutoAddressing } from "./neutron-ipv6";
 import type { SubnetPoolChoice } from "./neutron-policy-resource-choices";
 
+export function regionalDefaultSubnetPool(
+  pools: readonly SubnetPoolChoice[],
+  ipVersion: 4 | 6,
+) {
+  const defaults = pools.filter((pool) => pool.ip_version === ipVersion && pool.is_default === true);
+  return defaults.length === 1 ? defaults[0] : undefined;
+}
+
 export function subnetPoolPrefixLengthError(
   pool: SubnetPoolChoice,
   prefixLength: number,

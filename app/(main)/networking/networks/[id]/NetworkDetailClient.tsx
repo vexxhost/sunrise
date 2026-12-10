@@ -41,6 +41,7 @@ interface NetworkDetailClientProps {
   regionId: string;
   subnetDnsPublishSupport: OpenStackFeatureSupport;
   subnetPoolAllocationSupported: boolean;
+  defaultSubnetPoolSupported: boolean;
   vlanTransparencySupport: OpenStackFeatureSupport;
 }
 
@@ -76,6 +77,7 @@ export function NetworkDetailClient({
   regionId,
   subnetDnsPublishSupport,
   subnetPoolAllocationSupported,
+  defaultSubnetPoolSupported,
   vlanTransparencySupport,
 }: NetworkDetailClientProps) {
   const network = useSuspenseQuery(
@@ -222,6 +224,7 @@ export function NetworkDetailClient({
             regionId={regionId}
             subnetDnsPublishSupport={subnetDnsPublishSupport}
             subnetPoolAllocationSupported={subnetPoolAllocationSupported}
+            defaultSubnetPoolSupported={defaultSubnetPoolSupported}
             subnets={subnets.data}
           />
         ) : (

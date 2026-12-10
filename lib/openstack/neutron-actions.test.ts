@@ -23,6 +23,7 @@ vi.mock("@/lib/openstack/capabilities-server", () => ({
   NEUTRON_ALLOWED_ADDRESS_PAIRS_REJECT_MULTICAST_EXTENSION:
     "aap-reject-multicast",
   NEUTRON_ATOMIC_EXTRA_ROUTE_EXTENSION: "extraroute-atomic",
+  NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION: "default-subnetpools",
   NEUTRON_DNS_DOMAIN_PORTS_EXTENSION: "dns-domain-ports",
   NEUTRON_DNS_INTEGRATION_EXTENSION: "dns-integration",
   NEUTRON_ENABLE_DEFAULT_ROUTE_BFD_EXTENSION: "enable-default-route-bfd",
@@ -118,6 +119,7 @@ describe("Neutron mutation actions", () => {
         "address-group",
         "allowed-address-pairs",
         "binding",
+        "default-subnetpools",
         "dns-domain-ports",
         "dns-integration",
         "enable-default-route-bfd",
@@ -2338,6 +2340,42 @@ describe("Neutron mutation actions", () => {
       expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         body: { subnet: expect.objectContaining({ subnetpool_id: id, prefixlen: 28, gateway_ip: null, dns_nameservers: ["192.0.2.1"] }) },
       }));
+    });
+
+    it("allocates from the exact selected default pool instead of asking Neutron to resolve it", async () => {
+      mocks.listSubnetPoolChoices.mockResolvedValue([{ ...pool, is_default: true }]);
+
+      await createSubnetAction(scope, { ...input, requireDefaultPool: true });
+
+      expect(mocks.listSubnetPoolChoices).toHaveBeenCalledExactlyOnceWith(scope, id);
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        path: "/v2.0/subnets", method: "POST",
+        body: { subnet: expect.objectContaining({ subnetpool_id: id, prefixlen: 26 }) },
+      }));
+      const { subnet } = mocks.executeOpenStackMutation.mock.calls[0][0].body;
+      expect(subnet).not.toHaveProperty("use_default_subnetpool");
+    });
+
+    it("stops a default allocation when the selected pool has lost its default flag or access", async () => {
+      for (const choices of [[], [pool], [{ ...pool, is_default: false }]]) {
+        mocks.listSubnetPoolChoices.mockResolvedValueOnce(choices);
+        await expect(createSubnetAction(scope, { ...input, requireDefaultPool: true })).resolves.toMatchObject({
+          ok: false, error: { code: "validation-failed", message: expect.stringContaining("default pool changed") },
+        });
+      }
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("rejects a default allocation without a selected pool or a supported extension", async () => {
+      mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: [] });
+      await expect(createSubnetAction(scope, {
+        ...input, subnetPoolId: undefined, cidr: "192.0.2.0/26", requireDefaultPool: true,
+      })).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("Select a default subnet pool.") } });
+      await expect(createSubnetAction(scope, { ...input, requireDefaultPool: true })).resolves.toMatchObject({
+        ok: false, error: { code: "service-unavailable" },
+      });
+      expect(mocks.listSubnetPoolChoices).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     });
 
     it("rejects the wrong network owner and changed scope before a pool lookup", async () => {
