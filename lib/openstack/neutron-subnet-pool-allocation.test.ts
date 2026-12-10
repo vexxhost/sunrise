@@ -1,8 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { subnetPoolEmptyMessage, subnetPoolMatchesNetwork } from "./neutron-subnet-pool-allocation";
+import { regionalDefaultSubnetPool, subnetPoolEmptyMessage, subnetPoolMatchesNetwork } from "./neutron-subnet-pool-allocation";
 
 const pool = { id: "pool1", name: "Test pool", ip_version: 4 as const, min_prefixlen: 24, default_prefixlen: 26, max_prefixlen: 28, address_scope_id: "scope1" };
 const network = { ipv4_address_scope: null, ipv6_address_scope: null };
+
+describe("regional default subnet pools", () => {
+  const default4 = { ...pool, is_default: true };
+  const default6 = { ...default4, id: "pool2", ip_version: 6 as const };
+
+  it("only offers a confirmed default for the selected IP family", () => {
+    expect(regionalDefaultSubnetPool([default4, default6], 4)).toBe(default4);
+    expect(regionalDefaultSubnetPool([default4, default6], 6)).toBe(default6);
+    expect(regionalDefaultSubnetPool([pool, default6], 4)).toBeUndefined();
+  });
+
+  it("does not choose between duplicate visible defaults", () => {
+    expect(regionalDefaultSubnetPool([default4, { ...default4, id: "conflict" }], 4)).toBeUndefined();
+  });
+});
 
 describe("subnet pool network compatibility", () => {
   it("selects only the requested IP family, independently of other-family subnets", () => {

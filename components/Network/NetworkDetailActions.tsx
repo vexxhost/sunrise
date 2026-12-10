@@ -44,7 +44,7 @@ import {
 } from "@/lib/openstack/neutron-actions";
 import { getCidrValidationError } from "@/lib/network-address";
 import { usesIpv6AutoAddressing } from "@/lib/openstack/neutron-ipv6";
-import { subnetPoolEmptyMessage, subnetPoolMatchesNetwork, subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
+import { regionalDefaultSubnetPool, subnetPoolEmptyMessage, subnetPoolMatchesNetwork, subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
 import type {
   AllocationPool,
   HostRoute,
@@ -66,6 +66,7 @@ interface NetworkDetailActionsProps {
   regionId: string;
   subnetDnsPublishSupport: OpenStackFeatureSupport;
   subnetPoolAllocationSupported: boolean;
+  defaultSubnetPoolSupported: boolean;
   subnets: Subnet[];
 }
 
@@ -79,6 +80,7 @@ export function NetworkDetailActions({
   regionId,
   subnetDnsPublishSupport,
   subnetPoolAllocationSupported,
+  defaultSubnetPoolSupported,
   subnets,
 }: NetworkDetailActionsProps) {
   const router = useRouter();
@@ -109,7 +111,7 @@ export function NetworkDetailActions({
   const [subnetName, setSubnetName] = useState("");
   const [cidr, setCidr] = useState("");
   const [source, setSource] = useState<"manual" | "pool">("manual");
-  const [subnetPoolId, setSubnetPoolId] = useState("");
+  const [poolSelection, setPoolSelection] = useState<{ id: string; kind: "explicit" | "default" } | null>(null);
   const [prefix, setPrefix] = useState("");
   const fromPool = subnetPoolAllocationSupported && source === "pool";
   const [ipVersion, setIpVersion] = useState<4 | 6>(4);
@@ -131,7 +133,12 @@ export function NetworkDetailActions({
   });
   const visiblePools = poolChoices.data ?? [];
   const pools = visiblePools.filter((pool) => subnetPoolMatchesNetwork(pool, network, subnets, ipVersion));
-  const selectedPool = pools.find((pool) => pool.id === subnetPoolId);
+  const regionalDefault = defaultSubnetPoolSupported ? regionalDefaultSubnetPool(visiblePools, ipVersion) : undefined;
+  const defaultPool = pools.find((pool) => pool.id === regionalDefault?.id);
+  const usingDefault = poolSelection?.kind === "default";
+  const selectedPool = usingDefault
+    ? defaultPool?.id === poolSelection.id ? defaultPool : undefined
+    : pools.find((pool) => pool.id === poolSelection?.id);
   const prefixLength = prefix ? (/^\d+$/.test(prefix) ? Number(prefix) : NaN) : undefined;
   const prefixError = selectedPool ? subnetPoolPrefixLengthError(selectedPool, prefixLength ?? selectedPool.default_prefixlen, ipv6Mode) : null;
   const cidrError = getCidrValidationError(cidr, ipVersion, {
@@ -148,6 +155,12 @@ export function NetworkDetailActions({
     ? selectedPool && !prefixError && poolChoices.isSuccess && !poolChoices.isFetching
     : cidr.trim() && !cidrError) && subnetQuota.issues.length === 0;
 
+  const selectPool = (id: string, kind: "explicit" | "default") => {
+    setPoolSelection({ id, kind });
+    setPrefix("");
+    setError(null);
+  };
+
   const openDialog = (next: typeof dialog) => {
     setError(null);
     if (next === "edit") {
@@ -163,7 +176,7 @@ export function NetworkDetailActions({
       setSubnetName("");
       setCidr("");
       setSource("manual");
-      setSubnetPoolId("");
+      setPoolSelection(null);
       setPrefix("");
       setIpVersion(4);
       setGatewayIp("");
@@ -230,7 +243,9 @@ export function NetworkDetailActions({
           networkId: network.id,
           name: subnetName,
           description: "",
-          ...(fromPool ? { subnetPoolId: selectedPool?.id, prefixLength } : { cidr }),
+          ...(fromPool
+            ? { subnetPoolId: selectedPool?.id, prefixLength, requireDefaultPool: usingDefault ? true : undefined }
+            : { cidr }),
           ipVersion,
           gatewayIp: !fromPool && gatewayIp ? gatewayIp : undefined,
           disableGateway,
@@ -245,6 +260,7 @@ export function NetworkDetailActions({
       );
       if (!result.ok) {
         setError(result.error.message);
+        if (fromPool && usingDefault) void poolChoices.refetch();
         return;
       }
       setDialog(null);
@@ -485,8 +501,9 @@ export function NetworkDetailActions({
                   onValueChange={(value) => {
                     const nextVersion = value === "6" ? 6 : 4;
                     setIpVersion(nextVersion);
-                    setSubnetPoolId("");
+                    setPoolSelection(null);
                     setPrefix("");
+                    setError(null);
                     if (nextVersion === 4) setIpv6Mode("none");
                   }}
                 >
@@ -515,13 +532,17 @@ export function NetworkDetailActions({
                 <SubnetPoolFields
                   pools={pools}
                   selected={selectedPool}
+                  defaultPool={defaultPool}
+                  usingDefault={usingDefault && Boolean(selectedPool)}
+                  defaultSelectionLost={usingDefault && !selectedPool && !error}
                   emptyMessage={subnetPoolEmptyMessage(visiblePools, network, subnets, ipVersion)}
                   prefix={prefix}
                   prefixError={prefixError}
                   disabled={pending}
                   loading={poolChoices.isFetching}
                   failed={poolChoices.isError}
-                  onSelect={(id) => { setSubnetPoolId(id); setPrefix(""); setError(null); }}
+                  onSelect={(id) => selectPool(id, "explicit")}
+                  onUseDefault={() => { if (defaultPool) selectPool(defaultPool.id, "default"); }}
                   onPrefixChange={setPrefix}
                   onRetry={() => void poolChoices.refetch()}
                 />

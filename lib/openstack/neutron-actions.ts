@@ -27,6 +27,7 @@ import {
   NEUTRON_ENABLE_DEFAULT_ROUTE_BFD_EXTENSION,
   NEUTRON_ENABLE_DEFAULT_ROUTE_ECMP_EXTENSION,
   NEUTRON_EXTERNAL_GATEWAY_MULTIHOMING_EXTENSION,
+  NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION,
   NEUTRON_EXTRA_DHCP_OPTIONS_EXTENSION,
   NEUTRON_NETWORK_AVAILABILITY_ZONE_EXTENSION,
   NEUTRON_NETWORK_MTU_WRITABLE_EXTENSION,
@@ -392,6 +393,7 @@ const subnetCreateSchema = z
     description,
     cidr: cidr.optional(),
     subnetPoolId: z.uuid().toLowerCase().optional(),
+    requireDefaultPool: z.literal(true).optional(),
     prefixLength: z.number().int().min(0).max(128).optional(),
     ipVersion: z.union([z.literal(4), z.literal(6)]),
     gatewayIp: optionalIpAddress,
@@ -404,6 +406,9 @@ const subnetCreateSchema = z
     hostRoutes,
   })
   .superRefine((value, context) => {
+    if (value.requireDefaultPool && !value.subnetPoolId) {
+      context.addIssue({ code: "custom", message: "Select a default subnet pool.", path: ["subnetPoolId"] });
+    }
     if (value.subnetPoolId) {
       if (value.cidr !== undefined || value.gatewayIp !== undefined || value.allocationPools !== undefined) {
         context.addIssue({
@@ -990,6 +995,9 @@ export async function createSubnetAction(
   const value = parsed.value;
   const ipv6Configuration = getIpv6ConfigurationAttributes(value.ipv6Mode);
   const unsupported = await unsupportedNetworkExtensionsFailure(scope, [
+    ...(value.requireDefaultPool
+      ? [{ feature: "Default subnet pools", required: NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION }]
+      : []),
     ...(value.dnsPublishFixedIp === undefined
       ? []
       : [
@@ -1014,6 +1022,8 @@ export async function createSubnetAction(
       if (network.id !== value.networkId || !neutronResourceOwnedByProject(network, projectId))
         return mutationFailure(mutationErrorForStatus(403, "add subnets to this network"), scope);
       const [pool] = await listSubnetPoolChoices({ projectId, regionId }, value.subnetPoolId);
+      if (value.requireDefaultPool && (pool?.id !== value.subnetPoolId || pool.is_default !== true))
+        return validation("The default pool changed or is no longer available. Select a pool again.");
       if (pool?.id !== value.subnetPoolId) return validation("This subnet pool is no longer available to the active project.");
       if (pool.ip_version !== value.ipVersion) return validation(`Choose an IPv${value.ipVersion} subnet pool.`);
       const prefixLength = value.prefixLength ?? pool.default_prefixlen;
