@@ -1,7 +1,7 @@
 import { Gauge } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
-import { QosPolicyDeleteAction } from "@/components/Network/QosPolicyActions";
+import { QosPolicyDeleteAction, QosPolicyEditAction } from "@/components/Network/QosPolicyActions";
 import { QosPolicyRules } from "@/components/Network/QosPolicyRules";
 import { QosPolicyUsage } from "@/components/Network/QosPolicyUsage";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -56,8 +56,15 @@ export default async function QosPolicyPage({ params }: { params: Promise<{ id: 
           </div>
           {policy.description ? <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{policy.description}</p> : null}
         </div>
-        {canManagePolicy && !policy.is_default ? (
-          <QosPolicyDeleteAction key={`${regionId}:${projectId}:${id}:delete`} scope={scope} policy={policy} />
+        {canManagePolicy ? (
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <QosPolicyEditAction key={`${regionId}:${projectId}:${id}:edit`} scope={scope} policy={{
+              id: policy.id, name: policy.name, description: policy.description, revision_number: policy.revision_number,
+            }} />
+            {!policy.is_default ? (
+              <QosPolicyDeleteAction key={`${regionId}:${projectId}:${id}:delete`} scope={scope} policy={policy} />
+            ) : null}
+          </div>
         ) : null}
       </header>
       <section className="space-y-3">

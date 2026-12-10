@@ -15,6 +15,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePo
 vi.mock("./capabilities-server", () => ({
   discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
   NEUTRON_QOS_EXTENSION: "qos",
+  NEUTRON_REVISION_IF_MATCH_EXTENSION: "revision-if-match",
 }));
 vi.mock("./neutron-policy-resource-choices", () => ({
   listQosPolicyChoices: mocks.listQosPolicyChoices,
@@ -25,7 +26,7 @@ vi.mock("./neutron-qos-rule-capabilities", () => ({
   discoverQosRuleOptions: mocks.discoverQosRuleOptions,
 }));
 
-import { changeQosPolicyRule, createQosPolicy, deleteQosPolicy, getProjectQosPolicy } from "./neutron-qos-policy-actions";
+import { changeQosPolicyRule, createQosPolicy, deleteQosPolicy, getProjectQosPolicy, updateQosPolicy } from "./neutron-qos-policy-actions";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const foreignProjectId = "22222222333344448555666666666666";
@@ -100,6 +101,67 @@ describe("Neutron QoS policies", () => {
     mocks.openstackRequest.mockResolvedValueOnce({ policy: shared });
     await expect(getProjectQosPolicy(scope, policy.id)).resolves.toEqual(shared);
     expect(mocks.listQosPolicyChoices).toHaveBeenLastCalledWith(scope, policy.id);
+  });
+
+  it("renames an owned policy without writing unchanged fields, rules, sharing, or the default flag", async () => {
+    const current = { ...policy, is_default: true, shared: true, revision_number: 4 };
+    mocks.openstackRequest.mockResolvedValueOnce({ policy: current });
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["qos", "revision-if-match"] });
+    useRole("manager");
+    await expect(updateQosPolicy(scope, policy.id, { changes: { name: " renamed " }, revision: 4 })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "PUT", path: `/v2.0/qos/policies/${policy.id}`, scope,
+      body: { policy: { name: "renamed" } },
+      headers: { "If-Match": '"revision_number=4"' },
+      invalidates: expect.arrayContaining(["/networking/qos-policies", `/networking/qos-policies/${policy.id}`]),
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ policy: current })).toEqual(current);
+    expect(() => transform({ policy: { ...current, project_id: foreignProjectId } })).toThrow();
+    expect(() => transform({ policy: { ...current, id: ruleId } })).toThrow();
+  });
+
+  it("can clear a description without renaming or forcing revision checks on older regions", async () => {
+    await expect(updateQosPolicy(scope, policy.id, { changes: { description: " " } })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "PUT", body: { policy: { description: "" } },
+    }));
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0]).not.toHaveProperty("headers");
+  });
+
+  it("rejects stale metadata before writing, and does not retry failed native preconditions", async () => {
+    mocks.openstackRequest.mockResolvedValue({ policy: { ...policy, revision_number: 4 } });
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["qos", "revision-if-match"] });
+    const changes = { name: "renamed" };
+    await expect(updateQosPolicy(scope, policy.id, { changes, revision: 3 })).resolves.toMatchObject({
+      ok: false, error: { code: "conflict" },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({ ok: false, error: { status: 412, requestId: "req-conflict" } });
+    await expect(updateQosPolicy(scope, policy.id, { changes, revision: 4 })).resolves.toMatchObject({
+      ok: false, error: { status: 412, requestId: "req-conflict", message: expect.stringContaining("changed while") },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not write foreign or ambiguous resources or accept extra metadata attributes", async () => {
+    const changes = { name: "renamed" };
+    for (const foreign of [
+      { ...policy, shared: true, project_id: foreignProjectId },
+      { ...policy, tenant_id: foreignProjectId },
+    ]) {
+      mocks.openstackRequest.mockResolvedValueOnce({ policy: foreign });
+      await expect(updateQosPolicy(scope, policy.id, { changes })).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    }
+    for (const invalid of [{}, { name: "   " }, { ...changes, shared: true }, { description: "a".repeat(256) }]) {
+      await expect(updateQosPolicy(scope, policy.id, { changes: invalid })).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    await expect(updateQosPolicy({ ...scope, projectId: foreignProjectId }, policy.id, { changes })).resolves.toMatchObject({ ok: false });
+    useRole("member");
+    await expect(updateQosPolicy(scope, policy.id, { changes })).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("denies deleting foreign or default policies and requires the current name", async () => {

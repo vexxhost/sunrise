@@ -15,6 +15,7 @@ import { extensionSupport } from "./capabilities";
 import {
   discoverNetworkCapabilities,
   NEUTRON_QOS_EXTENSION,
+  NEUTRON_REVISION_IF_MATCH_EXTENSION,
 } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronQosManagementRole, neutronResourceOwnedByProject } from "./neutron-access";
@@ -43,6 +44,7 @@ const policyResponse = z.object({
     tenant_id: z.string().nullish(),
     shared: z.boolean().optional(),
     is_default: z.boolean().optional(),
+    revision_number: z.number().int().nonnegative().optional(),
     rules: z.array(qosPolicyRuleSchema).optional(),
   }),
 });
@@ -50,9 +52,14 @@ const createInput = z.strictObject({
   name: z.string().trim().min(1).max(255),
   description: z.string().trim().max(255).optional(),
 });
+const updateInput = z.strictObject({
+  changes: createInput.partial().refine(({ name, description }) => name !== undefined || description !== undefined),
+  revision: z.number().int().nonnegative().optional(),
+});
 
 export type QosPolicyDetails = z.output<typeof policyResponse>["policy"];
 export type CreateQosPolicyInput = z.input<typeof createInput>;
+export type UpdateQosPolicyInput = z.input<typeof updateInput>;
 
 async function readPolicy(regionId: string, id: string) {
   const data = await openstackRequest({
@@ -135,6 +142,66 @@ export async function createQosPolicy(
       return policy;
     },
   });
+}
+
+export async function updateQosPolicy(
+  expected: NetworkSharingScope,
+  id: string,
+  input: UpdateQosPolicyInput,
+): Promise<MutationResult<QosPolicyDetails>> {
+  const parsed = updateInput.safeParse(input);
+  const policyId = uuid.safeParse(id);
+  if (!parsed.success || !policyId.success)
+    return mutationFailure({
+      code: "validation-failed", message: "Enter a valid policy name or description to update.", retryable: false,
+    }, expected);
+
+  const actionLabel = "edit this QoS policy";
+  const guarded = await guardWrite(expected, actionLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const { changes, revision } = parsed.data;
+  const conflict = (error = mutationErrorForStatus(412, actionLabel)) => mutationFailure({
+    ...error,
+    message: "This QoS policy changed while you were editing it. Refresh before saving again.",
+  }, scope);
+
+  try {
+    const policy = await readPolicy(scope.regionId, policyId.data);
+    if (!neutronResourceOwnedByProject(policy, scope.projectId))
+      return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
+
+    if (revision !== undefined && policy.revision_number !== undefined && revision !== policy.revision_number)
+      return conflict();
+    const useRevision = revision !== undefined && policy.revision_number === revision &&
+      extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
+    const detailPath = `${path}/${policy.id}`;
+    const result = await executeOpenStackMutation({
+      ...service,
+      scope,
+      actionLabel,
+      path: detailPath,
+      method: "PUT",
+      body: { policy: changes },
+      ...(useRevision ? { headers: { "If-Match": `"revision_number=${revision}"` } } : {}),
+      invalidates: [...invalidates, `/networking/qos-policies/${policy.id}`],
+      successMessage: "QoS policy updated.",
+      transform: (data) => {
+        const { policy: updated } = policyResponse.parse(data);
+        if (updated.id !== policy.id || !neutronResourceOwnedByProject(updated, scope.projectId))
+          throw new OpenStackPayloadError("Unexpected QoS policy ID or ownership");
+        return updated;
+      },
+    });
+    return !result.ok && result.error.status === 412 ? conflict(result.error) : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError)
+      return mutationFailure(mutationErrorForStatus(error.status, actionLabel), scope);
+    return mutationFailure({
+      code: "service-error", message: "Could not verify the QoS policy. Refresh before retrying.", retryable: true,
+    }, scope);
+  }
 }
 
 export async function deleteQosPolicy(
