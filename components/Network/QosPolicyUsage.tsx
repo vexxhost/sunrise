@@ -19,6 +19,12 @@ const bindingLabels = {
   direct: "Direct",
   inherited: "Inherited",
 };
+const resourceTypes = {
+  network: "Network",
+  port: "Port",
+  "floating-ip": "Floating IP",
+  router: "Router gateway",
+};
 
 const columns: ColumnDef<QosPolicyBinding>[] = [
   {
@@ -43,7 +49,12 @@ const columns: ColumnDef<QosPolicyBinding>[] = [
   {
     id: "type",
     header: "Type",
-    accessorFn: ({ kind }) => kind === "network" ? "Network" : "Port",
+    accessorFn: ({ kind }) => resourceTypes[kind],
+    cell: ({ row: { original } }) => (
+      <span className="block whitespace-normal" title={original.kind === "router" ? "Primary router gateway" : undefined}>
+        {resourceTypes[original.kind]}
+      </span>
+    ),
     meta: { fieldType: "string", visible: true },
   },
   {
@@ -59,15 +70,21 @@ export function QosPolicyUsage({ scope, policyId }: { scope: NetworkSharingScope
   const [open, setOpen] = useState(false);
   const usage = useQuery({ ...qosPolicyUsageQueryOptions(scope, policyId), enabled: open });
   const data = usage.data;
-  const incomplete = data && (data.networks.status !== "available" || data.ports.status !== "available");
-  const rows = [...(data?.networks.bindings ?? []), ...(data?.ports.bindings ?? [])];
+  const sections = data ? [
+    { noun: "network", label: "Network", result: data.networks },
+    { noun: "port", label: "Port", result: data.ports },
+    { noun: "floating IP", label: "Floating IP", result: data.floatingIps },
+    { noun: "router gateway", label: "Router gateway", result: data.gateways },
+  ] : [];
+  const incomplete = sections.some(({ result }) => result && result.status !== "available");
+  const rows = sections.flatMap(({ result }) => result?.bindings ?? []);
   const showTable = data && !usage.isError && (rows.length > 0 || !incomplete);
 
   return (
     <section aria-labelledby={`${field}-heading`} className="space-y-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 id={`${field}-heading`} className="text-sm font-semibold">Network and port usage</h2>
+          <h2 id={`${field}-heading`} className="text-sm font-semibold">Policy usage</h2>
           <Badge variant="outline">Current project</Badge>
         </div>
         <div className="flex items-center gap-2">
@@ -96,18 +113,16 @@ export function QosPolicyUsage({ scope, policyId }: { scope: NetworkSharingScope
         {open && usage.isError ? <MutationAlert>Could not load QoS usage for the current project.</MutationAlert> : null}
         {open && data ? (
           <>
-            {data.networks.status !== "available" ? (
-              <MutationAlert variant="warning">
-                {data.networks.status === "incomplete" ? "Neutron did not report all network bindings." : "Network bindings could not be loaded."}
+            {sections.map(({ noun, label, result }) => result && result.status !== "available" ? (
+              <MutationAlert key={noun} variant="warning">
+                {result.status === "incomplete" ? `Neutron did not report all ${noun} bindings.` : `${label} bindings could not be loaded.`}
               </MutationAlert>
-            ) : null}
-            {data.ports.status !== "available" ? (
-              <MutationAlert variant="warning">
-                {data.ports.status === "incomplete" ? "Neutron did not report all port bindings." : "Port bindings could not be loaded."}
-              </MutationAlert>
-            ) : null}
+            ) : null)}
             {!data.supportsInheritance ? (
               <MutationAlert variant="info">Inherited port bindings are not available in this region.</MutationAlert>
+            ) : null}
+            {data.floatingIps && !data.supportsFloatingIpInheritance ? (
+              <MutationAlert variant="info">Inherited floating IP bindings are not available in this region.</MutationAlert>
             ) : null}
             {showTable ? (
               <DataTable

@@ -10,7 +10,7 @@ import {
   RouterDetailActions,
 } from "@/components/Network/RouterDetailActions";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
-import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
+import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import {
   AddRouterRouteAction,
   RouterRouteRowActions,
@@ -25,6 +25,7 @@ import {
   subnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
+import { neutronPrimaryGatewayQos } from "@/lib/openstack/neutron-gateway-qos";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -73,11 +74,13 @@ export function RouterDetailClient({
   const externalNetworks = useSuspenseQuery(
     externalNetworksQueryOptions(regionId, projectId),
   );
+  const gatewayQos = neutronPrimaryGatewayQos(router.data);
+  const gatewayPolicyId = gatewayQos?.direct ?? gatewayQos?.inherited;
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled:
       qosGatewaySupport.status !== "unsupported" ||
-      Boolean(router.data.external_gateway_info?.qos_policy_id),
+      Boolean(gatewayPolicyId),
   });
   const subnetById = useMemo(
     () => new Map(subnets.data.map((subnet) => [subnet.id, subnet])),
@@ -185,17 +188,15 @@ export function RouterDetailClient({
             <p className="mt-2 text-sm font-medium">{interfacePorts.length}</p>
           </div>
           {qosGatewaySupport.status !== "unsupported" ||
-          router.data.external_gateway_info?.qos_policy_id ? (
+          gatewayPolicyId ? (
             <div className="rounded-md border p-3">
               <p className="text-xs text-muted-foreground">
                 Gateway QoS policy
               </p>
-              <p className="mt-2 break-words text-sm font-medium">
-                {qosPolicyLabel(
-                  qosPolicies.data ?? [],
-                  router.data.external_gateway_info?.qos_policy_id,
-                )}
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2 break-words text-sm font-medium">
+                {gatewayQos ? <QosPolicyLink policies={qosPolicies.data ?? []} policyId={gatewayPolicyId} /> : "Not reported"}
+                {gatewayPolicyId ? <Badge variant="outline">{gatewayQos?.direct ? "Direct" : "Inherited"}</Badge> : null}
+              </div>
             </div>
           ) : null}
           {availabilityZoneSupport.status === "unsupported" ? null : (

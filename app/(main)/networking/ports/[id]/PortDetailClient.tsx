@@ -226,13 +226,11 @@ export function PortDetailClient({
             <DetailRow
               label="Network QoS policy"
               value={
-                <span className="inline-flex flex-wrap items-center gap-2">
-                  <QosPolicyLink policies={qosPolicies.data ?? []} policyId={port.data.qos_network_policy_id} />
-                  {port.data.qos_network_policy_id && port.data.qos_policy_id &&
-                    port.data.qos_network_policy_id !== port.data.qos_policy_id ? (
-                      <Badge variant="outline">Overridden</Badge>
-                    ) : null}
-                </span>
+                <QosPolicyLink
+                  policies={qosPolicies.data ?? []}
+                  policyId={port.data.qos_network_policy_id}
+                  overriddenBy={port.data.qos_policy_id}
+                />
               }
             />
           ) : null}

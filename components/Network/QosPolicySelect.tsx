@@ -1,6 +1,7 @@
 "use client";
 
 import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   Select,
@@ -43,26 +44,18 @@ export function changedQosPolicyIdFromSelection(
     : selectedPolicyId;
 }
 
-export function qosPolicyLabel(
-  policies: QosPolicyChoice[],
-  policyId: string | null | undefined,
-) {
-  if (!policyId) return "None";
-  const policy = policies.find((candidate) => candidate.id === policyId);
-  return policy?.name || policyId;
-}
-
 export function QosPolicyLink({
   policies,
   policyId,
+  overriddenBy,
 }: {
   policies: QosPolicyChoice[];
   policyId: string | null | undefined;
+  overriddenBy?: string | null;
 }) {
   if (!policyId) return "None";
   const policy = policies.find(({ id }) => id === policyId);
-  if (!policy) return <code className="[overflow-wrap:anywhere]">{policyId}</code>;
-  return (
+  const label = policy ? (
     <ResourceLink
       href={resourceDetailHref("qos-policy", policy.id)}
       className="[overflow-wrap:anywhere]"
@@ -70,6 +63,13 @@ export function QosPolicyLink({
     >
       {policy.name || policy.id}
     </ResourceLink>
+  ) : <code className="[overflow-wrap:anywhere]">{policyId}</code>;
+  if (!overriddenBy || policyId === overriddenBy) return label;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      {label}
+      <Badge variant="outline">Overridden</Badge>
+    </span>
   );
 }
 
