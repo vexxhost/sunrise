@@ -10,12 +10,12 @@ import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/
 import type { SubnetPoolChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 
 export function SubnetPoolFields({
-  pools, selected, ipVersion, prefix, prefixError, disabled, loading, failed,
+  pools, selected, emptyMessage, prefix, prefixError, disabled, loading, failed,
   onSelect, onPrefixChange, onRetry,
 }: {
   pools: SubnetPoolChoice[];
   selected: SubnetPoolChoice | undefined;
-  ipVersion: 4 | 6;
+  emptyMessage: string;
   prefix: string;
   prefixError: string | null;
   disabled: boolean;
@@ -47,7 +47,7 @@ export function SubnetPoolFields({
           <Button type="button" size="sm" variant="outline" loading={loading} onClick={onRetry}><RefreshCw /> Retry</Button>
         </div>
       ) : !loading && !pools.length ? (
-        <p role="status" className="text-sm text-muted-foreground">No compatible IPv{ipVersion} subnet pools are available to this project.</p>
+        <p role="status" className="text-sm text-muted-foreground">{emptyMessage}</p>
       ) : null}
       {selected && !failed ? (
         <div className="space-y-1.5">

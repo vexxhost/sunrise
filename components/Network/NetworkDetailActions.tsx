@@ -44,7 +44,7 @@ import {
 } from "@/lib/openstack/neutron-actions";
 import { getCidrValidationError } from "@/lib/network-address";
 import { usesIpv6AutoAddressing } from "@/lib/openstack/neutron-ipv6";
-import { subnetPoolMatchesNetwork, subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
+import { subnetPoolEmptyMessage, subnetPoolMatchesNetwork, subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
 import type {
   AllocationPool,
   HostRoute,
@@ -129,7 +129,8 @@ export function NetworkDetailActions({
     ...subnetPoolsQueryOptions({ regionId, projectId }),
     enabled: dialog === "subnet" && fromPool,
   });
-  const pools = (poolChoices.data ?? []).filter((pool) => subnetPoolMatchesNetwork(pool, network, subnets, ipVersion));
+  const visiblePools = poolChoices.data ?? [];
+  const pools = visiblePools.filter((pool) => subnetPoolMatchesNetwork(pool, network, subnets, ipVersion));
   const selectedPool = pools.find((pool) => pool.id === subnetPoolId);
   const prefixLength = prefix ? (/^\d+$/.test(prefix) ? Number(prefix) : NaN) : undefined;
   const prefixError = selectedPool ? subnetPoolPrefixLengthError(selectedPool, prefixLength ?? selectedPool.default_prefixlen, ipv6Mode) : null;
@@ -514,7 +515,7 @@ export function NetworkDetailActions({
                 <SubnetPoolFields
                   pools={pools}
                   selected={selectedPool}
-                  ipVersion={ipVersion}
+                  emptyMessage={subnetPoolEmptyMessage(visiblePools, network, subnets, ipVersion)}
                   prefix={prefix}
                   prefixError={prefixError}
                   disabled={pending}
