@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
+import { guardMutationContext } from "@/lib/mutation-context";
 import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
@@ -298,8 +299,9 @@ const allocatedSubnet = poolSubnet.extend({ name: z.string().nullish(), cidr: z.
 const networkList = z.object({ networks: z.array(z.object({ id: idSchema, subnets: z.array(idSchema) })), networks_links: z.unknown().optional() });
 
 const subnetFields = ["id", "network_id", "subnetpool_id", "ip_version"];
+const allocationFields = [...subnetFields, "name", "cidr", "project_id", "tenant_id"];
 
-async function listSubnetsForPoolCheck<Row extends { id: string }>(
+async function listSubnetsForPool<Row extends { id: string }>(
   scope: NetworkSharingScope, schema: z.ZodType<Row>, fields: string[], filters: [string, string][],
 ) {
   const path = "/v2.0/subnets";
@@ -313,11 +315,69 @@ async function listSubnetsForPoolCheck<Row extends { id: string }>(
   });
 }
 
+export type SubnetPoolAllocation = {
+  id: string;
+  name: string | null;
+  cidr: string;
+  networkId: string;
+  networkName: string | null;
+};
+
+async function subnetAllocationNetworkNames(scope: NetworkSharingScope, networkIds: string[]) {
+  const path = "/v2.0/networks";
+  const schema = z.object({
+    networks: z.array(z.object({ id: idSchema, name: z.string().nullish() })),
+    networks_links: z.unknown().optional(),
+  });
+  const names = new Map<string, string>();
+  for (let offset = 0; offset < networkIds.length; offset += 50) {
+    const batch = new Set(networkIds.slice(offset, offset + 50));
+    const query = new URLSearchParams([["fields", "id"], ["fields", "name"]]);
+    for (const id of batch) query.append("id", id);
+    try {
+      const networks = await readNeutronCatalogPages(path, query, async (pageQuery) => {
+        const { networks: rows, networks_links: links } = schema.parse(await openstackRequest({
+          ...service, regionId: scope.regionId, path: `${path}?${pageQuery}`, errorMode: "throw",
+        }));
+        return { rows, links };
+      });
+      for (const { id, name } of networks) {
+        if (batch.has(id) && name) names.set(id, name);
+      }
+    } catch (error) {
+      unstable_rethrow(error);
+      // Allocations remain useful even if Neutron cannot resolve a network name.
+    }
+  }
+  return names;
+}
+
+export async function listProjectSubnetPoolAllocations(expected: NetworkSharingScope, poolId: string): Promise<SubnetPoolAllocation[]> {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) throw new Error(guarded.result.error.message);
+  const { projectId, regionId } = guarded.context.scope;
+  if (!regionId) throw new Error("No active Neutron region.");
+  const scope = { projectId, regionId };
+  const pool = await getProjectSubnetPool(scope, poolId);
+  const allocations = await listSubnetsForPool(scope, allocatedSubnet, allocationFields, [
+    ["subnetpool_id", pool.id], ["project_id", projectId],
+  ]);
+  const owned = new Map(allocations
+    .filter((subnet) => subnet.subnetpool_id === pool.id && subnet.ip_version === pool.ip_version &&
+      neutronResourceOwnedByProject(subnet, projectId))
+    .map((subnet) => [subnet.id, subnet]));
+  const networkIds = [...new Set([...owned.values()].map(({ network_id }) => network_id))];
+  const networkNames = await subnetAllocationNetworkNames(scope, networkIds);
+  return Array.from(owned.values(), ({ id, name, cidr, network_id }) => ({
+    id, name: name ?? null, cidr, networkId: network_id, networkName: networkNames.get(network_id) ?? null,
+  }));
+}
+
 async function canDetachScopeFromPool(scope: NetworkSharingScope, pool: SubnetPoolChoice) {
   const read = (path: string, query: URLSearchParams) => openstackRequest({
     ...service, regionId: scope.regionId, path: `${path}?${query}`, errorMode: "throw",
   });
-  const subnets = (filters: [string, string][]) => listSubnetsForPoolCheck(scope, poolSubnet, subnetFields, filters);
+  const subnets = (filters: [string, string][]) => listSubnetsForPool(scope, poolSubnet, subnetFields, filters);
   const allocated = (await subnets([["subnetpool_id", pool.id]])).filter((subnet) => subnet.subnetpool_id === pool.id);
   const networkIds = [...new Set(allocated.map((subnet) => subnet.network_id))];
 
@@ -354,7 +414,7 @@ async function subnetPoolDeleteCheck(scope: NetworkSharingScope, capabilities: O
   if (pool.shared === undefined || (defaultsSupported && pool.is_default === undefined))
     throw new OpenStackPayloadError("Missing subnet pool default or sharing state");
   const [allocations, grants] = await Promise.all([
-    listSubnetsForPoolCheck(scope, allocatedSubnet, [...subnetFields, "name", "cidr", "project_id", "tenant_id"], [["subnetpool_id", pool.id]]),
+    listSubnetsForPool(scope, allocatedSubnet, allocationFields, [["subnetpool_id", pool.id]]),
     pool.shared ? null : listVerifiedSubnetPoolShares(scope, pool.id),
   ]);
   const allocated = new Map(allocations.filter((subnet) => subnet.subnetpool_id === pool.id).map((subnet) => [subnet.id, subnet]));
