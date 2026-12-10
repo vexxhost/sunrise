@@ -9,6 +9,26 @@ export const subnetPoolPrefixRemovalSchema = z.strictObject({
   prefix: z.string().trim().min(1).max(64),
   revision: z.number().int().nonnegative().optional(),
 });
+export const subnetPoolDeleteSchema = z.strictObject({
+  confirmation: z.string().min(1).max(255),
+  revision: z.number().int().nonnegative().optional(),
+});
+
+export type SubnetPoolDeleteCheck = {
+  isDefault: boolean;
+  shared: boolean;
+  ownedSubnetCount: number;
+  hasOtherSubnets: boolean;
+  subnets: Array<{ id: string; networkId: string; name: string | null; cidr: string }>;
+};
+
+export function subnetPoolDeletionBlockers(check: SubnetPoolDeleteCheck) {
+  return [
+    ...(check.ownedSubnetCount || check.hasOtherSubnets ? ["This pool still has allocated subnets."] : []),
+    ...(check.shared ? ["Remove the pool's sharing grants before deleting it."] : []),
+    ...(check.isDefault ? ["Unset this pool as the default before deleting it."] : []),
+  ];
+}
 // Neutron can serialize prefix lengths as decimal strings.
 const wireLength = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(length);
 
@@ -75,6 +95,7 @@ export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
 export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
 export type UpdateSubnetPoolScopeInput = z.input<typeof subnetPoolScopeUpdateSchema>;
 export type RemoveSubnetPoolPrefixInput = z.input<typeof subnetPoolPrefixRemovalSchema>;
+export type DeleteSubnetPoolInput = z.input<typeof subnetPoolDeleteSchema>;
 
 export function subnetPoolPrefixError(prefix: string, ipVersion: 4 | 6) {
   return !/^[\da-f:.]+\/\d+$/i.test(prefix) ? `Enter a valid IPv${ipVersion} CIDR.` : getCidrValidationError(prefix, ipVersion);

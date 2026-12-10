@@ -8,9 +8,9 @@ import { mutationErrorForStatus, mutationFailure, mutationSuccess, type Mutation
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
-import { extensionSupport } from "./capabilities";
+import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
 import {
-  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
+  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
   NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
 } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
@@ -21,9 +21,10 @@ import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
 import { listVerifiedSubnetPoolShares } from "./neutron-rbac-sharing-actions";
 import {
-  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolPrefixRemovalError,
+  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolDeleteSchema, subnetPoolDeletionBlockers, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolPrefixRemovalError,
   subnetPoolPrefixRemovalSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema, subnetPoolUpdateSchema,
-  type CreateSubnetPoolInput, type RemoveSubnetPoolPrefixInput, type SubnetPoolChoice, type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
+  type CreateSubnetPoolInput, type DeleteSubnetPoolInput, type RemoveSubnetPoolPrefixInput, type SubnetPoolChoice, type SubnetPoolDeleteCheck,
+  type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
 } from "./neutron-subnet-pool-model";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -325,18 +326,30 @@ export async function getSubnetPoolScopeChoices(expected: NetworkSharingScope, p
 }
 
 const poolSubnet = z.object({ id: idSchema, network_id: idSchema, subnetpool_id: z.string().toLowerCase().nullable(), ip_version: z.union([z.literal(4), z.literal(6)]) });
-const subnetList = z.object({ subnets: z.array(poolSubnet), subnets_links: z.unknown().optional() });
+const allocatedSubnet = poolSubnet.extend({ name: z.string().nullish(), cidr: z.string().min(1), project_id: z.string().nullish(), tenant_id: z.string().nullish() });
 const networkList = z.object({ networks: z.array(z.object({ id: idSchema, subnets: z.array(idSchema) })), networks_links: z.unknown().optional() });
+
+const subnetFields = ["id", "network_id", "subnetpool_id", "ip_version"];
+
+async function listSubnetsForPoolCheck<Row extends { id: string }>(
+  scope: NetworkSharingScope, schema: z.ZodType<Row>, fields: string[], filters: [string, string][],
+) {
+  const path = "/v2.0/subnets";
+  const query = new URLSearchParams([...fields.map((field): [string, string] => ["fields", field]), ...filters]);
+  const listSchema = z.object({ subnets: z.array(schema), subnets_links: z.unknown().optional() });
+  return readNeutronCatalogPages(path, query, async (pageQuery) => {
+    const { subnets: rows, subnets_links: links } = listSchema.parse(await openstackRequest({
+      ...service, regionId: scope.regionId, path: `${path}?${pageQuery}`, errorMode: "throw",
+    }));
+    return { rows, links };
+  });
+}
 
 async function canDetachScopeFromPool(scope: NetworkSharingScope, pool: SubnetPoolChoice) {
   const read = (path: string, query: URLSearchParams) => openstackRequest({
     ...service, regionId: scope.regionId, path: `${path}?${query}`, errorMode: "throw",
   });
-  const fields = ["id", "network_id", "subnetpool_id", "ip_version"].map((field): [string, string] => ["fields", field]);
-  const subnets = (filters: [string, string][]) => readNeutronCatalogPages("/v2.0/subnets", new URLSearchParams([...fields, ...filters]), async (query) => {
-    const { subnets: rows, subnets_links: links } = subnetList.parse(await read("/v2.0/subnets", query));
-    return { rows, links };
-  });
+  const subnets = (filters: [string, string][]) => listSubnetsForPoolCheck(scope, poolSubnet, subnetFields, filters);
   const allocated = (await subnets([["subnetpool_id", pool.id]])).filter((subnet) => subnet.subnetpool_id === pool.id);
   const networkIds = [...new Set(allocated.map((subnet) => subnet.network_id))];
 
@@ -366,6 +379,86 @@ async function canDetachScopeFromPool(scope: NetworkSharingScope, pool: SubnetPo
     }
   }
   return true;
+}
+
+async function subnetPoolDeleteCheck(scope: NetworkSharingScope, capabilities: OpenStackServiceCapabilities, pool: SubnetPoolChoice): Promise<SubnetPoolDeleteCheck> {
+  const defaultsSupported = extensionSupport(capabilities, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, "Default subnet pools").status === "supported";
+  if (pool.shared === undefined || (defaultsSupported && pool.is_default === undefined))
+    throw new OpenStackPayloadError("Missing subnet pool default or sharing state");
+  const [allocations, grants] = await Promise.all([
+    listSubnetsForPoolCheck(scope, allocatedSubnet, [...subnetFields, "name", "cidr", "project_id", "tenant_id"], [["subnetpool_id", pool.id]]),
+    pool.shared ? null : listVerifiedSubnetPoolShares(scope, pool.id),
+  ]);
+  const allocated = new Map(allocations.filter((subnet) => subnet.subnetpool_id === pool.id).map((subnet) => [subnet.id, subnet]));
+  const owned = [...allocated.values()].filter((subnet) => neutronResourceOwnedByProject(subnet, scope.projectId));
+  return {
+    isDefault: pool.is_default === true,
+    shared: pool.shared || Boolean(grants?.sharedWithAll || grants?.shares.length),
+    ownedSubnetCount: owned.length,
+    hasOtherSubnets: allocated.size > owned.length,
+    subnets: owned.slice(0, 5).map(({ id, network_id, name, cidr }) => ({ id, networkId: network_id, name: name ?? null, cidr })),
+  };
+}
+
+const deletePoolLabel = "delete this subnet pool";
+
+function subnetPoolDeleteFailure(error: unknown, scope: NetworkSharingScope) {
+  unstable_rethrow(error);
+  return mutationFailure({ code: "service-error", message: "Could not verify this pool's dependencies. Refresh and try again.", retryable: true }, scope);
+}
+
+export async function getSubnetPoolDeleteCheck(expected: NetworkSharingScope, rawId: string): Promise<MutationResult<SubnetPoolDeleteCheck>> {
+  const guarded = await guardSubnetPoolWrite(expected, deletePoolLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const id = idSchema.safeParse(rawId);
+  if (!id.success) return validationFailure(scope, "Select a valid subnet pool.");
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, deletePoolLabel), scope);
+    const check = await subnetPoolDeleteCheck(scope, capabilities, pool);
+    return mutationSuccess({ scope, data: check, message: "Subnet pool dependencies checked." });
+  } catch (error) {
+    return subnetPoolDeleteFailure(error, scope);
+  }
+}
+
+export async function deleteSubnetPool(expected: NetworkSharingScope, rawId: string, input: DeleteSubnetPoolInput): Promise<MutationResult<null>> {
+  const guarded = await guardSubnetPoolWrite(expected, deletePoolLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const id = idSchema.safeParse(rawId);
+  const parsed = subnetPoolDeleteSchema.safeParse(input);
+  if (!id.success || !parsed.success) return validationFailure(scope, "Enter the subnet pool name to confirm deletion.");
+  const { confirmation, revision } = parsed.data;
+  const conflict = (error = mutationErrorForStatus(412, deletePoolLabel)) => mutationFailure({
+    ...error, message: "This subnet pool changed. Refresh before deleting it.",
+  }, scope);
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, deletePoolLabel), scope);
+    if (revision !== undefined && revision !== pool.revision_number) return conflict();
+    if (confirmation !== (pool.name || pool.id)) return validationFailure(scope, "Enter the current pool name or, if unnamed, its ID to confirm deletion.");
+    const blockers = subnetPoolDeletionBlockers(await subnetPoolDeleteCheck(scope, capabilities, pool));
+    if (blockers.length) return validationFailure(scope, blockers.join(" "));
+
+    const useRevision = revision !== undefined && extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
+    const result = await executeOpenStackMutation({
+      ...service, scope, actionLabel: deletePoolLabel, method: "DELETE", path: `/v2.0/subnetpools/${pool.id}`,
+      ...(useRevision ? { headers: { "If-Match": `"revision_number=${revision}"` } } : {}),
+      invalidates: ["/networking/subnet-pools", resourceDetailHref("subnet-pool", pool.id), "/networking/rbac-policies",
+        ...(pool.address_scope_id ? [resourceDetailHref("address-scope", pool.address_scope_id)] : [])],
+      successMessage: "Subnet pool deleted.",
+    });
+    if (!result.ok && result.error.status === 412) return conflict(result.error);
+    if (!result.ok && (result.error.status === 400 || result.error.status === 409)) return mutationFailure({
+      ...result.error,
+      message: "Neutron rejected deletion. Check whether a subnet was allocated while this dialog was open.",
+    }, scope);
+    return result;
+  } catch (error) {
+    return subnetPoolDeleteFailure(error, scope);
+  }
 }
 
 export async function updateSubnetPoolAddressScope(expected: NetworkSharingScope, poolId: string, input: UpdateSubnetPoolScopeInput): Promise<MutationResult<SubnetPoolChoice>> {
