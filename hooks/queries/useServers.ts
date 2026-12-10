@@ -154,16 +154,15 @@ export function serverQueryOptions(
 export function flavorsQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
-  { catalog = false } = {},
 ) {
   return queryOptions({
-    queryKey: [regionId, projectId, "flavors", ...(catalog ? ["catalog"] : [])],
+    queryKey: [regionId, projectId, "flavors"],
     queryFn: async () => {
       const data = await openstack<FlavorListResponse>({
         regionId: regionId!,
         serviceType: "compute",
         serviceName: "nova",
-        path: catalog ? "/flavors/detail?is_public=None" : "/flavors/detail",
+        path: "/flavors/detail",
         apiVersion: "compute 2.79",
       });
 

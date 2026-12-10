@@ -4,7 +4,6 @@ import bytes from "bytes";
 import { useSuspenseQuery } from "@tanstack/react-query";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
-import { FlavorProjectAccess } from "@/components/Instance/FlavorProjectAccess";
 import { Badge } from "@/components/ui/badge";
 import { flavorQueryOptions } from "@/hooks/queries/useServers";
 
@@ -93,14 +92,6 @@ export function FlavorDetailClient({
             <DetailField label="Extra specifications">None configured</DetailField>
           )}
         </DetailSection>
-
-        {flavor["os-flavor-access:is_public"] === false && projectId && regionId ? (
-          <FlavorProjectAccess
-            key={`${regionId}:${projectId}:${flavor.id}`}
-            scope={{ projectId, regionId }}
-            flavorId={flavor.id}
-          />
-        ) : null}
       </div>
     </div>
   );
