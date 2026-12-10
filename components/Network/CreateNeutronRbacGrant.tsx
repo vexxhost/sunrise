@@ -64,7 +64,7 @@ export function CreateNeutronRbacGrant({
   const resourceLabel = neutronGrantResourceLabels[type];
   const resourceName = neutronGrantResourceNoun(type);
   const pluralName = type === "qos_policy" ? "QoS policies" : `${resourceName}s`;
-  const resourcePlaceholder = `Select ${type === "address_group" ? "an" : "a"} ${resourceName}`;
+  const resourcePlaceholder = `Select ${type === "address_group" || type === "address_scope" ? "an" : "a"} ${resourceName}`;
   const canChooseResourceType = supportedResources.length > 1;
   const title = canChooseResourceType
     ? "Create RBAC grant"
@@ -171,6 +171,8 @@ export function CreateNeutronRbacGrant({
     address_group: "Allow another project to reference an owned address group in security group rules.",
     security_group: "Allow another project to use an owned security group on its ports without editing the group.",
     qos_policy: "Allow another project to apply a QoS policy owned by this project without changing its rules.",
+    address_scope: "Allow another project to associate its subnet pools with an address scope owned by this project.",
+    subnetpool: "Allow another project to allocate subnets from a subnet pool owned by this project.",
   };
   return (
     <>

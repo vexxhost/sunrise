@@ -19,6 +19,7 @@ import { hasNeutronAdministratorRole, hasNeutronNetworkSharingRole, neutronResou
 import { assertOwnedNeutronAddressGroup } from "./neutron-address-group-ownership";
 import { neutronAddressGroupRbacSupported } from "./neutron-address-group-rbac-support";
 import { neutronCatalogNextMarker, readNeutronCatalogPages } from "./neutron-catalog-pagination";
+import { neutronAddressScopeRbacSupported, neutronSubnetPoolRbacSupported } from "./neutron-ipam-rbac-support";
 import {
   isNeutronGrantResource,
   neutronGrantResourceLabels,
@@ -46,26 +47,28 @@ const service = { serviceType: "network", serviceName: "neutron" } as const;
 const policiesPath = "/v2.0/rbac-policies";
 const networksPath = "/v2.0/networks";
 const securityGroupsPath = "/v2.0/security-groups";
-const qosPoliciesPath = "/v2.0/qos/policies";
+const simpleResourceCollections = {
+  qos_policy: { path: "/v2.0/qos/policies", key: "policies", item: "policy" },
+  address_scope: { path: "/v2.0/address-scopes", key: "address_scopes", item: "address_scope" },
+  subnetpool: { path: "/v2.0/subnetpools", key: "subnetpools", item: "subnetpool" },
+} as const;
 const resourceCollections = {
   network: { path: networksPath, key: "networks" },
   address_group: { path: "/v2.0/address-groups", key: "address_groups" },
   security_group: { path: securityGroupsPath, key: "security_groups" },
-  qos_policy: { path: qosPoliciesPath, key: "policies" },
-} as const satisfies Record<GrantResource, { path: string; key: string }>;
+  ...simpleResourceCollections,
+} satisfies Record<GrantResource, { path: string; key: string }>;
 const policyActions = networkProjectPolicyActions;
 const uuid = z.uuid().toLowerCase();
 const projectFields = {
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
 };
-const networkIdentity = z.object({
-  id: uuid,
-  ...projectFields,
+const resourceIdentity = z.object({ id: uuid, ...projectFields });
+const networkIdentity = resourceIdentity.extend({
   "router:external": z.boolean().optional(),
 });
 const networkSchema = z.object({ network: networkIdentity });
-const qosPolicySchema = z.object({ policy: z.object({ id: uuid, ...projectFields }) });
 const grantChoicesSchema = z.array(networkIdentity.extend({
   name: z.string().nullish(),
   "router:external": z.boolean().nullish(),
@@ -129,22 +132,28 @@ async function assertNetworkOwner(
   }
 }
 
-async function assertAddressGroupSharingSupport(scope: NetworkSharingScope) {
-  if (!(await neutronAddressGroupRbacSupported(scope, await discoverNetworkCapabilities(scope.regionId)))) {
-    throw new OpenStackRequestError(404, "Address group sharing is unavailable in this region");
-  }
-}
-
 async function assertGrantSupport(scope: NetworkSharingScope, resource: GrantResource) {
-  if (resource === "address_group") await assertAddressGroupSharingSupport(scope);
-  if (resource === "security_group" &&
-    !neutronSecurityGroupRbacSupported(await discoverNetworkCapabilities(scope.regionId))) {
-    throw new OpenStackRequestError(404, "Security group sharing is unavailable in this region");
+  if (resource === "network") return;
+  const capabilities = await discoverNetworkCapabilities(scope.regionId);
+  let supported = false;
+  switch (resource) {
+    case "address_group":
+      supported = await neutronAddressGroupRbacSupported(scope, capabilities);
+      break;
+    case "security_group":
+      supported = neutronSecurityGroupRbacSupported(capabilities);
+      break;
+    case "qos_policy":
+      supported = neutronQosRbacSupported(capabilities);
+      break;
+    case "address_scope":
+      supported = neutronAddressScopeRbacSupported(capabilities);
+      break;
+    case "subnetpool":
+      supported = await neutronSubnetPoolRbacSupported(scope, capabilities);
+      break;
   }
-  if (resource === "qos_policy" &&
-    !neutronQosRbacSupported(await discoverNetworkCapabilities(scope.regionId))) {
-    throw new OpenStackRequestError(404, "QoS policy sharing is unavailable in this region");
-  }
+  if (!supported) throw new OpenStackRequestError(404, `${neutronGrantResourceLabels[resource]} sharing is unavailable in this region`);
 }
 
 async function assertGrantOwner(
@@ -161,11 +170,13 @@ async function assertGrantOwner(
   if (resource === "security_group")
     return assertOwnedNeutronSecurityGroup(scope.regionId, scope.projectId, id);
 
-  const parsed = qosPolicySchema.safeParse(await read(scope, `${qosPoliciesPath}/${id}`));
-  if (!parsed.success || parsed.data.policy.id !== id)
-    throw new OpenStackPayloadError("Invalid Neutron QoS policy response");
-  if (!neutronResourceOwnedByProject(parsed.data.policy, scope.projectId))
-    throw new OpenStackRequestError(403, "QoS policy not owned by the active project");
+  const { path, item } = simpleResourceCollections[resource];
+  const noun = neutronGrantResourceNoun(resource);
+  const parsed = z.object({ [item]: resourceIdentity }).safeParse(await read(scope, `${path}/${id}`));
+  if (!parsed.success || parsed.data[item]?.id !== id)
+    throw new OpenStackPayloadError(`Invalid Neutron ${noun} response`);
+  if (!neutronResourceOwnedByProject(parsed.data[item], scope.projectId))
+    throw new OpenStackRequestError(403, `${neutronGrantResourceLabels[resource]} not owned by the active project`);
 }
 
 function policyShare(
@@ -351,6 +362,8 @@ export async function changeNeutronProjectShare(
       address_group: ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"],
       security_group: ["/networking/security-groups", `/networking/security-groups/${id.data}`, "/networking/ports"],
       qos_policy: ["/networking/qos-policies", `/networking/qos-policies/${id.data}`, "/networking/networks", "/networking/ports", "/networking/routers", "/networking/floating-ips"],
+      address_scope: [],
+      subnetpool: [],
     };
     const mutation = {
       ...service,
@@ -434,13 +447,14 @@ export async function changeNeutronProjectShare(
         ...result.error,
         message: gateway
           ? `${blocked} Check for router gateways still using this network, then try again.`
-          : resource === "address_group"
-            ? `${blocked} Check whether the current target project still has security group rules using this address group.`
-            : resource === "security_group"
-            ? `${blocked} Check whether the current target project still has ports using this security group.`
-            : resource === "qos_policy"
-            ? `${blocked} Check whether the current target project still has resources using this QoS policy, such as ports or networks.`
-            : `${blocked} Check whether the current target project still has ports on this network, then try again.`,
+          : `${blocked} Check whether the current target project still has ${ {
+            address_group: "security group rules using this address group",
+            security_group: "ports using this security group",
+            qos_policy: "resources using this QoS policy, such as ports or networks",
+            address_scope: "subnet pools using this address scope",
+            subnetpool: "subnets allocated from this subnet pool",
+            network: "ports on this network",
+          }[resource]}.`,
       }, scope);
     }
     return result;

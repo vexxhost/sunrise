@@ -4,6 +4,7 @@ import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
+import { neutronAddressScopeRbacSupported, neutronSubnetPoolRbacSupported } from "@/lib/openstack/neutron-ipam-rbac-support";
 import { neutronSecurityGroupRbacSupported } from "@/lib/openstack/neutron-security-group-rbac-support";
 import { neutronQosRbacSupported } from "@/lib/openstack/neutron-qos-rbac-support";
 import type { NeutronGrantResource } from "@/lib/openstack/neutron-rbac-inventory";
@@ -38,14 +39,17 @@ export default async function RbacPoliciesPage() {
       "External networks",
     ).status === "supported";
   const queryClient = makeQueryClient();
-  const addressGroupSharingSupported = await neutronAddressGroupRbacSupported(
-    { projectId, regionId },
-    capabilities,
-  );
+  const scope = { projectId, regionId };
+  const [addressGroupSharingSupported, subnetPoolSharingSupported] = await Promise.all([
+    neutronAddressGroupRbacSupported(scope, capabilities),
+    neutronSubnetPoolRbacSupported(scope, capabilities),
+  ]);
   const supportedResources: NeutronGrantResource[] = ["network"];
   if (addressGroupSharingSupported) supportedResources.push("address_group");
   if (neutronSecurityGroupRbacSupported(capabilities)) supportedResources.push("security_group");
   if (neutronQosRbacSupported(capabilities)) supportedResources.push("qos_policy");
+  if (neutronAddressScopeRbacSupported(capabilities)) supportedResources.push("address_scope");
+  if (subnetPoolSharingSupported) supportedResources.push("subnetpool");
   if (support.status !== "unsupported") {
     await queryClient.prefetchQuery(
       neutronRbacInventoryQueryOptions(regionId, projectId),
@@ -62,7 +66,7 @@ export default async function RbacPoliciesPage() {
           <CreateNeutronRbacGrant
             key={`${regionId}:${projectId}`}
             supportedResources={supportedResources}
-            scope={{ regionId, projectId }}
+            scope={scope}
             canGrantGateway={
               gatewaySupported &&
               hasNeutronAdministratorRole(keystoneProjectRoles)
