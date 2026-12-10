@@ -25,6 +25,7 @@ import {
   NEUTRON_QOS_EXTENSION,
   NEUTRON_RBAC_POLICIES_EXTENSION,
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
+  NEUTRON_SUBNET_ALLOCATION_EXTENSION,
   NEUTRON_SUBNET_DNS_PUBLISH_FIXED_IP_EXTENSION,
   NEUTRON_VLAN_TRANSPARENCY_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
@@ -142,6 +143,7 @@ export default async function Page({
         tagSupport={tagSupport}
         vlanTransparencySupport={vlanTransparencySupport}
         subnetDnsPublishSupport={subnetDnsPublishSupport}
+        subnetPoolAllocationSupported={extensionSupport(capabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION, "Subnet allocation").status === "supported"}
       />
     </QueryHydrationBoundary>
   );

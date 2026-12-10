@@ -4,10 +4,12 @@ const mocks = vi.hoisted(() => ({
   discoverNetworkCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(),
   getSession: vi.fn(),
+  listSubnetPoolChoices: vi.fn(),
   openstackRequest: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
+vi.mock("@/lib/openstack/neutron-policy-resource-choices", () => ({ listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
@@ -2306,6 +2308,77 @@ describe("Neutron mutation actions", () => {
         path: "/v2.0/routers/router-a/remove_extraroutes",
       }),
     );
+  });
+
+  describe("subnet pool allocation", () => {
+    const id = "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c";
+    const pool = { id, ip_version: 4, min_prefixlen: 24, default_prefixlen: 26, max_prefixlen: 28 };
+    const input = { networkId: "network-a", name: "pooled-subnet", subnetPoolId: id, ipVersion: 4 } as const;
+
+    beforeEach(() => {
+      mocks.openstackRequest.mockResolvedValue({ network: { id: input.networkId, project_id: scope.projectId } });
+      mocks.listSubnetPoolChoices.mockResolvedValue([pool]);
+    });
+
+    it("uses the current pool default and lets Neutron pick the address block and gateway", async () => {
+      await createSubnetAction(scope, input);
+      expect(mocks.listSubnetPoolChoices).toHaveBeenCalledExactlyOnceWith(scope, id);
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        path: "/v2.0/subnets", method: "POST",
+        body: { subnet: expect.objectContaining({ network_id: input.networkId, ip_version: 4, subnetpool_id: id, prefixlen: 26 }) },
+      }));
+      const { subnet } = JSON.parse(JSON.stringify(mocks.executeOpenStackMutation.mock.calls[0][0].body));
+      expect(subnet).not.toHaveProperty("cidr");
+      expect(subnet).not.toHaveProperty("allocation_pools");
+      expect(subnet).not.toHaveProperty("gateway_ip");
+    });
+
+    it("passes a permitted explicit prefix and allows disabling the gateway", async () => {
+      await createSubnetAction(scope, { ...input, prefixLength: 28, disableGateway: true, dnsNameservers: ["192.0.2.1"] });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        body: { subnet: expect.objectContaining({ subnetpool_id: id, prefixlen: 28, gateway_ip: null, dns_nameservers: ["192.0.2.1"] }) },
+      }));
+    });
+
+    it("rejects the wrong network owner and changed scope before a pool lookup", async () => {
+      await expect(createSubnetAction({ ...scope, projectId: "another-project" }, input)).resolves.toMatchObject({ ok: false });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      mocks.openstackRequest.mockResolvedValue({ network: { id: input.networkId, project_id: "another-project" } });
+      await expect(createSubnetAction(scope, input)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+      expect(mocks.listSubnetPoolChoices).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("rejects a revoked pool grant, a changed pool ID, the wrong family, and invalid prefix lengths", async () => {
+      await expect(createSubnetAction(scope, { ...input, prefixLength: 29 })).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("/24 and /28") } });
+      await expect(createSubnetAction(scope, { ...input, ipVersion: 6 })).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("IPv6") } });
+      for (const choices of [[], [{ ...pool, id: "09f8cb85-4fc7-4199-ac2f-d5ec3197738a" }]]) {
+        mocks.listSubnetPoolChoices.mockResolvedValueOnce(choices);
+        await expect(createSubnetAction(scope, input)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("no longer available") } });
+      }
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("requires /64 for IPv6 auto-addressing even when the pool has a different default", async () => {
+      mocks.listSubnetPoolChoices.mockResolvedValue([{ ...pool, ip_version: 6, min_prefixlen: 56, default_prefixlen: 56, max_prefixlen: 96 }]);
+      const auto = { ...input, ipVersion: 6, ipv6Mode: "slaac-openstack" } as const;
+      await expect(createSubnetAction(scope, auto)).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("/64") } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      await createSubnetAction(scope, { ...auto, prefixLength: 64 });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        body: { subnet: expect.objectContaining({ prefixlen: 64, ipv6_ra_mode: "slaac", ipv6_address_mode: "slaac" }) },
+      }));
+    });
+
+    it("rejects mixing automatic pool allocation with manual addressing before any service request", async () => {
+      for (const unexpected of [{ cidr: "192.0.2.0/26" }, { gatewayIp: "192.0.2.1" }, { allocationPools: [{ start: "192.0.2.2", end: "192.0.2.10" }] }]) {
+        await expect(createSubnetAction(scope, { ...input, ...unexpected })).resolves.toMatchObject({
+          ok: false, error: { message: expect.stringContaining("does not accept") },
+        });
+      }
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
   });
 
   it("maps explicit subnet addressing controls to Neutron mutations", async () => {

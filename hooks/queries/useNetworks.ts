@@ -20,7 +20,7 @@ import {
   listOwnedNeutronGrantChoices,
   listNetworkProjectShares,
 } from "@/lib/openstack/neutron-rbac-sharing-actions";
-import { listPortSecurityGroupChoices, listQosPolicyChoices } from "@/lib/openstack/neutron-policy-resource-choices";
+import { listPortSecurityGroupChoices, listQosPolicyChoices, listSubnetPoolChoices } from "@/lib/openstack/neutron-policy-resource-choices";
 import { listProjectQosUsage } from "@/lib/openstack/neutron-qos-usage-actions";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkProjectAccess, NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
@@ -211,6 +211,7 @@ export function invalidateNeutronGrantQueries(
       return queryClient.invalidateQueries({
         predicate: ({ queryKey: [region, , catalog, resourceId] }) =>
           region === regionId && (catalog === NEUTRON_RBAC_INVENTORY_QUERY ||
+            (resource === "subnetpool" && catalog === "subnetpools") ||
             (catalog === (resource === "address_scope" ? "address-scope" : "subnetpool") && resourceId === id)),
       });
     case "qos_policy":
@@ -328,6 +329,15 @@ export function qosPoliciesQueryOptions(
     queryKey: [regionId, projectId, "network-qos-policies"],
     queryFn: () => listQosPolicyChoices({ regionId: regionId!, projectId: projectId! }),
     enabled: !!regionId && !!projectId,
+  });
+}
+
+export function subnetPoolsQueryOptions(scope: NetworkSharingScope) {
+  return queryOptions({
+    queryKey: [scope.regionId, scope.projectId, "subnetpools", "allocation-choices"],
+    queryFn: () => listSubnetPoolChoices(scope),
+    staleTime: 0,
+    retry: false,
   });
 }
 
