@@ -111,6 +111,21 @@ describe("subnet pool choices", () => {
     expect(query.searchParams.get("object_id")).toBe(shared.id);
   });
 
+  it("only returns project-visible subnet pools associated with the requested address scope", async () => {
+    const addressScopeId = "08f18629-4ab8-4394-90f0-dcf66123bd01";
+    const ownedMatch = { ...pool, address_scope_id: addressScopeId };
+    const hiddenMatch = { ...hiddenPool, address_scope_id: addressScopeId };
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpools: [ownedMatch, hiddenMatch] })
+      .mockResolvedValueOnce({ rbac_policies: [grant] })
+      .mockResolvedValueOnce({ rbac_policies: [] })
+      .mockResolvedValueOnce({ subnetpools: [recipientPool, hiddenMatch] });
+    await expect(listSubnetPoolChoices(scope, undefined, addressScopeId)).resolves.toEqual([ownedMatch]);
+    for (const index of [0, 3]) {
+      const { searchParams } = new URL(mocks.openstackRequest.mock.calls[index][0].path, "https://neutron.invalid");
+      expect(searchParams.get("address_scope_id")).toBe(addressScopeId);
+    }
+  });
+
   it("requires subnet allocation support and rejects invalid family bounds", async () => {
     mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: [] });
     await expect(listSubnetPoolChoices(scope)).rejects.toMatchObject({ status: 404 });

@@ -362,8 +362,8 @@ export async function changeNeutronProjectShare(
       address_group: ["/networking/address-groups", `/networking/address-groups/${id.data}`, "/networking/security-groups"],
       security_group: ["/networking/security-groups", `/networking/security-groups/${id.data}`, "/networking/ports"],
       qos_policy: ["/networking/qos-policies", `/networking/qos-policies/${id.data}`, "/networking/networks", "/networking/ports", "/networking/routers", "/networking/floating-ips"],
-      address_scope: [],
-      subnetpool: [],
+      address_scope: ["/networking/address-scopes", `/networking/address-scopes/${id.data}`],
+      subnetpool: ["/networking/subnet-pools", `/networking/subnet-pools/${id.data}`],
     };
     const mutation = {
       ...service,

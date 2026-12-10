@@ -13,6 +13,7 @@ const detailPaths = {
   "floating-ip": "/networking/floating-ips",
   "security-group": "/networking/security-groups",
   "address-group": "/networking/address-groups",
+  "address-scope": "/networking/address-scopes",
   "qos-policy": "/networking/qos-policies",
   "subnet-pool": "/networking/subnet-pools",
   "dns-zone": "/dns/zones",

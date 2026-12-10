@@ -7,6 +7,7 @@ import { getSession } from "@/lib/session";
 import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
 import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
 import { hasNeutronAdministratorRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { addressScopeSchema } from "./neutron-address-scope-model";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import { neutronAddressScopeRbacSupported, neutronSubnetPoolRbacSupported } from "./neutron-ipam-rbac-support";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
@@ -22,9 +23,6 @@ const resourceChoice = z.object({
   name: z.string().nullish().transform((name) => name ?? ""),
   project_id: z.string().nullish(),
   tenant_id: z.string().nullish(),
-});
-const addressScopeChoice = resourceChoice.extend({
-  ip_version: z.union([z.literal(4), z.literal(6)]),
 });
 const policies = z.object({
   rbac_policies: z.array(z.object({
@@ -43,7 +41,7 @@ const policies = z.object({
 export type PortSecurityGroupChoice = z.output<typeof resourceChoice>;
 export type QosPolicyChoice = z.output<typeof resourceChoice>;
 export type { SubnetPoolChoice } from "./neutron-subnet-pool-model";
-export type AddressScopeChoice = z.output<typeof addressScopeChoice>;
+export type { AddressScopeChoice } from "./neutron-address-scope-model";
 
 type ChoiceCatalog<Row extends z.output<typeof resourceChoice>> = {
   objectType: "security_group" | "qos_policy" | "subnetpool" | "address_scope";
@@ -59,6 +57,7 @@ async function listChoices<Row extends z.output<typeof resourceChoice>>(
   expected: NetworkSharingScope,
   catalog: ChoiceCatalog<Row>,
   resourceId?: string,
+  resourceFilters: [string, string][] = [],
 ) {
   const guarded = await guardMutationContext(expected);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
@@ -78,7 +77,7 @@ async function listChoices<Row extends z.output<typeof resourceChoice>>(
   const fields = ["id", "name", "project_id", "tenant_id", ...(catalog.fields ?? [])];
   const choicesSchema = z.array(row);
   async function listResources(filters: [string, string][] = []) {
-    const query = new URLSearchParams([...fields.map((field): [string, string] => ["fields", field]), ...filters]);
+    const query = new URLSearchParams([...fields.map((field): [string, string] => ["fields", field]), ...resourceFilters, ...filters]);
     if (requestedId) query.set("id", requestedId);
     const records = await readNeutronCatalogPages(path, query, async (pageQuery) => {
       const page = z.record(z.string(), z.unknown()).parse(await read(path, pageQuery));
@@ -159,8 +158,9 @@ export async function listQosPolicyChoices(expected: NetworkSharingScope, policy
   }, policyId);
 }
 
-export async function listSubnetPoolChoices(expected: NetworkSharingScope, poolId?: string) {
-  return listChoices(expected, {
+export async function listSubnetPoolChoices(expected: NetworkSharingScope, poolId?: string, addressScopeId?: string) {
+  const addressScope = addressScopeId === undefined ? undefined : id.parse(addressScopeId);
+  const pools = await listChoices(expected, {
     objectType: "subnetpool",
     path: "/v2.0/subnetpools",
     key: "subnetpools",
@@ -168,13 +168,14 @@ export async function listSubnetPoolChoices(expected: NetworkSharingScope, poolI
     fields: ["ip_version", "min_prefixlen", "default_prefixlen", "max_prefixlen", "address_scope_id", "prefixes", "is_default"],
     requiresExtension: { alias: NEUTRON_SUBNET_ALLOCATION_EXTENSION, label: "Subnet pools" },
     supportsSharing: neutronSubnetPoolRbacSupported,
-  }, poolId);
+  }, poolId, addressScope ? [["address_scope_id", addressScope]] : []);
+  return addressScope ? pools.filter((pool) => pool.address_scope_id === addressScope) : pools;
 }
 
 export async function listAddressScopeChoices(expected: NetworkSharingScope, scopeId?: string) {
   return listChoices(expected, {
-    objectType: "address_scope", path: "/v2.0/address-scopes", key: "address_scopes", row: addressScopeChoice,
-    fields: ["ip_version"],
+    objectType: "address_scope", path: "/v2.0/address-scopes", key: "address_scopes", row: addressScopeSchema,
+    fields: ["ip_version", "shared"],
     requiresExtension: { alias: NEUTRON_ADDRESS_SCOPE_EXTENSION, label: "Address scopes" },
     supportsSharing: (_, capabilities) => neutronAddressScopeRbacSupported(capabilities),
   }, scopeId);

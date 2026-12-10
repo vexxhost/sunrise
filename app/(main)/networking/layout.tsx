@@ -34,6 +34,9 @@ function networkingSidebarSections(
         ...(visibleDestinations.has("networking.subnet-pools")
           ? [{ name: "Subnet Pools", href: "/networking/subnet-pools", icon: "ListTree" }]
           : []),
+        ...(visibleDestinations.has("networking.address-scopes")
+          ? [{ name: "Address Scopes", href: "/networking/address-scopes", icon: "Waypoints" }]
+          : []),
         ...(visibleDestinations.has("networking.routers")
           ? [
               {

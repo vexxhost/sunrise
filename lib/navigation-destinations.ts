@@ -26,6 +26,7 @@ export type NavigationDestinationId =
   | "compute.snapshots"
   | "networking.networks"
   | "networking.subnet-pools"
+  | "networking.address-scopes"
   | "networking.topology"
   | "networking.routers"
   | "networking.ports"
@@ -239,6 +240,18 @@ const definitions: NavigationDestinationDefinition[] = [
     group: "Networking",
     icon: "network",
     keywords: ["neutron", "subnet pool", "ipam", "prefix", "cidr"],
+    catalogIdentities: neutron,
+  },
+  {
+    id: "networking.address-scopes",
+    label: "Address Scopes",
+    description: "Neutron IP address spaces and their associated subnet pools.",
+    href: "/networking/address-scopes",
+    service: "networking",
+    policyService: "network",
+    group: "Networking",
+    icon: "network",
+    keywords: ["neutron", "address scope", "ipam", "subnet pool"],
     catalogIdentities: neutron,
   },
   {

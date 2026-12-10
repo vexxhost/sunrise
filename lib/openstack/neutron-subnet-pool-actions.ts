@@ -7,6 +7,7 @@ import { guardMutationContext } from "@/lib/mutation-context";
 import { mutationErrorForStatus, mutationFailure, type MutationResult } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { extensionSupport } from "./capabilities";
 import {
   discoverNetworkCapabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
@@ -98,7 +99,7 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
       min_prefixlen: minimum, default_prefixlen: defaultLength, max_prefixlen: maximum,
       ...(addressScopeId ? { address_scope_id: addressScopeId } : {}),
     } },
-    invalidates: ["/networking/subnet-pools", "/networking/rbac-policies"],
+    invalidates: ["/networking/subnet-pools", "/networking/rbac-policies", ...(addressScopeId ? [resourceDetailHref("address-scope", addressScopeId)] : [])],
     successMessage: "Subnet pool created.",
     transform: (payload) => {
       const { subnetpool } = response.parse(payload);
