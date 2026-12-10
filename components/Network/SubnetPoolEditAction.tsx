@@ -27,7 +27,7 @@ function fields(pool: SubnetPoolChoice) {
   };
 }
 
-export function SubnetPoolEditAction({ scope, pool }: { scope: NetworkSharingScope; pool: SubnetPoolChoice }) {
+export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: NetworkSharingScope; pool: SubnetPoolChoice; canAddPrefixes: boolean }) {
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -86,6 +86,10 @@ export function SubnetPoolEditAction({ scope, pool }: { scope: NetworkSharingSco
           <DialogHeader>
             <DialogTitle>Edit subnet pool</DialogTitle>
             <DialogDescription>Prefix length limits apply to future allocations. Existing subnets and grants stay unchanged.</DialogDescription>
+            {canAddPrefixes ? <p className="text-sm text-muted-foreground">
+              Use <strong>Add prefixes</strong> to expand the pool. Neutron merges adjacent CIDRs when they form one larger block.
+              {pool.ip_version === 4 ? <> For example, <code>10.10.0.0/16</code> and <code>10.11.0.0/16</code> become <code>10.10.0.0/15</code>.</> : null}
+            </p> : null}
           </DialogHeader>
           <form className="min-w-0 space-y-4" onSubmit={(event) => { event.preventDefault(); submit(); }}>
             <div className="space-y-1.5">
