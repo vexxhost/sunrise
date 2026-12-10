@@ -135,13 +135,24 @@ async function assertNetworkOwner(
 async function assertGrantSupport(scope: NetworkSharingScope, resource: GrantResource) {
   if (resource === "network") return;
   const capabilities = await discoverNetworkCapabilities(scope.regionId);
-  const supported = await {
-    address_group: () => neutronAddressGroupRbacSupported(scope, capabilities),
-    security_group: () => neutronSecurityGroupRbacSupported(capabilities),
-    qos_policy: () => neutronQosRbacSupported(capabilities),
-    address_scope: () => neutronAddressScopeRbacSupported(capabilities),
-    subnetpool: () => neutronSubnetPoolRbacSupported(scope, capabilities),
-  }[resource]();
+  let supported = false;
+  switch (resource) {
+    case "address_group":
+      supported = await neutronAddressGroupRbacSupported(scope, capabilities);
+      break;
+    case "security_group":
+      supported = neutronSecurityGroupRbacSupported(capabilities);
+      break;
+    case "qos_policy":
+      supported = neutronQosRbacSupported(capabilities);
+      break;
+    case "address_scope":
+      supported = neutronAddressScopeRbacSupported(capabilities);
+      break;
+    case "subnetpool":
+      supported = await neutronSubnetPoolRbacSupported(scope, capabilities);
+      break;
+  }
   if (!supported) throw new OpenStackRequestError(404, `${neutronGrantResourceLabels[resource]} sharing is unavailable in this region`);
 }
 

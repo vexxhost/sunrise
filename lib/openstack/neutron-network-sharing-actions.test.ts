@@ -148,6 +148,18 @@ describe("Neutron subnet pool RBAC capability fallback", () => {
     await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", "subnetpool")).resolves.toMatchObject({ ok: false, error: { status: 404 } });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
+
+  it("rejects unsupported resource names before capability discovery or Neutron requests", async () => {
+    const invalidResource = "unsupported-resource" as never;
+    await expect(listOwnedNeutronGrantChoices(scope, invalidResource)).rejects.toThrow("Invalid Neutron grant resource.");
+    await expect(listNeutronResourceProjectShares(scope, networkId, invalidResource)).rejects.toThrow("Invalid Neutron grant resource.");
+    await expect(changeNeutronProjectShare(scope, networkId, grant, "shared", invalidResource)).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    expect(mocks.discoverNetworkCapabilities).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
 });
 
 describe("Neutron QoS policy sharing", () => {
