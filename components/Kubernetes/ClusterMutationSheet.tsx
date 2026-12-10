@@ -19,6 +19,10 @@ import {
   AvailabilityZoneMultiSelect,
   AvailabilityZoneSelect,
 } from "@/components/Kubernetes/AvailabilityZoneSelect";
+import {
+  NetworkPickerLabel,
+  NetworkPickerSelectItem,
+} from "@/components/Network/NetworkPickerLabel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -59,7 +63,10 @@ import {
 } from "@/hooks/queries/useVolumes";
 import { formatFlavorCapacity } from "@/lib/openstack/flavor";
 import { createClusterAction } from "@/lib/openstack/magnum-actions";
-import { normalizeKubernetesVersion } from "@/lib/openstack/magnum-domain";
+import {
+  normalizeKubernetesVersion,
+  resolveMagnumNetworkReference,
+} from "@/lib/openstack/magnum-domain";
 import type { MagnumCluster } from "@/types/openstack";
 
 const INHERIT = "template-default";
@@ -169,7 +176,7 @@ function Field({
   label: string;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-1.5">
       <Label>{label}</Label>
       {children}
       {description ? (
@@ -187,7 +194,7 @@ function ReviewRow({
   value: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-1 border-b py-3 last:border-b-0 sm:grid-cols-[13rem_1fr]">
+    <div className="grid gap-1 border-b py-3 last:border-b-0 sm:grid-cols-[13rem_minmax(0,1fr)]">
       <dt className="text-sm text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-sm font-medium">{value}</dd>
     </div>
@@ -283,10 +290,9 @@ export function ClusterMutationSheet({
       selectedTemplate?.labels?.kubelet_serving_cert_verification_enabled,
       false,
     );
-  const selectedNetwork = networks.find(
-    (network) =>
-      network.id === effectiveFixedNetwork ||
-      network.name === effectiveFixedNetwork,
+  const selectedNetwork = resolveMagnumNetworkReference(
+    networks,
+    effectiveFixedNetwork,
   );
   const networkId = selectedNetwork?.id ?? effectiveFixedNetwork;
   const subnetOptions = subnets
@@ -294,6 +300,9 @@ export function ClusterMutationSheet({
     .sort((left, right) =>
       (left.name || left.cidr).localeCompare(right.name || right.cidr),
     );
+  const selectedFixedSubnet = subnetOptions.find(
+    ({ id }) => id === form.fixedSubnet,
+  );
   const shareNetworkOptions = useMemo(
     () =>
       [...(shareNetworks.data ?? [])].sort((left, right) =>
@@ -518,7 +527,11 @@ export function ClusterMutationSheet({
                     required
                     value={form.clusterTemplateId}
                     onValueChange={(value) =>
-                      update("clusterTemplateId", value)
+                      setForm((current) => ({
+                        ...current,
+                        clusterTemplateId: value,
+                        fixedSubnet: current.fixedNetwork ? current.fixedSubnet : "",
+                      }))
                     }
                   >
                     <SelectTrigger className="w-full">
@@ -713,17 +726,21 @@ export function ClusterMutationSheet({
                           update("fixedSubnet", "");
                         }}
                       >
-                        <SelectTrigger className="w-full">
+                        <SelectTrigger
+                          aria-label="Fixed network override"
+                          className="h-14 min-w-0"
+                        >
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           <SelectItem value={INHERIT}>
                             Template default
                           </SelectItem>
                           {networkOptions.map((network) => (
-                            <SelectItem key={network.id} value={network.id}>
-                              {network.name || network.id}
-                            </SelectItem>
+                            <NetworkPickerSelectItem
+                              key={network.id}
+                              network={network}
+                            />
                           ))}
                         </SelectContent>
                       </Select>
@@ -736,19 +753,25 @@ export function ClusterMutationSheet({
                           update("fixedSubnet", value === INHERIT ? "" : value)
                         }
                       >
-                        <SelectTrigger className="w-full">
+                        <SelectTrigger
+                          aria-label="Fixed subnet override"
+                          className="h-14 min-w-0"
+                        >
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           <SelectItem value={INHERIT}>
                             {effectiveFixedNetwork
                               ? "Network default"
                               : "Template default"}
                           </SelectItem>
                           {subnetOptions.map((subnet) => (
-                            <SelectItem key={subnet.id} value={subnet.id}>
-                              {subnet.name || subnet.cidr} · {subnet.cidr}
-                            </SelectItem>
+                            <NetworkPickerSelectItem
+                              key={subnet.id}
+                              network={subnet}
+                              unnamed="Unnamed subnet"
+                              detail={subnet.cidr}
+                            />
                           ))}
                         </SelectContent>
                       </Select>
@@ -1283,11 +1306,29 @@ export function ClusterMutationSheet({
                   />
                   <ReviewRow
                     label="Fixed network"
-                    value={form.fixedNetwork || "Template default"}
+                    value={
+                      form.fixedNetwork && selectedNetwork ? (
+                        <NetworkPickerLabel network={selectedNetwork} fullId />
+                      ) : (
+                        form.fixedNetwork || "Template default"
+                      )
+                    }
                   />
                   <ReviewRow
                     label="Fixed subnet"
-                    value={form.fixedSubnet || "Template default"}
+                    value={
+                      selectedFixedSubnet ? (
+                        <NetworkPickerLabel
+                          network={selectedFixedSubnet}
+                          unnamed="Unnamed subnet"
+                          detail={selectedFixedSubnet.cidr}
+                          fullId
+                        />
+                      ) : (
+                        form.fixedSubnet ||
+                        (form.fixedNetwork ? "Network default" : "Template default")
+                      )
+                    }
                   />
                   <ReviewRow
                     label="Pod CIDR"
