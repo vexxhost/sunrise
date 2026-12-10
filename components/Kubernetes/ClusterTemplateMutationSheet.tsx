@@ -9,6 +9,10 @@ import {
   AvailabilityZoneMultiSelect,
   AvailabilityZoneSelect,
 } from "@/components/Kubernetes/AvailabilityZoneSelect";
+import {
+  NetworkPickerLabel,
+  NetworkPickerSelectItem,
+} from "@/components/Network/NetworkPickerLabel";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -58,6 +62,7 @@ import { resolveClusterTemplateDnsNameserver } from "@/lib/openstack/magnum-temp
 import {
   isMagnumCompatibleImage,
   normalizeKubernetesVersion,
+  resolveMagnumNetworkReference,
 } from "@/lib/openstack/magnum-domain";
 import { MAGNUM_DRIVER_LABEL_KEYS } from "@/lib/openstack/magnum-labels";
 import type {
@@ -261,10 +266,6 @@ function optionalInteger(value: string) {
   return normalized ? Number(normalized) : undefined;
 }
 
-function optionLabel(name: string | null | undefined, id: string) {
-  return name && name !== id ? `${name} · ${id}` : id;
-}
-
 function Field({
   children,
   description,
@@ -275,7 +276,7 @@ function Field({
   label: string;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-1.5">
       <Label>{label}</Label>
       {children}
       {description ? (
@@ -435,15 +436,17 @@ export function ClusterTemplateMutationSheet({
       ),
     [networks.data],
   );
+  const selectedFixedNetwork = resolveMagnumNetworkReference(
+    networkOptions,
+    form.fixedNetwork,
+  );
+  const fixedNetworkId = selectedFixedNetwork?.id ?? form.fixedNetwork;
   const subnetOptions = useMemo(
     () =>
       (subnets.data ?? [])
-        .filter(
-          (subnet) =>
-            !form.fixedNetwork || subnet.network_id === form.fixedNetwork,
-        )
+        .filter((subnet) => !fixedNetworkId || subnet.network_id === fixedNetworkId)
         .sort((a, b) => (a.name || a.cidr).localeCompare(b.name || b.cidr)),
-    [form.fixedNetwork, subnets.data],
+    [fixedNetworkId, subnets.data],
   );
   const selectedFixedSubnet = (subnets.data ?? []).find(
     (subnet) => subnet.id === form.fixedSubnet,
@@ -624,11 +627,9 @@ export function ClusterTemplateMutationSheet({
   const selectedControlPlaneFlavor = flavorOptions.find(
     ({ id }) => id === form.controlPlaneFlavorId,
   );
-  const selectedExternalNetwork = externalNetworkOptions.find(
-    ({ id }) => id === form.externalNetworkId,
-  );
-  const selectedFixedNetwork = networkOptions.find(
-    ({ id }) => id === form.fixedNetwork,
+  const selectedExternalNetwork = resolveMagnumNetworkReference(
+    externalNetworkOptions,
+    form.externalNetworkId,
   );
   const customLabelKeys = customLabels
     .map(({ key }) => key.trim())
@@ -901,7 +902,7 @@ export function ClusterTemplateMutationSheet({
                   title="OpenStack networks"
                   description="Leave fixed network and subnet unset to let Magnum create a dedicated tenant network."
                 >
-                  <div className="grid gap-4 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <Field
                       label="External network"
                       description="Required by the current Cluster API driver even when the API endpoint is private."
@@ -912,18 +913,22 @@ export function ClusterTemplateMutationSheet({
                           update("externalNetworkId", value)
                         }
                       >
-                        <SelectTrigger className="w-full">
+                        <SelectTrigger
+                          aria-label="External network"
+                          className="h-14 min-w-0"
+                        >
                           <SelectValue placeholder="Select an external network" />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           <CurrentValueOption
                             current={form.externalNetworkId}
                             values={externalNetworkValues}
                           />
                           {externalNetworkOptions.map((network) => (
-                            <SelectItem key={network.id} value={network.id}>
-                              {optionLabel(network.name, network.id)}
-                            </SelectItem>
+                            <NetworkPickerSelectItem
+                              key={network.id}
+                              network={network}
+                            />
                           ))}
                         </SelectContent>
                       </Select>
@@ -951,10 +956,13 @@ export function ClusterTemplateMutationSheet({
                           update("fixedSubnet", "");
                         }}
                       >
-                        <SelectTrigger className="w-full">
+                        <SelectTrigger
+                          aria-label="Fixed network"
+                          className="h-14 min-w-0"
+                        >
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           <SelectItem value="automatic">
                             Create automatically
                           </SelectItem>
@@ -963,9 +971,10 @@ export function ClusterTemplateMutationSheet({
                             values={networkValues}
                           />
                           {networkOptions.map((network) => (
-                            <SelectItem key={network.id} value={network.id}>
-                              {optionLabel(network.name, network.id)}
-                            </SelectItem>
+                            <NetworkPickerSelectItem
+                              key={network.id}
+                              network={network}
+                            />
                           ))}
                         </SelectContent>
                       </Select>
@@ -981,10 +990,13 @@ export function ClusterTemplateMutationSheet({
                           )
                         }
                       >
-                        <SelectTrigger className="w-full">
+                        <SelectTrigger
+                          aria-label="Fixed subnet"
+                          className="h-14 min-w-0"
+                        >
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="w-[var(--radix-select-trigger-width)]">
                           <SelectItem value="automatic">
                             Select automatically
                           </SelectItem>
@@ -993,9 +1005,12 @@ export function ClusterTemplateMutationSheet({
                             values={subnetValues}
                           />
                           {subnetOptions.map((subnet) => (
-                            <SelectItem key={subnet.id} value={subnet.id}>
-                              {subnet.name || subnet.cidr} · {subnet.cidr}
-                            </SelectItem>
+                            <NetworkPickerSelectItem
+                              key={subnet.id}
+                              network={subnet}
+                              unnamed="Unnamed subnet"
+                              detail={subnet.cidr}
+                            />
                           ))}
                         </SelectContent>
                       </Select>
@@ -1675,17 +1690,36 @@ export function ClusterTemplateMutationSheet({
                   <WizardReviewRow
                     label="Fixed network"
                     value={
-                      selectedFixedNetwork?.name ||
-                      form.fixedNetwork ||
-                      "Created automatically"
+                      selectedFixedNetwork ? (
+                        <NetworkPickerLabel network={selectedFixedNetwork} fullId />
+                      ) : (
+                        form.fixedNetwork || "Created automatically"
+                      )
+                    }
+                  />
+                  <WizardReviewRow
+                    label="Fixed subnet"
+                    value={
+                      selectedFixedSubnet ? (
+                        <NetworkPickerLabel
+                          network={selectedFixedSubnet}
+                          unnamed="Unnamed subnet"
+                          detail={selectedFixedSubnet.cidr}
+                          fullId
+                        />
+                      ) : (
+                        form.fixedSubnet || "Automatic"
+                      )
                     }
                   />
                   <WizardReviewRow
                     label="External network"
                     value={
-                      selectedExternalNetwork?.name ||
-                      form.externalNetworkId ||
-                      "Not configured"
+                      selectedExternalNetwork ? (
+                        <NetworkPickerLabel network={selectedExternalNetwork} fullId />
+                      ) : (
+                        form.externalNetworkId || "Not configured"
+                      )
                     }
                   />
                   <WizardReviewRow

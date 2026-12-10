@@ -10,6 +10,7 @@ import {
   magnumClusterInfrastructureId,
   magnumImageDistribution,
   normalizeKubernetesVersion,
+  resolveMagnumNetworkReference,
   serversForNodeGroup,
 } from "@/lib/openstack/magnum-domain";
 import type { Image, MagnumCluster, Server } from "@/types/openstack";
@@ -25,6 +26,30 @@ function cluster(overrides: Partial<MagnumCluster> = {}): MagnumCluster {
 }
 
 describe("Magnum Kubernetes domain helpers", () => {
+  const placementNetworks = [
+    { id: "network-a", name: "shared-network" },
+    { id: "network-b", name: "shared-network" },
+    { id: "network-c", name: "network-a" },
+  ];
+
+  it("prefers an exact network ID over a matching legacy name", () => {
+    expect(resolveMagnumNetworkReference(placementNetworks, "network-a")).toBe(
+      placementNetworks[0],
+    );
+  });
+
+  it("resolves a legacy network name only when it is unique", () => {
+    expect(
+      resolveMagnumNetworkReference(placementNetworks.slice(1), "shared-network"),
+    ).toBe(placementNetworks[1]);
+    expect(
+      resolveMagnumNetworkReference(placementNetworks, "shared-network"),
+    ).toBeUndefined();
+    expect(
+      resolveMagnumNetworkReference(placementNetworks, "missing"),
+    ).toBeUndefined();
+  });
+
   it("accepts only an exact numeric major.minor.patch version", () => {
     expect(KUBERNETES_VERSION_PATTERN.test("1.35.4")).toBe(true);
     expect(KUBERNETES_VERSION_PATTERN.test("v1.35.4")).toBe(false);

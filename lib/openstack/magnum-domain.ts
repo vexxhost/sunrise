@@ -29,6 +29,17 @@ export function isMagnumCompatibleImage(image: Image) {
   return Boolean(magnumImageDistribution(image));
 }
 
+export function resolveMagnumNetworkReference<Network extends { id: string; name: string | null }>(
+  networks: readonly Network[],
+  reference: string | null | undefined,
+) {
+  if (!reference) return undefined;
+  const exact = networks.find(({ id }) => id === reference);
+  if (exact) return exact;
+  const named = networks.filter(({ name }) => name === reference);
+  return named.length === 1 ? named[0] : undefined;
+}
+
 export function clusterKubernetesVersion(cluster: MagnumCluster) {
   return normalizeKubernetesVersion(
     cluster.coe_version ??
