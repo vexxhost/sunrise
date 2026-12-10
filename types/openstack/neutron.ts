@@ -124,6 +124,8 @@ export interface Router {
   project_id: string;
   external_gateway_info: RouterExternalGatewayInfo | null;
   external_gateways?: RouterExternalGatewayInfo[];
+  qos_policy_id?: string | null;
+  qos_network_policy_id?: string | null;
   enable_default_route_bfd?: boolean;
   enable_default_route_ecmp?: boolean;
   routes: HostRoute[];

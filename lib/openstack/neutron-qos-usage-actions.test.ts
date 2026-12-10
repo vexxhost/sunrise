@@ -10,6 +10,9 @@ vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("./capabilities-server", () => ({
   discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
   NEUTRON_QOS_EXTENSION: "qos",
+  NEUTRON_QOS_FLOATING_IP_EXTENSION: "qos-fip",
+  NEUTRON_QOS_FLOATING_IP_NETWORK_POLICY_EXTENSION: "qos-fip-network-policy",
+  NEUTRON_QOS_GATEWAY_IP_EXTENSION: "qos-gateway-ip",
   NEUTRON_QOS_PORT_NETWORK_POLICY_EXTENSION: "qos-port-network-policy",
 }));
 vi.mock("./neutron-policy-resource-choices", () => ({
@@ -57,6 +60,9 @@ describe("Neutron QoS usage", () => {
     ] });
     await expect(listProjectQosUsage(scope, policy)).resolves.toEqual({
       supportsInheritance: true,
+      supportsFloatingIpInheritance: false,
+      floatingIps: null,
+      gateways: null,
       networks: { status: "available", bindings: [{ id: assigned.id, name: assigned.name, kind: "network", binding: "network" }] },
       ports: { status: "available", bindings: [
         { id: direct.id, name: direct.name, kind: "port", binding: "direct" },
@@ -69,6 +75,70 @@ describe("Neutron QoS usage", () => {
       expect(searchParams.get("project_id")).toBe(scope.projectId);
       expect(searchParams.has("qos_policy_id")).toBe(false);
     }
+  });
+
+  it("uses only the effective floating IP and primary gateway policies, including legacy gateway responses", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({
+      discoveryStatus: "available", extensions: ["qos", "qos-fip", "qos-fip-network-policy", "qos-gateway-ip"],
+    });
+    const fip = {
+      id: id(20), project_id: scope.projectId, floating_ip_address: "192.0.2.10",
+      qos_policy_id: null, qos_network_policy_id: policy,
+    };
+    const gateway = {
+      id: id(21), project_id: scope.projectId, name: "primary",
+      qos_policy_id: null, qos_network_policy_id: policy,
+      external_gateway_info: { network_id: id(30), qos_policy_id: null },
+    };
+    const gatewayWith = (qosPolicy: string) => ({ ...gateway.external_gateway_info, qos_policy_id: qosPolicy });
+    mocks.openstackRequest.mockResolvedValueOnce({ networks: [] })
+      .mockResolvedValueOnce({ ports: [] })
+      .mockResolvedValueOnce({ floatingips: [
+        fip,
+        { ...fip, id: id(22), floating_ip_address: "192.0.2.11", qos_policy_id: policy },
+        { ...fip, id: id(23), qos_policy_id: otherPolicy },
+        { ...fip, id: id(24), project_id: foreign },
+      ] }).mockResolvedValueOnce({ routers: [
+        gateway,
+        { ...gateway, id: id(25), qos_policy_id: undefined, qos_network_policy_id: undefined, external_gateway_info: gatewayWith(policy) },
+        { ...gateway, id: id(26), qos_policy_id: otherPolicy, external_gateway_info: gatewayWith(otherPolicy) },
+        { ...gateway, id: id(27), external_gateway_info: null },
+        { ...gateway, id: id(28), qos_policy_id: undefined, qos_network_policy_id: undefined, external_gateway_info: { network_id: id(30) } },
+        { ...gateway, id: id(29), project_id: foreign },
+      ] });
+
+    await expect(listProjectQosUsage(scope, policy)).resolves.toMatchObject({
+      supportsFloatingIpInheritance: true,
+      floatingIps: { status: "available", bindings: [
+        { id: fip.id, name: "192.0.2.10", kind: "floating-ip", binding: "inherited" },
+        { id: id(22), name: "192.0.2.11", kind: "floating-ip", binding: "direct" },
+      ] },
+      gateways: { status: "available", bindings: [
+        { id: gateway.id, name: "primary", kind: "router", binding: "inherited" },
+        { id: id(25), name: "primary", kind: "router", binding: "direct" },
+      ] },
+    });
+    expect(mocks.openstackRequest.mock.calls[2][0].path).toContain(`/v2.0/floatingips?project_id=${scope.projectId}`);
+    expect(mocks.openstackRequest.mock.calls[3][0].path).toContain(`/v2.0/routers?project_id=${scope.projectId}`);
+  });
+
+  it("leaves ambiguous gateway fields unreported and does not infer unavailable floating IP inheritance", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({
+      discoveryStatus: "available", extensions: ["qos", "qos-fip", "qos-gateway-ip"],
+    });
+    mocks.openstackRequest.mockResolvedValueOnce({ networks: [] })
+      .mockResolvedValueOnce({ ports: [] })
+      .mockResolvedValueOnce({ floatingips: [
+        { ...direct, qos_policy_id: null, qos_network_policy_id: policy },
+      ] }).mockResolvedValueOnce({ routers: [
+        { ...direct, qos_network_policy_id: policy, external_gateway_info: { network_id: id(1), qos_policy_id: otherPolicy } },
+      ] });
+    await expect(listProjectQosUsage(scope, policy)).resolves.toMatchObject({
+      supportsFloatingIpInheritance: false,
+      floatingIps: { status: "available", bindings: [] },
+      gateways: { status: "incomplete", bindings: [] },
+    });
+    expect(mocks.openstackRequest.mock.calls[2][0].path).not.toContain("qos_network_policy_id");
   });
 
   it("follows validated continuation markers without trusting the host or query filters", async () => {

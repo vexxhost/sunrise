@@ -10,7 +10,7 @@ import {
 import { FloatingIpPortForwardingSection } from "@/components/Network/FloatingIpPortForwardingSection";
 import { FloatingIpReverseDnsSection } from "@/components/Network/FloatingIpReverseDnsSection";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
-import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
+import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import { Badge } from "@/components/ui/badge";
 import {
   floatingIpQueryOptions,
@@ -91,10 +91,7 @@ export function FloatingIpDetailClient({
       ? ([
           [
             "Direct QoS policy",
-            qosPolicyLabel(
-              qosPolicies.data ?? [],
-              floatingIp.data.qos_policy_id,
-            ),
+            <QosPolicyLink key="direct-qos" policies={qosPolicies.data ?? []} policyId={floatingIp.data.qos_policy_id} />,
           ],
         ] as Array<[string, ReactNode]>)
       : []),
@@ -103,10 +100,12 @@ export function FloatingIpDetailClient({
       ? ([
           [
             "Network QoS policy",
-            qosPolicyLabel(
-              qosPolicies.data ?? [],
-              floatingIp.data.qos_network_policy_id,
-            ),
+            <QosPolicyLink
+              key="network-qos"
+              policies={qosPolicies.data ?? []}
+              policyId={floatingIp.data.qos_network_policy_id}
+              overriddenBy={floatingIp.data.qos_policy_id}
+            />,
           ],
         ] as Array<[string, ReactNode]>)
       : []),
