@@ -3,6 +3,7 @@ import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { QosPolicyDeleteAction } from "@/components/Network/QosPolicyActions";
 import { QosPolicyRules } from "@/components/Network/QosPolicyRules";
+import { QosPolicyUsage } from "@/components/Network/QosPolicyUsage";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -85,6 +86,13 @@ export default async function QosPolicyPage({ params }: { params: Promise<{ id: 
         rules={policy.rules}
         scope={scope}
       />
+      {support.status === "supported" ? (
+        <QosPolicyUsage
+          key={`${regionId}:${projectId}:${id}:usage`}
+          policyId={policy.id}
+          scope={scope}
+        />
+      ) : null}
       {owned && neutronQosRbacSupported(capabilities) ? (
         <NeutronProjectSharing
           key={`${regionId}:${projectId}:${id}:sharing`}
