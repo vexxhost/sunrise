@@ -2,19 +2,15 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
-import { getServicePolicy } from "@/lib/deployment-config";
-import { guardMutationContext } from "@/lib/mutation-context";
 import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
-import { isServiceEnabled } from "@/lib/service-policy";
-import { getSession } from "@/lib/session";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { extensionSupport, type OpenStackServiceCapabilities } from "./capabilities";
 import {
-  discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
-  NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
+  NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_DEFAULT_SUBNET_POOLS_EXTENSION, NEUTRON_REVISION_IF_MATCH_EXTENSION,
+  NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
 } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
-import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
+import { neutronResourceOwnedByProject } from "./neutron-access";
 import type { AddressScopeChoice } from "./neutron-address-scope-model";
 import { readNeutronCatalogPages } from "./neutron-catalog-pagination";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
@@ -22,44 +18,16 @@ import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy
 import { listVerifiedSubnetPoolShares } from "./neutron-rbac-sharing-actions";
 import {
   poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolDeleteSchema, subnetPoolDeletionBlockers, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolPrefixRemovalError,
-  subnetPoolPrefixRemovalSchema, subnetPoolSchema, subnetPoolScopeUpdateSchema, subnetPoolUpdateSchema,
+  subnetPoolPrefixRemovalSchema, subnetPoolScopeUpdateSchema, subnetPoolUpdateSchema,
   type CreateSubnetPoolInput, type DeleteSubnetPoolInput, type RemoveSubnetPoolPrefixInput, type SubnetPoolChoice, type SubnetPoolDeleteCheck,
   type UpdateSubnetPoolInput, type UpdateSubnetPoolScopeInput,
 } from "./neutron-subnet-pool-model";
+import { guardSubnetPoolWrite, readSubnetPool, subnetPoolIdSchema as idSchema, subnetPoolResponse as response, subnetPoolService as service } from "./neutron-subnet-pool-request";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
-const response = z.object({ subnetpool: subnetPoolSchema });
-const idSchema = z.uuid().toLowerCase();
-const service = { serviceName: "neutron", serviceType: "network" } as const;
-
-async function guardSubnetPoolWrite(expected: NetworkSharingScope, actionLabel: string) {
-  const guarded = await guardMutationContext(expected);
-  if (!guarded.ok) return guarded;
-  const { projectId, regionId } = guarded.context.scope;
-  const fail = (status: 403 | 404) => ({ ok: false as const, result: mutationFailure(mutationErrorForStatus(status, actionLabel), guarded.context.scope) });
-  if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId))
-    return fail(404);
-  const scope = { projectId, regionId };
-  const { keystoneProjectRoles } = await getSession();
-  if (!hasNeutronNetworkSharingRole(keystoneProjectRoles)) return fail(403);
-  const capabilities = await discoverNetworkCapabilities(regionId);
-  const support = extensionSupport(capabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION, "Subnet pools");
-  if (support.status !== "supported")
-    return { ok: false as const, result: mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope) };
-  return { ok: true as const, scope, capabilities };
-}
-
 function validationFailure(scope: NetworkSharingScope, message: string) {
   return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
-}
-
-async function readSubnetPool(scope: NetworkSharingScope, id: string) {
-  const { subnetpool } = response.parse(await openstackRequest({
-    ...service, regionId: scope.regionId, path: `/v2.0/subnetpools/${id}`, errorMode: "throw",
-  }));
-  if (subnetpool.id !== id) throw new OpenStackPayloadError("Unexpected subnet pool ID");
-  return subnetpool;
 }
 
 export async function getProjectSubnetPool(scope: NetworkSharingScope, rawId: string) {
