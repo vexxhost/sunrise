@@ -9,6 +9,7 @@ import {
   octaviaTagsFromDrafts,
   type OctaviaTagDraft,
 } from "@/components/LoadBalancer/OctaviaTags";
+import { VipSubnetLabel } from "@/components/LoadBalancer/VipSubnetLabel";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { AvailabilityZoneSelect } from "@/components/OpenStack/AvailabilityZoneSelect";
@@ -283,14 +284,14 @@ export function LoadBalancerCreateAction({
                   value={description}
                 />
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
+              <div className="min-w-0 space-y-1.5 sm:col-span-2">
                 <Label htmlFor="load-balancer-subnet">VIP subnet</Label>
                 <Select
                   disabled={pending || subnets.isLoading || noVisibleSubnets}
                   onValueChange={setVipSubnetId}
                   value={selectedSubnet?.id ?? ""}
                 >
-                  <SelectTrigger id="load-balancer-subnet" className="w-full">
+                  <SelectTrigger id="load-balancer-subnet" className="h-16 min-w-0">
                     <SelectValue
                       placeholder={
                         subnets.isLoading
@@ -299,15 +300,14 @@ export function LoadBalancerCreateAction({
                       }
                     />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-[var(--radix-select-trigger-width)]">
                     {subnetOptions.map((subnet) => {
-                      const networkName =
-                        networkNames.get(subnet.network_id) ||
-                        subnet.network_id;
+                      const networkName = networkNames.get(subnet.network_id);
                       return (
-                        <SelectItem key={subnet.id} value={subnet.id}>
-                          {networkName} / {subnet.name || "Unnamed subnet"} (
-                          {subnet.cidr})
+                        <SelectItem key={subnet.id} value={subnet.id}
+                          textValue={`${networkName || subnet.network_id} / ${subnet.name || "Unnamed subnet"} (${subnet.cidr})`}
+                          className="[&>span:last-child]:min-w-0 [&>span:last-child]:w-full">
+                          <VipSubnetLabel subnet={subnet} networkName={networkName} />
                         </SelectItem>
                       );
                     })}
