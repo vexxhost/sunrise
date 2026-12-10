@@ -218,6 +218,12 @@ export default async function NetworkingPage() {
                 description: "Manage IP prefixes available for subnet allocation.",
               },
               {
+                name: "Address Scopes",
+                href: "/networking/address-scopes",
+                icon: Waypoints,
+                description: "Organize subnet pools into shared IPv4 or IPv6 address spaces.",
+              },
+              {
                 name: "Security groups",
                 href: "/networking/security-groups",
                 icon: Shield,

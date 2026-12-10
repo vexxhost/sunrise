@@ -31,6 +31,7 @@ const linkKinds = new Map<string, ResourceDetailKind>([
   ["network", "network"],
   ["security_group", "security-group"],
   ["address_group", "address-group"],
+  ["address_scope", "address-scope"],
   ["qos_policy", "qos-policy"],
   ["subnetpool", "subnet-pool"],
 ]);

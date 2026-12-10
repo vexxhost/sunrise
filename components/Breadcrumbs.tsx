@@ -58,6 +58,7 @@ const serviceNames: Record<string, string> = {
   "key-pairs": "Key Pairs",
   "security-groups": "Security Groups",
   "address-groups": "Address Groups",
+  "address-scopes": "Address Scopes",
   "qos-policies": "QoS Policies",
   "subnet-pools": "Subnet Pools",
   "rbac-policies": "RBAC Policies",

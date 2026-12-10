@@ -4,6 +4,7 @@ import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharin
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { extensionSupport } from "@/lib/openstack/capabilities";
@@ -14,6 +15,7 @@ import { listAddressScopeChoices } from "@/lib/openstack/neutron-policy-resource
 import { getProjectSubnetPool } from "@/lib/openstack/neutron-subnet-pool-actions";
 import type { SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
 import { OpenStackRequestError } from "@/lib/openstack/request";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
 
 export default async function SubnetPoolPage({ params }: { params: Promise<{ id: string }> }) {
@@ -51,7 +53,9 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
     ["Default pool", pool.is_default === undefined ? "Not reported" : pool.is_default ? "Yes" : "No"],
     ["Address scope", pool.address_scope_id ? (
       <div key="scope" className="space-y-1">
-        {addressScope?.name ? <span className="block">{addressScope.name}</span> : null}
+        {addressScope ? <ResourceLink href={resourceDetailHref("address-scope", addressScope.id)} prefetch={false} className="block [overflow-wrap:anywhere]">
+          {addressScope.name || "Unnamed address scope"}
+        </ResourceLink> : null}
         <ValueWithCopy value={pool.address_scope_id} label="Copy address scope ID" />
       </div>
     ) : pool.address_scope_id === null ? "None" : "Not reported"],
@@ -95,7 +99,8 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
           </ul>
         ) : <p className="text-sm text-muted-foreground">{pool.prefixes ? "No prefixes configured." : "Neutron did not report prefixes."}</p>}
       </section>
-      {sharingSupported ? <NeutronProjectSharing scope={scope} resource="subnetpool" resourceId={pool.id} resourceName={pool.name} canManage={canManage} /> : null}
+      {sharingSupported ? <NeutronProjectSharing scope={scope} resource="subnetpool" resourceId={pool.id} resourceName={pool.name} canManage={canManage}
+        grantHint={pool.address_scope_id ? "The selected project must already have access to this pool's address scope." : undefined} /> : null}
     </div>
   );
 }

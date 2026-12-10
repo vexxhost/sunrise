@@ -35,6 +35,7 @@ export function NeutronProjectSharing({
   resourceName,
   access: requestedAccess = "shared",
   canManage = true,
+  grantHint,
 }: {
   scope: NetworkSharingScope;
   resource: NeutronGrantResource;
@@ -42,6 +43,7 @@ export function NeutronProjectSharing({
   resourceName?: string;
   access?: NetworkProjectAccess;
   canManage?: boolean;
+  grantHint?: string;
 }) {
   const { projects } = useCloudContext();
   const queryClient = useQueryClient();
@@ -143,7 +145,7 @@ export function NeutronProjectSharing({
       ? query.data?.sharedWithAll
         ? "All projects already have gateway access. This adds an explicit grant without restricting all-project access."
         : "Allow the selected project to use this network for router gateways. If the network is internal, Neutron marks it external. This does not configure an uplink."
-      : grantDescriptions[resource]
+      : [grantDescriptions[resource], grantHint].filter(Boolean).join(" ")
     : gateway
       ? `Remove the gateway grant for ${revokeTarget}. Other grants may still allow access. If this is the last gateway grant, Neutron marks the network internal.`
       : `Remove the grant for ${revokeTarget}. Other grants may still allow access.`;

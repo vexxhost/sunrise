@@ -86,12 +86,12 @@ describe("navigation destinations", () => {
     );
   });
 
-  it("makes Subnet Pools discoverable by IPAM and hides it when Networking is disabled", () => {
-    const pool = buildNavigationDestinations(null, "RegionOne").find(({ id }) => id === "networking.subnet-pools");
-    expect(pool).toMatchObject({ href: "/networking/subnet-pools", service: "networking" });
-    expect(commandPaletteFilter(pool?.keywords.join(" ") ?? "", "ipam")).toBeGreaterThan(0);
+  it.each(["subnet-pools", "address-scopes"])("makes %s discoverable by IPAM and hides it when Networking is disabled", (page) => {
+    const destination = buildNavigationDestinations(null, "RegionOne").find(({ id }) => id === `networking.${page}`);
+    expect(destination).toMatchObject({ href: `/networking/${page}`, service: "networking" });
+    expect(commandPaletteFilter(destination?.keywords.join(" ") ?? "", "ipam")).toBeGreaterThan(0);
     const disabled = buildNavigationDestinations(null, "RegionOne", parseServicePolicy({ disabledServices: "network" }));
-    expect(disabled).not.toContainEqual(expect.objectContaining({ id: "networking.subnet-pools" }));
+    expect(disabled).not.toContainEqual(expect.objectContaining({ id: `networking.${page}` }));
   });
 
   it("removes disabled services and S3-only pages in Swift mode", () => {
