@@ -15,7 +15,7 @@ vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStack
 vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 
-import { createAddressScope, deleteAddressScope, listProjectAddressScopeNetworks, renameAddressScope } from "./neutron-address-scope-actions";
+import { createAddressScope, deleteAddressScope, listNetworkAddressScopeReferences, listProjectAddressScopeNetworks, renameAddressScope } from "./neutron-address-scope-actions";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const foreign = "22222222333344448555666666666666";
@@ -25,6 +25,49 @@ const endpoint = `/v2.0/address-scopes/${resource.id}`;
 function session(role = "member") {
   mocks.getSession.mockResolvedValue({ ...scope, keystoneProjectToken: "scoped-token", keystoneProjectRoles: [{ id: "role", name: role }] });
 }
+
+describe("Network address scope references", () => {
+  const first = "08f18629-4ab8-4394-90f0-dcf66123bd01";
+  const second = "52ecd461-4713-40ae-aab3-b7238453c065";
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["address-scope"] });
+  });
+
+  it("requests only exact network IDs and returns only the reported scope fields", async () => {
+    mocks.openstackRequest.mockResolvedValue({ networks: [
+      { id: first, ipv4_address_scope: null, ipv6_address_scope: resource.id, name: "Do not return the name" },
+      { id: second, ipv6_address_scope: resource.id },
+    ] });
+
+    await expect(listNetworkAddressScopeReferences(scope, [first, first.toUpperCase()])).resolves.toEqual([
+      { id: first, ipv4_address_scope: null, ipv6_address_scope: resource.id },
+    ]);
+    expect(mocks.openstackRequest).toHaveBeenCalledOnce();
+    const url = new URL(mocks.openstackRequest.mock.calls[0][0].path, "https://neutron.invalid");
+    expect(url.pathname).toBe("/v2.0/networks");
+    expect(url.searchParams.getAll("id")).toEqual([first]);
+    expect(url.searchParams.getAll("fields")).toEqual(["id", "ipv4_address_scope", "ipv6_address_scope"]);
+  });
+
+  it("does not turn a missing network or missing scope field into an unscoped network", async () => {
+    mocks.openstackRequest.mockResolvedValue({ networks: [{ id: first, ipv4_address_scope: null }] });
+    await expect(listNetworkAddressScopeReferences(scope, [first, second])).resolves.toEqual([
+      { id: first, ipv4_address_scope: null, ipv6_address_scope: undefined },
+    ]);
+  });
+
+  it("does not read networks for a changed scope, invalid ID, or unsupported deployment", async () => {
+    await expect(listNetworkAddressScopeReferences({ ...scope, projectId: foreign }, [first])).rejects.toThrow();
+    await expect(listNetworkAddressScopeReferences(scope, ["invalid"])).rejects.toThrow();
+    mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: [] });
+    await expect(listNetworkAddressScopeReferences(scope, [first])).resolves.toEqual([]);
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+});
 
 describe("Address scope network inventory", () => {
   const first = { id: "08f18629-4ab8-4394-90f0-dcf66123bd01", name: "First network", project_id: scope.projectId };
