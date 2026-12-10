@@ -8,13 +8,15 @@ import { mutationErrorForStatus, mutationFailure, type MutationResult } from "@/
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { extensionSupport } from "./capabilities";
-import { discoverNetworkCapabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
+import {
+  discoverNetworkCapabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION,
+} from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
 import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
 import {
-  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolSchema, subnetPoolUpdateSchema,
+  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolPrefixError, subnetPoolPrefixListSchema, subnetPoolSchema, subnetPoolUpdateSchema,
   type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput,
 } from "./neutron-subnet-pool-model";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
@@ -154,6 +156,43 @@ export async function updateSubnetPool(expected: NetworkSharingScope, rawId: str
       },
     });
     return !result.ok && result.error.status === 412 ? conflict(result.error) : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError)
+      return mutationFailure(mutationErrorForStatus(error.status, actionLabel), scope);
+    return mutationFailure({ code: "service-error", message: "Could not verify the subnet pool. Refresh before retrying.", retryable: true }, scope);
+  }
+}
+
+export async function addSubnetPoolPrefixes(expected: NetworkSharingScope, rawId: string, prefixes: string[]): Promise<MutationResult<null>> {
+  const actionLabel = "add prefixes to this subnet pool";
+  const guarded = await guardSubnetPoolWrite(expected, actionLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const support = extensionSupport(capabilities, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION, "Adding subnet pool prefixes");
+  if (support.status !== "supported")
+    return mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope);
+  const id = idSchema.safeParse(rawId);
+  const parsed = subnetPoolPrefixListSchema.safeParse(prefixes);
+  if (!id.success || !parsed.success) return validationFailure(scope, "Enter between 1 and 64 valid pool prefixes.");
+
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
+    for (const [index, prefix] of parsed.data.entries()) {
+      const error = subnetPoolPrefixError(prefix, pool.ip_version);
+      if (error) return validationFailure(scope, `Prefix ${index + 1}: ${error}`);
+    }
+    return await executeOpenStackMutation({
+      ...service, scope, actionLabel, method: "PUT", path: `/v2.0/subnetpools/${pool.id}/add_prefixes`,
+      body: { prefixes: [...new Set(parsed.data)] },
+      invalidates: ["/networking/subnet-pools", `/networking/subnet-pools/${pool.id}`],
+      successMessage: "Subnet pool prefixes saved.",
+      transform: (payload) => {
+        z.object({ prefixes: z.array(z.string()).min(1) }).parse(payload);
+        return null;
+      },
+    });
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError)

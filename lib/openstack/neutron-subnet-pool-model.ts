@@ -4,6 +4,7 @@ import { getCidrPrefixLength, getCidrValidationError } from "@/lib/network-addre
 const id = z.uuid().toLowerCase();
 const family = z.union([z.literal(4), z.literal(6)]);
 const length = z.number().int().min(0).max(128);
+export const subnetPoolPrefixListSchema = z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64);
 // Neutron can serialize prefix lengths as decimal strings.
 const wireLength = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(length);
 
@@ -47,12 +48,11 @@ export function poolLengthBoundsError({ minimum, defaultLength, maximum }: { min
 
 export const subnetPoolCreateSchema = editableFields.extend({
   ipVersion: family,
-  prefixes: z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64),
+  prefixes: subnetPoolPrefixListSchema,
   addressScopeId: id.optional(),
 }).superRefine((value, context) => {
   for (const [index, prefix] of value.prefixes.entries()) {
-    const error = !/^[\da-f:.]+\/\d+$/i.test(prefix)
-      ? `Enter a valid IPv${value.ipVersion} CIDR.` : getCidrValidationError(prefix, value.ipVersion);
+    const error = subnetPoolPrefixError(prefix, value.ipVersion);
     if (error) context.addIssue({ code: "custom", message: `Prefix ${index + 1}: ${error}`, path: ["prefixes", index] });
   }
   const error = poolLengthBoundsError(value, value.ipVersion);
@@ -62,6 +62,10 @@ export const subnetPoolCreateSchema = editableFields.extend({
 export type SubnetPoolChoice = z.output<typeof subnetPoolSchema>;
 export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
 export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
+
+export function subnetPoolPrefixError(prefix: string, ipVersion: 4 | 6) {
+  return !/^[\da-f:.]+\/\d+$/i.test(prefix) ? `Enter a valid IPv${ipVersion} CIDR.` : getCidrValidationError(prefix, ipVersion);
+}
 
 export function poolLengthDefaults(prefixes: string[], ipVersion: 4 | 6) {
   const maximum = ipVersion === 4 ? 32 : 128;

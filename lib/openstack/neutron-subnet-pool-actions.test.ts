@@ -11,12 +11,13 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePo
 vi.mock("./capabilities-server", () => ({
   discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
   NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation", NEUTRON_REVISION_IF_MATCH_EXTENSION: "revision-if-match",
+  NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION: "subnetpool-prefix-ops",
 }));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
 vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices, listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 
-import { createSubnetPool, getProjectSubnetPool, updateSubnetPool } from "./neutron-subnet-pool-actions";
+import { addSubnetPoolPrefixes, createSubnetPool, getProjectSubnetPool, updateSubnetPool } from "./neutron-subnet-pool-actions";
 import { poolLengthDefaults } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -159,6 +160,30 @@ describe("Read and edit Neutron subnet pools", () => {
     for (const changes of [{ is_default: true }, { shared: true }, { prefixes: [] }, { addressScopeId }, {}]) {
       await expect(updateSubnetPool(scope, poolId, { changes } as never)).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
     }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("appends only the submitted prefixes through the native extension and accepts canonical merges", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "subnetpool-prefix-ops"] });
+    await expect(addSubnetPoolPrefixes(scope, poolId, [" 198.51.100.0/25 ", "198.51.100.128/25", "198.51.100.0/25"])).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/v2.0/subnetpools/${poolId}/add_prefixes`, method: "PUT",
+      body: { prefixes: ["198.51.100.0/25", "198.51.100.128/25"] },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ prefixes: [...wire.prefixes, "198.51.100.0/24"] })).toBeNull();
+    expect(() => transform({})).toThrow();
+  });
+
+  it("rejects adding prefixes when unsupported, invalid, or the pool belongs to another project", async () => {
+    const prefixes = ["198.51.100.0/24"];
+    await expect(addSubnetPoolPrefixes(scope, poolId, prefixes)).resolves.toMatchObject({ ok: false, error: { code: "service-unavailable" } });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "subnetpool-prefix-ops"] });
+    await expect(addSubnetPoolPrefixes(scope, poolId, [])).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    await expect(addSubnetPoolPrefixes(scope, poolId, ["2001:db8::/48"])).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("IPv4") } });
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, project_id: foreign } });
+    await expect(addSubnetPoolPrefixes(scope, poolId, prefixes)).resolves.toMatchObject({ ok: false, error: { status: 403 } });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 });

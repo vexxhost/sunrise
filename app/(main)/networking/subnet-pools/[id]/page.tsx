@@ -1,12 +1,13 @@
 import { GitBranch } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
+import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Badge } from "@/components/ui/badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { extensionSupport } from "@/lib/openstack/capabilities";
-import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "@/lib/openstack/capabilities-server";
+import { discoverNetworkCapabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION } from "@/lib/openstack/capabilities-server";
 import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { neutronSubnetPoolRbacSupported } from "@/lib/openstack/neutron-ipam-rbac-support";
 import { listAddressScopeChoices } from "@/lib/openstack/neutron-policy-resource-choices";
@@ -33,6 +34,7 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
   }
   const owned = neutronResourceOwnedByProject(pool, projectId);
   const canManage = owned && hasNeutronNetworkSharingRole(keystoneProjectRoles);
+  const canAddPrefixes = canManage && extensionSupport(capabilities, NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION, "Adding subnet pool prefixes").status === "supported";
   const [sharingSupported, addressScope] = await Promise.all([
     owned && neutronSubnetPoolRbacSupported(scope, capabilities),
     pool.address_scope_id && extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported"
@@ -83,7 +85,10 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
         </dl>
       </section>
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold">Pool prefixes</h2>
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">Pool prefixes</h2>
+          {canAddPrefixes ? <SubnetPoolAddPrefixesAction key={`${regionId}:${projectId}:${pool.id}:prefixes`} scope={scope} poolId={pool.id} ipVersion={pool.ip_version} /> : null}
+        </header>
         {pool.prefixes?.length ? (
           <ul className="divide-y rounded-md border">
             {pool.prefixes.map((prefix) => <li className="px-3 py-1.5" key={prefix}><ValueWithCopy value={prefix} label={`Copy prefix ${prefix}`} /></li>)}

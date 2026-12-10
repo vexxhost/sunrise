@@ -38,6 +38,7 @@ export const NEUTRON_RBAC_ADDRESS_GROUP_EXTENSION = "rbac-address-group";
 export const NEUTRON_ADDRESS_SCOPE_EXTENSION = "address-scope";
 export const NEUTRON_RBAC_ADDRESS_SCOPE_EXTENSION = "rbac-address-scope";
 export const NEUTRON_SUBNET_ALLOCATION_EXTENSION = "subnet_allocation";
+export const NEUTRON_SUBNET_POOL_PREFIX_OPS_EXTENSION = "subnetpool-prefix-ops";
 export const NEUTRON_RBAC_SUBNET_POOL_EXTENSION = "rbac-subnetpool";
 export const NEUTRON_RBAC_SECURITY_GROUPS_EXTENSION = "rbac-security-groups";
 export const NEUTRON_RBAC_POLICIES_EXTENSION = "rbac-policies";
