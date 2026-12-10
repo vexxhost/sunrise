@@ -1,6 +1,7 @@
 "use client";
 
 import { Label } from "@/components/ui/label";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   Select,
   SelectContent,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/select";
 import { NetworkPickerLabel } from "@/components/Network/NetworkPickerLabel";
 import type { QosPolicyChoice } from "@/lib/openstack/neutron-policy-resource-choices";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export const QOS_POLICY_CLOUD_DEFAULT = "__cloud-default__";
 export const QOS_POLICY_NONE = "__none__";
@@ -48,6 +50,27 @@ export function qosPolicyLabel(
   if (!policyId) return "None";
   const policy = policies.find((candidate) => candidate.id === policyId);
   return policy?.name || policyId;
+}
+
+export function QosPolicyLink({
+  policies,
+  policyId,
+}: {
+  policies: QosPolicyChoice[];
+  policyId: string | null | undefined;
+}) {
+  if (!policyId) return "None";
+  const policy = policies.find(({ id }) => id === policyId);
+  if (!policy) return <code className="[overflow-wrap:anywhere]">{policyId}</code>;
+  return (
+    <ResourceLink
+      href={resourceDetailHref("qos-policy", policy.id)}
+      className="[overflow-wrap:anywhere]"
+      prefetch={false}
+    >
+      {policy.name || policy.id}
+    </ResourceLink>
+  );
 }
 
 export function QosPolicySelect({

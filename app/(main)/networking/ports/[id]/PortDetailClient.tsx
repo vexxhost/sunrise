@@ -6,7 +6,7 @@ import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
-import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
+import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import { Badge } from "@/components/ui/badge";
 import {
   networkQueryOptions,
@@ -218,20 +218,22 @@ export function PortDetailClient({
           {qosSupport.status !== "unsupported" || port.data.qos_policy_id ? (
             <DetailRow
               label="Direct QoS policy"
-              value={qosPolicyLabel(
-                qosPolicies.data ?? [],
-                port.data.qos_policy_id,
-              )}
+              value={<QosPolicyLink policies={qosPolicies.data ?? []} policyId={port.data.qos_policy_id} />}
             />
           ) : null}
           {qosNetworkPolicySupport.status !== "unsupported" ||
           port.data.qos_network_policy_id ? (
             <DetailRow
               label="Network QoS policy"
-              value={qosPolicyLabel(
-                qosPolicies.data ?? [],
-                port.data.qos_network_policy_id,
-              )}
+              value={
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <QosPolicyLink policies={qosPolicies.data ?? []} policyId={port.data.qos_network_policy_id} />
+                  {port.data.qos_network_policy_id && port.data.qos_policy_id &&
+                    port.data.qos_network_policy_id !== port.data.qos_policy_id ? (
+                      <Badge variant="outline">Overridden</Badge>
+                    ) : null}
+                </span>
+              }
             />
           ) : null}
           <DetailRow label="MAC address" value={port.data.mac_address} />

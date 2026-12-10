@@ -8,7 +8,7 @@ import { NetworkDetailActions } from "@/components/Network/NetworkDetailActions"
 import { NetworkIpAvailabilitySection } from "@/components/Network/NetworkIpAvailabilitySection";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
-import { qosPolicyLabel } from "@/components/Network/QosPolicySelect";
+import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import { SubnetDetailActions } from "@/components/Network/SubnetDetailActions";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -157,10 +157,7 @@ export function NetworkDetailClient({
         : ([
             [
               "QoS policy",
-              qosPolicyLabel(
-                qosPolicies.data ?? [],
-                network.data.qos_policy_id,
-              ),
+              <QosPolicyLink key="qos-policy" policies={qosPolicies.data ?? []} policyId={network.data.qos_policy_id} />,
             ],
           ] as Array<[string, React.ReactNode]>)),
       ...(!showProjectSharing
