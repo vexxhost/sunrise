@@ -39,6 +39,13 @@ export const subnetPoolUpdateSchema = z.strictObject({
   revision: z.number().int().nonnegative().optional(),
 });
 
+export const subnetPoolScopeUpdateSchema = z.strictObject({
+  addressScopeId: id.nullable(),
+  previousScopeId: id.nullable(),
+  revision: z.number().int().nonnegative().optional(),
+  acknowledgeRoutingImpact: z.literal(true),
+});
+
 export function poolLengthBoundsError({ minimum, defaultLength, maximum }: { minimum: number; defaultLength: number; maximum: number }, ipVersion: 4 | 6) {
   const maxLength = ipVersion === 4 ? 32 : 128;
   return [minimum, defaultLength, maximum].some((value) => !Number.isInteger(value) || value < 0 || value > maxLength) ||
@@ -62,6 +69,7 @@ export const subnetPoolCreateSchema = editableFields.extend({
 export type SubnetPoolChoice = z.output<typeof subnetPoolSchema>;
 export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
 export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
+export type UpdateSubnetPoolScopeInput = z.input<typeof subnetPoolScopeUpdateSchema>;
 
 export function subnetPoolPrefixError(prefix: string, ipVersion: 4 | 6) {
   return !/^[\da-f:.]+\/\d+$/i.test(prefix) ? `Enter a valid IPv${ipVersion} CIDR.` : getCidrValidationError(prefix, ipVersion);
