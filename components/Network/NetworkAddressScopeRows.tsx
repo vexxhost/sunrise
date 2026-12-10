@@ -9,13 +9,15 @@ export function networkAddressScopeRows({
   supported,
   scopes,
   loading,
+  families = [4, 6],
 }: {
   network: Pick<Network, "ipv4_address_scope" | "ipv6_address_scope">;
   supported: boolean;
   scopes: readonly AddressScopeChoice[] | undefined;
   loading: boolean;
+  families?: readonly (4 | 6)[];
 }): Array<[string, ReactNode]> {
-  return ([4, 6] as const).flatMap((ipVersion) => {
+  return families.flatMap((ipVersion) => {
     const scopeId = network[`ipv${ipVersion}_address_scope`];
     if (!supported && !scopeId) return [];
 

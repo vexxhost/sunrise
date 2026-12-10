@@ -14,6 +14,7 @@ import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server"
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import {
   discoverNetworkCapabilities,
+  NEUTRON_ADDRESS_SCOPE_EXTENSION,
   NEUTRON_ATOMIC_EXTRA_ROUTE_EXTENSION,
   NEUTRON_ENABLE_DEFAULT_ROUTE_BFD_EXTENSION,
   NEUTRON_ENABLE_DEFAULT_ROUTE_ECMP_EXTENSION,
@@ -33,6 +34,9 @@ export default async function Page({
   const [{ id }, session] = await Promise.all([params, getSession()]);
   if (!session.projectId || !session.regionId) return null;
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
+  const addressScopesSupportedPromise = capabilitiesPromise.then((capabilities) =>
+    extensionSupport(capabilities, NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes").status === "supported",
+  );
   const routeSupportPromise = capabilitiesPromise.then((capabilities) =>
     extensionSupport(
       capabilities,
@@ -135,6 +139,7 @@ export default async function Page({
   ]);
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
   const [
+    addressScopesSupported,
     availabilityZoneSupport,
     defaultRouteBfdSupport,
     defaultRouteEcmpSupport,
@@ -143,6 +148,7 @@ export default async function Page({
     routeSupport,
     tagSupport,
   ] = await Promise.all([
+    addressScopesSupportedPromise,
     availabilityZoneSupportPromise,
     defaultRouteBfdSupportPromise,
     defaultRouteEcmpSupportPromise,
@@ -157,6 +163,7 @@ export default async function Page({
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <RouterDetailClient
         id={id}
+        addressScopesSupported={addressScopesSupported}
         availabilityZoneSupport={availabilityZoneSupport}
         canManageAdminOnlyRouterSettings={canManageAdminOnlyRouterSettings}
         conntrackHelperSupport={conntrackHelperSupport}

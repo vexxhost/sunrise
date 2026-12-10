@@ -31,34 +31,65 @@ const networkScopeFields = z.object({
   ipv6_address_scope: addressScopeIdSchema.nullish(),
 });
 const networksResponse = z.object({ networks: z.array(networkScopeFields), networks_links: z.unknown().optional() });
+const networkScopeIds = z.array(networkScopeFields.shape.id).max(500);
 
 export type AddressScopeNetwork = { id: string; name: string | null };
+export type NetworkAddressScopeReference = Pick<z.output<typeof networkScopeFields>, "id" | "ipv4_address_scope" | "ipv6_address_scope">;
 
-export async function listProjectAddressScopeNetworks(expected: NetworkSharingScope, rawId: string): Promise<{
-  networks: AddressScopeNetwork[];
-  incomplete: boolean;
-}> {
+async function requireNetworkingScope(expected: NetworkSharingScope): Promise<NetworkSharingScope> {
   const guarded = await guardMutationContext(expected);
   if (!guarded.ok) throw new Error(guarded.result.error.message);
   const { projectId, regionId } = guarded.context.scope;
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId))
     throw new OpenStackRequestError(404, "Networking is unavailable");
+  return { projectId, regionId };
+}
+
+function readNetworkScopeRows(regionId: string, query: URLSearchParams) {
+  const path = "/v2.0/networks";
+  return readNeutronCatalogPages(path, query, async (pageQuery) => {
+    const { networks: rows, networks_links: links } = networksResponse.parse(await openstackRequest({
+      ...service, regionId, path: `${path}?${pageQuery}`, errorMode: "throw",
+    }));
+    return { rows, links };
+  });
+}
+
+export async function listNetworkAddressScopeReferences(expected: NetworkSharingScope, networkIds: string[]): Promise<NetworkAddressScopeReference[]> {
+  const { regionId } = await requireNetworkingScope(expected);
+  const ids = [...new Set(networkScopeIds.parse(networkIds))];
+  if (!ids.length) return [];
+  const support = extensionSupport(await discoverNetworkCapabilities(regionId), NEUTRON_ADDRESS_SCOPE_EXTENSION, "Address scopes");
+  if (support.status !== "supported") return [];
+
+  const networks = new Map<string, NetworkAddressScopeReference>();
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const batch = new Set(ids.slice(offset, offset + 50));
+    const query = new URLSearchParams();
+    for (const field of ["id", "ipv4_address_scope", "ipv6_address_scope"]) query.append("fields", field);
+    for (const id of batch) query.append("id", id);
+    for (const { id, ipv4_address_scope, ipv6_address_scope } of await readNetworkScopeRows(regionId, query)) {
+      if (batch.has(id)) networks.set(id, { id, ipv4_address_scope, ipv6_address_scope });
+    }
+  }
+  return [...networks.values()];
+}
+
+export async function listProjectAddressScopeNetworks(expected: NetworkSharingScope, rawId: string): Promise<{
+  networks: AddressScopeNetwork[];
+  incomplete: boolean;
+}> {
+  const { projectId, regionId } = await requireNetworkingScope(expected);
   const id = addressScopeIdSchema.safeParse(rawId);
   if (!id.success) throw new OpenStackRequestError(404, "Address scope not found");
   const [resource] = await listAddressScopeChoices({ projectId, regionId }, id.data);
   if (resource?.id !== id.data) throw new OpenStackRequestError(404, "Address scope not visible to the active project");
 
   const scopeField = resource.ip_version === 4 ? "ipv4_address_scope" : "ipv6_address_scope";
-  const path = "/v2.0/networks";
   // Neutron projects the effective scope but does not support filtering networks by it.
   const query = new URLSearchParams({ project_id: projectId });
   for (const field of ["id", "name", "project_id", "tenant_id", scopeField]) query.append("fields", field);
-  const rows = await readNeutronCatalogPages(path, query, async (pageQuery) => {
-    const { networks: rows, networks_links: links } = networksResponse.parse(await openstackRequest({
-      ...service, regionId, path: `${path}?${pageQuery}`, errorMode: "throw",
-    }));
-    return { rows, links };
-  });
+  const rows = await readNetworkScopeRows(regionId, query);
   const networks = new Map<string, AddressScopeNetwork>();
   let incomplete = false;
   for (const row of rows) {
