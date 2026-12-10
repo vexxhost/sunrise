@@ -8,39 +8,77 @@ import { mutationErrorForStatus, mutationFailure, type MutationResult } from "@/
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
 import { extensionSupport } from "./capabilities";
-import { discoverNetworkCapabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
+import { discoverNetworkCapabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, NEUTRON_SUBNET_ALLOCATION_EXTENSION } from "./capabilities-server";
 import { executeOpenStackMutation } from "./mutations";
 import { hasNeutronNetworkSharingRole, neutronResourceOwnedByProject } from "./neutron-access";
 import type { NetworkSharingScope } from "./neutron-network-sharing";
-import { listAddressScopeChoices } from "./neutron-policy-resource-choices";
-import { subnetPoolCreateSchema, subnetPoolSchema, type CreateSubnetPoolInput, type SubnetPoolChoice } from "./neutron-subnet-pool-model";
+import { listAddressScopeChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
+import {
+  poolLengthBoundsError, subnetPoolCreateSchema, subnetPoolSchema, subnetPoolUpdateSchema,
+  type CreateSubnetPoolInput, type SubnetPoolChoice, type UpdateSubnetPoolInput,
+} from "./neutron-subnet-pool-model";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
+import { openstackRequest } from "./request-server";
 
 const response = z.object({ subnetpool: subnetPoolSchema });
+const idSchema = z.uuid().toLowerCase();
+const service = { serviceName: "neutron", serviceType: "network" } as const;
 
-export async function createSubnetPool(expected: NetworkSharingScope, input: CreateSubnetPoolInput): Promise<MutationResult<SubnetPoolChoice>> {
+async function guardSubnetPoolWrite(expected: NetworkSharingScope, actionLabel: string) {
   const guarded = await guardMutationContext(expected);
-  if (!guarded.ok) return guarded.result;
+  if (!guarded.ok) return guarded;
   const { projectId, regionId } = guarded.context.scope;
-  const validation = (message: string) => mutationFailure({ code: "validation-failed", message, retryable: false }, guarded.context.scope);
-  const parsed = subnetPoolCreateSchema.safeParse(input);
-  if (!parsed.success) return validation(parsed.error.issues[0]?.message ?? "Enter valid subnet pool settings.");
-  const actionLabel = "create a subnet pool";
+  const fail = (status: 403 | 404) => ({ ok: false as const, result: mutationFailure(mutationErrorForStatus(status, actionLabel), guarded.context.scope) });
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId))
-    return mutationFailure(mutationErrorForStatus(404, actionLabel), guarded.context.scope);
+    return fail(404);
   const scope = { projectId, regionId };
   const { keystoneProjectRoles } = await getSession();
-  if (!hasNeutronNetworkSharingRole(keystoneProjectRoles)) return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
-  const support = extensionSupport(await discoverNetworkCapabilities(regionId), NEUTRON_SUBNET_ALLOCATION_EXTENSION, "Subnet pools");
+  if (!hasNeutronNetworkSharingRole(keystoneProjectRoles)) return fail(403);
+  const capabilities = await discoverNetworkCapabilities(regionId);
+  const support = extensionSupport(capabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION, "Subnet pools");
   if (support.status !== "supported")
-    return mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope);
+    return { ok: false as const, result: mutationFailure({ code: "service-unavailable", message: support.message, retryable: support.status === "unknown" }, scope) };
+  return { ok: true as const, scope, capabilities };
+}
+
+function validationFailure(scope: NetworkSharingScope, message: string) {
+  return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
+}
+
+async function readSubnetPool(scope: NetworkSharingScope, id: string) {
+  const { subnetpool } = response.parse(await openstackRequest({
+    ...service, regionId: scope.regionId, path: `/v2.0/subnetpools/${id}`, errorMode: "throw",
+  }));
+  if (subnetpool.id !== id) throw new OpenStackPayloadError("Unexpected subnet pool ID");
+  return subnetpool;
+}
+
+export async function getProjectSubnetPool(scope: NetworkSharingScope, rawId: string) {
+  const id = idSchema.safeParse(rawId);
+  if (!id.success) throw new OpenStackRequestError(404, "Subnet pool not found");
+  const [choice] = await listSubnetPoolChoices(scope, id.data);
+  if (choice?.id !== id.data) throw new OpenStackRequestError(404, "Subnet pool not visible to the active project");
+  const pool = await readSubnetPool(scope, id.data);
+  const owner = choice.project_id ?? choice.tenant_id;
+  if (!owner || !neutronResourceOwnedByProject(choice, owner) || !neutronResourceOwnedByProject(pool, owner))
+    throw new OpenStackPayloadError("Could not verify the subnet pool owner");
+  return pool;
+}
+
+export async function createSubnetPool(expected: NetworkSharingScope, input: CreateSubnetPoolInput): Promise<MutationResult<SubnetPoolChoice>> {
+  const actionLabel = "create a subnet pool";
+  const guarded = await guardSubnetPoolWrite(expected, actionLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope } = guarded;
+  const parsed = subnetPoolCreateSchema.safeParse(input);
+  if (!parsed.success) return validationFailure(scope, parsed.error.issues[0]?.message ?? "Enter valid subnet pool settings.");
 
   const { name, description, ipVersion, prefixes, minimum, defaultLength, maximum, addressScopeId } = parsed.data;
   if (addressScopeId) {
     try {
       const [addressScope] = await listAddressScopeChoices(scope, addressScopeId);
-      if (addressScope?.id !== addressScopeId) return validation("This address scope is no longer available to the active project.");
-      if (addressScope.ip_version !== ipVersion) return validation(`Choose an IPv${ipVersion} address scope.`);
+      if (addressScope?.id !== addressScopeId) return validationFailure(scope, "This address scope is no longer available to the active project.");
+      if (addressScope.ip_version !== ipVersion) return validationFailure(scope, `Choose an IPv${ipVersion} address scope.`);
     } catch (error) {
       unstable_rethrow(error);
       if (error instanceof OpenStackRequestError)
@@ -50,7 +88,7 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
   }
 
   return executeOpenStackMutation({
-    serviceName: "neutron", serviceType: "network", scope, actionLabel,
+    ...service, scope, actionLabel,
     path: "/v2.0/subnetpools", method: "POST",
     // Neutron infers the IP family from the prefixes and defaults to private and non-default.
     body: { subnetpool: {
@@ -62,10 +100,64 @@ export async function createSubnetPool(expected: NetworkSharingScope, input: Cre
     successMessage: "Subnet pool created.",
     transform: (payload) => {
       const { subnetpool } = response.parse(payload);
-      if (!neutronResourceOwnedByProject(subnetpool, projectId) || subnetpool.shared || subnetpool.is_default ||
+      if (!neutronResourceOwnedByProject(subnetpool, scope.projectId) || subnetpool.shared || subnetpool.is_default ||
         subnetpool.ip_version !== ipVersion || (subnetpool.address_scope_id ?? null) !== (addressScopeId ?? null))
         throw new OpenStackPayloadError("Unexpected subnet pool ownership, access, or address scope");
       return subnetpool;
     },
   });
+}
+
+export async function updateSubnetPool(expected: NetworkSharingScope, rawId: string, input: UpdateSubnetPoolInput): Promise<MutationResult<SubnetPoolChoice>> {
+  const actionLabel = "edit this subnet pool";
+  const guarded = await guardSubnetPoolWrite(expected, actionLabel);
+  if (!guarded.ok) return guarded.result;
+  const { scope, capabilities } = guarded;
+  const id = idSchema.safeParse(rawId);
+  const parsed = subnetPoolUpdateSchema.safeParse(input);
+  if (!id.success || !parsed.success) return validationFailure(scope, "Enter valid subnet pool changes.");
+  const { changes, revision } = parsed.data;
+  const conflict = (error = mutationErrorForStatus(412, actionLabel)) => mutationFailure({
+    ...error, message: "This subnet pool changed while you were editing it. Refresh before saving again.",
+  }, scope);
+
+  try {
+    const pool = await readSubnetPool(scope, id.data);
+    if (!neutronResourceOwnedByProject(pool, scope.projectId)) return mutationFailure(mutationErrorForStatus(403, actionLabel), scope);
+    if (revision !== undefined && pool.revision_number !== undefined && revision !== pool.revision_number) return conflict();
+    const boundsError = poolLengthBoundsError({
+      minimum: changes.minimum ?? pool.min_prefixlen,
+      defaultLength: changes.defaultLength ?? pool.default_prefixlen,
+      maximum: changes.maximum ?? pool.max_prefixlen,
+    }, pool.ip_version);
+    if (boundsError) return validationFailure(scope, boundsError);
+
+    const useRevision = revision !== undefined && revision === pool.revision_number &&
+      extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
+    const result = await executeOpenStackMutation({
+      ...service, scope, actionLabel, path: `/v2.0/subnetpools/${pool.id}`, method: "PUT",
+      ...(useRevision ? { headers: { "If-Match": `"revision_number=${revision}"` } } : {}),
+      body: { subnetpool: {
+        ...(changes.name !== undefined ? { name: changes.name } : {}),
+        ...(changes.description !== undefined ? { description: changes.description } : {}),
+        ...(changes.minimum !== undefined ? { min_prefixlen: changes.minimum } : {}),
+        ...(changes.defaultLength !== undefined ? { default_prefixlen: changes.defaultLength } : {}),
+        ...(changes.maximum !== undefined ? { max_prefixlen: changes.maximum } : {}),
+      } },
+      invalidates: ["/networking/subnet-pools", `/networking/subnet-pools/${pool.id}`, "/networking/rbac-policies"],
+      successMessage: "Subnet pool updated.",
+      transform: (payload) => {
+        const { subnetpool } = response.parse(payload);
+        if (subnetpool.id !== pool.id || !neutronResourceOwnedByProject(subnetpool, scope.projectId))
+          throw new OpenStackPayloadError("Unexpected subnet pool ID or ownership");
+        return subnetpool;
+      },
+    });
+    return !result.ok && result.error.status === 412 ? conflict(result.error) : result;
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError)
+      return mutationFailure(mutationErrorForStatus(error.status, actionLabel), scope);
+    return mutationFailure({ code: "service-error", message: "Could not verify the subnet pool. Refresh before retrying.", retryable: true }, scope);
+  }
 }

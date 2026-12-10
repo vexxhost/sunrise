@@ -18,19 +18,36 @@ export const subnetPoolSchema = z.object({
   max_prefixlen: wireLength,
   address_scope_id: id.nullish(),
   prefixes: z.array(z.string()).optional(),
+  description: z.string().nullish(),
+  revision_number: z.number().int().nonnegative().optional(),
   shared: z.boolean().optional(),
   is_default: z.boolean().optional(),
 }).refine((pool) => pool.min_prefixlen <= pool.default_prefixlen &&
   pool.default_prefixlen <= pool.max_prefixlen && pool.max_prefixlen <= (pool.ip_version === 4 ? 32 : 128));
 
-export const subnetPoolCreateSchema = z.strictObject({
+const editableFields = z.strictObject({
   name: z.string().trim().min(1, "Enter a pool name.").max(255),
   description: z.string().trim().max(255).optional(),
-  ipVersion: family,
-  prefixes: z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64),
   minimum: length,
   defaultLength: length,
   maximum: length,
+});
+
+export const subnetPoolUpdateSchema = z.strictObject({
+  changes: editableFields.partial().refine((changes) => Object.values(changes).some((value) => value !== undefined), "Change at least one field."),
+  revision: z.number().int().nonnegative().optional(),
+});
+
+export function poolLengthBoundsError({ minimum, defaultLength, maximum }: { minimum: number; defaultLength: number; maximum: number }, ipVersion: 4 | 6) {
+  const maxLength = ipVersion === 4 ? 32 : 128;
+  return [minimum, defaultLength, maximum].some((value) => !Number.isInteger(value) || value < 0 || value > maxLength) ||
+    minimum > defaultLength || defaultLength > maximum
+    ? `Use prefix lengths from 0 to ${maxLength} with minimum ≤ default ≤ maximum.` : null;
+}
+
+export const subnetPoolCreateSchema = editableFields.extend({
+  ipVersion: family,
+  prefixes: z.array(z.string().trim().min(1).max(64)).min(1, "Enter at least one pool prefix.").max(64),
   addressScopeId: id.optional(),
 }).superRefine((value, context) => {
   for (const [index, prefix] of value.prefixes.entries()) {
@@ -38,14 +55,13 @@ export const subnetPoolCreateSchema = z.strictObject({
       ? `Enter a valid IPv${value.ipVersion} CIDR.` : getCidrValidationError(prefix, value.ipVersion);
     if (error) context.addIssue({ code: "custom", message: `Prefix ${index + 1}: ${error}`, path: ["prefixes", index] });
   }
-  const maxLength = value.ipVersion === 4 ? 32 : 128;
-  if (value.minimum > value.defaultLength || value.defaultLength > value.maximum || value.maximum > maxLength) {
-    context.addIssue({ code: "custom", message: `Use prefix lengths from 0 to ${maxLength} with minimum ≤ default ≤ maximum.`, path: ["maximum"] });
-  }
+  const error = poolLengthBoundsError(value, value.ipVersion);
+  if (error) context.addIssue({ code: "custom", message: error, path: ["maximum"] });
 }).transform((value) => ({ ...value, prefixes: [...new Set(value.prefixes)] }));
 
 export type SubnetPoolChoice = z.output<typeof subnetPoolSchema>;
 export type CreateSubnetPoolInput = z.input<typeof subnetPoolCreateSchema>;
+export type UpdateSubnetPoolInput = z.input<typeof subnetPoolUpdateSchema>;
 
 export function poolLengthDefaults(prefixes: string[], ipVersion: 4 | 6) {
   const maximum = ipVersion === 4 ? 32 : 128;

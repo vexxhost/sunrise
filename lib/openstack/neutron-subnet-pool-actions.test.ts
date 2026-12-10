@@ -4,14 +4,19 @@ import { defaultServicePolicy } from "@/lib/service-policy";
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(), getServicePolicy: vi.fn(), discoverNetworkCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(), listAddressScopeChoices: vi.fn(),
+  listSubnetPoolChoices: vi.fn(), openstackRequest: vi.fn(),
 }));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: mocks.getServicePolicy }));
-vi.mock("./capabilities-server", () => ({ discoverNetworkCapabilities: mocks.discoverNetworkCapabilities, NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation" }));
+vi.mock("./capabilities-server", () => ({
+  discoverNetworkCapabilities: mocks.discoverNetworkCapabilities,
+  NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation", NEUTRON_REVISION_IF_MATCH_EXTENSION: "revision-if-match",
+}));
 vi.mock("./mutations", () => ({ executeOpenStackMutation: mocks.executeOpenStackMutation }));
-vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices }));
+vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: mocks.listAddressScopeChoices, listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
+vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 
-import { createSubnetPool } from "./neutron-subnet-pool-actions";
+import { createSubnetPool, getProjectSubnetPool, updateSubnetPool } from "./neutron-subnet-pool-actions";
 import { poolLengthDefaults } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -87,5 +92,73 @@ describe("Create Neutron subnet pool", () => {
   it("suggests the widest supplied prefix in the selected family", () => {
     expect(poolLengthDefaults(["192.0.2.0/28", "198.51.100.0/26", "2001:db8::/32"], 4)).toEqual({ minimum: 26, defaultLength: 26, maximum: 32 });
     expect(poolLengthDefaults(["2001:db8::/48"], 6)).toEqual({ minimum: 48, defaultLength: 48, maximum: 128 });
+  });
+});
+
+describe("Read and edit Neutron subnet pools", () => {
+  const saved = { ...wire, description: "Current description", revision_number: 4, address_scope_id: addressScopeId };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session();
+    mocks.getServicePolicy.mockReturnValue(defaultServicePolicy);
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "revision-if-match"] });
+    mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+    mocks.openstackRequest.mockResolvedValue({ subnetpool: saved });
+  });
+
+  it("only reads the selected pool if visible in the active project catalog, including shared pools", async () => {
+    mocks.listSubnetPoolChoices.mockResolvedValueOnce([]);
+    await expect(getProjectSubnetPool(scope, poolId)).rejects.toMatchObject({ status: 404 });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    const shared = { ...saved, project_id: foreign };
+    mocks.listSubnetPoolChoices.mockResolvedValueOnce([shared]);
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: shared });
+    await expect(getProjectSubnetPool(scope, poolId)).resolves.toMatchObject({ project_id: foreign, description: saved.description });
+    expect(mocks.listSubnetPoolChoices).toHaveBeenLastCalledWith(scope, poolId);
+    mocks.listSubnetPoolChoices.mockResolvedValueOnce([shared]);
+    await expect(getProjectSubnetPool(scope, poolId)).rejects.toThrow("Could not verify the subnet pool owner");
+  });
+
+  it("conditionally writes only changed fields and checks the updated pool identity", async () => {
+    await expect(updateSubnetPool(scope, poolId, { changes: { name: " renamed ", description: " ", defaultLength: 27 }, revision: 4 })).resolves.toMatchObject({ ok: true });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/v2.0/subnetpools/${poolId}`, method: "PUT", headers: { "If-Match": '"revision_number=4"' },
+      body: { subnetpool: { name: "renamed", description: "", default_prefixlen: 27 } },
+    }));
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(() => transform({ subnetpool: { ...saved, id: addressScopeId } })).toThrow();
+    expect(() => transform({ subnetpool: { ...saved, project_id: foreign } })).toThrow();
+  });
+
+  it("rejects stale input before PUT and preserves Neutron's conditional conflict without retrying", async () => {
+    const changes = { minimum: 25, maximum: 27 };
+    await expect(updateSubnetPool(scope, poolId, { changes, revision: 3 })).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({ ok: false, error: { status: 412, requestId: "req-conflict" } });
+    await expect(updateSubnetPool(scope, poolId, { changes, revision: 4 })).resolves.toMatchObject({
+      ok: false, error: { status: 412, requestId: "req-conflict", message: expect.stringContaining("changed while") },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates partial bounds against the current pool and does not send unsupported revision headers", async () => {
+    await expect(updateSubnetPool(scope, poolId, { changes: { maximum: 25 } })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    await expect(updateSubnetPool(scope, poolId, { changes: { maximum: 33 } })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: ["subnet_allocation"] });
+    await updateSubnetPool(scope, poolId, { changes: { maximum: 30 }, revision: 4 });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0]).not.toHaveProperty("headers");
+  });
+
+  it("rejects editing a recipient pool or changing separate pool properties", async () => {
+    session("admin");
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: { ...saved, project_id: foreign } });
+    await expect(updateSubnetPool(scope, poolId, { changes: { name: "not ours" } })).resolves.toMatchObject({ ok: false, error: { status: 403 } });
+    for (const changes of [{ is_default: true }, { shared: true }, { prefixes: [] }, { addressScopeId }, {}]) {
+      await expect(updateSubnetPool(scope, poolId, { changes } as never)).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 });
