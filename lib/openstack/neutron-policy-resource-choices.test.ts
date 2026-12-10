@@ -13,9 +13,11 @@ vi.mock("./capabilities-server", () => ({
   NEUTRON_RBAC_SECURITY_GROUPS_EXTENSION: "rbac-security-groups",
   NEUTRON_SECURITY_GROUP_EXTENSION: "security-group",
   NEUTRON_QOS_EXTENSION: "qos",
+  NEUTRON_SUBNET_ALLOCATION_EXTENSION: "subnet_allocation",
+  NEUTRON_RBAC_SUBNET_POOL_EXTENSION: "rbac-subnetpool",
 }));
 
-import { listPortSecurityGroupChoices, listQosPolicyChoices } from "./neutron-policy-resource-choices";
+import { listPortSecurityGroupChoices, listQosPolicyChoices, listSubnetPoolChoices } from "./neutron-policy-resource-choices";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
 const owner = "22222222333344448555666666666666";
@@ -40,6 +42,57 @@ function useRole(name: string) {
     keystoneProjectRoles: [{ id: "role", name }],
   });
 }
+
+describe("subnet pool choices", () => {
+  const metadata = { ip_version: 4, min_prefixlen: 24, default_prefixlen: 26, max_prefixlen: 28, address_scope_id: null };
+  const pool = { ...owned, ...metadata };
+  const recipientPool = { ...shared, ...metadata };
+  const publicPool = { ...global, ...metadata };
+  const hiddenPool = { ...other, ...metadata };
+  const grant = { ...policy, object_type: "subnetpool" };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    useRole("admin");
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "rbac-policies", "rbac-subnetpool"] });
+  });
+
+  it("includes owned, targeted, and wildcard pools while excluding unrelated admin-visible rows", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      subnetpools: [{ ...pool, min_prefixlen: "24", default_prefixlen: "26", max_prefixlen: "28" }, hiddenPool],
+    })
+      .mockResolvedValueOnce({ rbac_policies: [grant, { ...grant, object_id: hiddenPool.id, target_project: unrelated }] })
+      .mockResolvedValueOnce({ rbac_policies: [{ ...grant, object_id: publicPool.id, target_tenant: "*" }] })
+      .mockResolvedValueOnce({ subnetpools: [recipientPool, publicPool, hiddenPool] });
+    await expect(listSubnetPoolChoices(scope)).resolves.toEqual([pool, recipientPool, publicPool]);
+    const query = new URL(mocks.openstackRequest.mock.calls[0][0].path, "https://neutron.invalid");
+    expect(query.searchParams.getAll("fields")).toEqual(expect.arrayContaining(Object.keys(metadata)));
+    expect(query.searchParams.get("project_id")).toBe(scope.projectId);
+  });
+
+  it("supports the typed probe in older OVN and does not widen exact pool verification", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValue({ discoveryStatus: "available", extensions: ["subnet_allocation", "rbac-policies"] });
+    mocks.openstackRequest.mockResolvedValueOnce({ rbac_policies: [] }).mockResolvedValueOnce({ subnetpools: [] })
+      .mockResolvedValueOnce({ rbac_policies: [grant] }).mockResolvedValueOnce({ rbac_policies: [] })
+      .mockResolvedValueOnce({ subnetpools: [recipientPool, hiddenPool] });
+    await expect(listSubnetPoolChoices(scope, shared.id)).resolves.toEqual([recipientPool]);
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      path: expect.stringContaining("object_type=subnetpool&fields=object_type"),
+    }));
+    const query = new URL(mocks.openstackRequest.mock.calls[2][0].path, "https://neutron.invalid");
+    expect(query.searchParams.get("object_id")).toBe(shared.id);
+  });
+
+  it("requires subnet allocation support and rejects invalid family bounds", async () => {
+    mocks.discoverNetworkCapabilities.mockResolvedValueOnce({ discoveryStatus: "available", extensions: [] });
+    await expect(listSubnetPoolChoices(scope)).rejects.toMatchObject({ status: 404 });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpools: [{ ...pool, max_prefixlen: 40 }] });
+    await expect(listSubnetPoolChoices(scope)).rejects.toThrow();
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpools: [{ ...pool, default_prefixlen: "26.5" }] });
+    await expect(listSubnetPoolChoices(scope)).rejects.toThrow();
+  });
+});
 
 describe("port security group choices", () => {
   beforeEach(() => {

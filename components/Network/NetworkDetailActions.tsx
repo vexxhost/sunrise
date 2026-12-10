@@ -10,6 +10,7 @@ import { MutationConfirmationDialog } from "@/components/mutations/MutationConfi
 import { IPv6ConfigurationField } from "@/components/Network/IPv6ConfigurationField";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { SubnetAddressFields } from "@/components/Network/SubnetAddressFields";
+import { SubnetPoolFields } from "@/components/Network/SubnetPoolFields";
 import {
   changedQosPolicyIdFromSelection,
   QosPolicySelect,
@@ -43,15 +44,17 @@ import {
 } from "@/lib/openstack/neutron-actions";
 import { getCidrValidationError } from "@/lib/network-address";
 import { usesIpv6AutoAddressing } from "@/lib/openstack/neutron-ipv6";
+import { subnetPoolMatchesNetwork, subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
 import type {
   AllocationPool,
   HostRoute,
   IPv6ConfigurationMode,
   Network,
+  Subnet,
 } from "@/types/openstack";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
-import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
+import { qosPoliciesQueryOptions, subnetPoolsQueryOptions } from "@/hooks/queries/useNetworks";
 
 interface NetworkDetailActionsProps {
   dnsIntegrationSupport: OpenStackFeatureSupport;
@@ -62,6 +65,8 @@ interface NetworkDetailActionsProps {
   projectId: string;
   regionId: string;
   subnetDnsPublishSupport: OpenStackFeatureSupport;
+  subnetPoolAllocationSupported: boolean;
+  subnets: Subnet[];
 }
 
 export function NetworkDetailActions({
@@ -73,6 +78,8 @@ export function NetworkDetailActions({
   projectId,
   regionId,
   subnetDnsPublishSupport,
+  subnetPoolAllocationSupported,
+  subnets,
 }: NetworkDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -101,6 +108,10 @@ export function NetworkDetailActions({
   );
   const [subnetName, setSubnetName] = useState("");
   const [cidr, setCidr] = useState("");
+  const [source, setSource] = useState<"manual" | "pool">("manual");
+  const [subnetPoolId, setSubnetPoolId] = useState("");
+  const [prefix, setPrefix] = useState("");
+  const fromPool = subnetPoolAllocationSupported && source === "pool";
   const [ipVersion, setIpVersion] = useState<4 | 6>(4);
   const [gatewayIp, setGatewayIp] = useState("");
   const [disableGateway, setDisableGateway] = useState(false);
@@ -114,6 +125,17 @@ export function NetworkDetailActions({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled: dialog === "edit" && qosAvailable,
   });
+  const poolChoices = useQuery({
+    ...subnetPoolsQueryOptions({ regionId, projectId }),
+    enabled: dialog === "subnet" && fromPool,
+  });
+  const pools = (poolChoices.data ?? []).filter((pool) => subnetPoolMatchesNetwork(pool, network, subnets, ipVersion));
+  const selectedPool = pools.find((pool) => pool.id === subnetPoolId);
+  const prefixLength = prefix ? (/^\d+$/.test(prefix) ? Number(prefix) : NaN) : undefined;
+  const prefixError = selectedPool ? subnetPoolPrefixLengthError(selectedPool, prefixLength ?? selectedPool.default_prefixlen, ipv6Mode) : null;
+  const cidrError = getCidrValidationError(cidr, ipVersion, {
+    require64: ipVersion === 6 && usesIpv6AutoAddressing(ipv6Mode),
+  });
   const subnetQuota = useProjectQuotaImpact({
     enabled: dialog === "subnet",
     projectId,
@@ -121,6 +143,9 @@ export function NetworkDetailActions({
     requests: [{ metricId: "subnet", requested: 1 }],
     serviceId: "network",
   });
+  const validSubnet = subnetName.trim() && (fromPool
+    ? selectedPool && !prefixError && poolChoices.isSuccess && !poolChoices.isFetching
+    : cidr.trim() && !cidrError) && subnetQuota.issues.length === 0;
 
   const openDialog = (next: typeof dialog) => {
     setError(null);
@@ -136,6 +161,9 @@ export function NetworkDetailActions({
     if (next === "subnet") {
       setSubnetName("");
       setCidr("");
+      setSource("manual");
+      setSubnetPoolId("");
+      setPrefix("");
       setIpVersion(4);
       setGatewayIp("");
       setDisableGateway(false);
@@ -192,6 +220,8 @@ export function NetworkDetailActions({
   };
   const submitSubnet = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (pending || !validSubnet) return;
+    setError(null);
     startTransition(async () => {
       const result = await createSubnetAction(
         { projectId, regionId },
@@ -199,15 +229,15 @@ export function NetworkDetailActions({
           networkId: network.id,
           name: subnetName,
           description: "",
-          cidr,
+          ...(fromPool ? { subnetPoolId: selectedPool?.id, prefixLength } : { cidr }),
           ipVersion,
-          gatewayIp: gatewayIp || undefined,
+          gatewayIp: !fromPool && gatewayIp ? gatewayIp : undefined,
           disableGateway,
           enableDhcp,
           dnsPublishFixedIp:
             subnetDnsPublishAvailable && dnsPublishFixedIp ? true : undefined,
           ipv6Mode,
-          allocationPools: allocationPools.length ? allocationPools : undefined,
+          allocationPools: !fromPool && allocationPools.length ? allocationPools : undefined,
           dnsNameservers: dnsNameservers.length ? dnsNameservers : undefined,
           hostRoutes: hostRoutes.length ? hostRoutes : undefined,
         },
@@ -220,9 +250,6 @@ export function NetworkDetailActions({
       await refresh();
     });
   };
-  const cidrError = getCidrValidationError(cidr, ipVersion, {
-    require64: ipVersion === 6 && usesIpv6AutoAddressing(ipv6Mode),
-  });
   const confirmDelete = () => {
     startTransition(async () => {
       const result = await deleteNetworkAction(
@@ -425,14 +452,14 @@ export function NetworkDetailActions({
         open={dialog === "subnet"}
         onOpenChange={(open) => !open && setDialog(null)}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submitSubnet}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+          <form className="min-w-0 space-y-5" onSubmit={submitSubnet}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <GitBranch className="size-5" />
                 Add subnet
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="[overflow-wrap:anywhere]">
                 Define an IPv4 or IPv6 address space on{" "}
                 {network.name || network.id}.
               </DialogDescription>
@@ -457,6 +484,8 @@ export function NetworkDetailActions({
                   onValueChange={(value) => {
                     const nextVersion = value === "6" ? 6 : 4;
                     setIpVersion(nextVersion);
+                    setSubnetPoolId("");
+                    setPrefix("");
                     if (nextVersion === 4) setIpv6Mode("none");
                   }}
                 >
@@ -469,7 +498,34 @@ export function NetworkDetailActions({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1.5">
+              {subnetPoolAllocationSupported ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="subnet-address-source">Address source</Label>
+                  <Select value={source} disabled={pending} onValueChange={(value: typeof source) => { setSource(value); setError(null); }}>
+                    <SelectTrigger id="subnet-address-source" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="manual">Manual CIDR</SelectItem>
+                      <SelectItem value="pool">Subnet pool</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              {fromPool ? (
+                <SubnetPoolFields
+                  pools={pools}
+                  selected={selectedPool}
+                  ipVersion={ipVersion}
+                  prefix={prefix}
+                  prefixError={prefixError}
+                  disabled={pending}
+                  loading={poolChoices.isFetching}
+                  failed={poolChoices.isError}
+                  onSelect={(id) => { setSubnetPoolId(id); setPrefix(""); setError(null); }}
+                  onPrefixChange={setPrefix}
+                  onRetry={() => void poolChoices.refetch()}
+                />
+              ) : (
+              <div className={subnetPoolAllocationSupported ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}>
                 <Label htmlFor="subnet-cidr">CIDR</Label>
                 <Input
                   id="subnet-cidr"
@@ -493,7 +549,8 @@ export function NetworkDetailActions({
                   </p>
                 ) : null}
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
+              )}
+              {!fromPool ? <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="subnet-gateway">Gateway IP</Label>
                 <Input
                   id="subnet-gateway"
@@ -502,7 +559,7 @@ export function NetworkDetailActions({
                   disabled={pending || disableGateway}
                   onChange={(event) => setGatewayIp(event.target.value)}
                 />
-              </div>
+              </div> : null}
               <label className="flex items-start gap-3 rounded-md border p-3 sm:col-span-2">
                 <Checkbox
                   checked={disableGateway}
@@ -575,6 +632,7 @@ export function NetworkDetailActions({
                 hostRoutes={hostRoutes}
                 disabled={pending}
                 ipVersion={ipVersion}
+                showAllocationPools={!fromPool}
                 onAllocationPoolsChange={setAllocationPools}
                 onDnsNameserversChange={setDnsNameservers}
                 onHostRoutesChange={setHostRoutes}
@@ -608,15 +666,10 @@ export function NetworkDetailActions({
               </Button>
               <Button
                 type="submit"
-                disabled={
-                  pending ||
-                  !subnetName.trim() ||
-                  !cidr.trim() ||
-                  Boolean(cidrError) ||
-                  subnetQuota.issues.length > 0
-                }
+                disabled={!validSubnet}
+                loading={pending}
               >
-                {pending ? "Creating" : "Add subnet"}
+                Add subnet
               </Button>
             </DialogFooter>
           </form>

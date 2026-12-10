@@ -52,7 +52,9 @@ import {
 import { getAllowedAddressPairMulticastErrors } from "@/lib/openstack/neutron-allowed-address-pairs";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { assertOwnedNeutronAddressGroup } from "@/lib/openstack/neutron-address-group-ownership";
+import { listSubnetPoolChoices } from "@/lib/openstack/neutron-policy-resource-choices";
 import { assertOwnedNeutronSecurityGroup, neutronSecurityGroupForRule } from "@/lib/openstack/neutron-security-group-ownership";
+import { subnetPoolPrefixLengthError } from "@/lib/openstack/neutron-subnet-pool-allocation";
 import {
   NEUTRON_PORT_HARDWARE_OFFLOAD_TYPES,
   NEUTRON_PORT_NUMA_AFFINITY_POLICIES,
@@ -285,7 +287,7 @@ type SubnetAddressingValue = {
 };
 
 type IPv6ConfigurationValue = {
-  cidr: string;
+  cidr?: string;
   enableDhcp: boolean;
   ipVersion: 4 | 6;
   ipv6Mode:
@@ -348,6 +350,7 @@ function validateIpv6Configuration(
   if (
     value.ipVersion === 6 &&
     usesIpv6AutoAddressing(value.ipv6Mode) &&
+    value.cidr !== undefined &&
     getCidrPrefixLength(value.cidr) !== 64
   ) {
     context.addIssue({
@@ -387,7 +390,9 @@ const subnetCreateSchema = z
     networkId: resourceId,
     name,
     description,
-    cidr,
+    cidr: cidr.optional(),
+    subnetPoolId: z.uuid().toLowerCase().optional(),
+    prefixLength: z.number().int().min(0).max(128).optional(),
     ipVersion: z.union([z.literal(4), z.literal(6)]),
     gatewayIp: optionalIpAddress,
     disableGateway: z.boolean().default(false),
@@ -399,7 +404,15 @@ const subnetCreateSchema = z
     hostRoutes,
   })
   .superRefine((value, context) => {
-    if (isIP(value.cidr.split("/")[0] ?? "") !== value.ipVersion) {
+    if (value.subnetPoolId) {
+      if (value.cidr !== undefined || value.gatewayIp !== undefined || value.allocationPools !== undefined) {
+        context.addIssue({
+          code: "custom", message: "Automatic subnet pool allocation does not accept a CIDR, gateway IP, or allocation ranges.", path: ["subnetPoolId"],
+        });
+      }
+    } else if (value.prefixLength !== undefined || !value.cidr) {
+      context.addIssue({ code: "custom", message: "Enter a CIDR or choose a subnet pool.", path: ["cidr"] });
+    } else if (isIP(value.cidr.split("/")[0] ?? "") !== value.ipVersion) {
       context.addIssue({
         code: "custom",
         message: `The CIDR must use IPv${value.ipVersion}.`,
@@ -987,6 +1000,33 @@ export async function createSubnetAction(
         ]),
   ]);
   if (unsupported) return unsupported;
+  let addressing: { cidr?: string; subnetpool_id?: string; prefixlen?: number } = { cidr: value.cidr };
+  if (value.subnetPoolId) {
+    const guarded = await guardMutationContext(scope);
+    if (!guarded.ok) return guarded.result;
+    const { projectId, regionId } = guarded.context.scope;
+    if (!regionId) return mutationFailure(mutationErrorForStatus(404, "allocate from a subnet pool"), scope);
+    const validation = (message: string) => mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
+    try {
+      const { network } = subnetPoolNetworkSchema.parse(await openstackRequest({
+        ...NEUTRON_SERVICE, regionId, path: `/v2.0/networks/${encodeURIComponent(value.networkId)}`, errorMode: "throw",
+      }));
+      if (network.id !== value.networkId || !neutronResourceOwnedByProject(network, projectId))
+        return mutationFailure(mutationErrorForStatus(403, "add subnets to this network"), scope);
+      const [pool] = await listSubnetPoolChoices({ projectId, regionId }, value.subnetPoolId);
+      if (pool?.id !== value.subnetPoolId) return validation("This subnet pool is no longer available to the active project.");
+      if (pool.ip_version !== value.ipVersion) return validation(`Choose an IPv${value.ipVersion} subnet pool.`);
+      const prefixLength = value.prefixLength ?? pool.default_prefixlen;
+      const prefixError = subnetPoolPrefixLengthError(pool, prefixLength, value.ipv6Mode);
+      if (prefixError) return validation(prefixError);
+      addressing = { subnetpool_id: pool.id, prefixlen: prefixLength };
+    } catch (error) {
+      unstable_rethrow(error);
+      if (error instanceof OpenStackRequestError)
+        return mutationFailure(mutationErrorForStatus(error.status, "allocate from this subnet pool"), scope);
+      return mutationFailure({ code: "service-error", message: "Could not verify access to this subnet pool. Refresh and try again.", retryable: true }, scope);
+    }
+  }
   return executeOpenStackMutation({
     actionLabel: "create a subnet",
     scope,
@@ -998,7 +1038,7 @@ export async function createSubnetAction(
         network_id: value.networkId,
         name: value.name,
         description: value.description,
-        cidr: value.cidr,
+        ...addressing,
         ip_version: value.ipVersion,
         ...(value.disableGateway
           ? { gateway_ip: null }
@@ -1022,6 +1062,10 @@ export async function createSubnetAction(
     transform: transformResource<Subnet>("subnet"),
   });
 }
+
+const subnetPoolNetworkSchema = z.object({
+  network: z.object({ id: z.string(), project_id: z.string().nullish(), tenant_id: z.string().nullish() }),
+});
 
 const subnetIdentitySchema = z.object({
   subnet: z.object({

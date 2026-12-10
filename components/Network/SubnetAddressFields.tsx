@@ -14,6 +14,7 @@ interface SubnetAddressFieldsProps {
   hostRoutes: HostRoute[];
   idPrefix: string;
   ipVersion: 4 | 6;
+  showAllocationPools?: boolean;
   onAllocationPoolsChange: (pools: AllocationPool[]) => void;
   onDnsNameserversChange: (servers: string[]) => void;
   onHostRoutesChange: (routes: HostRoute[]) => void;
@@ -26,6 +27,7 @@ export function SubnetAddressFields({
   hostRoutes,
   idPrefix,
   ipVersion,
+  showAllocationPools = true,
   onAllocationPoolsChange,
   onDnsNameserversChange,
   onHostRoutesChange,
@@ -62,7 +64,7 @@ export function SubnetAddressFields({
 
   return (
     <div className="space-y-5 sm:col-span-2">
-      <section className="space-y-3">
+      {showAllocationPools ? <section className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <Label>DHCP allocation pools</Label>
@@ -145,7 +147,7 @@ export function SubnetAddressFields({
             ))}
           </div>
         ) : null}
-      </section>
+      </section> : null}
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
