@@ -1,6 +1,7 @@
 import { Waypoints } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { AddressScopeActions } from "@/components/Network/AddressScopeActions";
+import { AddressScopeNetworks } from "@/components/Network/AddressScopeNetworks";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -84,6 +85,7 @@ export default async function AddressScopePage({ params }: { params: Promise<{ i
               </li>)}
             </ul> : <p className="text-sm text-muted-foreground">No associated subnet pools are visible to this project.</p>}
       </section>
+      <AddressScopeNetworks key={`${regionId}:${projectId}:${resource.id}:networks`} scope={scope} scopeId={resource.id} />
       {owned && neutronAddressScopeRbacSupported(capabilities)
         ? <NeutronProjectSharing scope={scope} resource="address_scope" resourceId={resource.id} resourceName={resource.name} canManage={canManage} /> : null}
     </div>
