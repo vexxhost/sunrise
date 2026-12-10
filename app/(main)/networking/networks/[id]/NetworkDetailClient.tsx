@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useMemo } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { GitBranch, Network as NetworkIcon } from "lucide-react";
 
@@ -31,6 +31,7 @@ interface NetworkDetailClientProps {
   dnsIntegrationSupport: OpenStackFeatureSupport;
   gatewayAccessSupported: boolean;
   id: string;
+  selectedSubnetId?: string;
   mtuSupport: OpenStackFeatureSupport;
   ipAvailabilitySupport: OpenStackFeatureSupport;
   portSecuritySupport: OpenStackFeatureSupport;
@@ -67,6 +68,7 @@ export function NetworkDetailClient({
   dnsIntegrationSupport,
   gatewayAccessSupported,
   id,
+  selectedSubnetId,
   ipAvailabilitySupport,
   mtuSupport,
   portSecuritySupport,
@@ -86,6 +88,13 @@ export function NetworkDetailClient({
   const subnets = useSuspenseQuery(
     networkSubnetsQueryOptions(regionId, projectId, id),
   );
+  const selectedSubnet = subnets.data.find((subnet) => subnet.id === selectedSubnetId)?.id;
+  const selectedSubnetRow = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selectedSubnet) return;
+    selectedSubnetRow.current?.focus({ preventScroll: true });
+    selectedSubnetRow.current?.scrollIntoView({ block: "nearest", inline: "start" });
+  }, [selectedSubnet]);
   const ipAvailability = useQuery({
     ...networkIpAvailabilityQueryOptions(regionId, projectId, id),
     enabled: ipAvailabilitySupport.status !== "unsupported",
@@ -322,10 +331,13 @@ export function NetworkDetailClient({
               return (
                 <div
                   key={subnet.id}
+                  ref={subnet.id === selectedSubnet ? selectedSubnetRow : undefined}
+                  tabIndex={subnet.id === selectedSubnet ? -1 : undefined}
+                  data-selected={subnet.id === selectedSubnet || undefined}
                   className={
                     showSubnetDnsPublication
-                      ? "grid min-w-[84rem] grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_minmax(12rem,1.4fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_7rem_8rem_6rem] items-center px-3 py-2 text-sm not-last:border-b"
-                      : "grid min-w-[76rem] grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_minmax(12rem,1.4fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_7rem_6rem] items-center px-3 py-2 text-sm not-last:border-b"
+                      ? "grid min-w-[84rem] scroll-mt-20 grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_minmax(12rem,1.4fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_7rem_8rem_6rem] items-center px-3 py-2 text-sm not-last:border-b data-selected:bg-accent"
+                      : "grid min-w-[76rem] scroll-mt-20 grid-cols-[minmax(8rem,1fr)_minmax(9rem,1fr)_minmax(12rem,1.4fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_7rem_6rem] items-center px-3 py-2 text-sm not-last:border-b data-selected:bg-accent"
                   }
                 >
                   <span className="truncate" title={subnet.name || subnet.id}>

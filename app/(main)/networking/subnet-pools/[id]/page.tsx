@@ -2,6 +2,7 @@ import { GitBranch } from "lucide-react";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { NeutronProjectSharing } from "@/components/Network/NeutronProjectSharing";
 import { SubnetPoolAddPrefixesAction } from "@/components/Network/SubnetPoolAddPrefixesAction";
+import { SubnetPoolAllocations } from "@/components/Network/SubnetPoolAllocations";
 import { SubnetPoolDefaultAction } from "@/components/Network/SubnetPoolDefaultAction";
 import { SubnetPoolDeleteAction } from "@/components/Network/SubnetPoolDeleteAction";
 import { SubnetPoolEditAction } from "@/components/Network/SubnetPoolEditAction";
@@ -120,6 +121,7 @@ export default async function SubnetPoolPage({ params }: { params: Promise<{ id:
           </ul>
         ) : <p className="text-sm text-muted-foreground">{pool.prefixes ? "No prefixes configured." : "Neutron did not report prefixes."}</p>}
       </section>
+      <SubnetPoolAllocations key={`${regionId}:${projectId}:${pool.id}:allocations`} scope={scope} poolId={pool.id} />
       {sharingSupported ? <NeutronProjectSharing scope={scope} resource="subnetpool" resourceId={pool.id} resourceName={pool.name} canManage={canManage}
         grantHint={pool.address_scope_id ? "The selected project must already have access to this pool's address scope." : undefined} /> : null}
     </div>

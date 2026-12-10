@@ -20,7 +20,7 @@ vi.mock("./neutron-policy-resource-choices", () => ({ listAddressScopeChoices: m
 vi.mock("./request-server", () => ({ openstackRequest: mocks.openstackRequest }));
 vi.mock("./neutron-rbac-sharing-actions", () => ({ listVerifiedSubnetPoolShares: mocks.listVerifiedSubnetPoolShares }));
 
-import { addSubnetPoolPrefixes, createSubnetPool, deleteSubnetPool, getProjectSubnetPool, getSubnetPoolDeleteCheck, getSubnetPoolScopeChoices, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
+import { addSubnetPoolPrefixes, createSubnetPool, deleteSubnetPool, getProjectSubnetPool, getSubnetPoolDeleteCheck, getSubnetPoolScopeChoices, listProjectSubnetPoolAllocations, removeSubnetPoolPrefix, updateSubnetPool, updateSubnetPoolAddressScope } from "./neutron-subnet-pool-actions";
 import { poolLengthDefaults, subnetPoolPrefixRemovalError } from "./neutron-subnet-pool-model";
 
 const scope = { projectId: "11111111222243338444555555555555", regionId: "RegionOne" };
@@ -96,6 +96,68 @@ describe("Create Neutron subnet pool", () => {
   it("suggests the widest supplied prefix in the selected family", () => {
     expect(poolLengthDefaults(["192.0.2.0/28", "198.51.100.0/26", "2001:db8::/32"], 4)).toEqual({ minimum: 26, defaultLength: 26, maximum: 32 });
     expect(poolLengthDefaults(["2001:db8::/48"], 6)).toEqual({ minimum: 48, defaultLength: 48, maximum: 128 });
+  });
+});
+
+describe("List current-project subnet pool allocations", () => {
+  const subnetId = "08f18629-4ab8-4394-90f0-dcf66123bd01";
+  const networkId = "e10a4489-9af7-45f2-882f-a47f7ffc8c2c";
+  const foreignNetwork = "fa28e4a2-bcce-4849-bec1-dcaed997abd6";
+  const foreignSubnet = "52ecd461-4713-40ae-aab3-b7238453c065";
+  const subnet = { id: subnetId, network_id: networkId, subnetpool_id: poolId, ip_version: 4, name: "Subnet", cidr: "192.0.2.0/26", project_id: scope.projectId };
+  const pool = { ...wire, project_id: foreign };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    session("admin");
+    mocks.listSubnetPoolChoices.mockResolvedValue([pool]);
+    mocks.openstackRequest.mockResolvedValueOnce({ subnetpool: pool });
+  });
+
+  it("verifies the pool grant and follows allocation pages without disclosing foreign rows", async () => {
+    const otherSubnet = { ...subnet, project_id: foreign, id: foreignSubnet, network_id: foreignNetwork };
+    const second = { ...subnet, id: "dd5f07af-8bee-4587-9e03-898290a9b531", name: null, cidr: "192.0.2.64/26" };
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ subnets: [subnet], subnets_links: [
+        { rel: "next", href: `/v2.0/subnets?marker=${subnetId}&project_id=${foreign}` },
+      ] })
+      .mockResolvedValueOnce({ subnets: [
+        second, otherSubnet, { ...subnet, tenant_id: foreign },
+        { ...subnet, subnetpool_id: addressScopeId }, { ...subnet, ip_version: 6 },
+      ] })
+      .mockResolvedValueOnce({ networks: [{ id: networkId, name: "Project network" }, { id: foreignNetwork, name: "Foreign network" }] });
+
+    await expect(listProjectSubnetPoolAllocations(scope, poolId)).resolves.toEqual([
+      { id: subnetId, networkId, name: "Subnet", cidr: "192.0.2.0/26", networkName: "Project network" },
+      { id: second.id, networkId, name: null, cidr: "192.0.2.64/26", networkName: "Project network" },
+    ]);
+    expect(mocks.listSubnetPoolChoices).toHaveBeenCalledExactlyOnceWith(scope, poolId);
+    const requests = mocks.openstackRequest.mock.calls.map(([{ path }]) => new URL(path, "https://neutron.invalid"));
+    expect(requests[2].searchParams.get("project_id")).toBe(scope.projectId);
+    expect(requests[2].searchParams.get("subnetpool_id")).toBe(poolId);
+    expect(requests[2].searchParams.get("marker")).toBe(subnetId);
+    expect(requests[3].searchParams.getAll("id")).toEqual([networkId]);
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("checks the active scope and pool visibility before listing any subnets", async () => {
+    await expect(listProjectSubnetPoolAllocations({ ...scope, projectId: foreign }, poolId)).rejects.toThrow();
+    expect(mocks.listSubnetPoolChoices).not.toHaveBeenCalled();
+    mocks.listSubnetPoolChoices.mockResolvedValueOnce([]);
+    await expect(listProjectSubnetPoolAllocations(scope, poolId)).rejects.toMatchObject({ status: 404 });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it("keeps allocations when network names are unavailable", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ subnets: [subnet] }).mockRejectedValueOnce(new Error("network lookup failed"));
+    await expect(listProjectSubnetPoolAllocations(scope, poolId)).resolves.toEqual([
+      { id: subnetId, networkId, name: "Subnet", cidr: subnet.cidr, networkName: null },
+    ]);
+  });
+
+  it("does not mistake malformed allocation responses for an empty list", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce({ subnets: { error: "invalid" } });
+    await expect(listProjectSubnetPoolAllocations(scope, poolId)).rejects.toThrow();
   });
 });
 

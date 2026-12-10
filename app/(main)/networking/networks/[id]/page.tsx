@@ -33,10 +33,12 @@ import {
 
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ subnet?: string | string[] }>;
 }) {
-  const [{ id }, session] = await Promise.all([params, getSession()]);
+  const [{ id }, session, { subnet }] = await Promise.all([params, getSession(), searchParams]);
   if (!session.projectId || !session.regionId) return null;
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const queryClient = makeQueryClient();
@@ -130,6 +132,7 @@ export default async function Page({
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <NetworkDetailClient
         id={id}
+        selectedSubnetId={typeof subnet === "string" ? subnet : undefined}
         availabilityZoneSupport={availabilityZoneSupport}
         dnsIntegrationSupport={dnsIntegrationSupport}
         ipAvailabilitySupport={ipAvailabilitySupport}
