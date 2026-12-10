@@ -134,7 +134,6 @@ describe("public OpenStack read action", () => {
   it.each([
     ["compute", "nova", "/servers/server-a/os-interface"],
     ["compute", "nova", "/os-keypairs/operator-key"],
-    ["compute", "nova", "/flavors/detail?is_public=None"],
     ["image", "glance", "/v2/images/image-a"],
     ["volumev3", "cinder", "/snapshots/detail"],
     ["network", "neutron", "/v2.0/subnets?network_id=network-a"],
@@ -156,20 +155,18 @@ describe("public OpenStack read action", () => {
     },
   );
 
-  it.each([
-    "/flavors/detail?is_public=false",
-    "/flavors/detail?is_public=None&all_tenants=true",
-    "/flavors/1?is_public=None",
-    "/flavors/1/os-flavor-access",
-  ])("restricts the flavor catalog query and keeps grants out of the generic read: %s", async (path) => {
-    await expect(openstack({
-      regionId: "RegionOne",
-      serviceType: "compute",
-      serviceName: "nova",
-      path,
-    })).rejects.toThrow("Invalid OpenStack request");
-    expect(mocks.openstackRequest).not.toHaveBeenCalled();
-  });
+  it.each(["/flavors/detail?is_public=None", "/flavors/1/os-flavor-access"])(
+    "keeps operator flavor reads out of the project action: %s",
+    async (path) => {
+      await expect(openstack({
+        regionId: "RegionOne",
+        serviceType: "compute",
+        serviceName: "nova",
+        path,
+      })).rejects.toThrow("Invalid OpenStack request");
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["/v2.0/address-groups", "/v2.0/address-groups/address-group-a"])(
     "keeps scoped address group reads out of the generic action: %s",
