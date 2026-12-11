@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Plus } from "lucide-react";
 
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import { sharesQueryOptions } from "@/hooks/queries/useManila";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -43,6 +44,7 @@ export function ShareSnapshotActions({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const registerSnapshot = useRegisterStorageSnapshot();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const [open, setOpen] = useState(initiallyOpen);
   const [shareId, setShareId] = useState(initialShareId);
@@ -108,6 +110,7 @@ export function ShareSnapshotActions({
         setError(result.error.message);
         return;
       }
+      registerSnapshot("share-snapshot-create", shareId, result, name);
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "share-snapshots"],
       });

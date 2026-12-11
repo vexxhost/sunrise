@@ -163,6 +163,42 @@ describe("operation message history", () => {
     });
   });
 
+  it.each([
+    ["volume-snapshot-create", "Volume", "/compute/snapshots", "/compute/volumes", "View volume"],
+    ["share-snapshot-create", "Share", "/shared-file-systems/snapshots", "/shared-file-systems/shares", "View share"],
+  ] as const)("keeps one %s outcome and uses the source link when unverified", (kind, label, snapshots, sources, sourceLabel) => {
+    const item = createOperationMessage({
+      kind,
+      resourceId: "snapshot-a",
+      sourceId: "source-a",
+      scope: baseScope,
+      name: "Snapshot A",
+      requestId: "req-create",
+    }, 0, 1);
+    const pending = addOperationMessage([], item);
+    expect(addOperationMessage(pending, item)).toBe(pending);
+    expect(operationMessageDetails(item).title).toBe(`${label} snapshot creation requested`);
+
+    const [ready] = settleOperationMessage(pending, item.key, "succeeded");
+    expect(ready.requestId).toBe("req-create");
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: `${label} snapshot ready`,
+      href: `${snapshots}/snapshot-a`,
+      actionLabel: "View snapshot",
+    });
+    const [failed] = settleOperationMessage(pending, item.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: `${label} snapshot creation failed`,
+      href: `${snapshots}/snapshot-a`,
+    });
+    const [unverified] = settleOperationMessage(pending, item.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({
+      title: `${label} snapshot creation not verified`,
+      href: `${sources}/source-a`,
+      actionLabel: sourceLabel,
+    });
+  });
+
   it("reports load balancer provisioning separately from other operations", () => {
     const instance = launch("id-a");
     const request = { ...instance, kind: "load-balancer-create" as const };

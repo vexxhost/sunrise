@@ -31,6 +31,14 @@ const operationKinds = {
     detailKind: "volume",
     actionLabel: "View volume",
   },
+  "volume-snapshot-create": {
+    resource: "Volume snapshot",
+    action: "creation",
+    successTitle: "Volume snapshot ready",
+    serviceName: "Block Storage",
+    detailKind: "instance-snapshot",
+    actionLabel: "View snapshot",
+  },
   "load-balancer-create": {
     resource: "Load balancer",
     action: "creation",
@@ -54,6 +62,14 @@ const operationKinds = {
     serviceName: "Shared File System",
     detailKind: "share",
     actionLabel: "View share",
+  },
+  "share-snapshot-create": {
+    resource: "Share snapshot",
+    action: "creation",
+    successTitle: "Share snapshot ready",
+    serviceName: "Shared File System",
+    detailKind: "share-snapshot",
+    actionLabel: "View snapshot",
   },
   "s3-bucket-create": {
     resource: "Bucket",
@@ -81,6 +97,10 @@ const operationKinds = {
   },
 } as const;
 
+export type StorageSnapshotOperationKind =
+  | "volume-snapshot-create"
+  | "share-snapshot-create";
+
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
 type ObservedOperationKind =
@@ -94,9 +114,10 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create"> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | StorageSnapshotOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
+  | { kind: StorageSnapshotOperationKind; sourceId: string }
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -248,10 +269,17 @@ export function operationMessageDetails(message: OperationMessage): {
     successTitle,
     serviceName,
     detailKind,
-    actionLabel,
   } = operationKinds[kind];
   const showActivity = kind === "instance-launch" && state === "failed";
   let href = resourceDetailHref(detailKind, resourceId);
+  let actionLabel: string = operationKinds[kind].actionLabel;
+  if (state === "unverified" && kind === "volume-snapshot-create") {
+    href = resourceDetailHref("volume", message.sourceId);
+    actionLabel = "View volume";
+  } else if (state === "unverified" && kind === "share-snapshot-create") {
+    href = resourceDetailHref("share", message.sourceId);
+    actionLabel = "View share";
+  }
   if (message.kind === "s3-upload") {
     if (message.mode === "direct") {
       href = directBucketPath(resourceId, message.prefix);
