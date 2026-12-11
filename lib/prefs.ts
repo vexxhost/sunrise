@@ -33,6 +33,7 @@ export type SunrisePrefs = {
   recentResources?: ResourcePreference[];
   pinnedResources?: ResourcePreference[];
   favoriteDestinations?: NavigationDestinationId[];
+  notificationsMuted?: boolean;
 };
 
 type AccountPrefs = Omit<SunrisePrefs, "appearance">;
@@ -59,6 +60,8 @@ function parseCookie(value?: string): SunrisePrefs {
         favoriteDestinations: parseFavoriteDestinationIds(
           parsed.favoriteDestinations,
         ),
+        notificationsMuted:
+          typeof parsed.notificationsMuted === "boolean" ? parsed.notificationsMuted : undefined,
       };
     }
   } catch {
@@ -85,6 +88,7 @@ function accountPrefs(prefs: SunrisePrefs): AccountPrefs {
     recentResources: prefs.recentResources,
     pinnedResources: prefs.pinnedResources,
     favoriteDestinations: prefs.favoriteDestinations,
+    notificationsMuted: prefs.notificationsMuted,
   };
 }
 
@@ -171,6 +175,9 @@ function accountPatch(patch: Partial<SunrisePrefs>) {
   }
   if ("favoriteDestinations" in patch) {
     scoped.favoriteDestinations = patch.favoriteDestinations;
+  }
+  if ("notificationsMuted" in patch) {
+    scoped.notificationsMuted = patch.notificationsMuted;
   }
   return scoped;
 }

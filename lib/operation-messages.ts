@@ -177,8 +177,10 @@ export type OperationRequest = {
 export type OperationMessage = OperationRequest & {
   key: string;
   acceptedAt: number;
+  completedAt?: number;
   state: "pending" | OperationOutcome;
   unread: boolean;
+  dismissed?: boolean;
   failure?: OperationFailure;
 };
 export type ObservedOperationMessage = Exclude<
@@ -252,6 +254,7 @@ export function createOperationMessage(
     key: operationKey(request, complete ? occurrence : repeatable ? requestId ?? occurrence : undefined),
     requestId,
     acceptedAt,
+    ...(complete ? { completedAt: acceptedAt } : {}),
     state: complete ? "succeeded" : "pending",
     unread: complete,
   };
@@ -273,7 +276,7 @@ export function addOperationMessage(
   const history = isResize(message)
     ? messages.map((entry): OperationMessage =>
         entry.state === "pending" && operationKey(entry) === operationKey(message)
-          ? { ...entry, state: "unverified", unread: false }
+          ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
           : entry)
     : messages;
   return limitCompletedMessages([message, ...history]);
@@ -290,15 +293,39 @@ export function settleOperationMessage(
   messages: OperationMessage[],
   key: string,
   outcome: OperationSettlement,
+  completedAt = Date.now(),
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
   return limitCompletedMessages([
     typeof outcome === "string"
-      ? { ...target, state: outcome, unread: true }
-      : { ...target, state: outcome.state, failure: outcome, unread: true },
+      ? { ...target, state: outcome, completedAt, unread: true }
+      : { ...target, state: outcome.state, completedAt, failure: outcome, unread: true },
     ...messages.filter((message) => message.key !== key),
   ]);
+}
+
+export function dismissOperationMessages(
+  messages: OperationMessage[],
+  scopeKey: string | null,
+  key?: string,
+) {
+  if (!scopeKey) return messages;
+  return messages.map((message): OperationMessage =>
+    message.state !== "pending" && !message.dismissed &&
+    (key === undefined || message.key === key) && operationScopeKey(message.scope) === scopeKey
+      ? { ...message, unread: false, dismissed: true }
+      : message,
+  );
+}
+
+export function unannouncedOperationMessages(
+  messages: readonly OperationMessage[],
+  announced: ReadonlySet<string>,
+) {
+  return messages.filter(({ state, unread, dismissed, key }) =>
+    state !== "pending" && unread && !dismissed && !announced.has(key),
+  );
 }
 
 function octaviaProvisioningTitle(resource: string, state: OperationMessage["state"]) {

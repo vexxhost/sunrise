@@ -75,6 +75,7 @@ describe("Sunrise preferences", () => {
       recentResources: undefined,
       pinnedResources: undefined,
       favoriteDestinations: undefined,
+      notificationsMuted: undefined,
     });
     await expect(readPrefs(firstIdentity)).resolves.toMatchObject({
       projectId: "project-one",
@@ -108,6 +109,7 @@ describe("Sunrise preferences", () => {
       recentResources: undefined,
       pinnedResources: undefined,
       favoriteDestinations: undefined,
+      notificationsMuted: undefined,
     });
 
     await writePrefs({ projectId: "project-one" }, firstIdentity);
@@ -120,6 +122,20 @@ describe("Sunrise preferences", () => {
     await expect(
       writePrefs({ recentResources: [recentInstance] }),
     ).rejects.toThrow("Account preference writes require an OIDC identity");
+  });
+
+  it("persists both mute states only for the authenticated account", async () => {
+    await writePrefs({ notificationsMuted: true }, firstIdentity);
+    await expect(readPrefs(firstIdentity)).resolves.toMatchObject({ notificationsMuted: true });
+    await expect(readPrefs(secondIdentity)).resolves.toMatchObject({ notificationsMuted: undefined });
+    await expect(readPrefs()).resolves.not.toHaveProperty("notificationsMuted");
+
+    await writePrefs({ notificationsMuted: false }, firstIdentity);
+    await writePrefs({ projectId: "another-project" }, firstIdentity);
+    await expect(readPrefs(firstIdentity)).resolves.toMatchObject({
+      notificationsMuted: false,
+      projectId: "another-project",
+    });
   });
 
   it("bounds retained account cookies and their aggregate value size", async () => {
