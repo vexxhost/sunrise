@@ -415,6 +415,7 @@ export function PoolDetailClient({
         </DetailSection>
 
         <DetailSection
+          id="health-monitor"
           title="Health monitor"
           actions={
             writesSupported && monitorType ? (
@@ -616,7 +617,7 @@ export function PoolDetailClient({
         ) : null}
       </DetailSection>
 
-      <section className="space-y-3">
+      <section id="members" className="scroll-mt-24 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">Members</h2>
           {writesSupported ? (
@@ -650,7 +651,7 @@ export function PoolDetailClient({
               </TableHeader>
               <TableBody>
                 {members.map((member) => (
-                  <TableRow key={member.id}>
+                  <TableRow key={member.id} id={`member-${member.id}`} className="scroll-mt-24">
                     <TableCell>{member.name || member.id}</TableCell>
                     <TableCell>
                       <MemberEndpoint member={member} />

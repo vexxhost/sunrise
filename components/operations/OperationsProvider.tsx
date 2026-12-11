@@ -122,6 +122,9 @@ function OperationObserver({
         case "octavia-listener-create":
         case "octavia-pool-create":
           return getOctaviaComponentCreateStatus(scope, message.kind, resourceId, message.loadBalancerId);
+        case "octavia-member-create":
+        case "octavia-health-monitor-create":
+          return getOctaviaComponentCreateStatus(scope, message.kind, resourceId, message.loadBalancerId, message.poolId);
         default:
           return readOperationStatus[message.kind](scope, resourceId);
       }

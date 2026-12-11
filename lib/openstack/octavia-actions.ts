@@ -2038,7 +2038,7 @@ export async function mutateOctaviaPoolMemberAction(
   loadBalancerId: string,
   poolId: string,
   input: OctaviaMemberMutation,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ id: string } | null>> {
   const parent = uuidSchema.safeParse(loadBalancerId);
   const poolRef = uuidSchema.safeParse(poolId);
   const parsed = memberMutationSchema.safeParse(input);
@@ -2263,7 +2263,7 @@ export async function mutateOctaviaPoolMemberAction(
     },
   } as const;
   const path = `/v2/lbaas/pools/${targetPoolId}/members`;
-  return executeOpenStackMutation<null>({
+  return executeOpenStackMutation<{ id: string } | null>({
     ...OCTAVIA_SERVICE,
     scope: activeScope,
     path: memberId ? `${path}/${memberId}` : path,
@@ -2298,7 +2298,7 @@ export async function mutateOctaviaPoolMemberAction(
       ) {
         throw new Error("Octavia returned an invalid pool member");
       }
-      return null;
+      return value.action === "create" ? { id: response.data.member.id } : null;
     },
   });
 }
@@ -2330,7 +2330,7 @@ export async function mutateOctaviaHealthMonitorAction(
   loadBalancerId: string,
   poolId: string,
   input: OctaviaHealthMonitorMutation,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ id: string } | null>> {
   const parent = uuidSchema.safeParse(loadBalancerId);
   const poolRef = uuidSchema.safeParse(poolId);
   const parsed = healthMonitorMutationSchema.safeParse(input);
@@ -2559,7 +2559,7 @@ export async function mutateOctaviaHealthMonitorAction(
     },
   } as const;
   const path = "/v2/lbaas/healthmonitors";
-  return executeOpenStackMutation<null>({
+  return executeOpenStackMutation<{ id: string } | null>({
     ...OCTAVIA_SERVICE,
     scope: activeScope,
     path: monitorId ? `${path}/${monitorId}` : path,
@@ -2594,7 +2594,7 @@ export async function mutateOctaviaHealthMonitorAction(
       ) {
         throw new Error("Octavia returned an invalid health monitor");
       }
-      return null;
+      return value.action === "create" ? { id: response.data.healthmonitor.id } : null;
     },
   });
 }

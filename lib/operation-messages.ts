@@ -101,9 +101,10 @@ const operationKinds = {
 export type StorageSnapshotOperationKind =
   | "volume-snapshot-create"
   | "share-snapshot-create";
-export type OctaviaComponentOperationKind =
-  | "octavia-listener-create"
-  | "octavia-pool-create";
+export type OctaviaComponentTarget =
+  | { kind: "octavia-listener-create" | "octavia-pool-create"; loadBalancerId: string }
+  | { kind: "octavia-member-create" | "octavia-health-monitor-create"; loadBalancerId: string; poolId: string };
+type OctaviaComponentOperationKind = OctaviaComponentTarget["kind"];
 
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
@@ -123,7 +124,7 @@ export type OperationRequest = {
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
-  | { kind: OctaviaComponentOperationKind; loadBalancerId: string }
+  | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -236,6 +237,19 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "octavia-member-create" || kind === "octavia-health-monitor-create") {
+    const member = kind === "octavia-member-create";
+    const resource = member ? "Pool member" : "Health monitor";
+    const verified = state === "succeeded" || state === "failed";
+    const section = member ? (verified ? `member-${encodeURIComponent(resourceId)}` : "members") : "health-monitor";
+    return {
+      title: state === "succeeded" ? `${resource} provisioned`
+        : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Load Balancing",
+      href: `${loadBalancerPoolPath(message.loadBalancerId, message.poolId)}#${section}`,
+      actionLabel: member ? (verified ? "View member" : "View members") : "View health monitor",
+    };
+  }
   if (kind === "octavia-listener-create" || kind === "octavia-pool-create") {
     const listener = kind === "octavia-listener-create";
     const resource = listener ? "Listener" : "Pool";

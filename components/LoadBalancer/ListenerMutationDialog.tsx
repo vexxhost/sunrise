@@ -249,8 +249,11 @@ export function ListenerMutationDialog({
           return;
         }
         if (input.action === "create") {
-          registerComponent("octavia-listener-create", initial.loadBalancerId, result,
-            input.name?.trim() || `${input.protocol}:${input.port}`);
+          registerComponent(
+            { kind: "octavia-listener-create", loadBalancerId: initial.loadBalancerId },
+            result,
+            input.name?.trim() || `${input.protocol}:${input.port}`,
+          );
         }
         onSuccess(result.message);
       } catch {

@@ -106,6 +106,21 @@ function addMemberButton(markup: string) {
   )?.[0];
 }
 
+it("keeps notification anchors on the monitor section and exact member row", () => {
+  const member = {
+    id: "member-id",
+    name: "Backend",
+    address: "192.0.2.10",
+    protocol_port: 8080,
+    provisioning_status: "ACTIVE",
+    admin_state_up: false,
+  };
+  const markup = renderDetail({ members: [member], healthMonitor: monitor });
+  expect(markup).toContain('id="health-monitor"');
+  expect(markup).toContain('id="members"');
+  expect(markup).toMatch(/<tr[^>]*id="member-member-id"[^>]*>/);
+});
+
 function addMonitorButton(markup: string) {
   return markup.match(
     /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*Add health monitor<\/button>/,

@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import type { MutationScope } from "@/lib/mutations";
 import {
   mutateOctaviaHealthMonitorAction,
@@ -118,6 +119,7 @@ export function HealthMonitorMutationDialog({
   onSuccess: (message: string) => void;
 }) {
   const creating = target.action === "create";
+  const registerComponent = useRegisterOctaviaComponent();
   const [original] = useState(() => ({
     scope,
     loadBalancerId,
@@ -163,6 +165,13 @@ export function HealthMonitorMutationDialog({
           input,
         );
         if (result.ok) {
+          if (input.action === "create") {
+            registerComponent(
+              { kind: "octavia-health-monitor-create", loadBalancerId: original.loadBalancerId, poolId: original.target.pool.id },
+              result,
+              input.settings.name?.trim() || `${input.settings.type} monitor`,
+            );
+          }
           onSuccess(result.message);
           return;
         }

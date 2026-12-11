@@ -18,6 +18,7 @@ const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const loadBalancerId = "1901c75e-44ee-4e88-9763-99116fec51e8";
 const otherId = "99d00d5c-59d1-4efa-bb61-3941f75d260b";
+const poolId = "22222222-2222-4222-8222-222222222222";
 
 describe.each([
   ["octavia-listener-create", "listener"],
@@ -110,5 +111,77 @@ describe.each([
     await expect(status()).resolves.toMatchObject({ ok: false, error: { retryable: true } });
     mock.read.mockImplementationOnce(() => redirect("/auth/refresh"));
     await expect(status()).rejects.toMatchObject({ digest: expect.stringContaining(";/auth/refresh;") });
+  });
+});
+
+describe.each([
+  ["octavia-member-create", "member", `pools/${poolId}/members/${id}`, "pool_id"],
+  ["octavia-health-monitor-create", "healthmonitor", `healthmonitors/${id}`, "pools"],
+] as const)("%s readback", (kind, resource, path, linkageField) => {
+  const pool = { id: poolId, project_id: scope.projectId, loadbalancers: [{ id: loadBalancerId }] };
+  const component = {
+    id,
+    project_id: "PROJECT-A",
+    ...(resource === "healthmonitor" ? { pools: [{ id: poolId }] } : {}),
+    provisioning_status: "ACTIVE",
+    operating_status: "ERROR",
+    address: "private-backend-value",
+  };
+  const status = () => getOctaviaComponentCreateStatus(scope, kind, id, loadBalancerId, poolId);
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+    mock.enabled.mockReturnValue(true);
+  });
+
+  it.each([
+    ["ACTIVE", "succeeded"],
+    ["PENDING_CREATE", "pending"],
+    ["ERROR", "failed"],
+    ["PENDING_DELETE", "unverified"],
+  ])("maps provisioning %s to %s only after verifying the pool", async (provisioning_status, expected) => {
+    mock.read.mockResolvedValueOnce({ pool }).mockResolvedValueOnce({ [resource]: { ...component, provisioning_status } });
+    const result = await status();
+    expect(result).toMatchObject({ ok: true, data: expected, scope });
+    expect(JSON.stringify(result)).not.toContain("private-backend-value");
+    const request = { regionId: scope.regionId, serviceType: "load-balancer", serviceName: "octavia", errorMode: "throw" };
+    expect(mock.read).toHaveBeenNthCalledWith(1, {
+      ...request, path: `/v2/lbaas/pools/${poolId}?fields=id&fields=project_id&fields=loadbalancers`,
+    });
+    expect(mock.read).toHaveBeenNthCalledWith(2, {
+      ...request, path: `/v2/lbaas/${path}?fields=id&fields=project_id&fields=${linkageField}&fields=provisioning_status`,
+    });
+  });
+
+  it.each([
+    { loadbalancers: [{ id: otherId }] },
+    { id: otherId },
+    { project_id: "foreign-project" },
+  ])("does not read the component when the pool is unverified (%j)", async (changes) => {
+    mock.read.mockResolvedValueOnce({ pool: { ...pool, ...changes } });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found", retryable: false } });
+    expect(mock.read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { id: otherId },
+    { project_id: "another-project" },
+    { pools: [{ id: otherId }], pool_id: otherId },
+  ])("does not settle a mismatched child (%j)", async (changes) => {
+    mock.read.mockResolvedValueOnce({ pool }).mockResolvedValueOnce({ [resource]: { ...component, ...changes } });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found", retryable: false } });
+  });
+
+  it("rejects a missing pool reference before reading Octavia", async () => {
+    await expect(getOctaviaComponentCreateStatus(scope, kind, id, loadBalancerId))
+      .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mock.guard).not.toHaveBeenCalled();
+    expect(mock.read).not.toHaveBeenCalled();
+  });
+
+  it("retries a transient missing child without reporting failure", async () => {
+    mock.read.mockResolvedValueOnce({ pool }).mockRejectedValueOnce(new OpenStackRequestError(404, "not found"));
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { retryable: true } });
   });
 });
