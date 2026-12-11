@@ -131,6 +131,7 @@ export const instanceLifecycleOperations = {
   "instance-resume": { action: "resume", success: "resumed" },
   "instance-lock": { action: "lock", success: "locked" },
   "instance-unlock": { action: "unlock", success: "unlocked" },
+  "instance-delete": { action: "delete", success: "deleted" },
 } as const;
 type InstanceLifecycleKind = keyof typeof instanceLifecycleOperations;
 export type SimpleInstanceLifecycleKind = Exclude<InstanceLifecycleKind, "instance-rebuild">;
@@ -406,6 +407,7 @@ export function operationMessageDetails(message: OperationMessage): {
     const instanceLabel = count === 1 ? "instance" : "instances";
     const succeeded = targets.filter(({ outcome }) => outcome === "succeeded").length;
     const failed = targets.filter(({ outcome }) => outcome === "failed");
+    const activityTarget = state === "failed" && action !== "delete" ? failed[0] : undefined;
     const unresolved = targets.filter(({ outcome }) => outcome === undefined).length;
     const unverified = targets.filter(({ outcome }) => outcome === "unverified").length;
     return {
@@ -414,10 +416,10 @@ export function operationMessageDetails(message: OperationMessage): {
         : state === "failed" ? `${failed.length} of ${count} failed to ${action}`
         : `Could not verify ${action} for ${unverified} ${unverified === 1 ? "instance" : "instances"}`,
       serviceName: notificationServiceNames.compute,
-      href: state === "failed" && failed[0]
-        ? resourceDetailHref("instance", failed[0].id).replace(/\/overview$/, "/action-log")
+      href: activityTarget
+        ? resourceDetailHref("instance", activityTarget.id).replace(/\/overview$/, "/action-log")
         : "/compute/instances",
-      actionLabel: state === "failed" && failed[0] ? "View activity" : "View instances",
+      actionLabel: activityTarget ? "View activity" : "View instances",
       reason: state === "pending" ? `${count - unresolved} of ${count} checked`
         : state !== "succeeded" ? `${succeeded} succeeded, ${failed.length} failed, ${unverified} not verified`
         : undefined,
@@ -471,14 +473,15 @@ export function operationMessageDetails(message: OperationMessage): {
   }
   if (isInstanceLifecycleKind(kind)) {
     const { action, success } = instanceLifecycleOperations[kind];
+    const deletion = kind === "instance-delete";
     const activity = state === "failed" || state === "unverified";
     const href = resourceDetailHref("instance", resourceId);
     return {
       title: state === "succeeded" ? `Instance ${success}`
-        : `Instance ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+        : `Instance ${deletion ? "deletion" : action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
-      href: activity ? href.replace(/\/overview$/, "/action-log") : href,
-      actionLabel: activity ? "View activity" : "View instance",
+      href: deletion ? "/compute/instances" : activity ? href.replace(/\/overview$/, "/action-log") : href,
+      actionLabel: deletion ? "View instances" : activity ? "View activity" : "View instance",
     };
   }
   if (kind === "dns-zone-import" || kind === "dns-zone-export") {

@@ -86,18 +86,26 @@ const completion = {
   lock: { locked: true, events: ["api_lock"] },
   unlock: { locked: false, events: ["api_unlock"] },
 };
+const deleteEvents = new Set(["compute_terminate_instance", "compute_soft_delete_instance"]);
 
 function lifecycleReadback(
-  server: z.infer<typeof serverSchema>["server"],
+  server: z.infer<typeof serverSchema>["server"] | null,
   action: z.infer<typeof actionSchema>["instanceAction"],
 ): LifecycleReadback {
-  if (server.status === "DELETED" || server.status === "SOFT_DELETED")
-    return "unverified";
+  const removed = !server || server.status === "DELETED" || server.status === "SOFT_DELETED";
+  const unfinished = action.events?.some(({ finish_time }) => !finish_time);
+  if (action.action === "delete") {
+    if (unfinished || (server && isServerTransitioning(server))) return "pending";
+    const events = action.events?.filter(({ event }) => deleteEvents.has(event));
+    if (action.message === "Error" || events?.some(({ result }) => result === "Error"))
+      return "failed";
+    return removed && events?.some(({ result }) => result === "Success") ? "succeeded" : "pending";
+  }
+  if (removed) return "unverified";
   const expected = completion[action.action];
   const lockChange = "locked" in expected;
   // Lock changes finish in Nova API independently of compute tasks.
-  if ((!lockChange && isServerTransitioning(server)) ||
-      action.events?.some(({ finish_time }) => !finish_time))
+  if ((!lockChange && isServerTransitioning(server)) || unfinished)
     return "pending";
 
   const finish = action.events?.find(({ event, result }) =>
@@ -149,8 +157,15 @@ async function readNovaLifecycleStatus(
     errorMode: "throw", apiVersion: "compute 2.79",
   } as const;
   try {
-    const server = serverSchema.safeParse(await openstackRequest({ ...nova, path })).data?.server;
-    if (!server || server.id !== id || normalizeMutationProjectId(server.tenant_id) !== owner)
+    const server = await openstackRequest({ ...nova, path })
+      .then((response) => serverSchema.safeParse(response).data?.server)
+      .catch((error: unknown) => {
+        // Activity is still available after deletion; a server 404 alone proves nothing.
+        if (action === "delete" && error instanceof OpenStackRequestError && error.status === 404)
+          return null;
+        throw error;
+      });
+    if (server === undefined || (server && (server.id !== id || normalizeMutationProjectId(server.tenant_id) !== owner)))
       return notVerified();
     const detail = actionSchema.safeParse(await openstackRequest({
       ...nova, path: `${path}/os-instance-actions/${requestId}`,
@@ -160,6 +175,7 @@ async function readNovaLifecycleStatus(
       return notVerified();
     const state = lifecycleReadback(server, detail);
     if (state !== "succeeded" || receipt.action !== "rebuild") return checked(state);
+    if (!server) return notVerified();
 
     const { imageId } = receipt;
     if (!bootVolumeId) {

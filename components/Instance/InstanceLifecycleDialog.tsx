@@ -30,6 +30,7 @@ const trackedActions: Partial<Record<InstanceMutationKind, SimpleInstanceLifecyc
   resume: "instance-resume",
   lock: "instance-lock",
   unlock: "instance-unlock",
+  delete: "instance-delete",
   shelve: "instance-shelve",
   unshelve: "instance-unshelve",
   "soft-reboot": "instance-reboot",
@@ -132,7 +133,7 @@ const ACTION_COPY: Record<
   delete: {
     title: "Delete instances?",
     description:
-      "This permanently removes the selected instances. Attached volumes are governed by their delete-on-termination setting.",
+      "This removes the selected instances. Attached volumes follow their delete-on-termination settings.",
     confirmLabel: "Delete instances",
     pendingLabel: "Deleting",
     destructive: true,

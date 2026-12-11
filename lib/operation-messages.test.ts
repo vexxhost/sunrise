@@ -124,6 +124,39 @@ describe("operation message history", () => {
     });
   });
 
+  it("links deletion notifications to the list even when the detail page no longer exists", () => {
+    const scope = baseScope;
+    const targets = [
+      { id: "vm-a", requestId: "req-delete-a" },
+      { id: "vm-b", requestId: "req-delete-b" },
+    ];
+    const single = createOperationMessage({
+      kind: "instance-delete", resourceId: targets[0].id, requestId: targets[0].requestId, scope, name: "Instance A",
+    }, 100, 1);
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action: "delete", targets, resourceId: "batch-a", scope, name: "Bulk delete",
+    }, 100, 2);
+    const listLink = { href: "/compute/instances", actionLabel: "View instances" };
+
+    for (const [outcome, title] of [
+      ["succeeded", "Instance deleted"], ["failed", "Instance deletion failed"],
+      ["unverified", "Instance deletion not verified"],
+    ] as const) {
+      const [finished] = settleOperationMessage([single], single.key, outcome, 200);
+      expect(operationMessageDetails(finished)).toMatchObject({ ...listLink, title });
+    }
+
+    const [mixed] = updateInstanceLifecycleBatch([batch], batch.key, [
+      { ...targets[0], outcome: "succeeded" }, { ...targets[1], outcome: "failed" },
+    ], 200);
+    expect(operationMessageDetails(mixed)).toMatchObject({
+      ...listLink, title: "1 of 2 failed to delete", reason: "1 succeeded, 1 failed, 0 not verified",
+    });
+    const [success] = updateInstanceLifecycleBatch([batch], batch.key,
+      targets.map((target) => ({ ...target, outcome: "succeeded" })), 200);
+    expect(operationMessageDetails(success)).toMatchObject({ ...listLink, title: "2 instances deleted" });
+  });
+
   it("preserves confirmed failures and labels only unresolved targets not verified at the deadline", () => {
     const targets = [
       { id: "vm-a", requestId: "req-stop-a" },

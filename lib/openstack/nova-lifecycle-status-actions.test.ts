@@ -348,6 +348,78 @@ describe("Nova lock notifications", () => {
   });
 });
 
+describe("Nova deletion notifications", () => {
+  const deletion = { ...receipt, action: "delete" };
+  const termination = finish("compute_terminate_instance");
+  const deletionDetail = { ...action, action: "delete", events: [termination] };
+
+  it("verifies the exact successful Activity event after the server stops being visible", async () => {
+    mock.read.mockRejectedValueOnce(new OpenStackRequestError(404, "Server not found"))
+      .mockResolvedValueOnce({ instanceAction: deletionDetail });
+
+    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({ ok: true, data: "succeeded" });
+    expect(mock.read).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      path: `/servers/${id}/os-instance-actions/${requestId}`, apiVersion: "compute 2.79",
+    }));
+  });
+
+  it("supports verified soft deletion without claiming permanent removal", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "SOFT_DELETED" } })
+      .mockResolvedValueOnce({ instanceAction: { ...deletionDetail, events: [finish("compute_soft_delete_instance")] } });
+
+    await expect(getNovaLifecycleBatchStatus(scope, { action: "delete", targets: [{ id, requestId }] }))
+      .resolves.toMatchObject({ ok: true, data: [{ id, requestId, outcome: "succeeded" }] });
+  });
+
+  it.each([
+    { events: [] },
+    { events: [finish("compute_confirm_resize")] },
+    { events: [{ ...termination, finish_time: null }] },
+  ])("does not treat a server 404 alone as completion [%#]", async ({ events }) => {
+    mock.read.mockRejectedValueOnce(new OpenStackRequestError(404, "Server not found"))
+      .mockResolvedValueOnce({ instanceAction: { ...deletionDetail, events } });
+
+    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it("does not finalize a completed event while the server is still visible and deleting", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, "OS-EXT-STS:task_state": "deleting" } })
+      .mockResolvedValueOnce({ instanceAction: deletionDetail });
+
+    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it("does not treat an unavailable Activity receipt as deletion success or failure", async () => {
+    mock.read.mockRejectedValueOnce(new OpenStackRequestError(404, "Server not found"))
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Activity not found"));
+
+    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({
+      ok: false, error: { retryable: true },
+    });
+  });
+
+  it.each([{ project_id: "other-project" }, { request_id: `req-${otherId}` }])(
+    "rejects a mismatched Activity receipt after the server disappears (%j)", async (changes) => {
+      mock.read.mockRejectedValueOnce(new OpenStackRequestError(404, "Server not found"))
+        .mockResolvedValueOnce({ instanceAction: { ...deletionDetail, ...changes } });
+
+      await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", retryable: false },
+      });
+    },
+  );
+
+  it("propagates a confirmed deletion failure without returning backend details", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "ERROR" } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...deletionDetail, events: [finish("compute_terminate_instance", "Error")] },
+      });
+    const result = await getNovaLifecycleStatus(scope, deletion);
+    expect(result).toMatchObject({ ok: true, data: "failed" });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+  });
+});
+
 describe("Nova rebuild notifications", () => {
   const imageId = "746e779a-751a-456b-a3e9-c883d734946f";
   const bootVolumeId = "746e779a-751a-456b-a3e9-c883d7349470";
