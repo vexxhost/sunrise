@@ -34,6 +34,7 @@ import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-ac
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
+import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
 
@@ -118,6 +119,9 @@ function OperationObserver({
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
+        case "octavia-listener-create":
+        case "octavia-pool-create":
+          return getOctaviaComponentCreateStatus(scope, message.kind, resourceId, message.loadBalancerId);
         default:
           return readOperationStatus[message.kind](scope, resourceId);
       }

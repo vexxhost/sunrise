@@ -925,7 +925,7 @@ export async function mutateLoadBalancerListenerAction(
   scope: MutationScope,
   loadBalancerId: string,
   input: OctaviaListenerMutation,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ id: string } | null>> {
   const parent = uuidSchema.safeParse(loadBalancerId);
   if (!parent.success)
     return validationFailure(scope, "Select a valid load balancer.");
@@ -1489,7 +1489,7 @@ export async function mutateLoadBalancerListenerAction(
     }
   }
 
-  return executeOpenStackMutation<null>({
+  return executeOpenStackMutation<{ id: string } | null>({
     actionLabel: labels[value.action],
     scope: activeScope,
     ...OCTAVIA_SERVICE,
@@ -1577,7 +1577,7 @@ export async function mutateLoadBalancerListenerAction(
           "Octavia did not return the requested client authentication configuration",
         );
       }
-      return null;
+      return value.action === "create" ? { id: response.data.listener.id } : null;
     },
   });
 }
@@ -1586,7 +1586,7 @@ export async function mutateLoadBalancerPoolAction(
   scope: MutationScope,
   loadBalancerId: string,
   input: OctaviaPoolMutation,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ id: string } | null>> {
   const parent = uuidSchema.safeParse(loadBalancerId);
   const parsed = poolMutationSchema.safeParse(input);
   if (!parent.success || !parsed.success) {
@@ -1979,7 +1979,7 @@ export async function mutateLoadBalancerPoolAction(
       message: "Pool deletion requested.",
     },
   } as const;
-  return executeOpenStackMutation<null>({
+  return executeOpenStackMutation<{ id: string } | null>({
     actionLabel: operation[value.action].label,
     scope: activeScope,
     ...OCTAVIA_SERVICE,
@@ -2028,7 +2028,7 @@ export async function mutateLoadBalancerPoolAction(
           "Octavia did not return the requested backend TLS configuration",
         );
       }
-      return null;
+      return value.action === "create" ? { id: response.data.pool.id } : null;
     },
   });
 }

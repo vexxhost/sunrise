@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/queries/useQuotas", () => ({
   useProjectQuotaImpact: mocks.useProjectQuotaImpact,
 }));
+vi.mock("@/hooks/useRegisterOctaviaComponent", () => ({
+  useRegisterOctaviaComponent: () => vi.fn(),
+}));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [], isError: false }),
 }));

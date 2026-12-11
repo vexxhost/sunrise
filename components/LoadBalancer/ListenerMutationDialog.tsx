@@ -33,6 +33,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { loadBalancerPoolChoicesQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import type { MutationScope } from "@/lib/mutations";
 import type { OpenStackServiceCapabilities } from "@/lib/openstack/capabilities";
 import {
@@ -102,6 +103,7 @@ export function ListenerMutationDialog({
   onSuccess: (message: string) => void;
 }) {
   const creating = target.action === "create";
+  const registerComponent = useRegisterOctaviaComponent();
   const listener = creating ? undefined : target.listener;
   const protocols = availableListenerProtocols(
     loadBalancer.provider,
@@ -245,6 +247,10 @@ export function ListenerMutationDialog({
         if (!result.ok) {
           setError(result.error.message);
           return;
+        }
+        if (input.action === "create") {
+          registerComponent("octavia-listener-create", initial.loadBalancerId, result,
+            input.name?.trim() || `${input.protocol}:${input.port}`);
         }
         onSuccess(result.message);
       } catch {

@@ -1126,7 +1126,7 @@ describe("Octavia pool actions", () => {
       tls_enabled: true,
       ca_tls_container_ref: memberCaRef,
     };
-    expect(transform({ pool: reported })).toBeNull();
+    expect(transform({ pool: reported })).toEqual({ id: poolId });
     for (const fields of [
       { tls_enabled: false },
       { ca_tls_container_ref: null },
@@ -2099,7 +2099,7 @@ describe("Octavia listener actions", () => {
           default_tls_container_ref: tlsSecret.secret_ref,
         },
       }),
-    ).toBeNull();
+    ).toEqual({ id: listenerId });
     expect(() => transform({ listener })).toThrow("invalid listener");
   });
 
