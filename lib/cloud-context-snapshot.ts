@@ -12,6 +12,7 @@ import {
   type NavigationDestinationId,
 } from "@/lib/navigation-destinations";
 import type { SunrisePrefs } from "@/lib/prefs";
+import { preferenceIdentityFromSession } from "@/lib/preference-identity";
 import {
   visibleResourcePreferences,
   type ResourcePreference,
@@ -69,6 +70,7 @@ export type CloudContextSnapshot = {
   services: ServiceDirectoryItem[];
   destinations: NavigationDestination[];
   favoriteDestinations: NavigationDestinationId[];
+  notificationPreferences: { muted: boolean; canSave: boolean };
   createActions: CreateAction[];
   personalResources: {
     pinned: ResourcePreference[];
@@ -326,6 +328,10 @@ export function buildCloudContextSnapshot({
     favoriteDestinations: parseFavoriteDestinationIds(
       prefs.favoriteDestinations,
     ),
+    notificationPreferences: {
+      muted: prefs.notificationsMuted === true,
+      canSave: !!session.keystoneProjectToken && !!preferenceIdentityFromSession(session),
+    },
     createActions: buildCreateActions({
       catalog,
       catalogStatus: catalogStatus.status,

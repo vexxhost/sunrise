@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useTransition,
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +23,7 @@ import {
   addOperationMessage,
   createOperationMessage,
   DEFAULT_OPERATION_POLL_INTERVAL,
+  dismissOperationMessages,
   instanceLifecycleOperations,
   isInstanceLifecycleKind,
   isObservedOperation,
@@ -29,6 +31,7 @@ import {
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
+  unannouncedOperationMessages,
   type ObservedOperationMessage,
   type OperationMessage,
   type OperationReadback,
@@ -67,6 +70,12 @@ const OperationsContext = createContext<{
   messages: OperationMessage[];
   registerOperation: (request: OperationRequest) => void;
   markSeen: () => void;
+  dismissCompleted: (key?: string) => void;
+  notificationsMuted: boolean;
+  muteChangePending: boolean;
+  canSaveMute: boolean;
+  muteError: boolean;
+  changeMute: (muted: boolean) => void;
 } | null>(null);
 
 type OnOutcome = (message: ObservedOperationMessage, outcome: OperationSettlement) => void;
@@ -228,9 +237,12 @@ function SnapshotOperationObserver({
 }
 
 export function OperationsProvider({ children }: { children: ReactNode }) {
-  const { project, region, catalog } = useCloudContext();
+  const { project, region, catalog, notificationPreferences } = useCloudContext();
   const queryClient = useQueryClient();
   const [history, setHistory] = useState<OperationMessage[]>([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(notificationPreferences.muted);
+  const [muteChangePending, startMuteTransition] = useTransition();
+  const [muteError, setMuteError] = useState(false);
   const scope = useMemo(
     () =>
       project.id && region.id && catalog.status !== "authentication-required"
@@ -321,8 +333,9 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
+      const completedAt = Date.now();
       setHistory((current) =>
-        settleOperationMessage(current, message.key, outcome),
+        settleOperationMessage(current, message.key, outcome, completedAt),
       );
     },
     [queryClient, scopeKey],
@@ -337,10 +350,17 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     if (!scopeKey) return;
     const ids = activeToasts.current.get(scopeKey) ?? new Set<string>();
     activeToasts.current.set(scopeKey, ids);
-    for (const message of messages.toReversed()) {
-      const { state, key } = message;
-      if (state === "pending" || !message.unread || sent.has(key)) continue;
+    const visible = new Set(messages.filter(({ dismissed }) => !dismissed).map(({ key }) => key));
+    for (const id of ids) {
+      if (notificationsMuted || !visible.has(id)) {
+        ids.delete(id);
+        toast.dismiss(id);
+      }
+    }
+    for (const message of unannouncedOperationMessages(messages, sent).reverse()) {
+      const { key } = message;
       sent.add(key);
+      if (notificationsMuted) continue;
       ids.add(key);
       const remove = () => ids.delete(key);
       toast.custom(
@@ -361,7 +381,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         },
       );
     }
-  }, [history, messages, scopeKey]);
+  }, [history, messages, notificationsMuted, scopeKey]);
 
   const markSeen = useCallback(() => {
     setHistory((current) =>
@@ -373,9 +393,39 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     );
   }, [scopeKey]);
 
+  const dismissCompleted = useCallback((key?: string) => {
+    setHistory((current) => dismissOperationMessages(current, scopeKey, key));
+  }, [scopeKey]);
+
+  const changeMute = (muted: boolean) => {
+    if (!notificationPreferences.canSave || muteChangePending || muted === notificationsMuted) return;
+    setMuteError(false);
+    // Silence immediately, but only resume announcements after saving unmute.
+    if (muted) setNotificationsMuted(true);
+    startMuteTransition(async () => {
+      try {
+        const response = await fetch("/api/preferences/notifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ muted }),
+        });
+        if (!response.ok) throw new Error("Mute preference could not be saved.");
+        setNotificationsMuted(muted);
+      } catch {
+        setNotificationsMuted(notificationsMuted);
+        setMuteError(true);
+      }
+    });
+  };
+
   return (
     <OperationsContext.Provider
-      value={{ messages, registerOperation, markSeen }}
+      value={{
+        messages, registerOperation, markSeen, dismissCompleted,
+        notificationsMuted, muteChangePending, muteError, changeMute,
+        canSaveMute: notificationPreferences.canSave,
+      }}
     >
       {children}
       {scopeKey ? (

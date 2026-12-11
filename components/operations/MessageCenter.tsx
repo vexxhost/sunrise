@@ -2,14 +2,16 @@
 
 import {
   Bell,
+  BellOff,
   CircleAlert,
   CircleCheck,
   Clock3,
   Info,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
@@ -21,6 +23,7 @@ import {
   operationMessageDetails,
   type OperationMessage,
 } from "@/lib/operation-messages";
+import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
 import { useOperations } from "./OperationsProvider";
 
 const icons = {
@@ -33,18 +36,28 @@ const icons = {
 
 function MessageEntry({
   message,
+  now,
   onNavigate,
+  onDismiss,
 }: {
   message: OperationMessage;
+  now: number;
   onNavigate: () => void;
+  onDismiss?: () => void;
 }) {
   const { icon: Icon, color } = icons[message.state];
   const details = operationMessageDetails(message);
+  const timestamp = message.completedAt ?? message.acceptedAt;
+  const dateTime = new Date(timestamp).toISOString();
+  const exactTime = formatUtcTimestamp(dateTime);
+  const relativeTime = now - timestamp < 60_000
+    ? "Just now"
+    : `${formatAge(dateTime, now)} ago`;
   return (
     <li className="flex items-start gap-2.5 px-3 py-3">
       <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium">{details.title}</p>
+        <p className="text-sm font-medium [overflow-wrap:anywhere]">{details.title}</p>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {message.name}
         </p>
@@ -55,6 +68,14 @@ function MessageEntry({
           <span className="text-xs text-muted-foreground">
             {details.serviceName}
           </span>
+          <time
+            dateTime={dateTime}
+            title={exactTime}
+            aria-label={`${relativeTime}, ${exactTime}`}
+            className="text-xs text-muted-foreground"
+          >
+            {relativeTime}
+          </time>
           <Link
             href={details.href}
             onClick={onNavigate}
@@ -64,28 +85,65 @@ function MessageEntry({
           </Link>
         </div>
       </div>
-      {message.requestId &&
-      (message.state === "failed" || message.state === "unverified") ? (
-        <CopyButton
-          size="icon-xs"
-          value={message.requestId}
-          label="Copy request ID"
-        />
-      ) : null}
+      <div className="flex shrink-0 items-center gap-0.5">
+        {message.requestId &&
+        (message.state === "failed" || message.state === "unverified") ? (
+          <CopyButton
+            size="icon-xs"
+            value={message.requestId}
+            label="Copy request ID"
+          />
+        ) : null}
+        {onDismiss ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Dismiss ${details.title}: ${message.name}`}
+            title="Dismiss notification"
+            onClick={onDismiss}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        ) : null}
+      </div>
     </li>
   );
 }
 
 export function MessageCenter() {
-  const { messages, markSeen } = useOperations();
+  const {
+    messages, markSeen, dismissCompleted, notificationsMuted, changeMute,
+    canSaveMute, muteChangePending, muteError,
+  } = useOperations();
   const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(0);
+  const muteControl = useRef<HTMLButtonElement>(null);
   const unread = messages.some((message) => message.unread);
+  const running = messages.filter(({ state }) => state === "pending");
+  const previous = messages.filter(({ state, dismissed }) => state !== "pending" && !dismissed);
+  const BellIcon = notificationsMuted ? BellOff : Bell;
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  const dismiss = (key?: string) => {
+    muteControl.current?.focus();
+    dismissCompleted(key);
+  };
+
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) markSeen();
+        if (next) {
+          setNow(Date.now());
+          markSeen();
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -94,10 +152,10 @@ export function MessageCenter() {
           size="icon"
           aria-label="Message center"
           aria-description={unread ? "New operation messages" : undefined}
-          title="Message center"
+          title={notificationsMuted ? "Message center (notifications muted)" : "Message center"}
           className="relative hover:bg-muted"
         >
-          <Bell className="size-3.5" />
+          <BellIcon aria-hidden="true" className="size-3.5" />
           {unread ? (
             <span
               className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary"
@@ -110,26 +168,79 @@ export function MessageCenter() {
         align="end"
         aria-label="Message center"
         collisionPadding={12}
-        className="w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden p-0"
+        className="flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
       >
-        <h2 className="border-b px-3 py-2.5 text-sm font-semibold">
-          Message center
-        </h2>
-        {messages.length ? (
-          <ul className="max-h-[min(24rem,var(--radix-popover-content-available-height))] divide-y overflow-y-auto">
-            {messages.map((message) => (
-              <MessageEntry
-                key={message.key}
-                message={message}
-                onNavigate={() => setOpen(false)}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-            No operation messages
-          </p>
-        )}
+        <header className="shrink-0 border-b px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <h2 className="py-1 text-sm font-semibold">Tasks and notifications</h2>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={!previous.length}
+              onClick={() => dismiss()}
+            >
+              Dismiss all
+            </Button>
+          </div>
+          <Button
+            ref={muteControl}
+            type="button"
+            role="switch"
+            aria-checked={notificationsMuted}
+            aria-disabled={!canSaveMute || muteChangePending}
+            variant="ghost"
+            size="sm"
+            className="-ml-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            onClick={() => changeMute(!notificationsMuted)}
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-4 w-7 shrink-0 items-center rounded-full border border-border bg-muted-foreground/35 p-0.5 in-[[aria-checked=true]]:border-primary in-[[aria-checked=true]]:bg-primary"
+            >
+              <span className="size-2.5 rounded-full bg-background motion-safe:transition-transform in-[[aria-checked=true]]:translate-x-3 in-[[aria-checked=true]]:bg-primary-foreground" />
+            </span>
+            Mute notifications
+          </Button>
+          {muteError ? (
+            <p role="alert" className="px-1 text-xs text-status-danger">
+              Could not save notification preference.
+            </p>
+          ) : null}
+        </header>
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
+          {running.length ? (
+            <section aria-label="In progress">
+              <h3 className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">In progress</h3>
+              <ul className="divide-y">
+                {running.map((message) => (
+                  <MessageEntry key={message.key} message={message} now={now} onNavigate={() => setOpen(false)} />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {previous.length ? (
+            <section aria-label="Previous">
+              <h3 className="border-y bg-muted/40 px-3 py-2 text-xs font-semibold">Previous</h3>
+              <ul className="divide-y">
+                {previous.map((message) => (
+                  <MessageEntry
+                    key={message.key}
+                    message={message}
+                    now={now}
+                    onNavigate={() => setOpen(false)}
+                    onDismiss={() => dismiss(message.key)}
+                  />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {!running.length && !previous.length ? (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+              No operation messages
+            </p>
+          ) : null}
+        </div>
       </PopoverContent>
     </Popover>
   );

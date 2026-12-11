@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   addOperationMessage,
   createOperationMessage,
+  dismissOperationMessages,
   messagesForScope,
   operationKey,
   operationMessageDetails,
   operationReadbackTiming,
+  operationScopeKey,
   settleOperationMessage,
+  unannouncedOperationMessages,
   type OperationMessage,
 } from "./operation-messages";
 
@@ -59,6 +62,54 @@ describe("operation message history", () => {
     expect(settleOperationMessage(completed, item.key, "failed")).toBe(
       completed,
     );
+  });
+
+  it("reports the observed completion time without changing the original acceptance time", () => {
+    const item = launch("id-a");
+    const pending = addOperationMessage([], item);
+    const [finished] = settleOperationMessage(pending, item.key, "succeeded", 90_000);
+    expect(finished).toMatchObject({ acceptedAt: 0, completedAt: 90_000 });
+    const acknowledged = createOperationMessage({
+      kind: "s3-bucket-create", resourceId: "example-bucket", name: "example-bucket", scope: baseScope,
+    }, 100_000, 1);
+    expect(acknowledged).toMatchObject({ acceptedAt: 100_000, completedAt: 100_000 });
+  });
+
+  it("dismisses one or all completed notifications without changing pending or out-of-scope work", () => {
+    const pending = launch("pending");
+    const localFirst = launch("local-first");
+    const localSecond = launch("local-second");
+    const otherScope = launch("other-scope", { ...baseScope, projectId: "project-b" });
+    const [doneFirst] = settleOperationMessage([localFirst], localFirst.key, "succeeded", 10_000);
+    const [doneSecond] = settleOperationMessage([localSecond], localSecond.key, "failed", 20_000);
+    const [doneElsewhere] = settleOperationMessage([otherScope], otherScope.key, "succeeded", 30_000);
+    const history = [pending, doneFirst, doneSecond, doneElsewhere];
+    const scopeKey = operationScopeKey(baseScope);
+
+    expect(dismissOperationMessages(history, scopeKey, pending.key)).toEqual(history);
+    expect(dismissOperationMessages(history, null)).toBe(history);
+    const [stillPending, dismissed, stillFailed, elsewhere] = dismissOperationMessages(history, scopeKey, doneFirst.key);
+    expect(stillPending).toBe(pending);
+    expect(dismissed).toEqual({ ...doneFirst, dismissed: true, unread: false });
+    expect(stillFailed).toBe(doneSecond);
+    expect(elsewhere).toBe(doneElsewhere);
+    expect(dismissOperationMessages(history, scopeKey)).toEqual([
+      pending,
+      { ...doneFirst, dismissed: true, unread: false },
+      { ...doneSecond, dismissed: true, unread: false },
+      doneElsewhere,
+    ]);
+  });
+
+  it("can consume a muted outcome without clearing unread history or later replaying its toast", () => {
+    const pending = launch("pending");
+    const [ready] = settleOperationMessage([launch("ready")], launch("ready").key, "succeeded", 10_000);
+    const history = [pending, ready, { ...ready, key: "dismissed", dismissed: true }];
+    const announced = new Set<string>();
+    for (const { key } of unannouncedOperationMessages(history, announced)) announced.add(key);
+    expect(announced).toEqual(new Set([ready.key]));
+    expect(ready.unread).toBe(true);
+    expect(unannouncedOperationMessages(history, announced)).toEqual([]);
   });
 
   it.each([

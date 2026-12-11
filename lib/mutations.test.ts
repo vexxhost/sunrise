@@ -42,6 +42,7 @@ function cloudContext(
     ],
     destinations: [],
     favoriteDestinations: [],
+    notificationPreferences: { muted: false, canSave: true },
     createActions: [],
     personalResources: { pinned: [], recent: [] },
     ...overrides,
