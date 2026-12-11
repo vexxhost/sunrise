@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,6 +43,7 @@ export function OrderCreateSheet({
   open: boolean;
   scope: MutationScope;
 }) {
+  const { registerOperation } = useOperations();
   const queryClient = useQueryClient();
   const [type, setType] = useState<"key" | "asymmetric">("key");
   const [activeTab, setActiveTab] = useState("details");
@@ -127,6 +129,16 @@ export function OrderCreateSheet({
     if (!result.ok) {
       setError(result.error.message);
       return;
+    }
+    if (result.scope.regionId) {
+      registerOperation({
+        kind: "barbican-order-create",
+        orderType: validation.data.type,
+        resourceId: result.data.orderId,
+        name: validation.data.name,
+        scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+        requestId: result.requestId,
+      });
     }
     await onCreated(result.message);
     await queryClient.invalidateQueries({
