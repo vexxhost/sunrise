@@ -242,7 +242,7 @@ function isResize(request: OperationRequest) {
 export function createOperationMessage(
   request: OperationRequest,
   acceptedAt: number,
-  occurrence: number,
+  occurrence: number | string,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||

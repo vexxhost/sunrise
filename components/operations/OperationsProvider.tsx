@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   useTransition,
   type ReactNode,
 } from "react";
@@ -18,6 +19,7 @@ import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQ
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
+import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
 import { OperationToast } from "./OperationToast";
 import {
   addOperationMessage,
@@ -71,6 +73,7 @@ const OperationsContext = createContext<{
   registerOperation: (request: OperationRequest) => void;
   markSeen: () => void;
   dismissCompleted: (key?: string) => void;
+  clearHistory: () => void;
   notificationsMuted: boolean;
   muteChangePending: boolean;
   canSaveMute: boolean;
@@ -236,10 +239,17 @@ function SnapshotOperationObserver({
   return null;
 }
 
-export function OperationsProvider({ children }: { children: ReactNode }) {
+export function OperationsProvider({
+  children,
+  historySessionKey,
+}: {
+  children: ReactNode;
+  historySessionKey?: string;
+}) {
   const { project, region, catalog, notificationPreferences } = useCloudContext();
   const queryClient = useQueryClient();
-  const [history, setHistory] = useState<OperationMessage[]>([]);
+  const historyStore = useMemo(() => createOperationHistoryStore(historySessionKey), [historySessionKey]);
+  const history = useSyncExternalStore(historyStore.subscribe, historyStore.getSnapshot, getEmptyOperationHistory);
   const [notificationsMuted, setNotificationsMuted] = useState(notificationPreferences.muted);
   const [muteChangePending, startMuteTransition] = useTransition();
   const [muteError, setMuteError] = useState(false);
@@ -257,7 +267,8 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   );
   const activeToasts = useRef(new Map<string, Set<string>>());
   const announced = useRef(new Set<string>());
-  const sequence = useRef(0);
+
+  useEffect(() => historyStore.connect(), [historyStore]);
 
   useEffect(() => {
     const toasts = activeToasts.current;
@@ -274,10 +285,10 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     const message = createOperationMessage(
       request,
       Date.now(),
-      ++sequence.current,
+      crypto.randomUUID(),
     );
-    setHistory((current) => addOperationMessage(current, message));
-  }, []);
+    historyStore.update((current) => addOperationMessage(current, message));
+  }, [historyStore]);
 
   const onOutcome = useCallback(
     (message: ObservedOperationMessage, outcome: OperationSettlement) => {
@@ -334,11 +345,11 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
       const completedAt = Date.now();
-      setHistory((current) =>
+      historyStore.update((current) =>
         settleOperationMessage(current, message.key, outcome, completedAt),
       );
     },
-    [queryClient, scopeKey],
+    [historyStore, queryClient, scopeKey],
   );
 
   useEffect(() => {
@@ -360,7 +371,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     for (const message of unannouncedOperationMessages(messages, sent).reverse()) {
       const { key } = message;
       sent.add(key);
-      if (notificationsMuted) continue;
+      if (notificationsMuted || historyStore.isRestoredOutcome(key)) continue;
       ids.add(key);
       const remove = () => ids.delete(key);
       toast.custom(
@@ -381,21 +392,21 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         },
       );
     }
-  }, [history, messages, notificationsMuted, scopeKey]);
+  }, [history, historyStore, messages, notificationsMuted, scopeKey]);
 
   const markSeen = useCallback(() => {
-    setHistory((current) =>
+    historyStore.update((current) =>
       current.map((message) =>
         message.unread && operationScopeKey(message.scope) === scopeKey
           ? { ...message, unread: false }
           : message,
       ),
     );
-  }, [scopeKey]);
+  }, [historyStore, scopeKey]);
 
   const dismissCompleted = useCallback((key?: string) => {
-    setHistory((current) => dismissOperationMessages(current, scopeKey, key));
-  }, [scopeKey]);
+    historyStore.update((current) => dismissOperationMessages(current, scopeKey, key));
+  }, [historyStore, scopeKey]);
 
   const changeMute = (muted: boolean) => {
     if (!notificationPreferences.canSave || muteChangePending || muted === notificationsMuted) return;
@@ -423,6 +434,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
     <OperationsContext.Provider
       value={{
         messages, registerOperation, markSeen, dismissCompleted,
+        clearHistory: historyStore.discard,
         notificationsMuted, muteChangePending, muteError, changeMute,
         canSaveMute: notificationPreferences.canSave,
       }}

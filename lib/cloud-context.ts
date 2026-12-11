@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { cache } from "react";
 import { takeCloudContextBootstrap } from "@/lib/cloud-context-bootstrap";
 import {
@@ -22,6 +23,7 @@ export type CloudContext = {
   keystoneToken?: string;
   catalog: OpenStackCatalogService[] | null;
   appearance: SunriseAppearance;
+  operationHistorySessionKey?: string;
   snapshot: CloudContextSnapshot;
 };
 
@@ -58,6 +60,9 @@ export async function loadCloudContextUncached(): Promise<CloudContext> {
     keystoneToken: session.keystoneProjectToken,
     catalog,
     appearance: prefs.appearance ?? "system",
+    operationHistorySessionKey: session.keystoneProjectToken && session.sessionId
+      ? createHash("sha256").update("sunrise:operation-history\0").update(session.sessionId).digest("base64url")
+      : undefined,
     snapshot: buildCloudContextSnapshot({
       session,
       prefs,

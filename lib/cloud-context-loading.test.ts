@@ -106,4 +106,20 @@ describe("cloud context loading", () => {
       expect.objectContaining({ userName: "operator@example.test" }),
     );
   });
+
+  it("uses an opaque history key stable across scope changes but not across sign-ins", async () => {
+    const sameSignIn = { ...session, sessionId: "private-session-one" };
+    mocks.getSession.mockResolvedValue(sameSignIn);
+    const first = (await loadCloudContextUncached()).operationHistorySessionKey;
+    expect(first).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+    expect(first).not.toContain(sameSignIn.sessionId);
+    mocks.getSession.mockResolvedValue({
+      ...sameSignIn, projectId: "project-2", regionId: "RegionTwo", keystoneProjectToken: "rotated-token",
+    });
+    expect((await loadCloudContextUncached()).operationHistorySessionKey).toBe(first);
+    mocks.getSession.mockResolvedValue({ ...sameSignIn, sessionId: "private-session-two" });
+    expect((await loadCloudContextUncached()).operationHistorySessionKey).not.toBe(first);
+    mocks.getSession.mockResolvedValue({ ...sameSignIn, keystoneProjectToken: undefined });
+    expect((await loadCloudContextUncached()).operationHistorySessionKey).toBeUndefined();
+  });
 });

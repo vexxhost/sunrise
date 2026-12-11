@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/cloud/CloudContext", () => ({
   useCloudContext: () => mocks.context,
 }));
+vi.mock("@/components/operations/OperationsProvider", () => ({
+  useOperations: () => ({ clearHistory: vi.fn() }),
+}));
 vi.mock("@/components/ui/navigation-menu", () => ({
   NavigationMenuItem: ({ children, ...props }: ComponentProps<"div">) => (
     <div {...props}>{children}</div>
