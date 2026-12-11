@@ -49,6 +49,7 @@ import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-compone
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
+import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-status-actions";
 
 const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
@@ -151,6 +152,11 @@ function OperationObserver({
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId, clusterId: message.clusterId });
         case "barbican-order-create":
           return getBarbicanOrderStatus(scope, { id: resourceId, type: message.orderType });
+        case "volume-attachment-change":
+          return getVolumeAttachmentStatus(scope, {
+            volumeId: resourceId, serverId: message.serverId,
+            action: message.action, requestId: message.requestId,
+          });
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
@@ -272,6 +278,12 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           if (message.orderType === "asymmetric")
             void queryClient.invalidateQueries({ queryKey: containersQueryOptions(regionId, projectId).queryKey, exact: true });
         }
+      }
+      if (message.kind === "volume-attachment-change" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const keys = [["volumes"], ["volume", message.resourceId], ["servers"], ["server", message.serverId]];
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),

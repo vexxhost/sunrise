@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
+import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import { attachVolumeAction } from "@/lib/openstack/cinder-actions";
 import { canAttachVolume } from "@/lib/openstack/storage-lifecycle";
 import type { Server } from "@/types/openstack";
@@ -46,6 +47,7 @@ export function InstanceAttachVolumeDialog({
   server,
 }: InstanceAttachVolumeDialogProps) {
   const queryClient = useQueryClient();
+  const registerAttachment = useRegisterVolumeAttachment();
   const [volumeId, setVolumeId] = useState("");
   const [tag, setTag] = useState("");
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
@@ -95,6 +97,8 @@ export function InstanceAttachVolumeDialog({
         setError(result.error.message);
         return;
       }
+      const selectedVolume = choices.find(({ id }) => id === volumeId);
+      registerAttachment("attach", selectedVolume ?? { id: volumeId, name: "" }, server.id, result);
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "volume", volumeId],

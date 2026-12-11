@@ -61,6 +61,31 @@ describe("operation message history", () => {
     );
   });
 
+  it("keeps repeated attachments and detachments distinct for the same volume", () => {
+    const request = {
+      kind: "volume-attachment-change", action: "attach", resourceId: "volume-a",
+      serverId: "server-a", scope: baseScope, name: "test disk", requestId: "req-attach-a",
+    } as const;
+    const attach = createOperationMessage(request, 0, 1);
+    const pending = addOperationMessage([], attach);
+    expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
+    const [attached] = settleOperationMessage(pending, attach.key, "succeeded");
+    expect(operationMessageDetails(attached)).toMatchObject({
+      title: "Volume attached", href: "/compute/volumes/volume-a",
+    });
+    const detach = createOperationMessage({ ...request, action: "detach", requestId: "req-detach-a" }, 2, 3);
+    const [detached] = settleOperationMessage([detach, attached], detach.key, "succeeded");
+    expect(operationMessageDetails(detached)).toMatchObject({
+      title: "Volume detached", href: "/compute/volumes/volume-a",
+    });
+    const [failed] = settleOperationMessage([detach, attached], detach.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "Volume detachment failed", href: "/compute/instances/server-a/action-log",
+    });
+    const attachAgain = createOperationMessage({ ...request, serverId: "server-b", requestId: "req-attach-b" }, 3, 4);
+    expect(addOperationMessage([detached, attached], attachAgain)).toHaveLength(3);
+  });
+
   it.each([
     ["key", "Symmetric key"],
     ["asymmetric", "Asymmetric key pair"],
