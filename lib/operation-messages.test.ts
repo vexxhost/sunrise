@@ -99,6 +99,7 @@ describe("operation message history", () => {
   it.each([
     ["pause", "paused"], ["unpause", "unpaused"],
     ["suspend", "suspended"], ["resume", "resumed"],
+    ["lock", "locked"], ["unlock", "unlocked"],
   ] as const)("labels single and batch %s outcomes without changing their links", (action, success) => {
     const targets = [
       { id: "vm-a", requestId: "req-action-a" },

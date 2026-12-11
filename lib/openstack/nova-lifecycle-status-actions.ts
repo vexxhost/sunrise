@@ -34,6 +34,7 @@ const serverSchema = z.object({
     id: uuid,
     tenant_id: z.string(),
     status: z.string(),
+    locked: z.boolean().optional(),
     "OS-EXT-STS:task_state": z.string().nullish().transform((state) => state ?? undefined),
     image: z.unknown().optional(),
     "os-extended-volumes:volumes_attached": z.unknown().optional(),
@@ -82,6 +83,8 @@ const completion = {
   unpause: { statuses: ["ACTIVE"], events: ["compute_unpause_instance"] },
   suspend: { statuses: ["SUSPENDED"], events: ["compute_suspend_instance"] },
   resume: { statuses: ["ACTIVE"], events: ["compute_resume_instance"] },
+  lock: { locked: true, events: ["api_lock"] },
+  unlock: { locked: false, events: ["api_unlock"] },
 };
 
 function lifecycleReadback(
@@ -90,15 +93,22 @@ function lifecycleReadback(
 ): LifecycleReadback {
   if (server.status === "DELETED" || server.status === "SOFT_DELETED")
     return "unverified";
-  if (isServerTransitioning(server) || action.events?.some(({ finish_time }) => !finish_time))
+  const expected = completion[action.action];
+  const lockChange = "locked" in expected;
+  // Lock changes finish in Nova API independently of compute tasks.
+  if ((!lockChange && isServerTransitioning(server)) ||
+      action.events?.some(({ finish_time }) => !finish_time))
     return "pending";
 
-  const { statuses, events } = completion[action.action];
-  // Match a compute completion event, not scheduler or intermediary success.
   const finish = action.events?.find(({ event, result }) =>
-    events.includes(event) && result === "Success",
+    expected.events.includes(event) && result === "Success",
   );
-  if (finish) return statuses.includes(server.status) ? "succeeded" : "pending";
+  if (finish) {
+    const confirmed = lockChange
+      ? server.locked === expected.locked
+      : expected.statuses.includes(server.status);
+    return confirmed ? "succeeded" : "pending";
+  }
   if (action.message === "Error" || action.events?.some(({ result }) => result === "Error"))
     return "failed";
   return "pending";
