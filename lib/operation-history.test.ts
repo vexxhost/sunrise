@@ -9,6 +9,7 @@ import {
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
+  updateInstanceLifecycleBatch,
   type OperationMessage,
   type OperationScope,
 } from "./operation-messages";
@@ -125,6 +126,27 @@ describe("tab-scoped operation history", () => {
     ]);
     expect(history.isRestoredOutcome(timedOut.key)).toBe(true);
     expect(history.isRestoredOutcome(fresh.key)).toBe(false);
+  });
+
+  it("resumes only unresolved bulk receipts and never drops a verified failure on reload", () => {
+    const { store, saveRaw } = fixture();
+    const targets = [vmId, otherId].map((id) => ({ id, requestId: `req-${id}` }));
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action: "stop", targets,
+      resourceId: vmId, name: "Bulk stop", scope,
+    }, now, 1);
+    const partial = updateInstanceLifecycleBatch([batch], batch.key, [{ ...targets[0], outcome: "failed" }], now + 1);
+    saveRaw(partial);
+    const fresh = store();
+    expect(fresh.getSnapshot()).toEqual(partial);
+    expect(fresh.isRestoredOutcome(batch.key)).toBe(false);
+
+    const expired = store(sessionKey, now + operationReadbackTiming(batch).deadline);
+    expect(expired.getSnapshot()[0]).toMatchObject({
+      state: "failed", unread: false,
+      targets: [{ ...targets[0], outcome: "failed" }, { ...targets[1], outcome: "unverified" }],
+    });
+    expect(expired.isRestoredOutcome(batch.key)).toBe(true);
   });
 
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {

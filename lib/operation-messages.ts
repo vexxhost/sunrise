@@ -1,6 +1,7 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
+import type { NovaLifecycleBatchObservation, NovaLifecycleBatchReceipt } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
@@ -137,6 +138,7 @@ type AcknowledgedOperationKind =
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
+  | "instance-lifecycle-batch"
   | "instance-snapshot-create"
   | "instance-resize"
   | InstanceLifecycleKind
@@ -155,8 +157,9 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
+  | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
   | { kind: SimpleInstanceLifecycleKind }
@@ -188,6 +191,7 @@ export type ObservedOperationMessage = Exclude<
   OperationMessage,
   { kind: AcknowledgedOperationKind }
 >;
+export type InstanceLifecycleBatchMessage = Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>;
 
 const HISTORY_LIMIT = 50;
 export const DEFAULT_OPERATION_POLL_INTERVAL = 5_000;
@@ -306,6 +310,53 @@ export function settleOperationMessage(
   ]);
 }
 
+export function instanceLifecycleBatchState(targets: NovaLifecycleBatchReceipt["targets"]) {
+  if (targets.some(({ outcome }) => !outcome)) return "pending";
+  if (targets.some(({ outcome }) => outcome === "failed")) return "failed";
+  if (targets.some(({ outcome }) => outcome === "unverified")) return "unverified";
+  return "succeeded";
+}
+
+export function reconcileInstanceLifecycleBatch(
+  message: InstanceLifecycleBatchMessage,
+  observations: readonly NovaLifecycleBatchObservation[],
+  recordedAt: number,
+  stopWaiting = false,
+) {
+  if (message.state !== "pending") return message;
+  const updates = new Map(observations.map((observation) => [observation.id, observation]));
+  let changed = false;
+  const targets = message.targets.map((target) => {
+    if (target.outcome) return target;
+    const observation = updates.get(target.id);
+    const outcome = observation?.requestId === target.requestId ? observation.outcome
+      : stopWaiting ? "unverified" : undefined;
+    if (!outcome) return target;
+    changed = true;
+    return { ...target, outcome };
+  });
+  if (!changed) return message;
+  const state = instanceLifecycleBatchState(targets);
+  if (state === "pending") return { ...message, targets };
+  return { ...message, targets, state, completedAt: recordedAt, unread: true } satisfies InstanceLifecycleBatchMessage;
+}
+
+export function updateInstanceLifecycleBatch(
+  messages: OperationMessage[],
+  key: string,
+  observations: readonly NovaLifecycleBatchObservation[],
+  recordedAt: number,
+  stopWaiting = false,
+) {
+  const message = messages.find((entry) => entry.key === key);
+  if (message?.kind !== "instance-lifecycle-batch") return messages;
+  const updated = reconcileInstanceLifecycleBatch(message, observations, recordedAt, stopWaiting);
+  if (updated === message) return messages;
+  return updated.state === "pending"
+    ? messages.map((entry) => entry === message ? updated : entry)
+    : limitCompletedMessages([updated, ...messages.filter((entry) => entry !== message)]);
+}
+
 export function dismissOperationMessages(
   messages: OperationMessage[],
   scopeKey: string | null,
@@ -342,6 +393,30 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-lifecycle-batch") {
+    const { action, targets } = message;
+    const { success } = instanceLifecycleOperations[`instance-${action}`];
+    const count = targets.length;
+    const instanceLabel = count === 1 ? "instance" : "instances";
+    const succeeded = targets.filter(({ outcome }) => outcome === "succeeded").length;
+    const failed = targets.filter(({ outcome }) => outcome === "failed");
+    const unresolved = targets.filter(({ outcome }) => outcome === undefined).length;
+    const unverified = targets.filter(({ outcome }) => outcome === "unverified").length;
+    return {
+      title: state === "succeeded" ? `${count} ${instanceLabel} ${success}`
+        : state === "pending" ? `${action[0].toUpperCase()}${action.slice(1)} requested for ${count} ${instanceLabel}`
+        : state === "failed" ? `${failed.length} of ${count} failed to ${action}`
+        : `Could not verify ${action} for ${unverified} ${unverified === 1 ? "instance" : "instances"}`,
+      serviceName: notificationServiceNames.compute,
+      href: state === "failed" && failed[0]
+        ? resourceDetailHref("instance", failed[0].id).replace(/\/overview$/, "/action-log")
+        : "/compute/instances",
+      actionLabel: state === "failed" && failed[0] ? "View activity" : "View instances",
+      reason: state === "pending" ? `${count - unresolved} of ${count} checked`
+        : state !== "succeeded" ? `${succeeded} succeeded, ${failed.length} failed, ${unverified} not verified`
+        : undefined,
+    };
+  }
   if (kind === "instance-interface-change") {
     const attach = message.action === "attach";
     const multiple = message.ports.length > 1;

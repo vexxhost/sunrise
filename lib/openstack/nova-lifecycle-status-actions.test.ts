@@ -8,7 +8,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
 
-import { getNovaLifecycleStatus } from "./nova-lifecycle-status-actions";
+import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "./nova-lifecycle-status-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
@@ -127,6 +127,77 @@ describe("Nova shelving notifications", () => {
     mock.read.mockImplementationOnce(() => redirect("/auth/refresh"));
     await expect(getNovaLifecycleStatus(scope, receipt))
       .rejects.toMatchObject({ digest: expect.stringContaining(";/auth/refresh;") });
+  });
+});
+
+describe("Nova lifecycle batch readback", () => {
+  const targets = Array.from({ length: 5 }, (_, index) => {
+    const targetId = `b76bdc2b-5977-468a-8218-${String(index).padStart(12, "0")}`;
+    return { id: targetId, requestId: `req-${targetId}` };
+  });
+
+  it("reports only terminal outcomes from the exact per-instance Activity receipt", async () => {
+    mock.read.mockImplementation(async ({ path }) => {
+      const target = targets.find(({ id }) => path.startsWith(`/servers/${id}`))!;
+      const index = targets.indexOf(target);
+      if (path === `/servers/${target.id}`) return {
+        server: {
+          ...server, id: target.id, status: "SHUTOFF",
+          tenant_id: index === 3 ? "another-project" : "project-a",
+        },
+      };
+      if (index === 4) throw new OpenStackRequestError(404, "private Nova error");
+      return {
+        instanceAction: {
+          ...action, action: "stop", instance_uuid: target.id, request_id: target.requestId,
+          events: index === 1 ? [] : [finish("compute_stop_instance", index === 2 ? "Error" : "Success")],
+        },
+      };
+    });
+
+    const result = await getNovaLifecycleBatchStatus(scope, { action: "stop", targets });
+
+    expect(result).toMatchObject({
+      ok: true, scope, data: [
+        { ...targets[0], outcome: "succeeded" },
+        { ...targets[2], outcome: "failed" },
+        { ...targets[3], outcome: "unverified" },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(mock.guard).toHaveBeenCalledOnce();
+    expect(mock.read).not.toHaveBeenCalledWith(expect.objectContaining({
+      path: `/servers/${targets[3].id}/os-instance-actions/${targets[3].requestId}`,
+    }));
+    expect(mock.read).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/servers/${targets[0].id}/os-instance-actions/${targets[0].requestId}`,
+      regionId: scope.regionId,
+    }));
+  });
+
+  it("rejects empty or repeated targets, oversized batches and non-bulk actions", async () => {
+    const bounded = Array.from({ length: 51 }, (_, index) => ({
+      ...targets[0], id: `b76bdc2b-5977-468a-8218-${String(index).padStart(12, "0")}`,
+    }));
+    for (const receipt of [
+      { action: "stop", targets: [] },
+      { action: "start", targets: [targets[0], targets[0]] },
+      { action: "stop", targets: bounded },
+      { action: "rebuild", targets },
+      { action: "stop", targets: [{ ...targets[0], requestId: "invalid" }] },
+    ]) {
+      await expect(getNovaLifecycleBatchStatus(scope, receipt))
+        .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    }
+    expect(mock.guard).not.toHaveBeenCalled();
+    expect(mock.read).not.toHaveBeenCalled();
+  });
+
+  it("stops before any per-instance read if the active scope changed", async () => {
+    mock.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
+    await expect(getNovaLifecycleBatchStatus(scope, { action: "reboot", targets }))
+      .resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    expect(mock.read).not.toHaveBeenCalled();
   });
 });
 

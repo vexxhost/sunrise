@@ -11,23 +11,24 @@ import {
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
-import type { OperationReadback } from "@/lib/operation-messages";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { CINDER_BASELINE_MICROVERSION } from "./capabilities-server";
+import {
+  novaLifecycleAction,
+  novaLifecycleBatchReceipt,
+  novaLifecycleReceipt,
+  type NovaLifecycleBatchObservation,
+} from "./nova-lifecycle-receipts";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 import { isServerTransitioning } from "./server-lifecycle";
 
 const uuid = z.uuid().toLowerCase();
-const receiptBase = z.object({
-  id: uuid,
-  requestId: z.string().regex(/^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
-});
-const standardAction = z.enum(["shelve", "unshelve", "start", "stop", "reboot"]);
 const receiptSchema = z.discriminatedUnion("action", [
-  receiptBase.extend({ action: standardAction }),
-  receiptBase.extend({ action: z.literal("rebuild"), imageId: uuid, bootVolumeId: uuid.optional() }),
+  novaLifecycleReceipt.extend({ action: novaLifecycleAction }),
+  novaLifecycleReceipt.extend({ action: z.literal("rebuild"), imageId: uuid, bootVolumeId: uuid.optional() }),
 ]);
+type LifecycleReadback = NovaLifecycleBatchObservation["outcome"] | "pending";
 const serverSchema = z.object({
   server: z.object({
     id: uuid,
@@ -40,7 +41,7 @@ const serverSchema = z.object({
 });
 const actionSchema = z.object({
   instanceAction: z.object({
-    action: z.enum([...standardAction.options, "rebuild"]),
+    action: z.enum([...novaLifecycleAction.options, "rebuild"]),
     instance_uuid: uuid,
     project_id: z.string(),
     request_id: z.string(),
@@ -82,7 +83,7 @@ const completion = {
 function lifecycleReadback(
   server: z.infer<typeof serverSchema>["server"],
   action: z.infer<typeof actionSchema>["instanceAction"],
-): OperationReadback {
+): LifecycleReadback {
   if (server.status === "DELETED" || server.status === "SOFT_DELETED")
     return "unverified";
   if (isServerTransitioning(server) || action.events?.some(({ finish_time }) => !finish_time))
@@ -99,28 +100,25 @@ function lifecycleReadback(
   return "pending";
 }
 
-export async function getNovaLifecycleStatus(
-  scope: MutationScope,
-  receipt: unknown,
-): Promise<MutationResult<OperationReadback>> {
-  const parsed = receiptSchema.safeParse(receipt);
-  if (!parsed.success)
-    return mutationFailure({
-      code: "validation-failed", message: "Invalid instance action receipt.", retryable: false,
-    }, scope);
+async function guardNovaLifecycleRead(scope: MutationScope) {
   const guarded = await guardMutationContext(scope);
-  if (!guarded.ok) return guarded.result;
-  const active = guarded.context.scope;
-  const regionId = active.regionId!;
-  const policy = getServicePolicy();
-  if (!isServiceEnabled(policy, "compute", regionId))
-    return mutationFailure({
+  if (!guarded.ok) return guarded;
+  const { scope: active } = guarded.context;
+  if (!isServiceEnabled(getServicePolicy(), "compute", active.regionId!))
+    return { ok: false, result: mutationFailure({
       code: "service-unavailable", message: "Compute is unavailable.", retryable: false,
-    }, active);
+    }, active) } as const;
+  return guarded;
+}
 
-  const { id, action, requestId } = parsed.data;
-  const bootVolumeId = parsed.data.action === "rebuild" ? parsed.data.bootVolumeId : undefined;
-  if (bootVolumeId && !isServiceEnabled(policy, "volume", regionId))
+async function readNovaLifecycleStatus(
+  active: MutationScope,
+  receipt: z.output<typeof receiptSchema>,
+): Promise<MutationResult<LifecycleReadback>> {
+  const regionId = active.regionId!;
+  const { id, action, requestId } = receipt;
+  const bootVolumeId = receipt.action === "rebuild" ? receipt.bootVolumeId : undefined;
+  if (bootVolumeId && !isServiceEnabled(getServicePolicy(), "volume", regionId))
     return mutationFailure({
       code: "service-unavailable", message: "Block Storage is unavailable.", retryable: false,
     }, active);
@@ -128,7 +126,7 @@ export async function getNovaLifecycleStatus(
   const notVerified = () => mutationFailure({
     code: "not-found", message: "Could not verify this instance action in the active project.", retryable: false,
   }, active);
-  const checked = (data: OperationReadback) => mutationSuccess({
+  const checked = (data: LifecycleReadback) => mutationSuccess({
     scope: active, data, message: "Instance lifecycle status checked.",
   });
   const path = `/servers/${id}`;
@@ -147,9 +145,9 @@ export async function getNovaLifecycleStatus(
         detail.request_id !== requestId || normalizeMutationProjectId(detail.project_id) !== owner)
       return notVerified();
     const state = lifecycleReadback(server, detail);
-    if (state !== "succeeded" || parsed.data.action !== "rebuild") return checked(state);
+    if (state !== "succeeded" || receipt.action !== "rebuild") return checked(state);
 
-    const { imageId } = parsed.data;
+    const { imageId } = receipt;
     if (!bootVolumeId) {
       const currentImage = serverImageSchema.safeParse(server.image).data?.id;
       return checked(currentImage === imageId ? "succeeded" : "pending");
@@ -185,4 +183,48 @@ export async function getNovaLifecycleStatus(
         status === 429 || (status !== undefined && status >= 500),
     }, active);
   }
+}
+
+export async function getNovaLifecycleStatus(
+  scope: MutationScope,
+  receipt: unknown,
+): Promise<MutationResult<LifecycleReadback>> {
+  const parsed = receiptSchema.safeParse(receipt);
+  if (!parsed.success)
+    return mutationFailure({
+      code: "validation-failed", message: "Invalid instance action receipt.", retryable: false,
+    }, scope);
+  const guarded = await guardNovaLifecycleRead(scope);
+  if (!guarded.ok) return guarded.result;
+  return readNovaLifecycleStatus(guarded.context.scope, parsed.data);
+}
+
+export async function getNovaLifecycleBatchStatus(
+  scope: MutationScope,
+  receipt: unknown,
+): Promise<MutationResult<NovaLifecycleBatchObservation[]>> {
+  const parsed = novaLifecycleBatchReceipt.safeParse(receipt);
+  if (!parsed.success)
+    return mutationFailure({
+      code: "validation-failed", message: "Invalid instance batch receipt.", retryable: false,
+    }, scope);
+  const guarded = await guardNovaLifecycleRead(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const { action, targets } = parsed.data;
+  const observations: NovaLifecycleBatchObservation[] = [];
+
+  // Limit concurrent per-instance Activity reads; callers only submit unresolved receipts.
+  const concurrency = 5;
+  for (let index = 0; index < targets.length; index += concurrency) {
+    const current = await Promise.all(targets.slice(index, index + concurrency).map(async ({ id, requestId }) => {
+      const readback = await readNovaLifecycleStatus(active, { action, id, requestId });
+      const outcome = readback.ok ? readback.data : readback.error.retryable ? "pending" : "unverified";
+      return { id, requestId, outcome };
+    }));
+    for (const { id, requestId, outcome } of current) {
+      if (outcome !== "pending") observations.push({ id, requestId, outcome });
+    }
+  }
+  return mutationSuccess({ scope: active, data: observations, message: "Instance batch lifecycle status checked." });
 }

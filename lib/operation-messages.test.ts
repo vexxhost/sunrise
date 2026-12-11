@@ -10,6 +10,7 @@ import {
   operationScopeKey,
   settleOperationMessage,
   unannouncedOperationMessages,
+  updateInstanceLifecycleBatch,
   type OperationMessage,
 } from "./operation-messages";
 
@@ -62,6 +63,67 @@ describe("operation message history", () => {
     expect(settleOperationMessage(completed, item.key, "failed")).toBe(
       completed,
     );
+  });
+
+  it("publishes one bulk power result after resolving each exact receipt", () => {
+    const targets = [
+      { id: "vm-a", requestId: "req-start-a" },
+      { id: "vm-b", requestId: "req-start-b" },
+    ];
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action: "start", targets, resourceId: "batch-a",
+      scope: baseScope, name: "Bulk start",
+    }, 100, 1);
+    const history = [batch];
+    expect(updateInstanceLifecycleBatch(history, batch.key, [
+      { ...targets[0], requestId: "stale-request", outcome: "failed" },
+    ], 200)).toBe(history);
+    const partial = updateInstanceLifecycleBatch(history, batch.key, [{ ...targets[0], outcome: "succeeded" }], 300);
+    expect(partial[0]).toMatchObject({
+      state: "pending", unread: false, targets: [{ ...targets[0], outcome: "succeeded" }, targets[1]],
+    });
+    expect(operationMessageDetails(partial[0]).reason).toBe("1 of 2 checked");
+    expect(unannouncedOperationMessages(partial, new Set())).toEqual([]);
+    const finished = updateInstanceLifecycleBatch(partial, batch.key, [
+      { ...targets[0], outcome: "failed" },
+      { ...targets[1], outcome: "succeeded" },
+    ], 400);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ state: "succeeded", completedAt: 400, unread: true });
+    expect(operationMessageDetails(finished[0])).toMatchObject({
+      title: "2 instances started", href: "/compute/instances",
+    });
+    expect(updateInstanceLifecycleBatch(finished, batch.key, [], 500, true)).toBe(finished);
+  });
+
+  it("preserves confirmed failures and labels only unresolved targets not verified at the deadline", () => {
+    const targets = [
+      { id: "vm-a", requestId: "req-stop-a" },
+      { id: "vm-b", requestId: "req-stop-b" },
+      { id: "vm-c", requestId: "req-stop-c" },
+    ];
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action: "stop", targets, resourceId: "batch-b",
+      scope: baseScope, name: "3 of 4 requests tracked",
+    }, 100, 1);
+    const partial = updateInstanceLifecycleBatch([batch], batch.key, [
+      { ...targets[0], outcome: "succeeded" },
+      { ...targets[1], outcome: "failed" },
+    ], 200);
+    const [expired] = updateInstanceLifecycleBatch(partial, batch.key, [], 600_100, true);
+    expect(expired.state).toBe("failed");
+    expect(operationMessageDetails(expired)).toMatchObject({
+      title: "1 of 3 failed to stop",
+      actionLabel: "View activity",
+      href: "/compute/instances/vm-b/action-log",
+      reason: "1 succeeded, 1 failed, 1 not verified",
+    });
+    const [unverified] = updateInstanceLifecycleBatch([batch], batch.key, [], 600_100, true);
+    expect(operationMessageDetails(unverified)).toMatchObject({
+      title: "Could not verify stop for 3 instances",
+      href: "/compute/instances",
+      reason: "0 succeeded, 0 failed, 3 not verified",
+    });
   });
 
   it("reports the observed completion time without changing the original acceptance time", () => {
