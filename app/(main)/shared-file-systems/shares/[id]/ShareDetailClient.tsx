@@ -524,9 +524,9 @@ export function ShareDetailClient({
         </div>
       </section>
 
-      <section className="space-y-3">
+      <section id="access-rules" aria-labelledby="access-rules-heading" className="scroll-mt-24 space-y-3">
         <div>
-          <h2 className="text-base font-semibold">Access rules</h2>
+          <h2 id="access-rules-heading" className="text-base font-semibold">Access rules</h2>
           <p className="text-sm text-muted-foreground">
             Clients must match an access rule before they can mount an export.
           </p>
@@ -617,6 +617,7 @@ export function ShareDetailClient({
           onOpenChange={() => setGranting(false)}
           scope={scope}
           shareId={share.id}
+          shareName={share.name || share.id}
         />
       ) : null}
       {revokeRule && scope ? (
@@ -627,6 +628,7 @@ export function ShareDetailClient({
           rule={revokeRule}
           scope={scope}
           shareId={share.id}
+          shareName={share.name || share.id}
         />
       ) : null}
     </div>

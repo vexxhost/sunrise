@@ -75,6 +75,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.literal("instance-rebuild"), requestId: novaRequestId, imageId: uuid, bootVolumeId: uuid.optional(),
   }),
   message.extend({ kind: z.literal("share-resize"), size: z.int().min(1).max(1_048_576), direction: z.enum(["extend", "shrink"]) }),
+  message.extend({ kind: z.literal("share-access-change"), action: z.enum(["grant", "revoke"]), shareId: uuid }),
   message.extend({ kind: z.literal("dns-zone-export"), zoneId: uuid }),
   message.extend({ kind: z.literal("magnum-cluster-create"), timeoutMinutes: z.int().min(1).max(1_440) }),
   message.extend({ kind: z.literal("magnum-node-group-create"), clusterId: uuid }),

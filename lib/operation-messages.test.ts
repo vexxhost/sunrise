@@ -65,6 +65,30 @@ describe("operation message history", () => {
     );
   });
 
+  it("links access changes to the parent share and suppresses a superseded grant", () => {
+    const access = {
+      kind: "share-access-change", shareId: "share-a", resourceId: "rule-a",
+      scope: baseScope, name: "Share A",
+    } as const;
+    const grant = createOperationMessage({ ...access, action: "grant" }, 100, 1);
+    const revoke = createOperationMessage({ ...access, action: "revoke" }, 200, 2);
+    const otherScope = createOperationMessage({
+      ...access, action: "grant", scope: { ...baseScope, projectId: "project-b" },
+    }, 100, 3);
+    expect(addOperationMessage([grant], grant)).toEqual([grant]);
+    const history = addOperationMessage([grant, otherScope], revoke);
+    expect(history).toMatchObject([revoke, { key: grant.key, state: "unverified", unread: false }, otherScope]);
+    expect(unannouncedOperationMessages(history, new Set())).toEqual([]);
+    expect(settleOperationMessage(history, grant.key, "succeeded", 300)).toBe(history);
+    const [revoked] = settleOperationMessage(history, revoke.key, "succeeded", 300);
+    const [granted] = settleOperationMessage([grant], grant.key, "succeeded", 300);
+    expect(operationMessageDetails(revoked)).toMatchObject({
+      title: "Share access revoked", href: "/shared-file-systems/shares/share-a#access-rules",
+      actionLabel: "View access rules",
+    });
+    expect(operationMessageDetails(granted)).toMatchObject({ title: "Share access granted" });
+  });
+
   it("publishes one bulk power result after resolving each exact receipt", () => {
     const targets = [
       { id: "vm-a", requestId: "req-start-a" },
