@@ -304,6 +304,50 @@ describe("Nova guest-state notifications", () => {
       .resolves.toMatchObject({ ok: true, data: [{ id, requestId, outcome: "succeeded" }] });
   });
 });
+
+describe("Nova lock notifications", () => {
+  const lockActions = [["lock", true], ["unlock", false]] as const;
+
+  it.each(lockActions)("requires the completed %s API event and an explicit lock flag", async (kind, locked) => {
+    const ref = { ...receipt, action: kind };
+    const event = finish(`api_${kind}`);
+    const detail = { ...action, action: kind, events: [event] };
+    const changing = {
+      ...server, status: "REBUILD", "OS-EXT-STS:task_state": "rebuilding",
+      locked_reason: "private-lock-reason",
+    };
+    mock.read.mockResolvedValueOnce({ server: changing })
+      .mockResolvedValueOnce({ instanceAction: detail })
+      .mockResolvedValueOnce({ server: { ...changing, locked: !locked } })
+      .mockResolvedValueOnce({ instanceAction: detail })
+      .mockResolvedValueOnce({ server: { ...changing, locked } })
+      .mockResolvedValueOnce({ instanceAction: { ...detail, events: [] } })
+      .mockResolvedValueOnce({ server: { ...changing, locked } })
+      .mockResolvedValueOnce({ instanceAction: { ...detail, events: [{ ...event, finish_time: null }] } })
+      .mockResolvedValueOnce({ server: { ...changing, locked } })
+      .mockResolvedValueOnce({ instanceAction: detail });
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await expect(getNovaLifecycleStatus(scope, ref)).resolves.toMatchObject({ ok: true, data: "pending" });
+    }
+    const result = await getNovaLifecycleStatus(scope, ref);
+    expect(result).toMatchObject({ ok: true, data: "succeeded" });
+    expect(JSON.stringify(result)).not.toContain("private-lock-reason");
+  });
+
+  it.each(lockActions)("reports a verified %s error to the batch tracker even during a compute task", async (kind, locked) => {
+    mock.read.mockResolvedValueOnce({
+      server: { ...server, locked: !locked, "OS-EXT-STS:task_state": "rebuilding" },
+    }).mockResolvedValueOnce({
+      instanceAction: { ...action, action: kind, events: [finish(`api_${kind}`, "Error")] },
+    });
+
+    const result = await getNovaLifecycleBatchStatus(scope, { action: kind, targets: [{ id, requestId }] });
+    expect(result).toMatchObject({ ok: true, data: [{ id, requestId, outcome: "failed" }] });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+  });
+});
+
 describe("Nova rebuild notifications", () => {
   const imageId = "746e779a-751a-456b-a3e9-c883d734946f";
   const bootVolumeId = "746e779a-751a-456b-a3e9-c883d7349470";

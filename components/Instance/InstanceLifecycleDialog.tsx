@@ -28,6 +28,8 @@ const trackedActions: Partial<Record<InstanceMutationKind, SimpleInstanceLifecyc
   unpause: "instance-unpause",
   suspend: "instance-suspend",
   resume: "instance-resume",
+  lock: "instance-lock",
+  unlock: "instance-unlock",
   shelve: "instance-shelve",
   unshelve: "instance-unshelve",
   "soft-reboot": "instance-reboot",
