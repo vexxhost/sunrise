@@ -39,6 +39,7 @@ import {
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
+import { getNovaShelfStatus } from "@/lib/openstack/nova-shelf-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
@@ -125,6 +126,13 @@ function OperationObserver({
           return getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount);
         case "instance-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
+        case "instance-shelve":
+        case "instance-unshelve":
+          return getNovaShelfStatus(scope, {
+            id: resourceId,
+            action: message.kind === "instance-shelve" ? "shelve" : "unshelve",
+            requestId: message.requestId,
+          });
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
         case "dns-zone-export":

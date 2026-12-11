@@ -60,6 +60,34 @@ describe("operation message history", () => {
     );
   });
 
+  it("tracks repeated shelving requests separately and links to the instance or its Activity", () => {
+    const request = {
+      kind: "instance-shelve", resourceId: "instance-a", scope: baseScope,
+      name: "Instance A", requestId: "req-shelve-a",
+    } as const;
+    const first = createOperationMessage(request, 0, 1);
+    const pending = addOperationMessage([], first);
+    expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
+    const [shelved] = settleOperationMessage(pending, first.key, "succeeded");
+    expect(operationMessageDetails(shelved)).toMatchObject({
+      title: "Instance shelved", href: "/compute/instances/instance-a/overview",
+    });
+    const restore = createOperationMessage({
+      ...request, kind: "instance-unshelve", requestId: "req-unshelve-a",
+    }, 2, 3);
+    const [unshelved] = settleOperationMessage([restore], restore.key, "succeeded");
+    expect(operationMessageDetails(unshelved)).toMatchObject({
+      title: "Instance unshelved", href: "/compute/instances/instance-a/overview",
+    });
+    const [failed] = settleOperationMessage([restore], restore.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "Instance unshelve failed", actionLabel: "View activity",
+      href: "/compute/instances/instance-a/action-log",
+    });
+    const second = createOperationMessage({ ...request, requestId: "req-shelve-b" }, 3, 4);
+    expect(addOperationMessage([unshelved, shelved], second)).toHaveLength(3);
+  });
+
   it("routes zone import outcomes to history and verified exports to the exact task", () => {
     const importTask = createOperationMessage({
       kind: "dns-zone-import", resourceId: "import-a", name: "example.zone", scope: baseScope,

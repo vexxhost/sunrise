@@ -3,6 +3,7 @@
 import { useRef, useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -140,6 +141,7 @@ export function InstanceLifecycleDialog({
   projectId,
   regionId,
 }: InstanceLifecycleDialogProps) {
+  const { registerOperation } = useOperations();
   const [error, setError] = useState<string | null>(null);
   const [lockReason, setLockReason] = useState("");
   const [isPending, startTransition] = useTransition();
@@ -179,7 +181,19 @@ export function InstanceLifecycleDialog({
         const label = instance.name || instance.id;
         if (request.status === "fulfilled") {
           const result = request.value;
-          if (result.ok) return true;
+          if (result.ok) {
+            if (instances.length === 1 && (action === "shelve" || action === "unshelve") &&
+                result.requestId && result.scope.regionId) {
+              registerOperation({
+                kind: action === "shelve" ? "instance-shelve" : "instance-unshelve",
+                resourceId: instance.id,
+                name: label,
+                scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+                requestId: result.requestId,
+              });
+            }
+            return true;
+          }
           failures.push(`${label}: ${result.error.message}`);
         } else {
           failures.push(

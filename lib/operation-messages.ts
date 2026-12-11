@@ -115,6 +115,8 @@ type ObservedOperationKind =
   | "instance-launch-batch"
   | "instance-snapshot-create"
   | "instance-resize"
+  | "instance-shelve"
+  | "instance-unshelve"
   | "share-resize"
   | "dns-zone-import"
   | "dns-zone-export"
@@ -126,10 +128,11 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "share-resize" | "dns-zone-import" | "dns-zone-export" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
+  | { kind: "instance-shelve" | "instance-unshelve" }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
@@ -190,11 +193,12 @@ export function createOperationMessage(
   occurrence: number,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
+  const repeatable = isResize(request) || request.kind === "instance-shelve" || request.kind === "instance-unshelve";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
     ...request,
-    key: operationKey(request, complete ? occurrence : isResize(request) ? requestId ?? occurrence : undefined),
+    key: operationKey(request, complete ? occurrence : repeatable ? requestId ?? occurrence : undefined),
     requestId,
     acceptedAt,
     state: complete ? "succeeded" : "pending",
@@ -259,6 +263,18 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-shelve" || kind === "instance-unshelve") {
+    const shelve = kind === "instance-shelve";
+    const activity = state === "failed" || state === "unverified";
+    const href = resourceDetailHref("instance", resourceId);
+    return {
+      title: state === "succeeded" ? (shelve ? "Instance shelved" : "Instance unshelved")
+        : `Instance ${shelve ? "shelve" : "unshelve"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Compute",
+      href: activity ? href.replace(/\/overview$/, "/action-log") : href,
+      actionLabel: activity ? "View activity" : "View instance",
+    };
+  }
   if (kind === "dns-zone-import" || kind === "dns-zone-export") {
     const success = state === "succeeded";
     const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
