@@ -12,6 +12,7 @@ import {
   type NavigationDestinationId,
 } from "@/lib/navigation-destinations";
 import type { SunrisePrefs } from "@/lib/prefs";
+import { emptyNotificationMuteRules, type NotificationMuteRules } from "@/lib/notification-preferences";
 import { preferenceIdentityFromSession } from "@/lib/preference-identity";
 import {
   visibleResourcePreferences,
@@ -70,7 +71,7 @@ export type CloudContextSnapshot = {
   services: ServiceDirectoryItem[];
   destinations: NavigationDestination[];
   favoriteDestinations: NavigationDestinationId[];
-  notificationPreferences: { muted: boolean; canSave: boolean };
+  notificationPreferences: { muted: boolean; rules: NotificationMuteRules; canSave: boolean };
   createActions: CreateAction[];
   personalResources: {
     pinned: ResourcePreference[];
@@ -330,6 +331,7 @@ export function buildCloudContextSnapshot({
     ),
     notificationPreferences: {
       muted: prefs.notificationsMuted === true,
+      rules: prefs.notificationMuteRules ?? emptyNotificationMuteRules,
       canSave: !!session.keystoneProjectToken && !!preferenceIdentityFromSession(session),
     },
     createActions: buildCreateActions({

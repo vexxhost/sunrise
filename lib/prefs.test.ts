@@ -76,6 +76,7 @@ describe("Sunrise preferences", () => {
       pinnedResources: undefined,
       favoriteDestinations: undefined,
       notificationsMuted: undefined,
+      notificationMuteRules: undefined,
     });
     await expect(readPrefs(firstIdentity)).resolves.toMatchObject({
       projectId: "project-one",
@@ -110,6 +111,7 @@ describe("Sunrise preferences", () => {
       pinnedResources: undefined,
       favoriteDestinations: undefined,
       notificationsMuted: undefined,
+      notificationMuteRules: undefined,
     });
 
     await writePrefs({ projectId: "project-one" }, firstIdentity);
@@ -135,6 +137,24 @@ describe("Sunrise preferences", () => {
     await expect(readPrefs(firstIdentity)).resolves.toMatchObject({
       notificationsMuted: false,
       projectId: "another-project",
+    });
+  });
+
+  it("keeps the existing global mute and granular rules independent and account scoped", async () => {
+    await writePrefs({ notificationsMuted: true }, firstIdentity);
+    const notificationMuteRules = { services: ["image"], outcomes: ["succeeded"] } as const;
+    await writePrefs({
+      notificationMuteRules: { services: [...notificationMuteRules.services], outcomes: [...notificationMuteRules.outcomes] },
+    }, firstIdentity);
+    await expect(readPrefs(firstIdentity)).resolves.toMatchObject({ notificationsMuted: true, notificationMuteRules });
+    await expect(readPrefs(secondIdentity)).resolves.toMatchObject({ notificationMuteRules: undefined });
+    await expect(readPrefs()).resolves.not.toHaveProperty("notificationMuteRules");
+
+    await writePrefs({ notificationsMuted: false, projectId: "another-project" }, firstIdentity);
+    await expect(readPrefs(firstIdentity)).resolves.toMatchObject({ notificationsMuted: false, notificationMuteRules });
+    await writePrefs({ notificationMuteRules: { services: [], outcomes: [] } }, firstIdentity);
+    await expect(readPrefs(firstIdentity)).resolves.toMatchObject({
+      notificationsMuted: false, projectId: "another-project", notificationMuteRules: { services: [], outcomes: [] },
     });
   });
 

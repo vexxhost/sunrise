@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  useTransition,
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,6 +19,11 @@ import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceS
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
+import {
+  isNotificationMuted,
+  type NotificationMuteChange,
+  type NotificationMuteRules,
+} from "@/lib/notification-preferences";
 import { OperationToast } from "./OperationToast";
 import {
   addOperationMessage,
@@ -30,6 +34,7 @@ import {
   isInstanceLifecycleKind,
   isObservedOperation,
   messagesForScope,
+  operationMessageDetails,
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
@@ -75,10 +80,12 @@ const OperationsContext = createContext<{
   dismissCompleted: (key?: string) => void;
   clearHistory: () => void;
   notificationsMuted: boolean;
+  muteRules: NotificationMuteRules;
   muteChangePending: boolean;
   canSaveMute: boolean;
   muteError: boolean;
   changeMute: (muted: boolean) => void;
+  saveMuteRules: (rules: NotificationMuteRules) => Promise<boolean>;
 } | null>(null);
 
 type OnOutcome = (message: ObservedOperationMessage, outcome: OperationSettlement) => void;
@@ -251,8 +258,12 @@ export function OperationsProvider({
   const historyStore = useMemo(() => createOperationHistoryStore(historySessionKey), [historySessionKey]);
   const history = useSyncExternalStore(historyStore.subscribe, historyStore.getSnapshot, getEmptyOperationHistory);
   const [notificationsMuted, setNotificationsMuted] = useState(notificationPreferences.muted);
-  const [muteChangePending, startMuteTransition] = useTransition();
+  const [muteRules, setMuteRules] = useState(notificationPreferences.rules);
+  const [pendingMuteChange, setPendingMuteChange] = useState<NotificationMuteChange | null>(null);
+  const savingMute = useRef(false);
   const [muteError, setMuteError] = useState(false);
+  const allToastsMuted = notificationsMuted ||
+    (pendingMuteChange !== null && "muted" in pendingMuteChange && pendingMuteChange.muted);
   const scope = useMemo(
     () =>
       project.id && region.id && catalog.status !== "authentication-required"
@@ -361,9 +372,15 @@ export function OperationsProvider({
     if (!scopeKey) return;
     const ids = activeToasts.current.get(scopeKey) ?? new Set<string>();
     activeToasts.current.set(scopeKey, ids);
-    const visible = new Set(messages.filter(({ dismissed }) => !dismissed).map(({ key }) => key));
+    const visible = new Set<string>();
+    for (const message of messages) {
+      if (message.dismissed || message.state === "pending") continue;
+      const { serviceName } = operationMessageDetails(message);
+      if (isNotificationMuted(allToastsMuted, muteRules, serviceName, message.state)) continue;
+      visible.add(message.key);
+    }
     for (const id of ids) {
-      if (notificationsMuted || !visible.has(id)) {
+      if (!visible.has(id)) {
         ids.delete(id);
         toast.dismiss(id);
       }
@@ -371,7 +388,7 @@ export function OperationsProvider({
     for (const message of unannouncedOperationMessages(messages, sent).reverse()) {
       const { key } = message;
       sent.add(key);
-      if (notificationsMuted || historyStore.isRestoredOutcome(key)) continue;
+      if (!visible.has(key) || historyStore.isRestoredOutcome(key)) continue;
       ids.add(key);
       const remove = () => ids.delete(key);
       toast.custom(
@@ -392,7 +409,7 @@ export function OperationsProvider({
         },
       );
     }
-  }, [history, historyStore, messages, notificationsMuted, scopeKey]);
+  }, [allToastsMuted, history, historyStore, messages, muteRules, scopeKey]);
 
   const markSeen = useCallback(() => {
     historyStore.update((current) =>
@@ -408,26 +425,34 @@ export function OperationsProvider({
     historyStore.update((current) => dismissOperationMessages(current, scopeKey, key));
   }, [historyStore, scopeKey]);
 
+  const saveMuteChange = async (change: NotificationMuteChange) => {
+    if (!notificationPreferences.canSave || savingMute.current) return false;
+    savingMute.current = true;
+    setPendingMuteChange(change);
+    try {
+      const response = await fetch("/api/preferences/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        redirect: "error",
+        body: JSON.stringify(change),
+      });
+      if (!response.ok) return false;
+      if ("muted" in change) setNotificationsMuted(change.muted);
+      else setMuteRules(change.rules);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      savingMute.current = false;
+      setPendingMuteChange(null);
+    }
+  };
+
   const changeMute = (muted: boolean) => {
-    if (!notificationPreferences.canSave || muteChangePending || muted === notificationsMuted) return;
+    if (!notificationPreferences.canSave || savingMute.current || muted === notificationsMuted) return;
     setMuteError(false);
-    // Silence immediately, but only resume announcements after saving unmute.
-    if (muted) setNotificationsMuted(true);
-    startMuteTransition(async () => {
-      try {
-        const response = await fetch("/api/preferences/notifications", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({ muted }),
-        });
-        if (!response.ok) throw new Error("Mute preference could not be saved.");
-        setNotificationsMuted(muted);
-      } catch {
-        setNotificationsMuted(notificationsMuted);
-        setMuteError(true);
-      }
-    });
+    void saveMuteChange({ muted }).then((saved) => setMuteError(!saved));
   };
 
   return (
@@ -435,7 +460,9 @@ export function OperationsProvider({
       value={{
         messages, registerOperation, markSeen, dismissCompleted,
         clearHistory: historyStore.discard,
-        notificationsMuted, muteChangePending, muteError, changeMute,
+        notificationsMuted: allToastsMuted,
+        muteRules, muteChangePending: pendingMuteChange !== null, muteError, changeMute,
+        saveMuteRules: (rules) => saveMuteChange({ rules }),
         canSaveMute: notificationPreferences.canSave,
       }}
     >

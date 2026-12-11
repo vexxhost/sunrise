@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Bell, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bell, Search, Settings2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
@@ -23,6 +23,7 @@ import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { operationScopeKey } from "@/lib/operation-messages";
 import { cn } from "@/lib/utils";
 import { NotificationStateIcon } from "./NotificationStateIcon";
+import { NotificationPreferencesDialog } from "./NotificationPreferencesDialog";
 import { useOperations } from "./OperationsProvider";
 
 const initialFilters = { query: "", service: "", outcome: "", includeDismissed: false };
@@ -303,13 +304,36 @@ function ScopedHistory() {
 
 export function NotificationHistory() {
   const context = useCloudContext();
+  const { canSaveMute, muteChangePending } = useOperations();
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const preferencesControl = useRef<HTMLButtonElement>(null);
   const { project, region } = context;
   const scopeKey = project.id && region.id ? operationScopeKey({ projectId: project.id, regionId: region.id }) : "no-scope";
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-5 px-4 py-6 sm:px-6 lg:px-8">
       <Breadcrumbs />
-      <ProjectContextHeader title="Notifications" context={context} />
+      <ProjectContextHeader
+        title="Notifications"
+        context={context}
+        actions={(
+          <Button
+            ref={preferencesControl}
+            type="button"
+            variant="outline"
+            disabled={!canSaveMute || muteChangePending}
+            onClick={() => setPreferencesOpen(true)}
+          >
+            <Settings2 aria-hidden="true" />
+            Notification preferences
+          </Button>
+        )}
+      />
+      <NotificationPreferencesDialog
+        open={preferencesOpen}
+        onOpenChange={setPreferencesOpen}
+        onRestoreFocus={() => preferencesControl.current?.focus()}
+      />
       <ScopedHistory key={scopeKey} />
     </div>
   );
