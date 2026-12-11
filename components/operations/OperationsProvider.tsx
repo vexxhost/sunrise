@@ -22,6 +22,8 @@ import {
   addOperationMessage,
   createOperationMessage,
   DEFAULT_OPERATION_POLL_INTERVAL,
+  instanceLifecycleOperations,
+  isInstanceLifecycleKind,
   isObservedOperation,
   messagesForScope,
   operationReadbackTiming,
@@ -137,9 +139,12 @@ function OperationObserver({
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
         case "instance-shelve":
         case "instance-unshelve":
+        case "instance-start":
+        case "instance-stop":
+        case "instance-reboot":
           return getNovaLifecycleStatus(scope, {
             id: resourceId,
-            action: message.kind === "instance-shelve" ? "shelve" : "unshelve",
+            action: instanceLifecycleOperations[message.kind].action,
             requestId: message.requestId,
           });
         case "instance-rebuild":
@@ -293,10 +298,11 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
-      if (message.kind === "instance-rebuild" && (outcome === "succeeded" || outcome === "failed")) {
+      if (isInstanceLifecycleKind(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const keys = [["servers"], ["server", message.resourceId], ["server-actions", message.resourceId]];
-        if (message.bootVolumeId) keys.push(["volume", message.bootVolumeId]);
+        if (message.kind === "instance-rebuild" && message.bootVolumeId)
+          keys.push(["volume", message.bootVolumeId]);
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }

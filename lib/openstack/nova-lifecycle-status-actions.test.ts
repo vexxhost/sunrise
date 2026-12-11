@@ -130,6 +130,60 @@ describe("Nova shelving notifications", () => {
   });
 });
 
+describe("Nova power action notifications", () => {
+  const powerEvent = (kind: "start" | "stop" | "reboot", result = "Success") =>
+    finish(`compute_${kind}_instance`, result);
+
+  it.each([
+    ["start", "ACTIVE", "succeeded"],
+    ["start", "SHUTOFF", "pending"],
+    ["stop", "SHUTOFF", "succeeded"],
+    ["stop", "ACTIVE", "pending"],
+    ["reboot", "ACTIVE", "succeeded"],
+    ["reboot", "HARD_REBOOT", "pending"],
+  ] as const)("checks the %s request with current state %s", async (kind, status, data) => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status } }).mockResolvedValueOnce({
+      instanceAction: { ...action, action: kind, events: [powerEvent(kind)] },
+    });
+    await expect(getNovaLifecycleStatus(scope, { ...receipt, action: kind }))
+      .resolves.toMatchObject({ ok: true, data });
+    expect(mock.read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { events: undefined },
+    { events: [finish("compute_start_instance")] },
+    { events: [{ ...powerEvent("reboot"), finish_time: null }] },
+  ])("does not mistake an already-Active instance for a completed reboot (%j)", async (changes) => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "ACTIVE" } })
+      .mockResolvedValueOnce({ instanceAction: { ...action, action: "reboot", ...changes } });
+    await expect(getNovaLifecycleStatus(scope, { ...receipt, action: "reboot" }))
+      .resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it("does not use a previous successful reboot", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "ACTIVE" } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...action, action: "reboot", request_id: `req-${otherId}`, events: [powerEvent("reboot")] },
+      });
+    await expect(getNovaLifecycleStatus(scope, { ...receipt, action: "reboot" }))
+      .resolves.toMatchObject({ ok: false, error: { code: "not-found", retryable: false } });
+  });
+
+  it("reports the matched compute failure once Nova has settled", async () => {
+    const failed = { ...action, action: "stop", message: "Error", events: [powerEvent("stop", "Error")] };
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "ACTIVE", "OS-EXT-STS:task_state": "powering-off" } })
+      .mockResolvedValueOnce({ instanceAction: failed })
+      .mockResolvedValueOnce({ server: { ...server, status: "ACTIVE" } })
+      .mockResolvedValueOnce({ instanceAction: failed });
+    const stop = { ...receipt, action: "stop" };
+    await expect(getNovaLifecycleStatus(scope, stop)).resolves.toMatchObject({ ok: true, data: "pending" });
+    const result = await getNovaLifecycleStatus(scope, stop);
+    expect(result).toMatchObject({ ok: true, data: "failed" });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+  });
+});
+
 describe("Nova rebuild notifications", () => {
   const imageId = "746e779a-751a-456b-a3e9-c883d734946f";
   const bootVolumeId = "746e779a-751a-456b-a3e9-c883d7349470";

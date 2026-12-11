@@ -6,6 +6,7 @@ import { MutationConfirmationDialog } from "@/components/mutations/MutationConfi
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { SimpleInstanceLifecycleKind } from "@/lib/operation-messages";
 import {
   deleteServerAction,
   runServerLifecycleAction,
@@ -17,6 +18,15 @@ import {
 import type { Server } from "@/types/openstack";
 
 export type InstanceMutationKind = ServerLifecycleAction | "delete";
+
+const trackedActions: Partial<Record<InstanceMutationKind, SimpleInstanceLifecycleKind>> = {
+  start: "instance-start",
+  stop: "instance-stop",
+  shelve: "instance-shelve",
+  unshelve: "instance-unshelve",
+  "soft-reboot": "instance-reboot",
+  "hard-reboot": "instance-reboot",
+};
 
 const ACTION_COPY: Record<
   InstanceMutationKind,
@@ -149,6 +159,7 @@ export function InstanceLifecycleDialog({
 
   if (!action) return null;
   const copy = ACTION_COPY[action];
+  const operationKind = instances.length === 1 ? trackedActions[action] : undefined;
 
   const handleConfirm = () => {
     if (inFlight.current || error) return;
@@ -182,10 +193,9 @@ export function InstanceLifecycleDialog({
         if (request.status === "fulfilled") {
           const result = request.value;
           if (result.ok) {
-            if (instances.length === 1 && (action === "shelve" || action === "unshelve") &&
-                result.requestId && result.scope.regionId) {
+            if (operationKind && result.requestId && result.scope.regionId) {
               registerOperation({
-                kind: action === "shelve" ? "instance-shelve" : "instance-unshelve",
+                kind: operationKind,
                 resourceId: instance.id,
                 name: label,
                 scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },

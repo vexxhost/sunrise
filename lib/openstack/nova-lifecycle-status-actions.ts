@@ -23,8 +23,9 @@ const receiptBase = z.object({
   id: uuid,
   requestId: z.string().regex(/^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
 });
+const standardAction = z.enum(["shelve", "unshelve", "start", "stop", "reboot"]);
 const receiptSchema = z.discriminatedUnion("action", [
-  receiptBase.extend({ action: z.enum(["shelve", "unshelve"]) }),
+  receiptBase.extend({ action: standardAction }),
   receiptBase.extend({ action: z.literal("rebuild"), imageId: uuid, bootVolumeId: uuid.optional() }),
 ]);
 const serverSchema = z.object({
@@ -39,7 +40,7 @@ const serverSchema = z.object({
 });
 const actionSchema = z.object({
   instanceAction: z.object({
-    action: z.enum(["shelve", "unshelve", "rebuild"]),
+    action: z.enum([...standardAction.options, "rebuild"]),
     instance_uuid: uuid,
     project_id: z.string(),
     request_id: z.string(),
@@ -63,10 +64,19 @@ const bootVolumeSchema = z.object({
   }),
 });
 
-const finishEvents = {
-  shelve: new Set(["compute_shelve_instance", "compute_shelve_offload_instance"]),
-  unshelve: new Set(["compute_start_instance", "compute_unshelve_instance"]),
-  rebuild: new Set(["compute_rebuild_instance"]),
+const completion = {
+  shelve: {
+    statuses: ["SHELVED", "SHELVED_OFFLOADED"],
+    events: ["compute_shelve_instance", "compute_shelve_offload_instance"],
+  },
+  unshelve: {
+    statuses: ["ACTIVE"],
+    events: ["compute_start_instance", "compute_unshelve_instance"],
+  },
+  rebuild: { statuses: ["ACTIVE", "SHUTOFF"], events: ["compute_rebuild_instance"] },
+  start: { statuses: ["ACTIVE"], events: ["compute_start_instance"] },
+  stop: { statuses: ["SHUTOFF"], events: ["compute_stop_instance"] },
+  reboot: { statuses: ["ACTIVE"], events: ["compute_reboot_instance"] },
 };
 
 function lifecycleReadback(
@@ -78,14 +88,12 @@ function lifecycleReadback(
   if (isServerTransitioning(server) || action.events?.some(({ finish_time }) => !finish_time))
     return "pending";
 
-  const expectedState = action.action === "shelve"
-    ? server.status === "SHELVED" || server.status === "SHELVED_OFFLOADED"
-    : server.status === "ACTIVE" || (action.action === "rebuild" && server.status === "SHUTOFF");
+  const { statuses, events } = completion[action.action];
   // Match a compute completion event, not scheduler or intermediary success.
   const finish = action.events?.find(({ event, result }) =>
-    finishEvents[action.action].has(event) && result === "Success",
+    events.includes(event) && result === "Success",
   );
-  if (finish) return expectedState ? "succeeded" : "pending";
+  if (finish) return statuses.includes(server.status) ? "succeeded" : "pending";
   if (action.message === "Error" || action.events?.some(({ result }) => result === "Error"))
     return "failed";
   return "pending";

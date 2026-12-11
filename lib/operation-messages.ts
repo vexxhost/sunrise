@@ -116,6 +116,21 @@ export type OctaviaComponentTarget =
   | { kind: "octavia-l7-rule-create"; loadBalancerId: string; listenerId: string; policyId: string };
 type OctaviaComponentOperationKind = OctaviaComponentTarget["kind"];
 
+export const instanceLifecycleOperations = {
+  "instance-shelve": { action: "shelve", success: "shelved" },
+  "instance-unshelve": { action: "unshelve", success: "unshelved" },
+  "instance-rebuild": { action: "rebuild", success: "rebuilt" },
+  "instance-start": { action: "start", success: "started" },
+  "instance-stop": { action: "stop", success: "stopped" },
+  "instance-reboot": { action: "reboot", success: "rebooted" },
+} as const;
+type InstanceLifecycleKind = keyof typeof instanceLifecycleOperations;
+export type SimpleInstanceLifecycleKind = Exclude<InstanceLifecycleKind, "instance-rebuild">;
+
+export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycleKind {
+  return Object.hasOwn(instanceLifecycleOperations, kind);
+}
+
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
 type ObservedOperationKind =
@@ -123,9 +138,7 @@ type ObservedOperationKind =
   | "instance-launch-batch"
   | "instance-snapshot-create"
   | "instance-resize"
-  | "instance-shelve"
-  | "instance-unshelve"
-  | "instance-rebuild"
+  | InstanceLifecycleKind
   | "share-resize"
   | "dns-zone-import"
   | "dns-zone-export"
@@ -140,11 +153,11 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "instance-rebuild" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
-  | { kind: "instance-shelve" | "instance-unshelve" }
+  | { kind: SimpleInstanceLifecycleKind }
   | { kind: "instance-rebuild"; imageId: string; bootVolumeId?: string }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
   | { kind: "dns-zone-import" }
@@ -228,8 +241,7 @@ export function createOperationMessage(
   occurrence: number,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
-  const repeatable = isResize(request) || request.kind === "instance-shelve" ||
-    request.kind === "instance-unshelve" || request.kind === "instance-rebuild" ||
+  const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
@@ -334,12 +346,8 @@ export function operationMessageDetails(message: OperationMessage): {
       actionLabel: verified ? "View node group" : "View node groups",
     };
   }
-  if (kind === "instance-shelve" || kind === "instance-unshelve" || kind === "instance-rebuild") {
-    const { action, success } = {
-      "instance-shelve": { action: "shelve", success: "shelved" },
-      "instance-unshelve": { action: "unshelve", success: "unshelved" },
-      "instance-rebuild": { action: "rebuild", success: "rebuilt" },
-    }[kind];
+  if (isInstanceLifecycleKind(kind)) {
+    const { action, success } = instanceLifecycleOperations[kind];
     const activity = state === "failed" || state === "unverified";
     const href = resourceDetailHref("instance", resourceId);
     return {
