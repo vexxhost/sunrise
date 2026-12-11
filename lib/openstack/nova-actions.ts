@@ -25,6 +25,7 @@ import {
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
+import { novaLaunchBatchSize, novaLaunchReservationId } from "./nova-launch-reservation";
 import { getNovaServerGroup } from "./nova-server-group-actions";
 import { resolveNovaHostnameApiVersion } from "./nova-instance-configuration-actions";
 import {
@@ -541,7 +542,7 @@ async function checkNovaLaunchPorts(scope: MutationScope, portIds: string[]) {
 export async function createServerAction(
   scope: MutationScope,
   input: LaunchServerInput,
-): Promise<MutationResult<{ instanceId?: string }>> {
+): Promise<MutationResult<{ instanceId?: string; reservationId?: string }>> {
   const parsed = parseInput(launchServerSchema, input, scope);
   if (!parsed.ok) return parsed.result;
 
@@ -646,7 +647,8 @@ export async function createServerAction(
                   },
           ],
         };
-  return executeOpenStackMutation<{ instanceId?: string }>({
+  const observeBatch = novaLaunchBatchSize.safeParse(payload.count).success;
+  return executeOpenStackMutation<{ instanceId?: string; reservationId?: string }>({
     actionLabel: "launch an instance",
     scope,
     serviceType: SERVICE_TYPE,
@@ -682,6 +684,7 @@ export async function createServerAction(
         config_drive: payload.configDrive || undefined,
         min_count: payload.count,
         max_count: payload.count,
+        ...(observeBatch ? { return_reservation_id: true } : {}),
       },
     },
     invalidates: [
@@ -707,6 +710,10 @@ export async function createServerAction(
         ? `Instance ${payload.name} is being created.`
         : `${payload.count} instances are being created.`,
     transform: (responsePayload) => {
+      if (observeBatch && responsePayload && typeof responsePayload === "object" &&
+        "reservation_id" in responsePayload) {
+        return { reservationId: novaLaunchReservationId.safeParse(responsePayload.reservation_id).data };
+      }
       if (
         !responsePayload ||
         typeof responsePayload !== "object" ||

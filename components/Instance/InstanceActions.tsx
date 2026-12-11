@@ -911,6 +911,18 @@ export function InstanceActions({
           name: form.name.trim(),
           requestId: result.requestId,
         });
+      } else if (result.data.reservationId && result.scope.regionId) {
+        registerOperation({
+          kind: "instance-launch-batch",
+          scope: {
+            regionId: result.scope.regionId,
+            projectId: result.scope.projectId,
+          },
+          resourceId: result.data.reservationId,
+          instanceCount: count,
+          name: form.name.trim(),
+          requestId: result.requestId,
+        });
       }
       handleOpenChange(false);
       setForm(INITIAL_FORM);

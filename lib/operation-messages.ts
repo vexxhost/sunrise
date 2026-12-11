@@ -6,6 +6,13 @@ export type OperationScope = { projectId: string; regionId: string };
 export type OperationObservation = "pending" | "succeeded" | "failed";
 export type OperationOutcome =
   Exclude<OperationObservation, "pending"> | "unverified";
+export type OperationFailure = {
+  state: "failed";
+  reason?: "nova-no-valid-host";
+  batch?: { failedCount: number; failedInstanceId: string };
+};
+export type OperationReadback = OperationObservation | OperationFailure;
+export type OperationSettlement = OperationOutcome | OperationFailure;
 
 const operationKinds = {
   "instance-launch": {
@@ -76,10 +83,9 @@ const operationKinds = {
 
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
-type ObservedOperationKind = Exclude<
-  keyof typeof operationKinds,
-  AcknowledgedOperationKind
->;
+type ObservedOperationKind =
+  | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
+  | "instance-launch-batch";
 
 export type OperationRequest = {
   resourceId: string;
@@ -87,7 +93,8 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: ObservedOperationKind }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch"> }
+  | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -97,6 +104,7 @@ export type OperationMessage = OperationRequest & {
   acceptedAt: number;
   state: "pending" | OperationOutcome;
   unread: boolean;
+  failure?: OperationFailure;
 };
 export type ObservedOperationMessage = Exclude<
   OperationMessage,
@@ -179,18 +187,47 @@ function limitCompletedMessages(messages: OperationMessage[]) {
 export function settleOperationMessage(
   messages: OperationMessage[],
   key: string,
-  outcome: OperationOutcome,
+  outcome: OperationSettlement,
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
   return limitCompletedMessages([
-    { ...target, state: outcome, unread: true },
+    typeof outcome === "string"
+      ? { ...target, state: outcome, unread: true }
+      : { ...target, state: outcome.state, failure: outcome, unread: true },
     ...messages.filter((message) => message.key !== key),
   ]);
 }
 
-export function operationMessageDetails(message: OperationMessage) {
+export function operationMessageDetails(message: OperationMessage): {
+  title: string;
+  serviceName: string;
+  href: string;
+  actionLabel: string;
+  reason?: string;
+} {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-launch-batch") {
+    const batch = state === "failed" ? message.failure?.batch : undefined;
+    return {
+      title: state === "succeeded"
+        ? `${message.instanceCount} instances ready`
+        : batch
+          ? `${batch.failedCount} of ${message.instanceCount} instances failed to launch`
+          : state === "pending"
+            ? `Launching ${message.instanceCount} instances`
+            : "Instance batch launch not verified",
+      serviceName: "Compute",
+      href: batch
+        ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
+        : "/compute/instances",
+      actionLabel: batch ? "View activity" : "View instances",
+    };
+  }
+  const reason = kind === "instance-launch" && state === "failed" &&
+    message.failure?.reason === "nova-no-valid-host"
+    ? "No suitable compute host was available."
+    : undefined;
   const {
     resource,
     action,
@@ -216,5 +253,6 @@ export function operationMessageDetails(message: OperationMessage) {
     serviceName,
     href: showActivity ? href.replace(/\/overview$/, "/action-log") : href,
     actionLabel: showActivity ? "View activity" : actionLabel,
+    ...(reason ? { reason } : {}),
   };
 }

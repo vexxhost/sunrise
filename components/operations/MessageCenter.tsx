@@ -46,6 +46,9 @@ function MessageEntry({
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {message.name}
         </p>
+        {details.reason ? (
+          <p className="text-xs text-muted-foreground">{details.reason}</p>
+        ) : null}
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-xs text-muted-foreground">
             {details.serviceName}

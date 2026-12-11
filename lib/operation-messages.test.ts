@@ -60,6 +60,48 @@ describe("operation message history", () => {
     );
   });
 
+  it("keeps a single outcome for a reservation and links to the verified failed instance", () => {
+    const batch = createOperationMessage({
+      kind: "instance-launch-batch",
+      instanceCount: 5,
+      resourceId: "r-abcdef12",
+      name: "test batch",
+      scope: baseScope,
+    }, 0, 1);
+    const pending = addOperationMessage([], batch);
+    expect(addOperationMessage(pending, batch)).toBe(pending);
+    expect(operationMessageDetails(batch)).toMatchObject({
+      title: "Launching 5 instances",
+      href: "/compute/instances",
+    });
+    const completed = settleOperationMessage(pending, batch.key, {
+      state: "failed",
+      batch: { failedCount: 3, failedInstanceId: "id-a" },
+    });
+    expect(completed).toHaveLength(1);
+    expect(operationMessageDetails(completed[0])).toMatchObject({
+      title: "3 of 5 instances failed to launch",
+      href: "/compute/instances/id-a/action-log",
+      actionLabel: "View activity",
+    });
+    expect(settleOperationMessage(completed, batch.key, "succeeded")).toBe(completed);
+  });
+
+  it("uses a short reason only for a recognized instance failure", () => {
+    const item = launch("id-a");
+    const failed = settleOperationMessage([item], item.key, {
+      state: "failed",
+      reason: "nova-no-valid-host",
+    })[0];
+    expect(operationMessageDetails(failed)).toMatchObject({
+      reason: "No suitable compute host was available.",
+      actionLabel: "View activity",
+    });
+    const generic = settleOperationMessage([item], item.key, "failed")[0];
+    expect(operationMessageDetails(generic)).not.toHaveProperty("reason");
+    expect(operationMessageDetails(generic).actionLabel).toBe("View activity");
+  });
+
   it("keeps a volume and an instance with the same ID as separate operations", () => {
     const instance = launch("id-a");
     const target = { ...instance, kind: "volume-create" as const };
