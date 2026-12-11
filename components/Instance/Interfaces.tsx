@@ -10,6 +10,10 @@ import { serverInterfacesQueryOptions } from "@/hooks/queries/useServers";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import {
+  useInstanceInterfaceOperation,
+  type AcceptedInterfaceChange,
+} from "@/components/operations/useInstanceInterfaceOperation";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -139,6 +143,7 @@ interface InterfacesProps {
   projectId?: string;
   regionId?: string;
   serverId: string;
+  serverName: string;
 }
 
 type InterfaceDialog = "attach" | "detach" | "security-groups" | null;
@@ -150,8 +155,10 @@ export function Interfaces({
   projectId,
   regionId,
   serverId,
+  serverName,
 }: InterfacesProps) {
   const queryClient = useQueryClient();
+  const recordInterfaceChange = useInstanceInterfaceOperation();
   const [dialog, setDialog] = useState<InterfaceDialog>(null);
   const [targets, setTargets] = useState<Port[]>([]);
   const [attachMode, setAttachMode] = useState<"network" | "port">("network");
@@ -367,6 +374,11 @@ export function Interfaces({
       setUnconfirmedDetaches((current) =>
         current.filter((id) => id !== result.data.port_id),
       );
+      recordInterfaceChange(
+        "attach", serverId, [{ portId: result.data.port_id, result }],
+        attachablePorts.find(({ id }) => id === result.data.port_id)?.name ||
+          result.data.fixed_ips?.[0]?.ip_address || serverName,
+      );
       await refresh([result.data.port_id]);
       close();
     });
@@ -405,7 +417,7 @@ export function Interfaces({
       return;
     startTransition(async () => {
       setError(null);
-      const accepted: string[] = [];
+      const receipts: AcceptedInterfaceChange[] = [];
       let failed: string | null = null;
       for (const port of targets) {
         const result = await detachPortAction(
@@ -416,9 +428,13 @@ export function Interfaces({
           failed = `${port.name || port.id}: ${result.error.message}`;
           break;
         }
-        accepted.push(port.id);
+        receipts.push({ portId: port.id, result });
       }
+      const accepted = receipts.map(({ portId }) => portId);
       if (accepted.length > 0) {
+        const single = accepted.length === 1 ? targets[0] : undefined;
+        const name = single?.name || single?.fixed_ips[0]?.ip_address || serverName;
+        recordInterfaceChange("detach", serverId, receipts, name);
         const options = serverInterfacesQueryOptions(
           regionId,
           projectId,

@@ -46,6 +46,7 @@ import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
+import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
 import { getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
@@ -169,6 +170,10 @@ function OperationObserver({
           return getVolumeAttachmentStatus(scope, {
             volumeId: resourceId, serverId: message.serverId,
             action: message.action, requestId: message.requestId,
+          });
+        case "instance-interface-change":
+          return getNovaInterfaceStatus(scope, {
+            serverId: resourceId, action: message.action, ports: message.ports,
           });
         case "volume-snapshot-create":
         case "share-snapshot-create":
@@ -295,6 +300,16 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       if (message.kind === "volume-attachment-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const keys = [["volumes"], ["volume", message.resourceId], ["servers"], ["server", message.serverId]];
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+      }
+      if (message.kind === "instance-interface-change" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const keys = [
+          ["servers"], ["server", message.resourceId], ["server-interfaces", message.resourceId],
+          ["server-actions", message.resourceId], ["ports"],
+          ...message.ports.map(({ portId }) => ["port", portId]),
+        ];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }

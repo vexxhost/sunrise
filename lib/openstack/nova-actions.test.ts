@@ -1481,6 +1481,14 @@ describe("Nova mutation actions", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
+  it("only accepts an attachment response for the existing port that was requested", async () => {
+    await attachPortAction(scope, { portId: "port-a", serverId: "server-a" });
+    const transform = mocks.executeOpenStackMutation.mock.lastCall?.[0].transform;
+    expect(transform({ interfaceAttachment: { port_id: "port-a" } })).toMatchObject({ port_id: "port-a" });
+    expect(() => transform({ interfaceAttachment: { port_id: "port-b" } })).toThrow();
+    expect(() => transform({ interfaceAttachment: {} })).toThrow();
+  });
+
   it("omits public key material when asking Nova to generate a key pair", async () => {
     await createKeypairAction(scope, { name: "operator-key" });
 

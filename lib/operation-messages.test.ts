@@ -128,6 +128,32 @@ describe("operation message history", () => {
     expect(addOperationMessage([detached, attached], attachAgain)).toHaveLength(3);
   });
 
+  it("keeps a grouped interface change in one entry and links to the instance", () => {
+    const request = {
+      kind: "instance-interface-change", action: "detach", resourceId: "vm-a",
+      scope: baseScope, name: "test VM", requestId: "req-detach-a",
+      ports: [{ portId: "port-a", requestId: "req-detach-a" }, { portId: "port-b", requestId: "req-detach-b" }],
+    } as const;
+    const detach = createOperationMessage({ ...request, ports: [...request.ports] }, 0, 1);
+    const pending = addOperationMessage([], detach);
+    expect(addOperationMessage(pending, detach)).toBe(pending);
+    expect(operationMessageDetails(pending[0]).title).toBe("Interface detachments requested");
+    const [ready] = settleOperationMessage(pending, detach.key, "succeeded");
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: "Interfaces detached", href: "/compute/instances/vm-a/interfaces", actionLabel: "View interfaces",
+    });
+    for (const outcome of ["failed", "unverified"] as const) {
+      const [issue] = settleOperationMessage(pending, detach.key, outcome);
+      expect(operationMessageDetails(issue)).toMatchObject({
+        href: "/compute/instances/vm-a/action-log", actionLabel: "View activity",
+      });
+    }
+    const attach = createOperationMessage({
+      ...request, action: "attach", requestId: "req-attach", ports: [{ portId: "port-a", requestId: "req-attach" }],
+    }, 1, 2);
+    expect(addOperationMessage([ready], attach)).toHaveLength(2);
+  });
+
   it.each([
     ["key", "Symmetric key"],
     ["asymmetric", "Asymmetric key pair"],

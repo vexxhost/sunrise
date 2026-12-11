@@ -791,7 +791,9 @@ export async function attachPortAction(
         typeof responsePayload !== "object" ||
         !("interfaceAttachment" in responsePayload) ||
         !responsePayload.interfaceAttachment ||
-        typeof responsePayload.interfaceAttachment !== "object"
+        typeof responsePayload.interfaceAttachment !== "object" ||
+        !("port_id" in responsePayload.interfaceAttachment) ||
+        responsePayload.interfaceAttachment.port_id !== portId
       ) {
         throw new Error("Nova did not return the attached interface");
       }
