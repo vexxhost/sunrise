@@ -5,6 +5,7 @@ import {
   messagesForScope,
   operationKey,
   operationMessageDetails,
+  operationReadbackTiming,
   settleOperationMessage,
   type OperationMessage,
 } from "./operation-messages";
@@ -58,6 +59,35 @@ describe("operation message history", () => {
     expect(settleOperationMessage(completed, item.key, "failed")).toBe(
       completed,
     );
+  });
+
+  it("keeps Magnum entries pending over the provisioning window and isolates their links", () => {
+    const cluster = createOperationMessage({
+      kind: "magnum-cluster-create", resourceId: "cluster-a", timeoutMinutes: 45,
+      name: "test cluster", scope: baseScope,
+    }, 0, 1);
+    const group = createOperationMessage({
+      kind: "magnum-node-group-create", resourceId: "group-a", clusterId: "cluster-a",
+      name: "test workers", scope: baseScope,
+    }, 0, 2);
+    expect(operationReadbackTiming(cluster)).toEqual({ interval: 20_000, deadline: 50 * 60_000 });
+    expect(operationReadbackTiming({ ...cluster, kind: "magnum-cluster-create", timeoutMinutes: 0 }).deadline).toBe(65 * 60_000);
+    expect(operationReadbackTiming(group)).toEqual({ interval: 20_000, deadline: 60 * 60_000 });
+    expect(operationReadbackTiming(launch("instance-a"))).toEqual({ interval: 5_000, deadline: 10 * 60_000 });
+    const pending = addOperationMessage([cluster], group);
+    expect(addOperationMessage(pending, group)).toBe(pending);
+    const [created] = settleOperationMessage(pending, cluster.key, "succeeded");
+    expect(operationMessageDetails(created)).toMatchObject({
+      title: "Cluster created", href: "/kubernetes/clusters/cluster-a/overview",
+    });
+    const [failed] = settleOperationMessage(pending, group.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "Node group creation failed", href: "/kubernetes/clusters/cluster-a/node-groups/group-a",
+    });
+    const [unverified] = settleOperationMessage(pending, group.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({
+      title: "Node group creation not verified", href: "/kubernetes/clusters/cluster-a/node-groups",
+    });
   });
 
   it("tracks repeated shelving requests separately and links to the instance or its Activity", () => {

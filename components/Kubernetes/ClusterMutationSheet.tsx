@@ -14,6 +14,7 @@ import {
   ServerCog,
 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
   AvailabilityZoneMultiSelect,
@@ -207,6 +208,7 @@ export function ClusterMutationSheet({
   projectId,
   regionId,
 }: ClusterMutationSheetProps) {
+  const { registerOperation } = useOperations();
   const queryClient = useQueryClient();
   const [form, setForm] = useState(INITIAL_FORM);
   const [activeTab, setActiveTab] = useState("cluster");
@@ -385,6 +387,16 @@ export function ClusterMutationSheet({
         return;
       }
 
+      if (result.data.uuid && result.scope.regionId) {
+        registerOperation({
+          kind: "magnum-cluster-create",
+          scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+          resourceId: result.data.uuid,
+          name: form.name.trim(),
+          timeoutMinutes: Number(form.createTimeout),
+          requestId: result.requestId,
+        });
+      }
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "magnum"],
       });
