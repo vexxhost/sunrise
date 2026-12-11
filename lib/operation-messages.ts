@@ -11,7 +11,7 @@ export type OperationFailure = {
   reason?: "nova-no-valid-host";
   batch?: { failedCount: number; failedInstanceId: string };
 };
-export type OperationReadback = OperationObservation | OperationFailure;
+export type OperationReadback = OperationObservation | OperationFailure | "unverified";
 export type OperationSettlement = OperationOutcome | OperationFailure;
 
 const operationKinds = {
@@ -85,7 +85,8 @@ type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
-  | "instance-launch-batch";
+  | "instance-launch-batch"
+  | "instance-snapshot-create";
 
 export type OperationRequest = {
   resourceId: string;
@@ -93,8 +94,9 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch"> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create"> }
   | { kind: "instance-launch-batch"; instanceCount: number }
+  | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -207,6 +209,18 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-snapshot-create") {
+    return {
+      title: state === "succeeded"
+        ? "Instance snapshot ready"
+        : `Instance snapshot ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Compute",
+      href: state === "succeeded"
+        ? resourceDetailHref("image", resourceId)
+        : resourceDetailHref("instance", message.instanceId).replace(/\/overview$/, "/action-log"),
+      actionLabel: state === "succeeded" ? "View image" : "View activity",
+    };
+  }
   if (kind === "instance-launch-batch") {
     const batch = state === "failed" ? message.failure?.batch : undefined;
     return {

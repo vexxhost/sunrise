@@ -1,5 +1,7 @@
 import type { ImageStatus, Server } from "@/types/openstack";
 import { z } from "zod";
+import type { MutationResult } from "@/lib/mutations";
+import type { OperationReadback } from "@/lib/operation-messages";
 import { novaSingleLineText } from "./nova-instance-identity";
 import { normalizeServerDeviceName } from "./server-volumes";
 
@@ -15,7 +17,7 @@ export const unconfirmedVolumeBackedSnapshotMessage =
 
 export type InstanceSnapshotStatus = {
   imageStatus: ImageStatus;
-  bootSnapshot?: { id: string; status: string } | { issue: string };
+  bootSnapshot?: { id: string; status: string } | { issue: string; retryable?: boolean };
 };
 
 type SnapshotSource = Pick<
@@ -83,4 +85,35 @@ export function instanceSnapshotProgress(
     return "unavailable";
   }
   return "unverified";
+}
+
+export function instanceSnapshotReadback(
+  result: MutationResult<InstanceSnapshotStatus>,
+  volumeBacked: boolean,
+): MutationResult<OperationReadback> {
+  if (!result.ok) {
+    // Glance can return 404 immediately after Nova accepts the snapshot.
+    return result.error.status === 404
+      ? { ...result, error: { ...result.error, retryable: true } }
+      : result;
+  }
+
+  const { imageStatus, bootSnapshot } = result.data;
+  const progress = instanceSnapshotProgress(result.data, volumeBacked);
+  const creationFailed =
+    imageStatus === "killed" ||
+    (volumeBacked && imageStatus === "active" &&
+      bootSnapshot && "status" in bootSnapshot && bootSnapshot.status === "error");
+  return {
+    ...result,
+    data: creationFailed
+      ? "failed"
+      : progress === "ready"
+        ? "succeeded"
+        : progress === "pending" ||
+            (progress === "unverified" &&
+              bootSnapshot && "issue" in bootSnapshot && bootSnapshot.retryable)
+          ? "pending"
+          : "unverified",
+  };
 }

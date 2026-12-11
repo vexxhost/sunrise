@@ -102,6 +102,35 @@ describe("operation message history", () => {
     expect(operationMessageDetails(generic).actionLabel).toBe("View activity");
   });
 
+  it("keeps one snapshot outcome and links to the image only after readiness", () => {
+    const snapshot = createOperationMessage({
+      kind: "instance-snapshot-create",
+      resourceId: "image-a",
+      instanceId: "instance-a",
+      bootVolumeId: null,
+      scope: baseScope,
+      name: "test snapshot",
+    }, 0, 1);
+    const pending = addOperationMessage([], snapshot);
+    expect(addOperationMessage(pending, snapshot)).toBe(pending);
+    expect(operationMessageDetails(snapshot)).toMatchObject({
+      title: "Instance snapshot requested",
+      href: "/compute/instances/instance-a/action-log",
+    });
+    const ready = settleOperationMessage(pending, snapshot.key, "succeeded");
+    expect(operationMessageDetails(ready[0])).toMatchObject({
+      title: "Instance snapshot ready",
+      href: "/compute/images/image-a",
+      actionLabel: "View image",
+    });
+    const failed = settleOperationMessage(pending, snapshot.key, "failed");
+    expect(operationMessageDetails(failed[0])).toMatchObject({
+      title: "Instance snapshot failed",
+      href: "/compute/instances/instance-a/action-log",
+      actionLabel: "View activity",
+    });
+  });
+
   it("keeps a volume and an instance with the same ID as separate operations", () => {
     const instance = launch("id-a");
     const target = { ...instance, kind: "volume-create" as const };
