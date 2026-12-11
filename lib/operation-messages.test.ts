@@ -61,6 +61,28 @@ describe("operation message history", () => {
     );
   });
 
+  it.each([
+    ["instance-start", "started"],
+    ["instance-stop", "stopped"],
+    ["instance-reboot", "rebooted"],
+  ] as const)("keeps %s receipts distinct and routes failures to Activity", (kind, result) => {
+    const request = {
+      kind, resourceId: "vm-a", name: "test VM", requestId: "req-power-a", scope: baseScope,
+    };
+    const first = createOperationMessage(request, 0, 1);
+    const pending = addOperationMessage([], first);
+    expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
+    const [ready] = settleOperationMessage(pending, first.key, "succeeded");
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: `Instance ${result}`, href: "/compute/instances/vm-a/overview",
+    });
+    const second = createOperationMessage({ ...request, requestId: "req-power-b" }, 2, 3);
+    const [failed] = settleOperationMessage(addOperationMessage([ready], second), second.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      actionLabel: "View activity", href: "/compute/instances/vm-a/action-log",
+    });
+  });
+
   it("uses the rebuild request ID for repeat rebuilds and links failed outcomes to Activity", () => {
     const request = {
       kind: "instance-rebuild", resourceId: "vm-a", name: "test VM",
