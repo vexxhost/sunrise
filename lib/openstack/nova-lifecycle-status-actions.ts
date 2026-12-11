@@ -78,6 +78,10 @@ const completion = {
   start: { statuses: ["ACTIVE"], events: ["compute_start_instance"] },
   stop: { statuses: ["SHUTOFF"], events: ["compute_stop_instance"] },
   reboot: { statuses: ["ACTIVE"], events: ["compute_reboot_instance"] },
+  pause: { statuses: ["PAUSED"], events: ["compute_pause_instance"] },
+  unpause: { statuses: ["ACTIVE"], events: ["compute_unpause_instance"] },
+  suspend: { statuses: ["SUSPENDED"], events: ["compute_suspend_instance"] },
+  resume: { statuses: ["ACTIVE"], events: ["compute_resume_instance"] },
 };
 
 function lifecycleReadback(

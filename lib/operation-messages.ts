@@ -125,6 +125,10 @@ export const instanceLifecycleOperations = {
   "instance-start": { action: "start", success: "started" },
   "instance-stop": { action: "stop", success: "stopped" },
   "instance-reboot": { action: "reboot", success: "rebooted" },
+  "instance-pause": { action: "pause", success: "paused" },
+  "instance-unpause": { action: "unpause", success: "unpaused" },
+  "instance-suspend": { action: "suspend", success: "suspended" },
+  "instance-resume": { action: "resume", success: "resumed" },
 } as const;
 type InstanceLifecycleKind = keyof typeof instanceLifecycleOperations;
 export type SimpleInstanceLifecycleKind = Exclude<InstanceLifecycleKind, "instance-rebuild">;

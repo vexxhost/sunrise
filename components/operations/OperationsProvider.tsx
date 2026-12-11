@@ -160,21 +160,18 @@ function OperationObserver({
   const query = useQuery({
     queryKey: ["operation-status", key],
     queryFn: () => {
+      if (isInstanceLifecycleKind(message.kind) && message.kind !== "instance-rebuild") {
+        return getNovaLifecycleStatus(scope, {
+          id: resourceId,
+          action: instanceLifecycleOperations[message.kind].action,
+          requestId: message.requestId,
+        });
+      }
       switch (message.kind) {
         case "instance-launch-batch":
           return getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount);
         case "instance-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
-        case "instance-shelve":
-        case "instance-unshelve":
-        case "instance-start":
-        case "instance-stop":
-        case "instance-reboot":
-          return getNovaLifecycleStatus(scope, {
-            id: resourceId,
-            action: instanceLifecycleOperations[message.kind].action,
-            requestId: message.requestId,
-          });
         case "instance-rebuild":
           return getNovaLifecycleStatus(scope, {
             id: resourceId,

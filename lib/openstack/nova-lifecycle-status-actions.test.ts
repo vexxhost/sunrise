@@ -255,6 +255,55 @@ describe("Nova power action notifications", () => {
   });
 });
 
+describe("Nova guest-state notifications", () => {
+  const guestActions = [
+    ["pause", "PAUSED", "ACTIVE"],
+    ["unpause", "ACTIVE", "PAUSED"],
+    ["suspend", "SUSPENDED", "ACTIVE"],
+    ["resume", "ACTIVE", "SUSPENDED"],
+  ] as const;
+
+  it.each(guestActions)("confirms %s only from the completed compute event and %s", async (kind, settled, previous) => {
+    const ref = { ...receipt, action: kind };
+    const detail = { ...action, action: kind, events: [finish(`compute_${kind}_instance`)] };
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: previous } })
+      .mockResolvedValueOnce({ instanceAction: detail })
+      .mockResolvedValueOnce({ server: { ...server, status: settled } })
+      .mockResolvedValueOnce({ instanceAction: { ...detail, events: [finish("compute_start_instance")] } })
+      .mockResolvedValueOnce({ server: { ...server, status: settled } })
+      .mockResolvedValueOnce({ instanceAction: detail });
+
+    await expect(getNovaLifecycleStatus(scope, ref)).resolves.toMatchObject({ ok: true, data: "pending" });
+    await expect(getNovaLifecycleStatus(scope, ref)).resolves.toMatchObject({ ok: true, data: "pending" });
+    await expect(getNovaLifecycleStatus(scope, ref)).resolves.toMatchObject({ ok: true, data: "succeeded" });
+  });
+
+  it.each(guestActions)("keeps %s pending while Nova runs the action and reports an exact failure once settled", async (kind, _settled, previous) => {
+    const ref = { ...receipt, action: kind };
+    const failure = {
+      ...action, action: kind, message: "Error",
+      events: [finish(`compute_${kind}_instance`, "Error")],
+    };
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: previous, "OS-EXT-STS:task_state": "working" } })
+      .mockResolvedValueOnce({ instanceAction: failure })
+      .mockResolvedValueOnce({ server: { ...server, status: previous } })
+      .mockResolvedValueOnce({ instanceAction: failure });
+
+    await expect(getNovaLifecycleStatus(scope, ref)).resolves.toMatchObject({ ok: true, data: "pending" });
+    const result = await getNovaLifecycleStatus(scope, ref);
+    expect(result).toMatchObject({ ok: true, data: "failed" });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+  });
+
+  it.each(guestActions)("follows the same %s receipt in a batch", async (kind, settled) => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: settled } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...action, action: kind, events: [finish(`compute_${kind}_instance`)] },
+      });
+    await expect(getNovaLifecycleBatchStatus(scope, { action: kind, targets: [{ id, requestId }] }))
+      .resolves.toMatchObject({ ok: true, data: [{ id, requestId, outcome: "succeeded" }] });
+  });
+});
 describe("Nova rebuild notifications", () => {
   const imageId = "746e779a-751a-456b-a3e9-c883d734946f";
   const bootVolumeId = "746e779a-751a-456b-a3e9-c883d7349470";

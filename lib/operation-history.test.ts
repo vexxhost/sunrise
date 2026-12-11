@@ -149,6 +149,24 @@ describe("tab-scoped operation history", () => {
     expect(expired.isRestoredOutcome(batch.key)).toBe(true);
   });
 
+  it.each(["pause", "unpause", "suspend", "resume"] as const)(
+    "restores single and bulk %s receipts from the same tab",
+    (action) => {
+      const { store, saveRaw } = fixture();
+      const single = createOperationMessage({
+        kind: `instance-${action}`, resourceId: vmId,
+        scope, name: "test VM", requestId: `req-${vmId}`,
+      }, now, 1);
+      const batch = createOperationMessage({
+        kind: "instance-lifecycle-batch", action,
+        targets: [vmId, otherId].map((id) => ({ id, requestId: `req-${id}` })),
+        resourceId: otherId, name: `Bulk ${action}`, scope,
+      }, now, 2);
+      saveRaw([single, batch]);
+      expect(store().getSnapshot()).toEqual([single, batch]);
+    },
+  );
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();
