@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, CircleAlert, CircleCheck, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   operationMessageDetails,
@@ -21,6 +21,12 @@ const appearances = {
     Icon: CircleAlert,
     surface: "border-status-danger-border bg-status-danger-soft",
     accent: "text-status-danger",
+  },
+  "review-required": {
+    tone: "info",
+    Icon: Info,
+    surface: "border-border bg-popover",
+    accent: "text-primary",
   },
   unverified: {
     tone: "default",

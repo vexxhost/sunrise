@@ -41,4 +41,17 @@ describe("OperationToast", () => {
     expect(markup).toContain("No suitable compute host was available.");
     expect(markup).toContain('href="/compute/instances/test-instance/action-log"');
   });
+
+  it("uses an informational toast for a resize still awaiting review", () => {
+    const resize = createOperationMessage({
+      kind: "instance-resize", resourceId: "test-instance", flavorId: "target-flavor",
+      name: "test instance", scope: launch.scope,
+    }, 0, 1);
+    const markup = renderToStaticMarkup(
+      <OperationToast message={{ ...resize, state: "review-required" }} onDismiss={dismiss} />,
+    );
+    expect(markup).toContain('data-operation-toast="info"');
+    expect(markup).toContain("Instance resize ready to review");
+    expect(markup).toContain('href="/compute/instances/test-instance/overview"');
+  });
 });

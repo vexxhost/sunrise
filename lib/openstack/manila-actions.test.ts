@@ -362,6 +362,8 @@ describe("Manila mutation actions", () => {
         body: { shrink: { new_size: 8 } },
       }),
     );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform(null)).toEqual({ direction: "shrink", size: 8 });
   });
 
   it("returns a mutation failure when the resize preflight read fails", async () => {

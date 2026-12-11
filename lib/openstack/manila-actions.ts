@@ -1237,7 +1237,7 @@ export async function resizeShareAction(
   scope: MutationScope,
   shareId: string,
   input: ResizeShareInput,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ size: number; direction: "extend" | "shrink" }>> {
   const guarded = await activeMutationScope(scope);
   if (!guarded.ok) return guarded.result;
   const parsedId = parseInput(resourceIdSchema, shareId, guarded.context.scope);
@@ -1277,6 +1277,7 @@ export async function resizeShareAction(
       `/shared-file-systems/shares/${parsedId.value}`,
     ],
     successMessage: `Share resize to ${parsed.value.newSize} GiB requested.`,
+    transform: () => ({ size: parsed.value.newSize, direction: operation }),
   });
 }
 

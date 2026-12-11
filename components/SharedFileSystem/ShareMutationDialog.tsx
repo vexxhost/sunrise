@@ -25,6 +25,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import {
   deleteShareAction,
   recycleShareAction,
@@ -92,6 +93,7 @@ export function ShareMutationDialog({
     "id" | "name" | "description" | "size" | "is_public" | "metadata"
   >;
 }) {
+  const { registerOperation } = useOperations();
   const [name, setName] = useState(share.name ?? "");
   const [description, setDescription] = useState(share.description ?? "");
   const [isPublic, setIsPublic] = useState(Boolean(share.is_public));
@@ -116,6 +118,21 @@ export function ShareMutationDialog({
         Number(size) === share.size)) ||
     (action === "delete" && confirmation !== confirmationName);
 
+  const resize = async () => {
+    const receipt = await resizeShareAction(scope, share.id, { newSize: size });
+    if (receipt.ok && receipt.scope.regionId) {
+      registerOperation({
+        kind: "share-resize",
+        resourceId: share.id,
+        ...receipt.data,
+        name: confirmationName,
+        requestId: receipt.requestId,
+        scope: { projectId: receipt.scope.projectId, regionId: receipt.scope.regionId },
+      });
+    }
+    return receipt;
+  };
+
   const submit = () => {
     if (invalid || pending) return;
     startTransition(async () => {
@@ -129,7 +146,7 @@ export function ShareMutationDialog({
               metadata: metadata.value ?? {},
             })
           : action === "resize"
-            ? await resizeShareAction(scope, share.id, { newSize: size })
+            ? await resize()
             : action === "recycle"
               ? await recycleShareAction(scope, share.id)
               : action === "restore"

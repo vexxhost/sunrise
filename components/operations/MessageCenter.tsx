@@ -5,6 +5,7 @@ import {
   CircleAlert,
   CircleCheck,
   Clock3,
+  Info,
   TriangleAlert,
 } from "lucide-react";
 import Link from "next/link";
@@ -25,6 +26,7 @@ import { useOperations } from "./OperationsProvider";
 const icons = {
   pending: { icon: Clock3, color: "text-muted-foreground" },
   succeeded: { icon: CircleCheck, color: "text-status-success" },
+  "review-required": { icon: Info, color: "text-primary" },
   failed: { icon: CircleAlert, color: "text-status-danger" },
   unverified: { icon: TriangleAlert, color: "text-muted-foreground" },
 };
