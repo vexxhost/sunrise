@@ -178,6 +178,24 @@ describe("Nova mutation actions", () => {
     },
   );
 
+  it("requests and returns a native reservation receipt for a tracked launch batch", async () => {
+    await createServerAction(scope, {
+      ...imageLaunch,
+      networks: { mode: "none" },
+      count: 5,
+    });
+    const [{ body, transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(body.server).toMatchObject({
+      min_count: 5,
+      max_count: 5,
+      return_reservation_id: true,
+    });
+    expect(transform({ reservation_id: "r-abcdef12", adminPass: "omit" }))
+      .toEqual({ reservationId: "r-abcdef12" });
+    expect(transform({ reservation_id: "not-a-reservation" }))
+      .toEqual({ reservationId: undefined });
+  });
+
   it.each([
     [" web-01 ", "web-01", "2.90"],
     ["web-01.example.org", "web-01.example.org", "2.94"],

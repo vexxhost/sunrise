@@ -8,30 +8,28 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useTheme } from "next-themes";
 import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
+import { OperationToast } from "./OperationToast";
 import {
   addOperationMessage,
   createOperationMessage,
   isObservedOperation,
   messagesForScope,
-  operationMessageDetails,
   operationScopeKey,
   settleOperationMessage,
   type ObservedOperationMessage,
   type OperationMessage,
-  type OperationOutcome,
+  type OperationSettlement,
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
 import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
-import { getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
+import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 
 const POLL_INTERVAL = 5_000;
@@ -57,14 +55,16 @@ function OperationObserver({
   message: ObservedOperationMessage;
   onOutcome: (
     message: ObservedOperationMessage,
-    outcome: OperationOutcome,
+    outcome: OperationSettlement,
   ) => void;
 }) {
-  const { scope, kind, resourceId, key, acceptedAt } = message;
+  const { scope, resourceId, key, acceptedAt } = message;
   const reported = useRef(false);
   const query = useQuery({
     queryKey: ["operation-status", key],
-    queryFn: () => readOperationStatus[kind](scope, resourceId),
+    queryFn: () => message.kind === "instance-launch-batch"
+      ? getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount)
+      : readOperationStatus[message.kind](scope, resourceId),
     refetchInterval: ({ state: { data } }) =>
       data?.ok === true && data.data !== "pending"
         ? false
@@ -75,7 +75,7 @@ function OperationObserver({
     retry: false,
   });
   const report = useCallback(
-    (outcome: OperationOutcome) => {
+    (outcome: OperationSettlement) => {
       if (reported.current) return;
       reported.current = true;
       onOutcome(message, outcome);
@@ -108,15 +108,8 @@ function OperationObserver({
   return null;
 }
 
-const toastTheme = {
-  "--normal-bg": "var(--popover)",
-  "--normal-text": "var(--popover-foreground)",
-  "--normal-border": "var(--border)",
-} as CSSProperties;
-
 export function OperationsProvider({ children }: { children: ReactNode }) {
   const { project, region, catalog } = useCloudContext();
-  const { resolvedTheme } = useTheme();
   const [history, setHistory] = useState<OperationMessage[]>([]);
   const scope = useMemo(
     () =>
@@ -155,7 +148,7 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const onOutcome = useCallback(
-    (message: ObservedOperationMessage, outcome: OperationOutcome) => {
+    (message: ObservedOperationMessage, outcome: OperationSettlement) => {
       if (scopeKey !== operationScopeKey(message.scope)) return;
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),
@@ -179,19 +172,23 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       sent.add(key);
       ids.add(key);
       const remove = () => ids.delete(key);
-      const show =
-        state === "succeeded"
-          ? toast.success
-          : state === "failed"
-            ? toast.error
-            : toast.warning;
-      show(operationMessageDetails(message).title, {
-        id: key,
-        toasterId: scopeKey,
-        description: message.name,
-        onDismiss: remove,
-        onAutoClose: remove,
-      });
+      toast.custom(
+        (id) => (
+          <OperationToast
+            message={message}
+            onDismiss={() => {
+              remove();
+              toast.dismiss(id);
+            }}
+          />
+        ),
+        {
+          id: key,
+          toasterId: scopeKey,
+          onDismiss: remove,
+          onAutoClose: remove,
+        },
+      );
     }
   }, [history, messages, scopeKey]);
 
@@ -213,16 +210,14 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       {scopeKey ? (
         <Toaster
           id={scopeKey}
-          theme={resolvedTheme === "dark" ? "dark" : "light"}
           position="bottom-right"
           mobileOffset={{ bottom: 64, left: 16, right: 16 }}
+          expand
           visibleToasts={2}
-          closeButton
           containerAriaLabel="Operation notifications"
           toastOptions={{
             duration: 6_000,
-            style: toastTheme,
-            classNames: { description: "break-all" },
+            className: "w-full",
           }}
         />
       ) : null}
