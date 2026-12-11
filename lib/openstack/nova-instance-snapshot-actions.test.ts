@@ -520,8 +520,22 @@ describe("getInstanceSnapshotStatusAction", () => {
       ok: true,
       data: {
         imageStatus: "active",
-        bootSnapshot: { issue: expect.any(String) },
+          bootSnapshot: { issue: expect.any(String), retryable: false },
       },
     });
+  });
+
+  it("marks a not-yet-visible boot snapshot as retryable", async () => {
+    mocks.request
+      .mockResolvedValueOnce(snapshotImage)
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Not Found"));
+    await expect(getInstanceSnapshotStatusAction(scope, imageId, dataVolumeId))
+      .resolves.toMatchObject({
+        ok: true,
+        data: {
+          imageStatus: "active",
+          bootSnapshot: { issue: expect.any(String), retryable: true },
+        },
+      });
   });
 });

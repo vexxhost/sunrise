@@ -13,6 +13,8 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
+import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
+import type { MutationResult } from "@/lib/mutations";
 import { OperationToast } from "./OperationToast";
 import {
   addOperationMessage,
@@ -23,6 +25,7 @@ import {
   settleOperationMessage,
   type ObservedOperationMessage,
   type OperationMessage,
+  type OperationReadback,
   type OperationSettlement,
   type OperationRequest,
 } from "@/lib/operation-messages";
@@ -30,6 +33,7 @@ import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-creat
 import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
+import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 
 const POLL_INTERVAL = 5_000;
@@ -48,32 +52,23 @@ const OperationsContext = createContext<{
   markSeen: () => void;
 } | null>(null);
 
-function OperationObserver({
-  message,
-  onOutcome,
-}: {
-  message: ObservedOperationMessage;
-  onOutcome: (
-    message: ObservedOperationMessage,
-    outcome: OperationSettlement,
-  ) => void;
-}) {
-  const { scope, resourceId, key, acceptedAt } = message;
+type OnOutcome = (message: ObservedOperationMessage, outcome: OperationSettlement) => void;
+type SnapshotOperation = Extract<ObservedOperationMessage, { kind: "instance-snapshot-create" }>;
+
+function operationPollInterval(result: MutationResult<OperationReadback> | undefined): number | false {
+  if ((result?.ok && result.data !== "pending") ||
+    (result?.ok === false && !result.error.retryable)) return false;
+  return POLL_INTERVAL;
+}
+
+function useReportOperationOutcome(
+  message: ObservedOperationMessage,
+  onOutcome: OnOutcome,
+  result: MutationResult<OperationReadback> | undefined,
+  updatedAt: number,
+) {
+  const { acceptedAt } = message;
   const reported = useRef(false);
-  const query = useQuery({
-    queryKey: ["operation-status", key],
-    queryFn: () => message.kind === "instance-launch-batch"
-      ? getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount)
-      : readOperationStatus[message.kind](scope, resourceId),
-    refetchInterval: ({ state: { data } }) =>
-      data?.ok === true && data.data !== "pending"
-        ? false
-        : data?.ok === false && !data.error.retryable
-          ? false
-          : POLL_INTERVAL,
-    staleTime: 0,
-    retry: false,
-  });
   const report = useCallback(
     (outcome: OperationSettlement) => {
       if (reported.current) return;
@@ -82,8 +77,7 @@ function OperationObserver({
     },
     [message, onOutcome],
   );
-  const result = query.data;
-  const observation = query.dataUpdatedAt >= acceptedAt ? result : undefined;
+  const observation = updatedAt >= acceptedAt ? result : undefined;
   useEffect(() => {
     if (observation?.ok && observation.data !== "pending") {
       report(observation.data);
@@ -104,7 +98,46 @@ function OperationObserver({
     );
     return () => window.clearTimeout(timer);
   }, [acceptedAt, report]);
+}
 
+function OperationObserver({
+  message,
+  onOutcome,
+}: {
+  message: Exclude<ObservedOperationMessage, SnapshotOperation>;
+  onOutcome: OnOutcome;
+}) {
+  const { scope, resourceId, key } = message;
+  const query = useQuery({
+    queryKey: ["operation-status", key],
+    queryFn: () => message.kind === "instance-launch-batch"
+      ? getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount)
+      : readOperationStatus[message.kind](scope, resourceId),
+    refetchInterval: ({ state: { data } }) => operationPollInterval(data),
+    staleTime: 0,
+    retry: false,
+  });
+  useReportOperationOutcome(message, onOutcome, query.data, query.dataUpdatedAt);
+  return null;
+}
+
+function SnapshotOperationObserver({
+  message,
+  onOutcome,
+}: {
+  message: SnapshotOperation;
+  onOutcome: OnOutcome;
+}) {
+  const { scope, resourceId, bootVolumeId } = message;
+  const volumeBacked = bootVolumeId !== null;
+  const query = useQuery({
+    ...instanceSnapshotStatusQueryOptions(scope, resourceId, bootVolumeId),
+    select: (data) => instanceSnapshotReadback(data, volumeBacked),
+    refetchInterval: ({ state: { data } }) =>
+      operationPollInterval(data && instanceSnapshotReadback(data, volumeBacked)),
+    staleTime: 0,
+  });
+  useReportOperationOutcome(message, onOutcome, query.data, query.dataUpdatedAt);
   return null;
 }
 
@@ -221,15 +254,22 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           }}
         />
       ) : null}
-      {messages.map((message) =>
-        message.state === "pending" && isObservedOperation(message) ? (
+      {messages.map((message) => {
+        if (message.state !== "pending" || !isObservedOperation(message)) return null;
+        return message.kind === "instance-snapshot-create" ? (
+          <SnapshotOperationObserver
+            key={message.key}
+            message={message}
+            onOutcome={onOutcome}
+          />
+        ) : (
           <OperationObserver
             key={message.key}
             message={message}
             onOutcome={onOutcome}
           />
-        ) : null,
-      )}
+        );
+      })}
     </OperationsContext.Provider>
   );
 }

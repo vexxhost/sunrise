@@ -5,6 +5,7 @@ import { useId, useRef, useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Camera, RefreshCw } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -17,10 +18,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  createInstanceSnapshotAction,
-  getInstanceSnapshotStatusAction,
-} from "@/lib/openstack/nova-instance-snapshot-actions";
+import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
+import { createInstanceSnapshotAction } from "@/lib/openstack/nova-instance-snapshot-actions";
 import {
   instanceSnapshotBlocker,
   instanceSnapshotProgress,
@@ -31,8 +30,6 @@ import {
 import { NOVA_INSTANCE_IDENTITY_LIMIT } from "@/lib/openstack/nova-instance-identity";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { Server } from "@/types/openstack";
-
-const automaticCheckLimitMs = 10 * 60_000;
 
 export function InstanceSnapshotDialog({
   server,
@@ -50,12 +47,12 @@ export function InstanceSnapshotDialog({
   onRequested: () => void;
 }) {
   const fieldId = useId();
+  const { messages, registerOperation } = useOperations();
   const [name, setName] = useState("");
   const [snapshot, setSnapshot] = useState<{
     imageId: string;
     bootVolumeId: string | null;
     name: string;
-    startedAt: number;
   }>();
   const [error, setError] = useState<string>();
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -66,33 +63,12 @@ export function InstanceSnapshotDialog({
   const volumeBacked = server.image === "";
   const parsedName = novaSnapshotName.safeParse(name);
   const statusQuery = useQuery({
-    queryKey: [
-      regionId,
-      projectId,
-      "instance-snapshot-status",
+    ...instanceSnapshotStatusQueryOptions(
+      scope,
       snapshot?.imageId,
-      snapshot?.bootVolumeId,
-    ],
-    queryFn: () =>
-      getInstanceSnapshotStatusAction(
-        scope,
-        snapshot!.imageId,
-        snapshot!.bootVolumeId,
-      ),
+      snapshot?.bootVolumeId ?? null,
+    ),
     enabled: open && Boolean(snapshot),
-    retry: false,
-    refetchInterval: ({ state }) =>
-      snapshot &&
-      state.status === "success" &&
-      state.data?.ok &&
-      instanceSnapshotProgress(
-        state.data.data,
-        Boolean(snapshot.bootVolumeId),
-      ) === "pending" &&
-      state.dataUpdatedAt - snapshot.startedAt < automaticCheckLimitMs
-        ? 5_000
-        : false,
-    refetchOnWindowFocus: false,
   });
   const status = statusQuery.data?.ok ? statusQuery.data.data : undefined;
   const progress = status
@@ -101,11 +77,11 @@ export function InstanceSnapshotDialog({
   const bootSnapshot = status?.bootSnapshot;
   const verifiedBootSnapshot =
     bootSnapshot && "id" in bootSnapshot ? bootSnapshot : undefined;
-  const pollingPaused = Boolean(
-    snapshot &&
-    progress === "pending" &&
-    statusQuery.dataUpdatedAt - snapshot.startedAt >= automaticCheckLimitMs,
+  const operation = messages.find(
+    (message) => message.kind === "instance-snapshot-create" &&
+      message.resourceId === snapshot?.imageId,
   );
+  const pollingPaused = progress === "pending" && operation?.state === "unverified";
   const imageHref =
     snapshot && status && status.imageStatus !== "deleted"
       ? resourceDetailHref("image", snapshot.imageId)
@@ -149,8 +125,18 @@ export function InstanceSnapshotDialog({
         setSnapshot({
           ...result.data,
           name: parsedName.data,
-          startedAt: Date.now(),
         });
+        if (result.scope.regionId) {
+          registerOperation({
+            kind: "instance-snapshot-create",
+            resourceId: result.data.imageId,
+            instanceId: server.id,
+            bootVolumeId: result.data.bootVolumeId,
+            name: parsedName.data,
+            scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+            requestId: result.requestId,
+          });
+        }
         setName("");
         onRequested();
       } catch {

@@ -459,7 +459,10 @@ async function readBootSnapshot(
     }
   } catch (error) {
     const result = readFailure(scope, error, "the boot volume snapshot");
-    return { issue: result.error.message };
+    return {
+      issue: result.error.message,
+      retryable: result.error.retryable || result.error.status === 404,
+    };
   }
   return {
     issue: "The snapshot does not match the instance's boot volume or project.",
