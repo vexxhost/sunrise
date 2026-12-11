@@ -43,6 +43,7 @@ import { InstanceSecurityGroupsDialog } from "@/components/Instance/InstanceSecu
 import { InstanceTagsDialog } from "@/components/Instance/InstanceTagsDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -122,6 +123,7 @@ export function InstanceDetailActions({
 }: InstanceDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const [lifecycleAction, setLifecycleAction] =
     useState<InstanceMutationKind | null>(null);
   const [rebuildOpen, setRebuildOpen] = useState(false);
@@ -405,6 +407,17 @@ export function InstanceDetailActions({
         if (!result.ok) {
           setError(result.error.message);
           return;
+        }
+        if (result.requestId && result.scope.regionId) {
+          registerOperation({
+            kind: "instance-rebuild",
+            resourceId: result.data.id,
+            name: server.name || server.id,
+            imageId: imageRef,
+            bootVolumeId: bootVolume?.id,
+            requestId: result.requestId,
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          });
         }
         setRebuildOpen(false);
         if (bootVolume)

@@ -125,6 +125,7 @@ type ObservedOperationKind =
   | "instance-resize"
   | "instance-shelve"
   | "instance-unshelve"
+  | "instance-rebuild"
   | "share-resize"
   | "dns-zone-import"
   | "dns-zone-export"
@@ -139,11 +140,12 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "instance-rebuild" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
   | { kind: "instance-shelve" | "instance-unshelve" }
+  | { kind: "instance-rebuild"; imageId: string; bootVolumeId?: string }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
@@ -227,7 +229,8 @@ export function createOperationMessage(
 ): OperationMessage {
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || request.kind === "instance-shelve" ||
-    request.kind === "instance-unshelve" || request.kind === "volume-attachment-change";
+    request.kind === "instance-unshelve" || request.kind === "instance-rebuild" ||
+    request.kind === "volume-attachment-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -331,13 +334,17 @@ export function operationMessageDetails(message: OperationMessage): {
       actionLabel: verified ? "View node group" : "View node groups",
     };
   }
-  if (kind === "instance-shelve" || kind === "instance-unshelve") {
-    const shelve = kind === "instance-shelve";
+  if (kind === "instance-shelve" || kind === "instance-unshelve" || kind === "instance-rebuild") {
+    const { action, success } = {
+      "instance-shelve": { action: "shelve", success: "shelved" },
+      "instance-unshelve": { action: "unshelve", success: "unshelved" },
+      "instance-rebuild": { action: "rebuild", success: "rebuilt" },
+    }[kind];
     const activity = state === "failed" || state === "unverified";
     const href = resourceDetailHref("instance", resourceId);
     return {
-      title: state === "succeeded" ? (shelve ? "Instance shelved" : "Instance unshelved")
-        : `Instance ${shelve ? "shelve" : "unshelve"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      title: state === "succeeded" ? `Instance ${success}`
+        : `Instance ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: "Compute",
       href: activity ? href.replace(/\/overview$/, "/action-log") : href,
       actionLabel: activity ? "View activity" : "View instance",

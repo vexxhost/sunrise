@@ -44,7 +44,7 @@ import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
-import { getNovaShelfStatus } from "@/lib/openstack/nova-shelf-status-actions";
+import { getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
@@ -137,9 +137,17 @@ function OperationObserver({
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
         case "instance-shelve":
         case "instance-unshelve":
-          return getNovaShelfStatus(scope, {
+          return getNovaLifecycleStatus(scope, {
             id: resourceId,
             action: message.kind === "instance-shelve" ? "shelve" : "unshelve",
+            requestId: message.requestId,
+          });
+        case "instance-rebuild":
+          return getNovaLifecycleStatus(scope, {
+            id: resourceId,
+            action: "rebuild",
+            imageId: message.imageId,
+            bootVolumeId: message.bootVolumeId,
             requestId: message.requestId,
           });
         case "share-resize":
@@ -282,6 +290,13 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
       if (message.kind === "volume-attachment-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const keys = [["volumes"], ["volume", message.resourceId], ["servers"], ["server", message.serverId]];
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+      }
+      if (message.kind === "instance-rebuild" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const keys = [["servers"], ["server", message.resourceId], ["server-actions", message.resourceId]];
+        if (message.bootVolumeId) keys.push(["volume", message.bootVolumeId]);
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
