@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
@@ -80,6 +81,7 @@ export function VolumeMutationDialog({
   volumes,
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
+  const registerSnapshot = useRegisterStorageSnapshot();
   const volume = volumes[0];
   const attachments = volume?.attachments ?? [];
   const servers = useQuery({
@@ -222,13 +224,15 @@ export function VolumeMutationDialog({
     if (action === "edit") {
       run(() => updateVolumeAction(scope, volume.id, { name, description }));
     } else if (action === "snapshot") {
-      run(() =>
-        createSnapshotAction(scope, {
+      run(async () => {
+        const result = await createSnapshotAction(scope, {
           volumeId: volume.id,
           name,
           description: description || undefined,
-        }),
-      );
+        });
+        registerSnapshot("volume-snapshot-create", volume.id, result, name);
+        return result;
+      });
     } else if (action === "attach") {
       run(() =>
         attachVolumeAction(scope, {

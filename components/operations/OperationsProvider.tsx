@@ -35,6 +35,7 @@ import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
+import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
 
 const POLL_INTERVAL = 5_000;
 const READBACK_DEADLINE = 10 * 60_000;
@@ -110,9 +111,17 @@ function OperationObserver({
   const { scope, resourceId, key } = message;
   const query = useQuery({
     queryKey: ["operation-status", key],
-    queryFn: () => message.kind === "instance-launch-batch"
-      ? getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount)
-      : readOperationStatus[message.kind](scope, resourceId),
+    queryFn: () => {
+      switch (message.kind) {
+        case "instance-launch-batch":
+          return getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount);
+        case "volume-snapshot-create":
+        case "share-snapshot-create":
+          return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
+        default:
+          return readOperationStatus[message.kind](scope, resourceId);
+      }
+    },
     refetchInterval: ({ state: { data } }) => operationPollInterval(data),
     staleTime: 0,
     retry: false,

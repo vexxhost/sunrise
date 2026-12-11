@@ -37,6 +37,7 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { canSnapshotVolume } from "@/lib/openstack/storage-lifecycle";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 
 interface SnapshotActionsProps {
   initiallyOpen?: boolean;
@@ -50,6 +51,7 @@ export function SnapshotActions({
   regionId,
 }: SnapshotActionsProps) {
   const queryClient = useQueryClient();
+  const registerSnapshot = useRegisterStorageSnapshot();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const [open, setOpen] = useState(initiallyOpen);
   const [volumeId, setVolumeId] = useState("");
@@ -105,6 +107,7 @@ export function SnapshotActions({
         setError(result.error.message);
         return;
       }
+      registerSnapshot("volume-snapshot-create", volumeId, result, name);
       setDialogOpen(false);
       void queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "snapshots"],
