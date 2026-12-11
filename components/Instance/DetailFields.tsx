@@ -3,6 +3,7 @@ import { FadedText } from "@/components/FadedText";
 import { cn } from "@/lib/utils";
 
 interface DetailSectionProps {
+  id?: string;
   title: string;
   children: ReactNode;
   actions?: ReactNode;
@@ -15,12 +16,13 @@ interface DetailFieldProps {
 }
 
 export function DetailSection({
+  id,
   title,
   children,
   actions,
 }: DetailSectionProps) {
   return (
-    <section className="space-y-3">
+    <section id={id} className={cn("space-y-3", id && "scroll-mt-24")}>
       {actions ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">{title}</h2>

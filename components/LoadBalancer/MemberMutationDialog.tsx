@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { visibleSubnetsQueryOptions } from "@/hooks/queries/useNetworks";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import type { MutationScope } from "@/lib/mutations";
 import { detectIpVersion } from "@/lib/network-address";
 import {
@@ -68,6 +69,7 @@ export function MemberMutationDialog({
   onSuccess: (message: string) => void;
 }) {
   const creating = target.action === "create";
+  const registerComponent = useRegisterOctaviaComponent();
   const member = creating ? undefined : target.member;
   const [initial] = useState(() => ({
     parentId: loadBalancerId,
@@ -138,6 +140,13 @@ export function MemberMutationDialog({
           input,
         );
         if (result.ok) {
+          if (input.action === "create") {
+            registerComponent(
+              { kind: "octavia-member-create", loadBalancerId: initial.parentId, poolId: initial.poolId },
+              result,
+              input.name ?? "",
+            );
+          }
           onSuccess(result.message);
           return;
         }

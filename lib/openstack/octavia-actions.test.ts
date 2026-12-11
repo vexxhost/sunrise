@@ -174,7 +174,7 @@ describe("Octavia health monitor actions", () => {
       }),
     );
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
-    expect(transform({ healthmonitor: monitor })).toBeNull();
+    expect(transform({ healthmonitor: monitor })).toEqual({ id: monitor.id });
     expect(() =>
       transform({
         healthmonitor: { ...monitor, pools: [{ id: vipSubnetId }] },
@@ -726,6 +726,10 @@ describe("Octavia member actions", () => {
         },
       }),
     );
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform({ member: { ...member, project_id: scope.projectId } })).toEqual({ id: memberId });
+    expect(() => transform({ member: { ...member, project_id: scope.projectId, pool_id: vipSubnetId } }))
+      .toThrow("invalid pool member");
   });
 
   it("validates subnet visibility before adding an IPv6 member and allows routed addresses", async () => {

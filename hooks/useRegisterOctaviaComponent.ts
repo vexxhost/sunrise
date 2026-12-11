@@ -2,21 +2,19 @@
 
 import { useOperations } from "@/components/operations/OperationsProvider";
 import type { MutationResult } from "@/lib/mutations";
-import type { OctaviaComponentOperationKind } from "@/lib/operation-messages";
+import type { OctaviaComponentTarget } from "@/lib/operation-messages";
 
 export function useRegisterOctaviaComponent() {
   const { registerOperation } = useOperations();
 
   return (
-    kind: OctaviaComponentOperationKind,
-    loadBalancerId: string,
+    target: OctaviaComponentTarget,
     result: MutationResult<{ id: string } | null>,
     name: string,
   ) => {
     if (!result.ok || !result.data?.id || !result.scope.regionId) return;
     registerOperation({
-      kind,
-      loadBalancerId,
+      ...target,
       resourceId: result.data.id,
       name: name.trim() || result.data.id,
       requestId: result.requestId,

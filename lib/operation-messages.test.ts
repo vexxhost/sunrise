@@ -164,6 +164,31 @@ describe("operation message history", () => {
     });
   });
 
+  it.each([
+    ["octavia-member-create", "Pool member", "member-child-a", "members", "View member"],
+    ["octavia-health-monitor-create", "Health monitor", "health-monitor", "health-monitor", "View health monitor"],
+  ] as const)("links %s outcomes to the relevant section of the exact pool", (kind, label, exact, fallback, actionLabel) => {
+    const item = createOperationMessage({
+      kind,
+      loadBalancerId: "parent-a",
+      poolId: "pool-a",
+      resourceId: "child-a",
+      scope: baseScope,
+      name: "component-a",
+    }, 0, 1);
+    const href = "/networking/load-balancers/parent-a/pools/pool-a";
+    expect(operationMessageDetails(item)).toMatchObject({ title: `${label} creation requested`, href: `${href}#${fallback}` });
+    for (const [state, title] of [
+      ["succeeded", `${label} provisioned`],
+      ["failed", `${label} creation failed`],
+    ] as const) {
+      const [settled] = settleOperationMessage([item], item.key, state);
+      expect(operationMessageDetails(settled)).toMatchObject({ title, href: `${href}#${exact}`, actionLabel });
+    }
+    const [unverified] = settleOperationMessage([item], item.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({ title: `${label} creation not verified`, href: `${href}#${fallback}` });
+  });
+
   it("keeps a volume and an instance with the same ID as separate operations", () => {
     const instance = launch("id-a");
     const target = { ...instance, kind: "volume-create" as const };

@@ -236,7 +236,11 @@ export function PoolMutationDialog({
         );
         if (result.ok) {
           if (input.action === "create") {
-            registerComponent("octavia-pool-create", submission.loadBalancerId, result, input.name ?? "");
+            registerComponent(
+              { kind: "octavia-pool-create", loadBalancerId: submission.loadBalancerId },
+              result,
+              input.name ?? "",
+            );
           }
           onSuccess(result.message);
           return;
