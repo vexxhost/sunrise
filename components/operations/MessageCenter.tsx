@@ -1,18 +1,14 @@
 "use client";
 
 import {
+  ArrowRight,
   Bell,
   BellOff,
-  CircleAlert,
-  CircleCheck,
-  Clock3,
-  Info,
-  TriangleAlert,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   Popover,
@@ -23,16 +19,10 @@ import {
   operationMessageDetails,
   type OperationMessage,
 } from "@/lib/operation-messages";
+import { notificationHistoryHref, notificationPreviewLimit } from "@/lib/notification-history";
 import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
+import { NotificationStateIcon } from "./NotificationStateIcon";
 import { useOperations } from "./OperationsProvider";
-
-const icons = {
-  pending: { icon: Clock3, color: "text-muted-foreground" },
-  succeeded: { icon: CircleCheck, color: "text-status-success" },
-  "review-required": { icon: Info, color: "text-primary" },
-  failed: { icon: CircleAlert, color: "text-status-danger" },
-  unverified: { icon: TriangleAlert, color: "text-muted-foreground" },
-};
 
 function MessageEntry({
   message,
@@ -45,7 +35,6 @@ function MessageEntry({
   onNavigate: () => void;
   onDismiss?: () => void;
 }) {
-  const { icon: Icon, color } = icons[message.state];
   const details = operationMessageDetails(message);
   const timestamp = message.completedAt ?? message.acceptedAt;
   const dateTime = new Date(timestamp).toISOString();
@@ -55,7 +44,7 @@ function MessageEntry({
     : `${formatAge(dateTime, now)} ago`;
   return (
     <li className="flex items-start gap-2.5 px-3 py-3">
-      <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${color}`} />
+      <NotificationStateIcon state={message.state} className="mt-0.5" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium [overflow-wrap:anywhere]">{details.title}</p>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
@@ -211,9 +200,11 @@ export function MessageCenter() {
         <div className="min-h-0 overflow-y-auto overscroll-contain">
           {running.length ? (
             <section aria-label="In progress">
-              <h3 className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">In progress</h3>
+              <h3 className="border-b bg-muted/40 px-3 py-2 text-xs font-semibold">
+                In progress{running.length > notificationPreviewLimit ? ` (${running.length})` : null}
+              </h3>
               <ul className="divide-y">
-                {running.map((message) => (
+                {running.slice(0, notificationPreviewLimit).map((message) => (
                   <MessageEntry key={message.key} message={message} now={now} onNavigate={() => setOpen(false)} />
                 ))}
               </ul>
@@ -221,9 +212,11 @@ export function MessageCenter() {
           ) : null}
           {previous.length ? (
             <section aria-label="Previous">
-              <h3 className="border-y bg-muted/40 px-3 py-2 text-xs font-semibold">Previous</h3>
+              <h3 className="border-y bg-muted/40 px-3 py-2 text-xs font-semibold">
+                Previous{previous.length > notificationPreviewLimit ? ` (${previous.length})` : null}
+              </h3>
               <ul className="divide-y">
-                {previous.map((message) => (
+                {previous.slice(0, notificationPreviewLimit).map((message) => (
                   <MessageEntry
                     key={message.key}
                     message={message}
@@ -241,6 +234,16 @@ export function MessageCenter() {
             </p>
           ) : null}
         </div>
+        <footer className="shrink-0 border-t p-1.5">
+          <Link
+            href={notificationHistoryHref}
+            className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full justify-between" })}
+            onNavigate={() => setOpen(false)}
+          >
+            View all
+            <ArrowRight aria-hidden="true" className="size-4" />
+          </Link>
+        </footer>
       </PopoverContent>
     </Popover>
   );

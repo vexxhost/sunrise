@@ -73,6 +73,7 @@ const serviceNames: Record<string, string> = {
   authority: "Authority",
   template: "Template",
   labels: "Labels",
+  notifications: "Notifications",
 };
 
 export function Breadcrumbs() {
