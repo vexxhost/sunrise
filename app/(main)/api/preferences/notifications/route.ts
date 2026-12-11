@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { notificationMuteRulesSchema } from "@/lib/notification-preferences";
 import { preferenceIdentityFromSession } from "@/lib/preference-identity";
 import { writePrefs } from "@/lib/prefs";
 import { isSameOriginRequest } from "@/lib/request-origin";
 import { getSession } from "@/lib/session";
+
+const preferenceChange = z.union([
+  z.object({ muted: z.boolean(), rules: z.never().optional() }),
+  z.object({ muted: z.never().optional(), rules: notificationMuteRulesSchema }),
+]);
 
 export async function POST(request: NextRequest) {
   if (
@@ -24,13 +31,11 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
-  const muted = body && typeof body === "object" && "muted" in body
-    ? body.muted
-    : undefined;
-  if (typeof muted !== "boolean") {
-    return NextResponse.json({ error: "Mute state must be a boolean" }, { status: 400 });
+  const parsed = preferenceChange.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid notification preference" }, { status: 400 });
   }
-
-  await writePrefs({ notificationsMuted: muted }, identity);
-  return NextResponse.json({ muted });
+  const { muted, rules } = parsed.data;
+  await writePrefs(rules ? { notificationMuteRules: rules } : { notificationsMuted: muted }, identity);
+  return NextResponse.json(parsed.data);
 }

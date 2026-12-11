@@ -16,6 +16,7 @@ import {
   type NavigationDestinationId,
 } from "@/lib/navigation-destinations";
 import type { PreferenceIdentity } from "@/lib/preference-identity";
+import { notificationMuteRulesSchema, type NotificationMuteRules } from "@/lib/notification-preferences";
 
 const PREFS_COOKIE = "sunrise_prefs";
 const ACCOUNT_PREFS_COOKIE_PREFIX = `${PREFS_COOKIE}_account_`;
@@ -34,6 +35,7 @@ export type SunrisePrefs = {
   pinnedResources?: ResourcePreference[];
   favoriteDestinations?: NavigationDestinationId[];
   notificationsMuted?: boolean;
+  notificationMuteRules?: NotificationMuteRules;
 };
 
 type AccountPrefs = Omit<SunrisePrefs, "appearance">;
@@ -62,6 +64,7 @@ function parseCookie(value?: string): SunrisePrefs {
         ),
         notificationsMuted:
           typeof parsed.notificationsMuted === "boolean" ? parsed.notificationsMuted : undefined,
+        notificationMuteRules: notificationMuteRulesSchema.safeParse(parsed.notificationMuteRules).data,
       };
     }
   } catch {
@@ -89,6 +92,7 @@ function accountPrefs(prefs: SunrisePrefs): AccountPrefs {
     pinnedResources: prefs.pinnedResources,
     favoriteDestinations: prefs.favoriteDestinations,
     notificationsMuted: prefs.notificationsMuted,
+    notificationMuteRules: prefs.notificationMuteRules,
   };
 }
 
@@ -178,6 +182,9 @@ function accountPatch(patch: Partial<SunrisePrefs>) {
   }
   if ("notificationsMuted" in patch) {
     scoped.notificationsMuted = patch.notificationsMuted;
+  }
+  if ("notificationMuteRules" in patch) {
+    scoped.notificationMuteRules = patch.notificationMuteRules;
   }
   return scoped;
 }

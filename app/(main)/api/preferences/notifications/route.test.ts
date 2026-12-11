@@ -35,6 +35,17 @@ describe("notification mute preferences", () => {
     expect(mocks.writePrefs).toHaveBeenCalledWith({ notificationsMuted: muted }, oidcIdentity);
   });
 
+  it("saves normalized account rules without changing global mute", async () => {
+    const response = await POST(request(JSON.stringify({
+      rules: { services: ["dns", "compute", "dns"], outcomes: ["failed", "succeeded"] },
+      subject: "someone-else",
+    })));
+    const rules = { services: ["compute", "dns"], outcomes: ["succeeded", "failed"] };
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ rules });
+    expect(mocks.writePrefs).toHaveBeenCalledWith({ notificationMuteRules: rules }, oidcIdentity);
+  });
+
   it.each(["https://elsewhere.test", null])("refuses an invalid or missing origin (%s)", async (origin) => {
     const response = await POST(request('{"muted":true}', origin));
     expect(response.status).toBe(403);
@@ -42,7 +53,12 @@ describe("notification mute preferences", () => {
     expect(mocks.writePrefs).not.toHaveBeenCalled();
   });
 
-  it.each(["invalid JSON", '{"muted":"false"}', '{}'])("rejects an invalid payload (%s)", async (body) => {
+  it.each([
+    "invalid JSON", '{"muted":"false"}', '{}', '{"rules":null}',
+    '{"rules":{"services":["unknown"],"outcomes":[]}}',
+    '{"rules":{"services":[],"outcomes":["pending"]}}',
+    '{"muted":true,"rules":{"services":[],"outcomes":[]}}',
+  ])("rejects an invalid payload (%s)", async (body) => {
     expect((await POST(request(body))).status).toBe(400);
     expect(mocks.writePrefs).not.toHaveBeenCalled();
   });

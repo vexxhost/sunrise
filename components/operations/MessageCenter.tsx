@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bell,
   BellOff,
+  Settings2,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -22,6 +23,7 @@ import {
 import { notificationHistoryHref, notificationPreviewLimit } from "@/lib/notification-history";
 import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
 import { NotificationStateIcon } from "./NotificationStateIcon";
+import { NotificationPreferencesDialog } from "./NotificationPreferencesDialog";
 import { useOperations } from "./OperationsProvider";
 
 function MessageEntry({
@@ -106,8 +108,10 @@ export function MessageCenter() {
     canSaveMute, muteChangePending, muteError,
   } = useOperations();
   const [open, setOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [now, setNow] = useState(0);
   const muteControl = useRef<HTMLButtonElement>(null);
+  const bellControl = useRef<HTMLButtonElement>(null);
   const unread = messages.some((message) => message.unread);
   const running = messages.filter(({ state }) => state === "pending");
   const previous = messages.filter(({ state, dismissed }) => state !== "pending" && !dismissed);
@@ -137,6 +141,7 @@ export function MessageCenter() {
     >
       <PopoverTrigger asChild>
         <Button
+          ref={bellControl}
           variant="outline"
           size="icon"
           aria-label="Message center"
@@ -156,6 +161,9 @@ export function MessageCenter() {
       <PopoverContent
         align="end"
         aria-label="Message center"
+        onCloseAutoFocus={(event) => {
+          if (preferencesOpen) event.preventDefault();
+        }}
         collisionPadding={12}
         className="flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
       >
@@ -172,25 +180,41 @@ export function MessageCenter() {
               Dismiss all
             </Button>
           </div>
-          <Button
-            ref={muteControl}
-            type="button"
-            role="switch"
-            aria-checked={notificationsMuted}
-            aria-disabled={!canSaveMute || muteChangePending}
-            variant="ghost"
-            size="sm"
-            className="-ml-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            onClick={() => changeMute(!notificationsMuted)}
-          >
-            <span
-              aria-hidden="true"
-              className="flex h-4 w-7 shrink-0 items-center rounded-full border border-border bg-muted-foreground/35 p-0.5 in-[[aria-checked=true]]:border-primary in-[[aria-checked=true]]:bg-primary"
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <Button
+              ref={muteControl}
+              type="button"
+              role="switch"
+              aria-checked={notificationsMuted}
+              aria-disabled={!canSaveMute || muteChangePending}
+              variant="ghost"
+              size="sm"
+              className="-ml-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              onClick={() => changeMute(!notificationsMuted)}
             >
-              <span className="size-2.5 rounded-full bg-background motion-safe:transition-transform in-[[aria-checked=true]]:translate-x-3 in-[[aria-checked=true]]:bg-primary-foreground" />
-            </span>
-            Mute notifications
-          </Button>
+              <span
+                aria-hidden="true"
+                className="flex h-4 w-7 shrink-0 items-center rounded-full border border-border bg-muted-foreground/35 p-0.5 in-[[aria-checked=true]]:border-primary in-[[aria-checked=true]]:bg-primary"
+              >
+                <span className="size-2.5 rounded-full bg-background motion-safe:transition-transform in-[[aria-checked=true]]:translate-x-3 in-[[aria-checked=true]]:bg-primary-foreground" />
+              </span>
+              Mute notifications
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Notification preferences"
+              title="Notification preferences"
+              disabled={!canSaveMute || muteChangePending}
+              onClick={() => {
+                setPreferencesOpen(true);
+                setOpen(false);
+              }}
+            >
+              <Settings2 aria-hidden="true" />
+            </Button>
+          </div>
           {muteError ? (
             <p role="alert" className="px-1 text-xs text-status-danger">
               Could not save notification preference.
@@ -245,6 +269,11 @@ export function MessageCenter() {
           </Link>
         </footer>
       </PopoverContent>
+      <NotificationPreferencesDialog
+        open={preferencesOpen}
+        onOpenChange={setPreferencesOpen}
+        onRestoreFocus={() => bellControl.current?.focus()}
+      />
     </Popover>
   );
 }

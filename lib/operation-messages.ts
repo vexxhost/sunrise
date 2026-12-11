@@ -1,4 +1,5 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
@@ -20,7 +21,7 @@ const operationKinds = {
     resource: "Instance",
     action: "launch",
     successTitle: "Instance ready",
-    serviceName: "Compute",
+    serviceName: notificationServiceNames.compute,
     detailKind: "instance",
     actionLabel: "View instance",
   },
@@ -28,7 +29,7 @@ const operationKinds = {
     resource: "Volume",
     action: "creation",
     successTitle: "Volume ready",
-    serviceName: "Block Storage",
+    serviceName: notificationServiceNames.volume,
     detailKind: "volume",
     actionLabel: "View volume",
   },
@@ -36,7 +37,7 @@ const operationKinds = {
     resource: "Volume snapshot",
     action: "creation",
     successTitle: "Volume snapshot ready",
-    serviceName: "Block Storage",
+    serviceName: notificationServiceNames.volume,
     detailKind: "instance-snapshot",
     actionLabel: "View snapshot",
   },
@@ -44,7 +45,7 @@ const operationKinds = {
     resource: "Load balancer",
     action: "creation",
     successTitle: "Load balancer provisioned",
-    serviceName: "Load Balancing",
+    serviceName: notificationServiceNames["load-balancer"],
     detailKind: "load-balancer",
     actionLabel: "View load balancer",
   },
@@ -52,7 +53,7 @@ const operationKinds = {
     resource: "DNS zone",
     action: "creation",
     successTitle: "DNS zone created",
-    serviceName: "DNS",
+    serviceName: notificationServiceNames.dns,
     detailKind: "dns-zone",
     actionLabel: "View zone",
   },
@@ -60,7 +61,7 @@ const operationKinds = {
     resource: "Cluster",
     action: "creation",
     successTitle: "Cluster created",
-    serviceName: "Kubernetes",
+    serviceName: notificationServiceNames["container-infra"],
     detailKind: "cluster",
     actionLabel: "View cluster",
   },
@@ -68,7 +69,7 @@ const operationKinds = {
     resource: "Share",
     action: "creation",
     successTitle: "Share ready",
-    serviceName: "Shared File System",
+    serviceName: notificationServiceNames.share,
     detailKind: "share",
     actionLabel: "View share",
   },
@@ -76,7 +77,7 @@ const operationKinds = {
     resource: "Share snapshot",
     action: "creation",
     successTitle: "Share snapshot ready",
-    serviceName: "Shared File System",
+    serviceName: notificationServiceNames.share,
     detailKind: "share-snapshot",
     actionLabel: "View snapshot",
   },
@@ -84,7 +85,7 @@ const operationKinds = {
     resource: "Bucket",
     action: "creation",
     successTitle: "Bucket created",
-    serviceName: "Object Storage",
+    serviceName: notificationServiceNames["object-storage"],
     detailKind: "bucket",
     actionLabel: "View bucket",
   },
@@ -92,7 +93,7 @@ const operationKinds = {
     resource: "Object",
     action: "upload",
     successTitle: "Upload complete",
-    serviceName: "Object Storage",
+    serviceName: notificationServiceNames["object-storage"],
     detailKind: "bucket",
     actionLabel: "View bucket",
   },
@@ -100,7 +101,7 @@ const operationKinds = {
     resource: "Image",
     action: "upload",
     successTitle: "Image uploaded",
-    serviceName: "Compute",
+    serviceName: notificationServiceNames.image,
     detailKind: "image",
     actionLabel: "View image",
   },
@@ -335,7 +336,7 @@ function octaviaProvisioningTitle(resource: string, state: OperationMessage["sta
 
 export function operationMessageDetails(message: OperationMessage): {
   title: string;
-  serviceName: string;
+  serviceName: NotificationServiceName;
   href: string;
   actionLabel: string;
   reason?: string;
@@ -348,7 +349,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: state === "succeeded" ? (attach ? "Interface attached" : multiple ? "Interfaces detached" : "Interface detached")
         : `Interface ${attach ? "attachment" : multiple ? "detachments" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Compute",
+      serviceName: notificationServiceNames.compute,
       href: resourceDetailHref("instance", resourceId).replace(/\/overview$/, activity ? "/action-log" : "/interfaces"),
       actionLabel: activity ? "View activity" : "View interfaces",
     };
@@ -358,7 +359,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: state === "succeeded" ? (attach ? "Volume attached" : "Volume detached")
         : `Volume ${attach ? "attachment" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Block Storage",
+      serviceName: notificationServiceNames.volume,
       href: state === "failed"
         ? resourceDetailHref("instance", message.serverId).replace(/\/overview$/, "/action-log")
         : resourceDetailHref("volume", resourceId),
@@ -371,7 +372,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: state === "succeeded" ? `${resource} generated`
         : `${resource} generation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Key Manager",
+      serviceName: notificationServiceNames["key-manager"],
       href: verified ? resourceDetailHref("secret-order", resourceId) : "/key-manager/orders",
       actionLabel: verified ? "View order" : "View orders",
     };
@@ -382,7 +383,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: state === "succeeded" ? "Node group created"
         : `Node group creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Kubernetes",
+      serviceName: notificationServiceNames["container-infra"],
       href: verified ? `${nodeGroups}/${encodeURIComponent(resourceId)}` : nodeGroups,
       actionLabel: verified ? "View node group" : "View node groups",
     };
@@ -394,7 +395,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: state === "succeeded" ? `Instance ${success}`
         : `Instance ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Compute",
+      serviceName: notificationServiceNames.compute,
       href: activity ? href.replace(/\/overview$/, "/action-log") : href,
       actionLabel: activity ? "View activity" : "View instance",
     };
@@ -405,7 +406,7 @@ export function operationMessageDetails(message: OperationMessage): {
     if (kind === "dns-zone-import") {
       return {
         title: success ? "DNS zone imported" : `DNS zone import ${suffix}`,
-        serviceName: "DNS",
+        serviceName: notificationServiceNames.dns,
         href: "/dns/imports",
         actionLabel: "View imports",
       };
@@ -413,7 +414,7 @@ export function operationMessageDetails(message: OperationMessage): {
     const zoneHref = resourceDetailHref("dns-zone", message.zoneId);
     return {
       title: success ? "DNS zone file ready" : `DNS zone export ${suffix}`,
-      serviceName: "DNS",
+      serviceName: notificationServiceNames.dns,
       href: success ? `${zoneHref}?${new URLSearchParams({ export: resourceId })}` : zoneHref,
       actionLabel: success ? "Open export" : "View zone",
     };
@@ -427,7 +428,7 @@ export function operationMessageDetails(message: OperationMessage): {
     return {
       title: `${title} ${review ? "ready to review" : state === "succeeded" ? "complete"
         : state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: instance ? "Compute" : "Shared File System",
+      serviceName: instance ? notificationServiceNames.compute : notificationServiceNames.share,
       href: activity ? href.replace(/\/overview$/, "/action-log") : href,
       actionLabel: review ? "Review resize" : activity ? "View activity" : instance ? "View instance" : "View share",
       ...(kind === "share-resize" && state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
@@ -442,7 +443,7 @@ export function operationMessageDetails(message: OperationMessage): {
       : "l7-policies";
     return {
       title: octaviaProvisioningTitle(rule ? "Routing rule" : "Routing policy", state),
-      serviceName: "Load Balancing",
+      serviceName: notificationServiceNames["load-balancer"],
       href: `${loadBalancerListenerPath(message.loadBalancerId, message.listenerId)}#${section}`,
       actionLabel: verified && rule ? "View rule" : verified || rule ? "View policy" : "View policies",
     };
@@ -454,7 +455,7 @@ export function operationMessageDetails(message: OperationMessage): {
     const section = member ? (verified ? `member-${encodeURIComponent(resourceId)}` : "members") : "health-monitor";
     return {
       title: octaviaProvisioningTitle(resource, state),
-      serviceName: "Load Balancing",
+      serviceName: notificationServiceNames["load-balancer"],
       href: `${loadBalancerPoolPath(message.loadBalancerId, message.poolId)}#${section}`,
       actionLabel: member ? (verified ? "View member" : "View members") : "View health monitor",
     };
@@ -466,7 +467,7 @@ export function operationMessageDetails(message: OperationMessage): {
     const detailPath = listener ? loadBalancerListenerPath : loadBalancerPoolPath;
     return {
       title: octaviaProvisioningTitle(resource, state),
-      serviceName: "Load Balancing",
+      serviceName: notificationServiceNames["load-balancer"],
       href: verified ? detailPath(message.loadBalancerId, resourceId)
         : resourceDetailHref("load-balancer", message.loadBalancerId),
       actionLabel: verified ? (listener ? "View listener" : "View pool") : "View load balancer",
@@ -477,7 +478,7 @@ export function operationMessageDetails(message: OperationMessage): {
       title: state === "succeeded"
         ? "Instance snapshot ready"
         : `Instance snapshot ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
-      serviceName: "Compute",
+      serviceName: notificationServiceNames.compute,
       href: state === "succeeded"
         ? resourceDetailHref("image", resourceId)
         : resourceDetailHref("instance", message.instanceId).replace(/\/overview$/, "/action-log"),
@@ -494,7 +495,7 @@ export function operationMessageDetails(message: OperationMessage): {
           : state === "pending"
             ? `Launching ${message.instanceCount} instances`
             : "Instance batch launch not verified",
-      serviceName: "Compute",
+      serviceName: notificationServiceNames.compute,
       href: batch
         ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
         : "/compute/instances",
