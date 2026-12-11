@@ -1,0 +1,224 @@
+import { redirect } from "next/navigation";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { OpenStackRequestError } from "./request";
+
+const mock = vi.hoisted(() => ({ guard: vi.fn(), enabled: vi.fn(), read: vi.fn() }));
+vi.mock("@/lib/mutation-context", () => ({ guardMutationContext: mock.guard }));
+vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
+vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
+vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
+
+import { getNovaLifecycleStatus } from "./nova-lifecycle-status-actions";
+
+const scope = { projectId: "project-a", regionId: "RegionOne" };
+const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
+const otherId = "3735a710-d548-4138-8bda-8a0a6037f67e";
+const requestId = `req-${id}`;
+const receipt = { action: "shelve", id, requestId };
+const server = {
+  id, tenant_id: "PROJECT-A", status: "SHELVED",
+  "OS-EXT-STS:task_state": null,
+};
+const finish = (event: string, result = "Success") => ({
+  event, finish_time: "2026-01-01T00:00:00Z", result, traceback: "private-backend-detail",
+});
+const shelfEvent = finish("compute_shelve_instance");
+const action = {
+  action: "shelve", instance_uuid: id, project_id: "PROJECT-A",
+  request_id: requestId, message: null, events: [shelfEvent],
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+  mock.enabled.mockReturnValue(true);
+});
+
+describe("Nova shelving notifications", () => {
+  it.each([
+    ["shelve", "SHELVED", "compute_shelve_instance"],
+    ["shelve", "SHELVED_OFFLOADED", "compute_shelve_instance"],
+    ["shelve", "SHELVED_OFFLOADED", "compute_shelve_offload_instance"],
+    ["unshelve", "ACTIVE", "compute_start_instance"],
+    ["unshelve", "ACTIVE", "compute_unshelve_instance"],
+  ] as const)("verifies %s at %s with %s", async (kind, status, event) => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status } })
+      .mockResolvedValueOnce({ instanceAction: { ...action, action: kind, events: [finish(event)] } });
+    const result = await getNovaLifecycleStatus(scope, { ...receipt, action: kind });
+    expect(result).toMatchObject({ ok: true, data: "succeeded", scope });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+    expect(mock.read).toHaveBeenNthCalledWith(1, expect.objectContaining({ path: `/servers/${id}` }));
+    expect(mock.read).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      path: `/servers/${id}/os-instance-actions/${requestId}`, apiVersion: "compute 2.79",
+    }));
+  });
+
+  it.each([
+    [{}, { events: undefined }, "pending"],
+    [{ status: "ACTIVE" }, {}, "pending"],
+    [{ "OS-EXT-STS:task_state": "shelving_offloading" }, {}, "pending"],
+    [{}, { events: [{ ...shelfEvent, finish_time: null }], message: "Error" }, "pending"],
+    [{}, { message: "Error", events: [finish("compute_shelve_instance", "Error")] }, "failed"],
+    [{ status: "SHELVED_OFFLOADED" }, { events: [finish("schedule_instances", "Error")] }, "failed"],
+    [{}, { message: "Error" }, "succeeded"],
+    [{ status: "ERROR" }, { events: [], message: null }, "pending"],
+    [{ status: "SOFT_DELETED" }, {}, "unverified"],
+  ] as const)("only settles an identified terminal outcome %#", async (serverChanges, details, data) => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, ...serverChanges } })
+      .mockResolvedValueOnce({ instanceAction: { ...action, ...details } });
+    await expect(getNovaLifecycleStatus(scope, receipt)).resolves.toMatchObject({ ok: true, data });
+  });
+
+  it("does not mistake successful scheduling for completion of an unshelve", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...server, status: "ACTIVE" } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...action, action: "unshelve", events: [finish("schedule_instances")] },
+      });
+    await expect(getNovaLifecycleStatus(scope, { ...receipt, action: "unshelve" }))
+      .resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it.each([
+    { action: "unshelve" }, { request_id: `req-${otherId}` },
+    { project_id: "other-project" }, { instance_uuid: otherId },
+  ])("rejects a mismatched Activity response (%j)", async (changes) => {
+    mock.read.mockResolvedValueOnce({ server })
+      .mockResolvedValueOnce({ instanceAction: { ...action, ...changes } });
+    await expect(getNovaLifecycleStatus(scope, receipt)).resolves.toMatchObject({
+      ok: false, error: { code: "not-found", retryable: false },
+    });
+  });
+
+  it.each([{ tenant_id: "other-project" }, { id: otherId }])(
+    "does not read Activity for a mismatched server (%j)", async (changes) => {
+      mock.read.mockResolvedValueOnce({ server: { ...server, ...changes } });
+      await expect(getNovaLifecycleStatus(scope, receipt)).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", retryable: false },
+      });
+      expect(mock.read).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([[404, true], [503, true], [403, false]] as const)(
+    "handles unavailable Activity status %s without asserting it failed",
+    async (status, retryable) => {
+      mock.read.mockResolvedValueOnce({ server })
+        .mockRejectedValueOnce(new OpenStackRequestError(status, "private service response"));
+      const result = await getNovaLifecycleStatus(scope, receipt);
+      expect(result).toMatchObject({ ok: false, error: { retryable } });
+      expect(JSON.stringify(result)).not.toContain("private service response");
+    },
+  );
+
+  it("does not read Nova for invalid receipts, changed scope, or disabled Compute", async () => {
+    await expect(getNovaLifecycleStatus(scope, { ...receipt, requestId: "invalid/route" }))
+      .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mock.guard).not.toHaveBeenCalled();
+    mock.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
+    await expect(getNovaLifecycleStatus(scope, receipt))
+      .resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    mock.enabled.mockReturnValueOnce(false);
+    await expect(getNovaLifecycleStatus(scope, receipt))
+      .resolves.toMatchObject({ ok: false, error: { code: "service-unavailable" } });
+    expect(mock.read).not.toHaveBeenCalled();
+  });
+
+  it("preserves authentication redirects", async () => {
+    mock.read.mockImplementationOnce(() => redirect("/auth/refresh"));
+    await expect(getNovaLifecycleStatus(scope, receipt))
+      .rejects.toMatchObject({ digest: expect.stringContaining(";/auth/refresh;") });
+  });
+});
+
+describe("Nova rebuild notifications", () => {
+  const imageId = "746e779a-751a-456b-a3e9-c883d734946f";
+  const bootVolumeId = "746e779a-751a-456b-a3e9-c883d7349470";
+  const rebuild = { ...receipt, action: "rebuild", imageId };
+  const rebuildEvent = finish("compute_rebuild_instance");
+  const rebuildAction = { ...action, action: "rebuild", events: [rebuildEvent] };
+  const imageServer = { ...server, status: "ACTIVE", image: { id: imageId } };
+  const volumeServer = {
+    ...server, status: "SHUTOFF", image: "",
+    "os-extended-volumes:volumes_attached": [{ id: bootVolumeId }],
+  };
+  const originalVolume = {
+    id: bootVolumeId, status: "in-use", "os-vol-tenant-attr:tenant_id": scope.projectId,
+    attachments: [{ volume_id: bootVolumeId, server_id: id }],
+    volume_image_metadata: { image_id: imageId, image_name: "private-backend-description" },
+  };
+
+  it.each([
+    [{}, {}, "succeeded"],
+    [{ status: "SHUTOFF" }, {}, "succeeded"],
+    [{ image: { id: otherId } }, {}, "pending"],
+    [{ image: "" }, {}, "pending"],
+    [{ "OS-EXT-STS:task_state": "rebuild_spawning" }, {}, "pending"],
+    [{}, { events: [{ ...rebuildEvent, finish_time: null }] }, "pending"],
+    [{}, { events: [finish("schedule_instances")] }, "pending"],
+    [{ status: "ERROR" }, { message: "Error", events: [finish("compute_rebuild_instance", "Error")] }, "failed"],
+    [{ status: "ERROR" }, { events: [] }, "pending"],
+  ] as const)("checks the exact compute event and selected image without reading Cinder %#", async (changes, details, data) => {
+    mock.read.mockResolvedValueOnce({ server: { ...imageServer, ...changes } })
+      .mockResolvedValueOnce({ instanceAction: { ...rebuildAction, ...details } });
+    const result = await getNovaLifecycleStatus(scope, rebuild);
+    expect(result).toMatchObject({ ok: true, data, scope });
+    expect(JSON.stringify(result)).not.toContain("private-backend-detail");
+    expect(mock.read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [{}, "succeeded"],
+    [{ "os-vol-tenant-attr:tenant_id": undefined }, "succeeded"],
+    [{ volume_image_metadata: { image_id: otherId } }, "pending"],
+    [{ volume_image_metadata: { image_id: null } }, "pending"],
+    [{ status: "reimaging" }, "pending"],
+    [{ attachments: [{ volume_id: bootVolumeId, server_id: otherId }] }, "pending"],
+    [{ attachments: [{ volume_id: otherId, server_id: id }] }, "pending"],
+  ] as const)("verifies boot volume identity, attachment, status and image %#", async (changes, data) => {
+    mock.read.mockResolvedValueOnce({ server: volumeServer })
+      .mockResolvedValueOnce({ instanceAction: rebuildAction })
+      .mockResolvedValueOnce({ volume: { ...originalVolume, ...changes } });
+    const result = await getNovaLifecycleStatus(scope, { ...rebuild, bootVolumeId });
+    expect(result).toMatchObject({ ok: true, data, scope });
+    expect(JSON.stringify(result)).not.toContain("private-backend-description");
+    expect(mock.read).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      path: `/volumes/${bootVolumeId}`, serviceType: "volumev3", regionId: scope.regionId,
+    }));
+  });
+
+  it.each([{ id: otherId }, { "os-vol-tenant-attr:tenant_id": "other-project" }])(
+    "rejects a boot volume whose identity does not match the receipt (%j)", async (changes) => {
+      mock.read.mockResolvedValueOnce({ server: volumeServer }).mockResolvedValueOnce({ instanceAction: rebuildAction })
+        .mockResolvedValueOnce({ volume: { ...originalVolume, ...changes } });
+      await expect(getNovaLifecycleStatus(scope, { ...rebuild, bootVolumeId })).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", retryable: false },
+      });
+    },
+  );
+
+  it("does not read a boot volume that Nova no longer lists on the instance", async () => {
+    mock.read.mockResolvedValueOnce({
+      server: { ...volumeServer, "os-extended-volumes:volumes_attached": [{ id: otherId }] },
+    }).mockResolvedValueOnce({ instanceAction: rebuildAction });
+    await expect(getNovaLifecycleStatus(scope, { ...rebuild, bootVolumeId }))
+      .resolves.toMatchObject({ ok: true, data: "pending" });
+    expect(mock.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a confirmed rebuild failure without needing Cinder completion", async () => {
+    mock.read.mockResolvedValueOnce({ server: { ...volumeServer, status: "ERROR" } })
+      .mockResolvedValueOnce({
+        instanceAction: { ...rebuildAction, message: "Error", events: [finish("compute_rebuild_instance", "Error")] },
+      });
+    await expect(getNovaLifecycleStatus(scope, { ...rebuild, bootVolumeId }))
+      .resolves.toMatchObject({ ok: true, data: "failed" });
+    expect(mock.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not read either service when Block Storage is disabled for a boot volume receipt", async () => {
+    mock.enabled.mockImplementation((_policy, service) => service !== "volume");
+    await expect(getNovaLifecycleStatus(scope, { ...rebuild, bootVolumeId }))
+      .resolves.toMatchObject({ ok: false, error: { code: "service-unavailable", retryable: false } });
+    expect(mock.read).not.toHaveBeenCalled();
+  });
+});
