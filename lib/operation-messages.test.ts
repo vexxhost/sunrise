@@ -60,6 +60,37 @@ describe("operation message history", () => {
     );
   });
 
+  it("routes zone import outcomes to history and verified exports to the exact task", () => {
+    const importTask = createOperationMessage({
+      kind: "dns-zone-import", resourceId: "import-a", name: "example.zone", scope: baseScope,
+    }, 0, 1);
+    const exportTask = createOperationMessage({
+      kind: "dns-zone-export", resourceId: "export-a", zoneId: "zone-a", name: "example.test.", scope: baseScope,
+    }, 0, 2);
+    expect(importTask.state).toBe("pending");
+    const [imported] = settleOperationMessage([importTask], importTask.key, "succeeded");
+    expect(operationMessageDetails(imported)).toMatchObject({
+      title: "DNS zone imported",
+      href: "/dns/imports",
+    });
+    const [failed] = settleOperationMessage([importTask], importTask.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "DNS zone import failed",
+      href: "/dns/imports",
+    });
+    const [exported] = settleOperationMessage([exportTask], exportTask.key, "succeeded");
+    expect(operationMessageDetails(exported)).toMatchObject({
+      title: "DNS zone file ready",
+      href: "/dns/zones/zone-a?export=export-a",
+      actionLabel: "Open export",
+    });
+    const [unverified] = settleOperationMessage([exportTask], exportTask.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({
+      title: "DNS zone export not verified",
+      href: "/dns/zones/zone-a",
+    });
+  });
+
   it("keeps a single outcome for a reservation and links to the verified failed instance", () => {
     const batch = createOperationMessage({
       kind: "instance-launch-batch",

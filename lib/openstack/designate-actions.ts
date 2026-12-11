@@ -3,9 +3,11 @@
 import { hasDesignateServiceBindingRevision } from "@/lib/openstack/capabilities-server";
 import {
   getDesignateZoneExport,
+  getDesignateZoneExportStatus,
   prepareDesignateZoneExport,
 } from "@/lib/openstack/designate-export-server";
 import {
+  getDesignateZoneImportStatus,
   importDesignateZone,
   listDesignateZoneImports,
   removeDesignateZoneImport,
@@ -122,6 +124,13 @@ export async function importDesignateZoneAction(
   return importDesignateZone(scope, zonefile);
 }
 
+export async function getDesignateZoneImportStatusAction(
+  scope: DesignateScope,
+  importId: string,
+) {
+  return getDesignateZoneImportStatus(scope, importId);
+}
+
 export async function listDesignateZoneNameserversAction(
   regionId: string,
   projectId: string,
@@ -173,4 +182,12 @@ export async function getDesignateZoneExportAction(
   exportId: string,
 ) {
   return getDesignateZoneExport(scope, zoneId, exportId);
+}
+
+export async function getDesignateZoneExportStatusAction(
+  scope: DesignateScope,
+  zoneId: string,
+  exportId: string,
+) {
+  return getDesignateZoneExportStatus(scope, zoneId, exportId);
 }

@@ -3,7 +3,9 @@
 import { useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,18 +25,24 @@ import type { DesignateZoneExport } from "@/lib/openstack/designate-export-serve
 import type { DesignateScope } from "@/lib/openstack/designate-server";
 
 export function DesignateZoneExportAction({
+  initialExportId,
   scope,
   zone,
 }: {
+  initialExportId?: string;
   scope: DesignateScope;
   zone: { id: string; name: string; status: string; action: string };
 }) {
-  const [open, setOpen] = useState(false);
+  const router = useRouter();
+  const { registerOperation } = useOperations();
+  const [open, setOpen] = useState(Boolean(initialExportId));
   const [task, setTask] = useState<DesignateZoneExport>();
   const [error, setError] = useState<string>();
   const [starting, start] = useTransition();
   const [downloading, download] = useTransition();
   const zoneActive = zone.status === "ACTIVE" && zone.action === "NONE";
+  const taskId = task?.id ?? initialExportId;
+  const checkStatus = open && !!taskId && (!task || task.state === "pending");
   const query = useQuery({
     queryKey: [
       scope.regionId,
@@ -43,19 +51,29 @@ export function DesignateZoneExportAction({
       "zones",
       zone.id,
       "export",
-      task?.id,
+      taskId,
     ],
-    queryFn: () => getDesignateZoneExportAction(scope, zone.id, task!.id),
-    enabled: open && task?.state === "pending",
+    queryFn: () => getDesignateZoneExportAction(scope, zone.id, taskId!),
+    enabled: checkStatus,
     refetchInterval: ({ state }) =>
       !state.error && (state.data?.state ?? task?.state) === "pending"
         ? 2_000
         : false,
     retry: false,
   });
-  const status =
-    task?.state === "pending" ? (query.data?.state ?? task.state) : task?.state;
-  const statusError = task?.state === "pending" && query.isError;
+  const status = checkStatus ? (query.data?.state ?? "pending") : task?.state;
+  const statusError = checkStatus && query.isError;
+
+  function changeOpen(next: boolean) {
+    if (!next && downloading) return;
+    setOpen(next);
+    if (next && !starting) prepare();
+    if (!next && initialExportId) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("export");
+      router.replace(url.pathname + url.search + url.hash, { scroll: false });
+    }
+  }
 
   function prepare() {
     setError(undefined);
@@ -63,8 +81,21 @@ export function DesignateZoneExportAction({
     start(async () => {
       try {
         const result = await prepareDesignateZoneExportAction(scope, zone.id);
-        if (result.ok) setTask(result.data);
-        else setError(result.error.message);
+        if (!result.ok) {
+          setError(result.error.message);
+          return;
+        }
+        setTask(result.data);
+        if (result.data.created && result.scope.regionId) {
+          registerOperation({
+            kind: "dns-zone-export",
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+            resourceId: result.data.id,
+            zoneId: zone.id,
+            name: zone.name,
+            requestId: result.requestId,
+          });
+        }
       } catch {
         setError("Could not prepare the zone export. Try again.");
       }
@@ -72,7 +103,7 @@ export function DesignateZoneExportAction({
   }
 
   function saveFile() {
-    if (!task || !zoneActive || status !== "ready") return;
+    if (!taskId || !zoneActive || status !== "ready") return;
     setError(undefined);
     download(async () => {
       try {
@@ -81,7 +112,7 @@ export function DesignateZoneExportAction({
           project: scope.projectId,
         });
         const response = await fetch(
-          `/api/dns/zones/${zone.id}/exports/${task.id}/file?${params}`,
+          `/api/dns/zones/${zone.id}/exports/${taskId}/file?${params}`,
           { cache: "no-store" },
         );
         const filename =
@@ -109,14 +140,7 @@ export function DesignateZoneExportAction({
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && downloading) return;
-        setOpen(next);
-        if (next && !starting) prepare();
-      }}
-    >
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button
           type="button"
@@ -148,6 +172,9 @@ export function DesignateZoneExportAction({
             The export uses storage Sunrise cannot download from.
           </MutationAlert>
         )}
+        {status === "unverified" && (
+          <MutationAlert>Could not verify the export status.</MutationAlert>
+        )}
         {!statusError && (starting || status === "pending") && (
           <p
             role="status"
@@ -166,7 +193,7 @@ export function DesignateZoneExportAction({
             type="button"
             variant="outline"
             disabled={downloading}
-            onClick={() => setOpen(false)}
+            onClick={() => changeOpen(false)}
           >
             Close
           </Button>
@@ -179,7 +206,7 @@ export function DesignateZoneExportAction({
             >
               <Download /> Download zone file
             </Button>
-          ) : statusError || status === "failed" || (error && !task) ? (
+          ) : statusError || status === "failed" || status === "unverified" || (error && !task) ? (
             <Button
               type="button"
               disabled={!zoneActive}

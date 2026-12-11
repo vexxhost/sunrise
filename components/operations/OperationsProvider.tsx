@@ -10,10 +10,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
+import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { OperationToast } from "./OperationToast";
 import {
@@ -30,7 +31,11 @@ import {
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
-import { getDesignateZoneCreateStatusAction } from "@/lib/openstack/designate-actions";
+import {
+  getDesignateZoneCreateStatusAction,
+  getDesignateZoneExportStatusAction,
+  getDesignateZoneImportStatusAction,
+} from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
@@ -46,6 +51,7 @@ const readOperationStatus = {
   "volume-create": getCinderVolumeCreateStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
   "dns-zone-create": getDesignateZoneCreateStatusAction,
+  "dns-zone-import": getDesignateZoneImportStatusAction,
   "manila-share-create": getManilaShareCreateStatus,
 };
 
@@ -121,6 +127,8 @@ function OperationObserver({
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
+        case "dns-zone-export":
+          return getDesignateZoneExportStatusAction(scope, message.zoneId, resourceId);
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
@@ -175,6 +183,7 @@ function SnapshotOperationObserver({
 
 export function OperationsProvider({ children }: { children: ReactNode }) {
   const { project, region, catalog } = useCloudContext();
+  const queryClient = useQueryClient();
   const [history, setHistory] = useState<OperationMessage[]>([]);
   const scope = useMemo(
     () =>
@@ -215,11 +224,20 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
   const onOutcome = useCallback(
     (message: ObservedOperationMessage, outcome: OperationSettlement) => {
       if (scopeKey !== operationScopeKey(message.scope)) return;
+      if (message.kind === "dns-zone-import") {
+        const { regionId, projectId } = message.scope;
+        const prefix = [regionId, projectId, "designate"];
+        void queryClient.invalidateQueries({ queryKey: [...prefix, "zone-imports"], exact: true });
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: [...prefix, "zones"], exact: true });
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        }
+      }
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),
       );
     },
-    [scopeKey],
+    [queryClient, scopeKey],
   );
 
   useEffect(() => {
