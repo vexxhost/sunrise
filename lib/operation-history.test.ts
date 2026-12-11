@@ -149,7 +149,7 @@ describe("tab-scoped operation history", () => {
     expect(expired.isRestoredOutcome(batch.key)).toBe(true);
   });
 
-  it.each(["pause", "unpause", "suspend", "resume", "lock", "unlock"] as const)(
+  it.each(["pause", "unpause", "suspend", "resume", "lock", "unlock", "delete"] as const)(
     "restores single and bulk %s receipts from the same tab",
     (action) => {
       const { store, saveRaw } = fixture();
