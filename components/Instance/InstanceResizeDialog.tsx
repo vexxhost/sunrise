@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { flavorsQueryOptions } from "@/hooks/queries/useServers";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
@@ -62,6 +63,7 @@ export function InstanceResizeDialog({
   server,
 }: InstanceResizeDialogProps) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const [flavorRef, setFlavorRef] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -147,6 +149,13 @@ export function InstanceResizeDialog({
       if (!result.ok) {
         setError(result.error.message);
         return;
+      }
+      if (result.requestId && result.scope.regionId) {
+        registerOperation({
+          kind: "instance-resize", resourceId: server.id, flavorId: flavorRef,
+          name: server.name || server.id, requestId: result.requestId,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        });
       }
       setFlavorRef("");
       onOpenChange(false);

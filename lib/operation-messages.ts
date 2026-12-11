@@ -6,13 +6,13 @@ import { directBucketPath } from "@/lib/s3/direct-route";
 export type OperationScope = { projectId: string; regionId: string };
 export type OperationObservation = "pending" | "succeeded" | "failed";
 export type OperationOutcome =
-  Exclude<OperationObservation, "pending"> | "unverified";
+  Exclude<OperationObservation, "pending"> | "unverified" | "review-required";
 export type OperationFailure = {
   state: "failed";
   reason?: "nova-no-valid-host";
   batch?: { failedCount: number; failedInstanceId: string };
 };
-export type OperationReadback = OperationObservation | OperationFailure | "unverified";
+export type OperationReadback = "pending" | OperationOutcome | OperationFailure;
 export type OperationSettlement = OperationOutcome | OperationFailure;
 
 const operationKinds = {
@@ -114,6 +114,8 @@ type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
   | "instance-snapshot-create"
+  | "instance-resize"
+  | "share-resize"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -122,9 +124,11 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "share-resize" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
+  | { kind: "instance-resize"; flavorId: string }
+  | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -164,12 +168,16 @@ export function operationScopeKey(scope: OperationScope) {
 
 export function operationKey(
   { scope, kind, resourceId }: OperationRequest,
-  occurrence?: number,
+  occurrence?: number | string,
 ) {
   const identity = [operationScopeKey(scope), kind, resourceId];
   return JSON.stringify(
     occurrence === undefined ? identity : [...identity, occurrence],
   );
+}
+
+function isResize(request: OperationRequest) {
+  return request.kind === "instance-resize" || request.kind === "share-resize";
 }
 
 export function createOperationMessage(
@@ -178,14 +186,12 @@ export function createOperationMessage(
   occurrence: number,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
-  const { requestId } = request;
+  const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
+    ? request.requestId : undefined;
   return {
     ...request,
-    key: operationKey(request, complete ? occurrence : undefined),
-    requestId:
-      requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(requestId)
-        ? requestId
-        : undefined,
+    key: operationKey(request, complete ? occurrence : isResize(request) ? requestId ?? occurrence : undefined),
+    requestId,
     acceptedAt,
     state: complete ? "succeeded" : "pending",
     unread: complete,
@@ -204,9 +210,14 @@ export function addOperationMessage(
   messages: OperationMessage[],
   message: OperationMessage,
 ) {
-  return messages.some(({ key }) => key === message.key)
-    ? messages
-    : limitCompletedMessages([message, ...messages]);
+  if (messages.some(({ key }) => key === message.key)) return messages;
+  const history = isResize(message)
+    ? messages.map((entry): OperationMessage =>
+        entry.state === "pending" && operationKey(entry) === operationKey(message)
+          ? { ...entry, state: "unverified", unread: false }
+          : entry)
+    : messages;
+  return limitCompletedMessages([message, ...history]);
 }
 
 function limitCompletedMessages(messages: OperationMessage[]) {
@@ -244,6 +255,21 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-resize" || kind === "share-resize") {
+    const instance = kind === "instance-resize";
+    const title = `${instance ? "Instance" : "Share"} resize`;
+    const review = instance && state === "review-required";
+    const activity = instance && (state === "failed" || state === "unverified");
+    const href = resourceDetailHref(instance ? "instance" : "share", resourceId);
+    return {
+      title: `${title} ${review ? "ready to review" : state === "succeeded" ? "complete"
+        : state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: instance ? "Compute" : "Shared File System",
+      href: activity ? href.replace(/\/overview$/, "/action-log") : href,
+      actionLabel: review ? "Review resize" : activity ? "View activity" : instance ? "View instance" : "View share",
+      ...(kind === "share-resize" && state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
+    };
+  }
   if (kind === "octavia-l7-policy-create" || kind === "octavia-l7-rule-create") {
     const rule = kind === "octavia-l7-rule-create";
     const verified = state === "succeeded" || state === "failed";

@@ -37,6 +37,7 @@ import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
+import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
 
 const POLL_INTERVAL = 5_000;
 const READBACK_DEADLINE = 10 * 60_000;
@@ -116,6 +117,10 @@ function OperationObserver({
       switch (message.kind) {
         case "instance-launch-batch":
           return getNovaLaunchBatchStatus(scope, resourceId, message.instanceCount);
+        case "instance-resize":
+          return getResizeStatus(scope, { kind: message.kind, id: resourceId, flavorId: message.flavorId, requestId: message.requestId });
+        case "share-resize":
+          return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);

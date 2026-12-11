@@ -102,6 +102,34 @@ describe("operation message history", () => {
     expect(operationMessageDetails(generic).actionLabel).toBe("View activity");
   });
 
+  it("does not treat an instance awaiting review as a completed resize", () => {
+    const resize = createOperationMessage({
+      kind: "instance-resize", resourceId: "instance-a", flavorId: "flavor-b",
+      scope: baseScope, name: "Instance A", requestId: "req-resize-a",
+    }, 0, 1);
+    const [review] = settleOperationMessage([resize], resize.key, "review-required");
+    expect(operationMessageDetails(review)).toMatchObject({
+      title: "Instance resize ready to review", actionLabel: "Review resize", href: "/compute/instances/instance-a/overview",
+    });
+    const [failed] = settleOperationMessage([resize], resize.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "Instance resize failed", href: "/compute/instances/instance-a/action-log",
+    });
+  });
+
+  it("tracks repeat resizes without accepting a stale outcome", () => {
+    const request = { kind: "share-resize", resourceId: "share-a", scope: baseScope, direction: "extend", name: "Share A" } as const;
+    const first = createOperationMessage({ ...request, size: 2, requestId: "req-a" }, 0, 1);
+    const pending = addOperationMessage([], first);
+    expect(addOperationMessage(pending, createOperationMessage({ ...request, size: 2, requestId: "req-a" }, 1, 2))).toBe(pending);
+    const second = createOperationMessage({ ...request, size: 3, requestId: "req-b" }, 2, 3);
+    const current = addOperationMessage(pending, second);
+    expect(current).toMatchObject([{ state: "pending" }, { state: "unverified", unread: false }]);
+    expect(settleOperationMessage(current, first.key, "succeeded")).toBe(current);
+    const [done] = settleOperationMessage(current, second.key, "succeeded");
+    expect(operationMessageDetails(done)).toMatchObject({ title: "Share resize complete", reason: "Capacity: 3 GiB" });
+  });
+
   it("keeps one snapshot outcome and links to the image only after readiness", () => {
     const snapshot = createOperationMessage({
       kind: "instance-snapshot-create",
