@@ -1,0 +1,44 @@
+import { operationMessageDetails, type OperationMessage } from "@/lib/operation-messages";
+
+export const notificationHistoryHref = "/notifications";
+export const notificationPreviewLimit = 5;
+
+export const notificationOutcomeLabels = {
+  pending: "In progress",
+  succeeded: "Succeeded",
+  "review-required": "Review required",
+  failed: "Failed",
+  unverified: "Not verified",
+} as const satisfies Record<OperationMessage["state"], string>;
+
+export function notificationHistoryRows(messages: readonly OperationMessage[]) {
+  return messages.map((message) => ({
+    message,
+    details: operationMessageDetails(message),
+  }));
+}
+
+export type NotificationHistoryRow = ReturnType<typeof notificationHistoryRows>[number];
+
+export function filterNotificationHistory(
+  rows: readonly NotificationHistoryRow[],
+  { query, service, outcome, includeDismissed }: {
+    query: string;
+    service: string;
+    outcome: string;
+    includeDismissed: boolean;
+  },
+) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return rows.filter(({ message, details }) => {
+    if ((!includeDismissed && message.dismissed) ||
+        (service && details.serviceName !== service) ||
+        (outcome && message.state !== outcome)) return false;
+    if (!terms.length) return true;
+    const text = [
+      details.title, message.name, details.serviceName, notificationOutcomeLabels[message.state],
+      details.reason, message.resourceId, message.requestId,
+    ].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
