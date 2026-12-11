@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Volume } from "@/types/openstack";
 import { Server } from "@/types/openstack";
 import type { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
+import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import { useEffect, useState, useTransition } from "react";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -92,6 +93,7 @@ export default function VolumeInfo({
   storage,
 }: VolumeInfoProps) {
   const queryClient = useQueryClient();
+  const registerAttachment = useRegisterVolumeAttachment();
   const [detachTarget, setDetachTarget] = useState<Volume | null>(null);
   const [detachError, setDetachError] = useState<string | null>(null);
   const [detachPending, startDetach] = useTransition();
@@ -156,6 +158,7 @@ export default function VolumeInfo({
         setDetachError(result.error.message);
         return;
       }
+      registerAttachment("detach", volume, server.id, result);
       const detachedId = detachTarget.id;
       const markDetaching = (current: Server | undefined) =>
         current

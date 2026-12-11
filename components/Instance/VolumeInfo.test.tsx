@@ -18,6 +18,9 @@ vi.mock("@/lib/openstack/cinder-actions", () => ({
   detachVolumeAction: vi.fn(),
   updateVolumeAttachmentAction: vi.fn(),
 }));
+vi.mock("@/hooks/useRegisterVolumeAttachment", () => ({
+  useRegisterVolumeAttachment: () => vi.fn(),
+}));
 
 const region = "RegionOne";
 const projectId = "project";

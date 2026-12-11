@@ -28,6 +28,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
+import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
@@ -82,6 +83,7 @@ export function VolumeMutationDialog({
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
   const registerSnapshot = useRegisterStorageSnapshot();
+  const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
   const attachments = volume?.attachments ?? [];
   const servers = useQuery({
@@ -234,21 +236,25 @@ export function VolumeMutationDialog({
         return result;
       });
     } else if (action === "attach") {
-      run(() =>
-        attachVolumeAction(scope, {
+      run(async () => {
+        const result = await attachVolumeAction(scope, {
           volumeId: volume.id,
           serverId,
           deleteOnTermination,
           tag: tag || undefined,
-        }),
-      );
+        });
+        registerAttachment("attach", volume, serverId, result);
+        return result;
+      });
     } else {
-      run(() =>
-        detachVolumeAction(scope, {
+      run(async () => {
+        const result = await detachVolumeAction(scope, {
           volumeId: volume.id,
           serverId: attachmentServerId,
-        }),
-      );
+        });
+        registerAttachment("detach", volume, attachmentServerId, result);
+        return result;
+      });
     }
   };
 

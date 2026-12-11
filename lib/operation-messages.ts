@@ -130,6 +130,7 @@ type ObservedOperationKind =
   | "dns-zone-export"
   | "magnum-node-group-create"
   | "barbican-order-create"
+  | "volume-attachment-change"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -138,7 +139,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
@@ -149,6 +150,7 @@ export type OperationRequest = {
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
   | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
+  | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -224,7 +226,8 @@ export function createOperationMessage(
   occurrence: number,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
-  const repeatable = isResize(request) || request.kind === "instance-shelve" || request.kind === "instance-unshelve";
+  const repeatable = isResize(request) || request.kind === "instance-shelve" ||
+    request.kind === "instance-unshelve" || request.kind === "volume-attachment-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -294,6 +297,18 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "volume-attachment-change") {
+    const attach = message.action === "attach";
+    return {
+      title: state === "succeeded" ? (attach ? "Volume attached" : "Volume detached")
+        : `Volume ${attach ? "attachment" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Block Storage",
+      href: state === "failed"
+        ? resourceDetailHref("instance", message.serverId).replace(/\/overview$/, "/action-log")
+        : resourceDetailHref("volume", resourceId),
+      actionLabel: state === "failed" ? "View activity" : "View volume",
+    };
+  }
   if (kind === "barbican-order-create") {
     const resource = message.orderType === "key" ? "Symmetric key" : "Asymmetric key pair";
     const verified = state === "succeeded" || state === "failed";
