@@ -8,6 +8,9 @@ vi.mock("@/lib/openstack/octavia-l7-actions", () => ({
 vi.mock("@/hooks/queries/useQuotas", () => ({
   useProjectQuotaImpact: () => ({ issues: [] }),
 }));
+vi.mock("@/hooks/useRegisterOctaviaComponent", () => ({
+  useRegisterOctaviaComponent: () => vi.fn(),
+}));
 vi.mock("@/components/ui/dropdown-menu", () => {
   const Container = ({ children }: PropsWithChildren) => <div>{children}</div>;
   return {
@@ -114,6 +117,12 @@ function renderPanel(
 }
 
 describe("Octavia L7 error recovery controls", () => {
+  it("renders deep link targets for the exact policy and rule", () => {
+    const markup = renderPanel(policy);
+    expect(markup).toContain(`id="l7-policy-${policyId}"`);
+    expect(markup).toContain(`id="l7-rule-${ruleId}"`);
+  });
+
   it("offers only failed policy deletion for a settled failed policy with a rule", () => {
     const markup = renderPanel({ ...policy, provisioning_status: "ERROR" });
     expect(markup).toMatch(

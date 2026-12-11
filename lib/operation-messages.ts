@@ -103,7 +103,9 @@ export type StorageSnapshotOperationKind =
   | "share-snapshot-create";
 export type OctaviaComponentTarget =
   | { kind: "octavia-listener-create" | "octavia-pool-create"; loadBalancerId: string }
-  | { kind: "octavia-member-create" | "octavia-health-monitor-create"; loadBalancerId: string; poolId: string };
+  | { kind: "octavia-member-create" | "octavia-health-monitor-create"; loadBalancerId: string; poolId: string }
+  | { kind: "octavia-l7-policy-create"; loadBalancerId: string; listenerId: string }
+  | { kind: "octavia-l7-rule-create"; loadBalancerId: string; listenerId: string; policyId: string };
 type OctaviaComponentOperationKind = OctaviaComponentTarget["kind"];
 
 type AcknowledgedOperationKind =
@@ -229,6 +231,11 @@ export function settleOperationMessage(
   ]);
 }
 
+function octaviaProvisioningTitle(resource: string, state: OperationMessage["state"]) {
+  return state === "succeeded" ? `${resource} provisioned`
+    : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`;
+}
+
 export function operationMessageDetails(message: OperationMessage): {
   title: string;
   serviceName: string;
@@ -237,14 +244,27 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "octavia-l7-policy-create" || kind === "octavia-l7-rule-create") {
+    const rule = kind === "octavia-l7-rule-create";
+    const verified = state === "succeeded" || state === "failed";
+    const policyId = rule ? message.policyId : resourceId;
+    const section = verified && rule ? `l7-rule-${encodeURIComponent(resourceId)}`
+      : verified || rule ? `l7-policy-${encodeURIComponent(policyId)}`
+      : "l7-policies";
+    return {
+      title: octaviaProvisioningTitle(rule ? "Routing rule" : "Routing policy", state),
+      serviceName: "Load Balancing",
+      href: `${loadBalancerListenerPath(message.loadBalancerId, message.listenerId)}#${section}`,
+      actionLabel: verified && rule ? "View rule" : verified || rule ? "View policy" : "View policies",
+    };
+  }
   if (kind === "octavia-member-create" || kind === "octavia-health-monitor-create") {
     const member = kind === "octavia-member-create";
     const resource = member ? "Pool member" : "Health monitor";
     const verified = state === "succeeded" || state === "failed";
     const section = member ? (verified ? `member-${encodeURIComponent(resourceId)}` : "members") : "health-monitor";
     return {
-      title: state === "succeeded" ? `${resource} provisioned`
-        : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      title: octaviaProvisioningTitle(resource, state),
       serviceName: "Load Balancing",
       href: `${loadBalancerPoolPath(message.loadBalancerId, message.poolId)}#${section}`,
       actionLabel: member ? (verified ? "View member" : "View members") : "View health monitor",
@@ -256,8 +276,7 @@ export function operationMessageDetails(message: OperationMessage): {
     const verified = state === "succeeded" || state === "failed";
     const detailPath = listener ? loadBalancerListenerPath : loadBalancerPoolPath;
     return {
-      title: state === "succeeded" ? `${resource} provisioned`
-        : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      title: octaviaProvisioningTitle(resource, state),
       serviceName: "Load Balancing",
       href: verified ? detailPath(message.loadBalancerId, resourceId)
         : resourceDetailHref("load-balancer", message.loadBalancerId),

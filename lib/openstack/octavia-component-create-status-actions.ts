@@ -21,6 +21,8 @@ const target = { id: uuid, loadBalancerId: uuid };
 const requestSchema = z.discriminatedUnion("kind", [
   z.object({ ...target, kind: z.enum(["octavia-listener-create", "octavia-pool-create"]) }),
   z.object({ ...target, poolId: uuid, kind: z.enum(["octavia-member-create", "octavia-health-monitor-create"]) }),
+  z.object({ ...target, listenerId: uuid, kind: z.literal("octavia-l7-policy-create") }),
+  z.object({ ...target, listenerId: uuid, policyId: uuid, kind: z.literal("octavia-l7-rule-create") }),
 ]);
 const identitySchema = z.object({
   id: uuid,
@@ -32,12 +34,17 @@ const provisioning = { provisioning_status: z.string() };
 const componentSchema = loadBalancerChild.extend(provisioning);
 const memberSchema = identitySchema.extend({ ...provisioning, pool_id: uuid.optional() });
 const monitorSchema = identitySchema.extend({ ...provisioning, pools: singleParent });
+const listenerChild = identitySchema.extend({ listener_id: uuid });
+const policySchema = listenerChild.extend(provisioning);
+const ruleSchema = identitySchema.extend({ ...provisioning, l7policy_id: uuid.optional() });
 
 const resourceNames = {
   "octavia-listener-create": "listener",
   "octavia-pool-create": "pool",
   "octavia-member-create": "pool member",
   "octavia-health-monitor-create": "health monitor",
+  "octavia-l7-policy-create": "routing policy",
+  "octavia-l7-rule-create": "routing rule",
 } as const;
 
 async function readComponent(regionId: string, key: string, path: string, ...fields: string[]) {
@@ -54,12 +61,9 @@ async function readComponent(regionId: string, key: string, path: string, ...fie
 
 export async function getOctaviaComponentCreateStatus(
   scope: MutationScope,
-  kind: unknown,
-  id: unknown,
-  loadBalancerId: unknown,
-  poolId?: unknown,
+  reference: unknown,
 ): Promise<MutationResult<OperationReadback>> {
-  const parsed = requestSchema.safeParse({ kind, id, loadBalancerId, poolId });
+  const parsed = requestSchema.safeParse(reference);
   if (!parsed.success) {
     return mutationFailure({
       code: "validation-failed",
@@ -90,6 +94,8 @@ export async function getOctaviaComponentCreateStatus(
   const matches = (component: z.infer<typeof identitySchema>, id: string) =>
     component.id === id && normalizeMutationProjectId(component.project_id) ===
       normalizeMutationProjectId(active.projectId);
+  const belongsToLoadBalancer = (component: z.infer<typeof loadBalancerChild>, id: string) =>
+    matches(component, id) && component.loadbalancers[0].id === request.loadBalancerId;
 
   try {
     let status: string;
@@ -98,8 +104,7 @@ export async function getOctaviaComponentCreateStatus(
       const pool = loadBalancerChild.safeParse(
         await readComponent(regionId, "pool", poolPath, "loadbalancers"),
       );
-      if (!pool.success || !matches(pool.data, request.poolId) ||
-          pool.data.loadbalancers[0].id !== request.loadBalancerId) return notVerified();
+      if (!pool.success || !belongsToLoadBalancer(pool.data, request.poolId)) return notVerified();
 
       if (request.kind === "octavia-member-create") {
         const member = memberSchema.safeParse(await readComponent(
@@ -117,12 +122,38 @@ export async function getOctaviaComponentCreateStatus(
             monitor.data.pools[0].id !== request.poolId) return notVerified();
         status = monitor.data.provisioning_status;
       }
+    } else if ("listenerId" in request) {
+      const listener = loadBalancerChild.safeParse(await readComponent(
+        regionId, "listener", `listeners/${request.listenerId}`, "loadbalancers",
+      ));
+      if (!listener.success || !belongsToLoadBalancer(listener.data, request.listenerId)) return notVerified();
+
+      if (request.kind === "octavia-l7-policy-create") {
+        const policy = policySchema.safeParse(await readComponent(
+          regionId, "l7policy", `l7policies/${request.id}`, "listener_id", "provisioning_status",
+        ));
+        if (!policy.success || !matches(policy.data, request.id) ||
+            policy.data.listener_id !== request.listenerId) return notVerified();
+        status = policy.data.provisioning_status;
+      } else {
+        const policyPath = `l7policies/${request.policyId}`;
+        const policy = listenerChild.safeParse(await readComponent(regionId, "l7policy", policyPath, "listener_id"));
+        if (!policy.success || !matches(policy.data, request.policyId) ||
+            policy.data.listener_id !== request.listenerId) return notVerified();
+
+        const rule = ruleSchema.safeParse(await readComponent(
+          regionId, "rule", `${policyPath}/rules/${request.id}`, "l7policy_id", "provisioning_status",
+        ));
+        // The rule endpoint is policy-scoped even when Octavia omits l7policy_id.
+        if (!rule.success || !matches(rule.data, request.id) ||
+            (rule.data.l7policy_id && rule.data.l7policy_id !== request.policyId)) return notVerified();
+        status = rule.data.provisioning_status;
+      }
     } else {
       const component = componentSchema.safeParse(await readComponent(
         regionId, resource, `${resource}s/${request.id}`, "loadbalancers", "provisioning_status",
       ));
-      if (!component.success || !matches(component.data, request.id) ||
-          component.data.loadbalancers[0].id !== request.loadBalancerId) return notVerified();
+      if (!component.success || !belongsToLoadBalancer(component.data, request.id)) return notVerified();
       status = component.data.provisioning_status;
     }
 

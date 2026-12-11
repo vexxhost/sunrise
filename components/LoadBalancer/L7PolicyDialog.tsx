@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import type { MutationScope } from "@/lib/mutations";
 import {
   mutateOctaviaL7Action,
@@ -137,6 +138,7 @@ export function L7PolicyDialog({
   onClose: () => void;
   onSuccess: (message: string) => void;
 }) {
+  const registerComponent = useRegisterOctaviaComponent();
   const [original] = useState(() => ({ scope, loadBalancerId, target }));
   const [listenerId, setListenerId] = useState(() =>
     "listenerId" in target
@@ -195,8 +197,18 @@ export function L7PolicyDialog({
           listenerId,
           input,
         );
-        if (result.ok) onSuccess(result.message);
-        else setError(result.error.message);
+        if (!result.ok) {
+          setError(result.error.message);
+          return;
+        }
+        const parent = { loadBalancerId: original.loadBalancerId, listenerId };
+        if (input.action === "create-policy") {
+          registerComponent({ kind: "octavia-l7-policy-create", ...parent }, result, input.settings.name);
+        } else if (input.action === "add-rule") {
+          registerComponent({ kind: "octavia-l7-rule-create", ...parent, policyId: input.policyId }, result,
+            original.target.action === "add-rule" ? original.target.label : "Routing rule");
+        }
+        onSuccess(result.message);
       } catch {
         setError(
           "The result could not be confirmed. Refresh the load balancer before retrying.",

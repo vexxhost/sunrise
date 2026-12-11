@@ -156,7 +156,7 @@ describe("Octavia L7 pool routing", () => {
       }),
     );
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
-    expect(transform({ l7policy: policy })).toBeNull();
+    expect(transform({ l7policy: policy })).toEqual({ id: policyId });
     expect(() =>
       transform({ l7policy: { ...policy, listener_id: otherId } }),
     ).toThrow();
@@ -302,7 +302,7 @@ describe("Octavia L7 pool routing", () => {
       }),
     );
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
-    expect(transform({ rule })).toBeNull();
+    expect(transform({ rule })).toEqual({ id: ruleId });
     expect(() =>
       transform({ rule: { ...rule, l7policy_id: otherId } }),
     ).toThrow();
@@ -418,7 +418,7 @@ describe("Octavia L7 pool routing", () => {
     );
     const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
     const saved = { ...rule, ...headerSettings, l7policy_id: policyId };
-    expect(transform({ rule: saved })).toBeNull();
+    expect(transform({ rule: saved })).toEqual({ id: ruleId });
     for (const overrides of [
       { key: undefined },
       { key: "X-Other" },
