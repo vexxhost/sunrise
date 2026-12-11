@@ -20,8 +20,10 @@ import { OperationToast } from "./OperationToast";
 import {
   addOperationMessage,
   createOperationMessage,
+  DEFAULT_OPERATION_POLL_INTERVAL,
   isObservedOperation,
   messagesForScope,
+  operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
   type ObservedOperationMessage,
@@ -37,6 +39,7 @@ import {
   getDesignateZoneImportStatusAction,
 } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
+import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaShelfStatus } from "@/lib/openstack/nova-shelf-status-actions";
@@ -45,8 +48,6 @@ import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
 
-const POLL_INTERVAL = 5_000;
-const READBACK_DEADLINE = 10 * 60_000;
 const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
   "volume-create": getCinderVolumeCreateStatus,
@@ -65,10 +66,13 @@ const OperationsContext = createContext<{
 type OnOutcome = (message: ObservedOperationMessage, outcome: OperationSettlement) => void;
 type SnapshotOperation = Extract<ObservedOperationMessage, { kind: "instance-snapshot-create" }>;
 
-function operationPollInterval(result: MutationResult<OperationReadback> | undefined): number | false {
+function operationPollInterval(
+  result: MutationResult<OperationReadback> | undefined,
+  interval = DEFAULT_OPERATION_POLL_INTERVAL,
+): number | false {
   if ((result?.ok && result.data !== "pending") ||
     (result?.ok === false && !result.error.retryable)) return false;
-  return POLL_INTERVAL;
+  return interval;
 }
 
 function useReportOperationOutcome(
@@ -78,6 +82,7 @@ function useReportOperationOutcome(
   updatedAt: number,
 ) {
   const { acceptedAt } = message;
+  const { deadline } = operationReadbackTiming(message);
   const reported = useRef(false);
   const report = useCallback(
     (outcome: OperationSettlement) => {
@@ -104,10 +109,10 @@ function useReportOperationOutcome(
   useEffect(() => {
     const timer = window.setTimeout(
       () => report("unverified"),
-      Math.max(POLL_INTERVAL, acceptedAt + READBACK_DEADLINE - Date.now()),
+      Math.max(DEFAULT_OPERATION_POLL_INTERVAL, acceptedAt + deadline - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [acceptedAt, report]);
+  }, [acceptedAt, deadline, report]);
 }
 
 function OperationObserver({
@@ -118,6 +123,7 @@ function OperationObserver({
   onOutcome: OnOutcome;
 }) {
   const { scope, resourceId, key } = message;
+  const { interval } = operationReadbackTiming(message);
   const query = useQuery({
     queryKey: ["operation-status", key],
     queryFn: () => {
@@ -137,6 +143,10 @@ function OperationObserver({
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
         case "dns-zone-export":
           return getDesignateZoneExportStatusAction(scope, message.zoneId, resourceId);
+        case "magnum-cluster-create":
+          return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId });
+        case "magnum-node-group-create":
+          return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId, clusterId: message.clusterId });
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
@@ -161,7 +171,7 @@ function OperationObserver({
           return readOperationStatus[message.kind](scope, resourceId);
       }
     },
-    refetchInterval: ({ state: { data } }) => operationPollInterval(data),
+    refetchInterval: ({ state: { data } }) => operationPollInterval(data, interval),
     staleTime: 0,
     retry: false,
   });
@@ -240,6 +250,14 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: [...prefix, "zones"], exact: true });
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
+      }
+      if ((message.kind === "magnum-cluster-create" || message.kind === "magnum-node-group-create") &&
+          (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const clusterId = message.kind === "magnum-cluster-create" ? message.resourceId : message.clusterId;
+        const prefix = [regionId, projectId, "magnum"];
+        void queryClient.invalidateQueries({ queryKey: [...prefix, "clusters"] });
+        void queryClient.invalidateQueries({ queryKey: [...prefix, "cluster", clusterId] });
       }
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),

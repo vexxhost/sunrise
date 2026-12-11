@@ -56,6 +56,14 @@ const operationKinds = {
     detailKind: "dns-zone",
     actionLabel: "View zone",
   },
+  "magnum-cluster-create": {
+    resource: "Cluster",
+    action: "creation",
+    successTitle: "Cluster created",
+    serviceName: "Kubernetes",
+    detailKind: "cluster",
+    actionLabel: "View cluster",
+  },
   "manila-share-create": {
     resource: "Share",
     action: "creation",
@@ -120,6 +128,7 @@ type ObservedOperationKind =
   | "share-resize"
   | "dns-zone-import"
   | "dns-zone-export"
+  | "magnum-node-group-create"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -128,7 +137,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
@@ -136,6 +145,8 @@ export type OperationRequest = {
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
+  | { kind: "magnum-cluster-create"; timeoutMinutes: number }
+  | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -155,6 +166,24 @@ export type ObservedOperationMessage = Exclude<
 >;
 
 const HISTORY_LIMIT = 50;
+export const DEFAULT_OPERATION_POLL_INTERVAL = 5_000;
+
+export function operationReadbackTiming(request: OperationRequest) {
+  const minute = 60_000;
+  switch (request.kind) {
+    case "magnum-cluster-create": {
+      const { timeoutMinutes } = request;
+      const timeout = Number.isInteger(timeoutMinutes) && timeoutMinutes > 0
+        ? Math.min(timeoutMinutes, 1_440)
+        : 60;
+      return { interval: 20_000, deadline: (timeout + 5) * minute };
+    }
+    case "magnum-node-group-create":
+      return { interval: 20_000, deadline: 60 * minute };
+    default:
+      return { interval: DEFAULT_OPERATION_POLL_INTERVAL, deadline: 10 * minute };
+  }
+}
 
 export function isObservedOperation(
   request: OperationRequest,
@@ -263,6 +292,17 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "magnum-node-group-create") {
+    const verified = state === "succeeded" || state === "failed";
+    const nodeGroups = resourceDetailHref("cluster", message.clusterId).replace(/\/overview$/, "/node-groups");
+    return {
+      title: state === "succeeded" ? "Node group created"
+        : `Node group creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Kubernetes",
+      href: verified ? `${nodeGroups}/${encodeURIComponent(resourceId)}` : nodeGroups,
+      actionLabel: verified ? "View node group" : "View node groups",
+    };
+  }
   if (kind === "instance-shelve" || kind === "instance-unshelve") {
     const shelve = kind === "instance-shelve";
     const activity = state === "failed" || state === "unverified";

@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { AvailabilityZoneSelect } from "@/components/Kubernetes/AvailabilityZoneSelect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,6 +86,7 @@ export function NodeGroupMutationSheet({
   projectId,
   regionId,
 }: NodeGroupMutationSheetProps) {
+  const { registerOperation } = useOperations();
   const editing = Boolean(nodeGroup);
   const usesAutoscaler =
     labelEnabled(cluster.labels?.auto_scaling_enabled) &&
@@ -183,6 +185,16 @@ export function NodeGroupMutationSheet({
       if (!result.ok) {
         setError(result.error.message);
         return;
+      }
+      if (!nodeGroup && result.data.uuid && result.scope.regionId) {
+        registerOperation({
+          kind: "magnum-node-group-create",
+          scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+          resourceId: result.data.uuid,
+          clusterId: cluster.uuid,
+          name: name.trim(),
+          requestId: result.requestId,
+        });
       }
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "magnum"],
