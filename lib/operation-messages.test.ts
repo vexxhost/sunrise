@@ -96,6 +96,33 @@ describe("operation message history", () => {
     expect(updateInstanceLifecycleBatch(finished, batch.key, [], 500, true)).toBe(finished);
   });
 
+  it.each([
+    ["pause", "paused"], ["unpause", "unpaused"],
+    ["suspend", "suspended"], ["resume", "resumed"],
+  ] as const)("labels single and batch %s outcomes without changing their links", (action, success) => {
+    const targets = [
+      { id: "vm-a", requestId: "req-action-a" },
+      { id: "vm-b", requestId: "req-action-b" },
+    ];
+    const single = createOperationMessage({
+      kind: `instance-${action}`, resourceId: "vm-a", requestId: "req-action-a",
+      scope: baseScope, name: "Instance A",
+    }, 100, 1);
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action, targets, resourceId: "batch-a",
+      scope: baseScope, name: `Bulk ${action}`,
+    }, 100, 2);
+    const [ready] = settleOperationMessage([single], single.key, "succeeded", 200);
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: `Instance ${success}`, href: "/compute/instances/vm-a/overview", serviceName: "Compute",
+    });
+    const [finished] = updateInstanceLifecycleBatch([batch], batch.key,
+      targets.map((target) => ({ ...target, outcome: "succeeded" })), 200);
+    expect(operationMessageDetails(finished)).toMatchObject({
+      title: `2 instances ${success}`, href: "/compute/instances", serviceName: "Compute",
+    });
+  });
+
   it("preserves confirmed failures and labels only unresolved targets not verified at the deadline", () => {
     const targets = [
       { id: "vm-a", requestId: "req-stop-a" },

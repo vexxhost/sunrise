@@ -1,7 +1,10 @@
 import { z } from "zod";
 
 export const MAX_NOVA_LIFECYCLE_BATCH_SIZE = 50;
-export const novaLifecycleAction = z.enum(["shelve", "unshelve", "start", "stop", "reboot"]);
+export const novaLifecycleAction = z.enum([
+  "shelve", "unshelve", "start", "stop", "reboot",
+  "pause", "unpause", "suspend", "resume",
+]);
 export const novaLifecycleReceipt = z.object({
   id: z.uuid().toLowerCase(),
   requestId: z.string().regex(/^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),

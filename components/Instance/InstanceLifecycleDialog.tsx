@@ -24,6 +24,10 @@ export type InstanceMutationKind = ServerLifecycleAction | "delete";
 const trackedActions: Partial<Record<InstanceMutationKind, SimpleInstanceLifecycleKind>> = {
   start: "instance-start",
   stop: "instance-stop",
+  pause: "instance-pause",
+  unpause: "instance-unpause",
+  suspend: "instance-suspend",
+  resume: "instance-resume",
   shelve: "instance-shelve",
   unshelve: "instance-unshelve",
   "soft-reboot": "instance-reboot",

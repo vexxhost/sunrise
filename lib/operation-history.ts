@@ -68,7 +68,7 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
   message.extend({
-    kind: z.enum(["instance-shelve", "instance-unshelve", "instance-start", "instance-stop", "instance-reboot"]),
+    kind: z.enum(novaLifecycleAction.options.map((action) => `instance-${action}` as const)),
     requestId: novaRequestId,
   }),
   message.extend({
