@@ -13,6 +13,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
+import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
@@ -33,6 +34,7 @@ import {
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
+import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
 import {
   getDesignateZoneCreateStatusAction,
   getDesignateZoneExportStatusAction,
@@ -147,6 +149,8 @@ function OperationObserver({
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId });
         case "magnum-node-group-create":
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId, clusterId: message.clusterId });
+        case "barbican-order-create":
+          return getBarbicanOrderStatus(scope, { id: resourceId, type: message.orderType });
         case "volume-snapshot-create":
         case "share-snapshot-create":
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
@@ -258,6 +262,16 @@ export function OperationsProvider({ children }: { children: ReactNode }) {
         const prefix = [regionId, projectId, "magnum"];
         void queryClient.invalidateQueries({ queryKey: [...prefix, "clusters"] });
         void queryClient.invalidateQueries({ queryKey: [...prefix, "cluster", clusterId] });
+      }
+      if (message.kind === "barbican-order-create" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        void queryClient.invalidateQueries({ queryKey: ordersQueryOptions(regionId, projectId).queryKey, exact: true });
+        void queryClient.invalidateQueries({ queryKey: orderQueryOptions(regionId, projectId, message.resourceId).queryKey, exact: true });
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: secretsQueryOptions(regionId, projectId).queryKey, exact: true });
+          if (message.orderType === "asymmetric")
+            void queryClient.invalidateQueries({ queryKey: containersQueryOptions(regionId, projectId).queryKey, exact: true });
+        }
       }
       setHistory((current) =>
         settleOperationMessage(current, message.key, outcome),

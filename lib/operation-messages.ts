@@ -129,6 +129,7 @@ type ObservedOperationKind =
   | "dns-zone-import"
   | "dns-zone-export"
   | "magnum-node-group-create"
+  | "barbican-order-create"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -137,7 +138,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "instance-shelve" | "instance-unshelve" | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
@@ -147,6 +148,7 @@ export type OperationRequest = {
   | { kind: "dns-zone-export"; zoneId: string }
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
   | { kind: "magnum-node-group-create"; clusterId: string }
+  | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -292,6 +294,17 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "barbican-order-create") {
+    const resource = message.orderType === "key" ? "Symmetric key" : "Asymmetric key pair";
+    const verified = state === "succeeded" || state === "failed";
+    return {
+      title: state === "succeeded" ? `${resource} generated`
+        : `${resource} generation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Key Manager",
+      href: verified ? resourceDetailHref("secret-order", resourceId) : "/key-manager/orders",
+      actionLabel: verified ? "View order" : "View orders",
+    };
+  }
   if (kind === "magnum-node-group-create") {
     const verified = state === "succeeded" || state === "failed";
     const nodeGroups = resourceDetailHref("cluster", message.clusterId).replace(/\/overview$/, "/node-groups");

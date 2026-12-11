@@ -61,6 +61,28 @@ describe("operation message history", () => {
     );
   });
 
+  it.each([
+    ["key", "Symmetric key"],
+    ["asymmetric", "Asymmetric key pair"],
+  ] as const)("links a verified %s outcome to its exact order, never a payload", (orderType, title) => {
+    const order = createOperationMessage({
+      kind: "barbican-order-create", resourceId: "order-a", orderType,
+      name: "test order", scope: baseScope,
+    }, 0, 1);
+    const pending = addOperationMessage([], order);
+    expect(addOperationMessage(pending, order)).toBe(pending);
+    const [ready] = settleOperationMessage(pending, order.key, "succeeded");
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: `${title} generated`, href: "/key-manager/orders/order-a", actionLabel: "View order",
+    });
+    const [failed] = settleOperationMessage(pending, order.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: `${title} generation failed`, href: "/key-manager/orders/order-a",
+    });
+    const [unverified] = settleOperationMessage(pending, order.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({ href: "/key-manager/orders" });
+  });
+
   it("keeps Magnum entries pending over the provisioning window and isolates their links", () => {
     const cluster = createOperationMessage({
       kind: "magnum-cluster-create", resourceId: "cluster-a", timeoutMinutes: 45,
