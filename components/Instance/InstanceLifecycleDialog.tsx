@@ -6,11 +6,13 @@ import { MutationConfirmationDialog } from "@/components/mutations/MutationConfi
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { SimpleInstanceLifecycleKind } from "@/lib/operation-messages";
+import { normalizeMutationProjectId } from "@/lib/mutations";
+import { instanceLifecycleOperations, type SimpleInstanceLifecycleKind } from "@/lib/operation-messages";
 import {
   deleteServerAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
+import { novaLifecycleBatchTargets, novaLifecycleReceipt, type NovaLifecycleBatchTarget } from "@/lib/openstack/nova-lifecycle-receipts";
 import {
   MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
@@ -159,7 +161,7 @@ export function InstanceLifecycleDialog({
 
   if (!action) return null;
   const copy = ACTION_COPY[action];
-  const operationKind = instances.length === 1 ? trackedActions[action] : undefined;
+  const operationKind = trackedActions[action];
 
   const handleConfirm = () => {
     if (inFlight.current || error) return;
@@ -187,13 +189,14 @@ export function InstanceLifecycleDialog({
         ),
       );
       const failures: string[] = [];
+      const receipts: NovaLifecycleBatchTarget[] = [];
       const acceptedInstances = instances.filter((instance, index) => {
         const request = results[index];
         const label = instance.name || instance.id;
         if (request.status === "fulfilled") {
           const result = request.value;
           if (result.ok) {
-            if (operationKind && result.requestId && result.scope.regionId) {
+            if (instances.length === 1 && operationKind && result.requestId && result.scope.regionId) {
               registerOperation({
                 kind: operationKind,
                 resourceId: instance.id,
@@ -201,6 +204,10 @@ export function InstanceLifecycleDialog({
                 scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
                 requestId: result.requestId,
               });
+            } else if (operationKind && result.scope.regionId === regionId &&
+                       normalizeMutationProjectId(result.scope.projectId) === normalizeMutationProjectId(projectId)) {
+              const receipt = novaLifecycleReceipt.safeParse({ id: instance.id, requestId: result.requestId });
+              if (receipt.success) receipts.push(receipt.data);
             }
             return true;
           }
@@ -214,6 +221,21 @@ export function InstanceLifecycleDialog({
       });
       const accepted = acceptedInstances.length;
       try {
+        if (instances.length > 1 && operationKind) {
+          const targets = novaLifecycleBatchTargets.safeParse(receipts);
+          if (targets.success) {
+            registerOperation({
+              kind: "instance-lifecycle-batch",
+              action: instanceLifecycleOperations[operationKind].action,
+              resourceId: crypto.randomUUID(),
+              name: receipts.length < instances.length
+                ? `${receipts.length} of ${instances.length} requests tracked`
+                : `Bulk ${copy.confirmLabel.toLowerCase()}`,
+              scope: { projectId, regionId },
+              targets: targets.data,
+            });
+          }
+        }
         if (failures.length) {
           setError(
             `${accepted ? `${accepted} of ${instances.length} requests accepted. ` : ""}${failures.join(" ")}`,

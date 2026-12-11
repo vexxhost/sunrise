@@ -1,14 +1,17 @@
 import { z } from "zod";
 import {
   isObservedOperation,
+  instanceLifecycleBatchState,
   operationKey,
   operationReadbackTiming,
+  reconcileInstanceLifecycleBatch,
   type OperationMessage,
 } from "@/lib/operation-messages";
 import {
   novaLaunchBatchSize,
   novaLaunchReservationId,
 } from "@/lib/openstack/nova-launch-reservation";
+import { novaLifecycleAction, novaLifecycleBatchTargets } from "@/lib/openstack/nova-lifecycle-receipts";
 
 const STORAGE_KEY = "sunrise.operation-history.v1";
 const COMPLETED_RETENTION_MS = 24 * 60 * 60 * 1_000;
@@ -56,6 +59,11 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.literal("instance-launch-batch"),
     resourceId: novaLaunchReservationId,
     instanceCount: novaLaunchBatchSize,
+  }),
+  message.extend({
+    kind: z.literal("instance-lifecycle-batch"),
+    action: novaLifecycleAction,
+    targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
@@ -115,8 +123,10 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
     if (pending === MAX_PENDING && completed === MAX_COMPLETED) break;
     const parsed = storedMessage.safeParse(raw);
     if (!parsed.success) continue;
-    const entry: OperationMessage = parsed.data;
+    let entry: OperationMessage = parsed.data;
     if (seen.has(entry.key) || !matchesOperationKey(entry) || entry.acceptedAt > now + MAX_CLOCK_SKEW_MS)
+      continue;
+    if (entry.kind === "instance-lifecycle-batch" && instanceLifecycleBatchState(entry.targets) !== entry.state)
       continue;
 
     if (entry.state === "pending") {
@@ -125,8 +135,12 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
       const deadline = entry.acceptedAt + operationReadbackTiming(entry).deadline;
       if (deadline < now - COMPLETED_RETENTION_MS) continue;
       if (restoring && deadline <= now) {
-        entry.state = "unverified";
-        entry.completedAt = now;
+        if (entry.kind === "instance-lifecycle-batch") {
+          entry = { ...reconcileInstanceLifecycleBatch(entry, [], now, true), unread: false };
+        } else {
+          entry.state = "unverified";
+          entry.completedAt = now;
+        }
       }
     } else if (
       entry.completedAt === undefined || entry.completedAt < entry.acceptedAt ||

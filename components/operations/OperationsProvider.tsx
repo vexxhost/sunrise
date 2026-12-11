@@ -39,6 +39,8 @@ import {
   operationScopeKey,
   settleOperationMessage,
   unannouncedOperationMessages,
+  updateInstanceLifecycleBatch,
+  type InstanceLifecycleBatchMessage,
   type ObservedOperationMessage,
   type OperationMessage,
   type OperationReadback,
@@ -57,7 +59,8 @@ import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-acti
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
-import { getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
+import type { NovaLifecycleBatchObservation } from "@/lib/openstack/nova-lifecycle-receipts";
+import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
 import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
@@ -90,6 +93,11 @@ const OperationsContext = createContext<{
 
 type OnOutcome = (message: ObservedOperationMessage, outcome: OperationSettlement) => void;
 type SnapshotOperation = Extract<ObservedOperationMessage, { kind: "instance-snapshot-create" }>;
+type OnLifecycleBatchReadback = (
+  message: InstanceLifecycleBatchMessage,
+  observations: NovaLifecycleBatchObservation[],
+  stopWaiting?: boolean,
+) => void;
 
 function operationPollInterval(
   result: MutationResult<OperationReadback> | undefined,
@@ -144,7 +152,7 @@ function OperationObserver({
   message,
   onOutcome,
 }: {
-  message: Exclude<ObservedOperationMessage, SnapshotOperation>;
+  message: Exclude<ObservedOperationMessage, SnapshotOperation | InstanceLifecycleBatchMessage>;
   onOutcome: OnOutcome;
 }) {
   const { scope, resourceId, key } = message;
@@ -243,6 +251,45 @@ function SnapshotOperationObserver({
     staleTime: 0,
   });
   useReportOperationOutcome(message, onOutcome, query.data, query.dataUpdatedAt);
+  return null;
+}
+
+function LifecycleBatchObserver({
+  message,
+  onReadback,
+}: {
+  message: InstanceLifecycleBatchMessage;
+  onReadback: OnLifecycleBatchReadback;
+}) {
+  const { acceptedAt, action, key, scope, targets } = message;
+  const { interval, deadline } = operationReadbackTiming(message);
+  const { data, dataUpdatedAt } = useQuery({
+    queryKey: ["operation-status", key],
+    queryFn: () => getNovaLifecycleBatchStatus(scope, {
+      action, targets: targets.filter(({ outcome }) => !outcome),
+    }),
+    staleTime: 0,
+    retry: false,
+    refetchInterval: ({ state }) => state.data?.ok === false && !state.data.error.retryable ? false : interval,
+  });
+
+  useEffect(() => {
+    if (!data || dataUpdatedAt < acceptedAt) return;
+    if (data.ok && data.data.length) {
+      onReadback(message, data.data);
+    } else if (data.ok === false && !data.error.retryable &&
+               data.error.code !== "authentication-required" && data.error.code !== "context-changed") {
+      onReadback(message, [], true);
+    }
+  }, [acceptedAt, data, dataUpdatedAt, message, onReadback]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => onReadback(message, [], true),
+      Math.max(0, acceptedAt + deadline - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [acceptedAt, deadline, message, onReadback]);
   return null;
 }
 
@@ -362,6 +409,27 @@ export function OperationsProvider({
     },
     [historyStore, queryClient, scopeKey],
   );
+
+  const onLifecycleBatchReadback = useCallback<OnLifecycleBatchReadback>((message, observations, stopWaiting) => {
+    if (scopeKey !== operationScopeKey(message.scope)) return;
+    const history = historyStore.getSnapshot();
+    const updated = updateInstanceLifecycleBatch(history, message.key, observations, Date.now(), stopWaiting);
+    if (updated === history) return;
+    historyStore.update(() => updated);
+    const previous = history.find((entry) => entry.key === message.key);
+    if (previous?.kind !== "instance-lifecycle-batch") return;
+    const { regionId, projectId } = message.scope;
+    const resolved = observations.filter(({ id, requestId, outcome }) =>
+      outcome !== "unverified" &&
+      previous.targets.some((target) => !target.outcome && target.id === id && target.requestId === requestId),
+    );
+    if (!resolved.length) return;
+    void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "servers"] });
+    for (const { id } of resolved) {
+      void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "server", id] });
+      void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "server-actions", id] });
+    }
+  }, [historyStore, queryClient, scopeKey]);
 
   useEffect(() => {
     const retained = new Set(history.map(({ key }) => key));
@@ -483,6 +551,9 @@ export function OperationsProvider({
       ) : null}
       {messages.map((message) => {
         if (message.state !== "pending" || !isObservedOperation(message)) return null;
+        if (message.kind === "instance-lifecycle-batch") {
+          return <LifecycleBatchObserver key={message.key} message={message} onReadback={onLifecycleBatchReadback} />;
+        }
         return message.kind === "instance-snapshot-create" ? (
           <SnapshotOperationObserver
             key={message.key}
