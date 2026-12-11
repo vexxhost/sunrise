@@ -1,0 +1,205 @@
+import { describe, expect, it, vi } from "vitest";
+import { createOperationHistoryStore, getEmptyOperationHistory } from "./operation-history";
+import {
+  addOperationMessage,
+  createOperationMessage,
+  dismissOperationMessages,
+  messagesForScope,
+  operationKey,
+  operationReadbackTiming,
+  operationScopeKey,
+  settleOperationMessage,
+  type OperationMessage,
+  type OperationScope,
+} from "./operation-messages";
+
+const storageKey = "sunrise.operation-history.v1";
+const sessionKey = "signed-in-session-one";
+const now = 4 * 24 * 60 * 60 * 1_000;
+const scope = { projectId: "project-a", regionId: "RegionOne" };
+const vmId = "6a915cdd-ad25-4097-a587-c81bb3038ff7";
+const otherId = "8fdbf9b9-64b1-42aa-9fbe-a0b1c64c63b2";
+const launch = (resourceId = vmId, activeScope: OperationScope = scope, acceptedAt = now - 60_000) =>
+  createOperationMessage({ kind: "instance-launch", scope: activeScope, resourceId, name: "QA instance" }, acceptedAt, 1);
+const volume = (occurrence = 1) => createOperationMessage({
+  kind: "volume-attachment-change", action: "attach", resourceId: otherId,
+  serverId: vmId, scope, name: "QA volume", requestId: `req-${vmId}`,
+}, now, occurrence);
+
+function fixture() {
+  const contents = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => contents.get(key) ?? null,
+    setItem: (key: string, value: string) => { contents.set(key, value); },
+    removeItem: (key: string) => { contents.delete(key); },
+  };
+  return {
+    storage,
+    saveRaw(entries: unknown[], owner = sessionKey) {
+      storage.setItem(storageKey, JSON.stringify({ sessionKey: owner, entries }));
+    },
+    store: (owner: string | undefined = sessionKey, time = now) =>
+      createOperationHistoryStore(owner, () => storage, () => time),
+  };
+}
+
+describe("tab-scoped operation history", () => {
+  it("restores unread and dismissed outcomes silently and resumes pending receipts", () => {
+    const { store, storage } = fixture();
+    const first = store();
+    const disconnect = first.connect();
+    const pending = volume();
+    const [ready] = settleOperationMessage([launch()], launch().key, "succeeded", now);
+    const [failed] = settleOperationMessage([launch(otherId)], launch(otherId).key, "failed", now);
+    const [dismissed] = dismissOperationMessages([failed], operationScopeKey(scope), failed.key);
+    first.update(() => [pending, ready, dismissed]);
+    expect(storage.getItem(storageKey)).not.toBeNull();
+    disconnect();
+
+    const reloaded = store();
+    reloaded.connect();
+    expect(reloaded.getSnapshot()).toEqual([pending, ready, dismissed]);
+    expect(reloaded.getSnapshot()).toBe(reloaded.getSnapshot());
+    expect(reloaded.isRestoredOutcome(ready.key)).toBe(true);
+    expect(reloaded.isRestoredOutcome(dismissed.key)).toBe(true);
+    expect(reloaded.isRestoredOutcome(pending.key)).toBe(false);
+    reloaded.update((current) => settleOperationMessage(current, pending.key, "succeeded", now + 1));
+    expect(reloaded.getSnapshot()[0]).toMatchObject({ state: "succeeded", unread: true });
+    expect(reloaded.isRestoredOutcome(pending.key)).toBe(false);
+    const later = store(sessionKey, now + 1);
+    expect(later.getSnapshot()[0]).toMatchObject({ state: "succeeded", key: pending.key });
+    expect(later.isRestoredOutcome(pending.key)).toBe(true);
+  });
+
+  it("partitions restored entries by project, region and authenticated sign-in", () => {
+    const { store, saveRaw, storage } = fixture();
+    const one = launch();
+    const two = launch(vmId, { ...scope, projectId: "project-b" });
+    const three = launch(vmId, { ...scope, regionId: "RegionTwo" });
+    saveRaw([one, two, three]);
+    const current = store();
+    const disconnect = current.connect();
+    const history = current.getSnapshot();
+    expect(messagesForScope(history, scope)).toEqual([one]);
+    expect(messagesForScope(history, two.scope)).toEqual([two]);
+    expect(messagesForScope(history, three.scope)).toEqual([three]);
+    expect(messagesForScope(history, null)).toEqual([]);
+    disconnect();
+
+    const otherAccount = store("signed-in-session-two");
+    otherAccount.connect();
+    expect(otherAccount.getSnapshot()).toEqual([]);
+    current.update((latest) => settleOperationMessage(latest, one.key, "succeeded", now));
+    expect(storage.getItem(storageKey)).toBeNull();
+    expect(store().getSnapshot()).toEqual([]);
+  });
+
+  it("clears the tab's saved entries on sign-out and ignores late responses", () => {
+    const { store, storage, saveRaw } = fixture();
+    const pending = launch();
+    saveRaw([pending]);
+    const current = store();
+    current.connect();
+    const listener = vi.fn();
+    current.subscribe(listener);
+    current.discard();
+    current.update((latest) => settleOperationMessage(latest, pending.key, "succeeded", now));
+    expect(current.getSnapshot()).toEqual([]);
+    expect(storage.getItem(storageKey)).toBeNull();
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it("omits stale completed entries and retires a timed-out receipt without resuming or announcing it", () => {
+    const { store, saveRaw } = fixture();
+    const deadline = operationReadbackTiming(launch()).deadline;
+    const timedOut = launch(vmId, scope, now - deadline - 1);
+    const fresh = launch(otherId, scope, now - deadline + 1);
+    const ordinal = 24 * 60 * 60 * 1_000;
+    const expired = createOperationMessage({
+      kind: "s3-bucket-create", name: "old-bucket", resourceId: "old-bucket", scope,
+    }, now - ordinal - 1, 1);
+    saveRaw([timedOut, fresh, expired]);
+    const history = store();
+    expect(history.getSnapshot()).toEqual([
+      { ...timedOut, state: "unverified", completedAt: now, unread: false }, fresh,
+    ]);
+    expect(history.isRestoredOutcome(timedOut.key)).toBe(true);
+    expect(history.isRestoredOutcome(fresh.key)).toBe(false);
+  });
+
+  it("drops malformed or forged entries and strips anything outside the allowed model", () => {
+    const { store, saveRaw, storage } = fixture();
+    const good = launch();
+    const receipt = volume();
+    const missingPort = { ...receipt, kind: "instance-interface-change" };
+    const badScope = { ...good, scope: { ...scope, projectId: "project-b" } };
+    const badKey = { ...good, key: '["wrong","instance-launch","wrong"]' };
+    const future = launch(otherId, scope, now + 2 * 60_000);
+    const forgedUpload = {
+      ...createOperationMessage({
+        kind: "s3-bucket-create", resourceId: ".", scope, name: "bad-bucket",
+      }, now, 2),
+    };
+    const payload = {
+      ...good, upstreamBody: "private backend content", accessToken: "not-a-storable-field",
+      scope: { ...good.scope, password: "not-a-storable-field" },
+    };
+    saveRaw([
+      missingPort, badScope, badKey, forgedUpload, future,
+      { ...good, kind: "unsupported-kind" }, { ...good, state: "anything" },
+      { ...receipt, requestId: "missing-nova-receipt" }, payload, good, receipt,
+    ]);
+    const restored = store();
+    restored.connect();
+    expect(restored.getSnapshot()).toEqual([good, receipt]);
+    expect(storage.getItem(storageKey)).not.toMatch(/upstreamBody|password|accessToken|private backend content/);
+  });
+
+  it("does not collide with earlier occurrences after a refresh", () => {
+    const { store, saveRaw } = fixture();
+    const request = { kind: "glance-image-upload" as const, scope, resourceId: vmId, name: "QA image" };
+    const first = createOperationMessage(request, now, "first-occurrence");
+    const next = createOperationMessage(request, now, "next-occurrence");
+    saveRaw([first]);
+    const restored = store();
+    restored.connect();
+    restored.update((current) => addOperationMessage(current, next));
+    expect(restored.getSnapshot()).toEqual([next, first]);
+    expect(restored.isRestoredOutcome(next.key)).toBe(false);
+  });
+
+  it("bounds saved pending and completed records while keeping the open tab's pending history", () => {
+    const { store } = fixture();
+    const active = store();
+    active.connect();
+    const entries = Array.from({ length: 60 }, (_, index): OperationMessage[] => {
+      const request = { ...launch(), resourceId: `8fdbf9b9-64b1-42aa-9fbe-${String(index).padStart(12, "0")}` };
+      return [
+        { ...request, key: operationKey(request) },
+        createOperationMessage({
+          kind: "s3-bucket-create", name: "QA bucket", scope, resourceId: "qa-bucket",
+        }, now, index + 1),
+      ];
+    }).flat();
+    active.update(() => entries);
+    expect(active.getSnapshot()).toHaveLength(120);
+    const restored = store().getSnapshot();
+    expect(restored.filter(({ state }) => state === "pending")).toHaveLength(50);
+    expect(restored.filter(({ state }) => state === "succeeded")).toHaveLength(50);
+  });
+
+  it("uses live history if storage is unavailable or malformed", () => {
+    const blocked = createOperationHistoryStore(sessionKey, () => { throw new Error("storage blocked"); }, () => now);
+    blocked.connect();
+    expect(blocked.getSnapshot()).toBe(getEmptyOperationHistory());
+    blocked.update((current) => addOperationMessage(current, launch()));
+    expect(blocked.getSnapshot()).toEqual([launch()]);
+
+    const { store, storage } = fixture();
+    storage.setItem(storageKey, "invalid JSON");
+    const malformed = store();
+    malformed.connect();
+    expect(malformed.getSnapshot()).toEqual([]);
+    expect(storage.getItem(storageKey)).toBeNull();
+  });
+});

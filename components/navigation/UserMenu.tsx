@@ -11,6 +11,7 @@ import {
   User,
 } from "lucide-react";
 import { useCloudContext } from "@/components/cloud/CloudContext";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import {
   NavigationMenuItem,
   NavigationMenuContent,
@@ -20,6 +21,7 @@ import { cn } from "@/lib/utils";
 
 export function UserMenu() {
   const { user, project, role, objectStorage, services } = useCloudContext();
+  const { clearHistory } = useOperations();
   const userName = user.name;
   if (!userName) {
     return null;
@@ -161,6 +163,7 @@ export function UserMenu() {
               */}
                 <a
                   href="/auth/logout"
+                  onClick={clearHistory}
                   className="flex w-full items-center gap-2 rounded-md p-2 text-left text-xs transition-colors hover:bg-accent"
                 >
                   <LogOut className="h-3.5 w-3.5" />

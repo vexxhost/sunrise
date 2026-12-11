@@ -31,7 +31,10 @@ async function AuthenticatedCloudShell({
 
   return (
     <CloudContextProvider value={cloudContext.snapshot}>
-      <OperationsProvider>
+      <OperationsProvider
+        key={cloudContext.operationHistorySessionKey ?? "ephemeral"}
+        historySessionKey={cloudContext.operationHistorySessionKey}
+      >
         <NavigationMenu />
         <main>
           <Suspense>
