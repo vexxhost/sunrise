@@ -116,6 +116,8 @@ type ObservedOperationKind =
   | "instance-snapshot-create"
   | "instance-resize"
   | "share-resize"
+  | "dns-zone-import"
+  | "dns-zone-export"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -124,11 +126,13 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "share-resize" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | "share-resize" | "dns-zone-import" | "dns-zone-export" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
+  | { kind: "dns-zone-import" }
+  | { kind: "dns-zone-export"; zoneId: string }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -255,6 +259,25 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "dns-zone-import" || kind === "dns-zone-export") {
+    const success = state === "succeeded";
+    const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+    if (kind === "dns-zone-import") {
+      return {
+        title: success ? "DNS zone imported" : `DNS zone import ${suffix}`,
+        serviceName: "DNS",
+        href: "/dns/imports",
+        actionLabel: "View imports",
+      };
+    }
+    const zoneHref = resourceDetailHref("dns-zone", message.zoneId);
+    return {
+      title: success ? "DNS zone file ready" : `DNS zone export ${suffix}`,
+      serviceName: "DNS",
+      href: success ? `${zoneHref}?${new URLSearchParams({ export: resourceId })}` : zoneHref,
+      actionLabel: success ? "Open export" : "View zone",
+    };
+  }
   if (kind === "instance-resize" || kind === "share-resize") {
     const instance = kind === "instance-resize";
     const title = `${instance ? "Instance" : "Share"} resize`;

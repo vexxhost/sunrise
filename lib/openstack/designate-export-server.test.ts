@@ -28,6 +28,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 import {
   getDesignateZoneExport,
   getDesignateZoneExportFile,
+  getDesignateZoneExportStatus,
   prepareDesignateZoneExport,
 } from "./designate-export-server";
 
@@ -101,7 +102,7 @@ describe("Designate zone export", () => {
     expect(request).not.toHaveProperty("body");
     expect(
       request.transform({ ...task, status: "PENDING", location: null }),
-    ).toEqual({ id: exportId, state: "pending" });
+    ).toEqual({ id: exportId, state: "pending", created: true });
     expect(() => request.transform({ ...task, zone_id: unrelated })).toThrow();
     expect(() =>
       request.transform({ ...task, project_id: "another-project" }),
@@ -119,7 +120,7 @@ describe("Designate zone export", () => {
       prepareDesignateZoneExport(scope, zoneId),
     ).resolves.toMatchObject({
       ok: true,
-      data: { id: exportId, state },
+      data: { id: exportId, state, created: false },
     });
     expect(mocks.write).not.toHaveBeenCalled();
   });
@@ -138,6 +139,37 @@ describe("Designate zone export", () => {
       expect(mocks.write).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["PENDING", null, "pending"],
+    ["COMPLETE", task.location, "succeeded"],
+    ["COMPLETE", null, "unverified"],
+    ["COMPLETE", "https://another-storage.example.test/zone", "unverified"],
+    ["ERROR", null, "failed"],
+    ["FUTURE_STATUS", null, "unverified"],
+  ] as const)("observes %s without fetching a file", async (status, location, outcome) => {
+    mocks.read.mockResolvedValueOnce(zone).mockResolvedValueOnce({ ...task, status, location });
+    await expect(getDesignateZoneExportStatus(scope, zoneId, exportId)).resolves.toMatchObject({
+      ok: true,
+      data: outcome,
+    });
+    expect(mocks.read).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: `/zones/tasks/exports/${exportId}` }),
+    );
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not check export progress against the wrong project or zone", async () => {
+    await expect(getDesignateZoneExportStatus({ ...scope, projectId: "stale" }, zoneId, exportId))
+      .resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    expect(mocks.read).not.toHaveBeenCalled();
+    mocks.read.mockResolvedValueOnce(zone).mockResolvedValueOnce({ ...task, zone_id: unrelated });
+    await expect(getDesignateZoneExportStatus(scope, zoneId, exportId)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found", retryable: false },
+    });
+  });
 
   it("does not prepare an export after a scope switch", async () => {
     mocks.session.mockResolvedValue({

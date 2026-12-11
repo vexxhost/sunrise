@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import { mutationSuccess, type MutationResult } from "@/lib/mutations";
+import type { OperationReadback } from "@/lib/operation-messages";
 import {
   designatePreflightFailure,
   parseZoneId,
@@ -31,7 +32,7 @@ type ExportRecord = z.output<typeof exportSchema>;
 type Connection = Awaited<ReturnType<typeof resolveDesignate>>;
 export type DesignateZoneExport = {
   id: string;
-  state: "pending" | "ready" | "failed" | "unsupported";
+  state: "pending" | "ready" | "failed" | "unsupported" | "unverified";
 };
 
 function isOwnedExport(
@@ -47,14 +48,11 @@ function isOwnedExport(
 }
 
 function asZoneExport(record: ExportRecord): DesignateZoneExport {
-  const state =
-    record.status === "PENDING"
-      ? "pending"
-      : record.status !== "COMPLETE"
-        ? "failed"
-        : record.location?.startsWith("designate://")
-          ? "ready"
-          : "unsupported";
+  const state = record.status === "PENDING" ? "pending"
+    : record.status === "ERROR" ? "failed"
+    : record.status !== "COMPLETE" ? "unverified"
+    : record.location?.startsWith("designate://") ? "ready"
+    : "unsupported";
   return { id: record.id, state };
 }
 
@@ -72,7 +70,7 @@ async function loadExportZone(
 export async function prepareDesignateZoneExport(
   expected: DesignateScope,
   zoneId: string,
-): Promise<MutationResult<DesignateZoneExport>> {
+): Promise<MutationResult<DesignateZoneExport & { created: boolean }>> {
   const guarded = await guardMutationContext(expected);
   if (!guarded.ok) return guarded.result;
   const scope = {
@@ -104,7 +102,7 @@ export async function prepareDesignateZoneExport(
     if (existing)
       return mutationSuccess({
         scope,
-        data: asZoneExport(existing),
+        data: { ...asZoneExport(existing), created: false },
         message: "Export found.",
       });
   } catch (error) {
@@ -126,7 +124,7 @@ export async function prepareDesignateZoneExport(
         throw new OpenStackPayloadError(
           "Designate returned an unrelated export",
         );
-      return asZoneExport(task);
+      return { ...asZoneExport(task), created: true };
     },
   });
 }
@@ -162,6 +160,29 @@ export async function getDesignateZoneExport(
   const connection = await resolveDesignate(scope);
   await readOwnedZone(connection.read, scope, id);
   return readOwnedExport(connection, scope, id, taskId);
+}
+
+export async function getDesignateZoneExportStatus(
+  expected: DesignateScope,
+  zoneId: string,
+  exportId: string,
+): Promise<MutationResult<OperationReadback>> {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) return guarded.result;
+  const scope = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  try {
+    const { state } = await getDesignateZoneExport(scope, zoneId, exportId);
+    const data =
+      state === "ready" ? "succeeded"
+      : state === "unsupported" ? "unverified"
+      : state;
+    return mutationSuccess({ scope, data, message: "Zone export status checked." });
+  } catch (error) {
+    return designatePreflightFailure(error, "check this zone export", scope);
+  }
 }
 
 export async function getDesignateZoneExportFile(

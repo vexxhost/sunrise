@@ -3,6 +3,7 @@
 import { Upload } from "lucide-react";
 import { useId, useRef, useState, useTransition, type FormEvent } from "react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -34,6 +35,7 @@ export function DesignateZoneImportAction({
   scope: DesignateScope;
   onSubmitted: (task?: DesignateZoneImport) => void;
 }) {
+  const { registerOperation } = useOperations();
   const formId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -89,6 +91,15 @@ export function DesignateZoneImportAction({
       try {
         const result = await importDesignateZoneAction(scope, zonefile);
         if (result.ok) {
+          if (result.scope.regionId) {
+            registerOperation({
+              kind: "dns-zone-import",
+              scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+              resourceId: result.data.id,
+              name: filename?.slice(0, 255) || "Pasted zone file",
+              requestId: result.requestId,
+            });
+          }
           onSubmitted(result.data);
           setOpen(false);
           return;

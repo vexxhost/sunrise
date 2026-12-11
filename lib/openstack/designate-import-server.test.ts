@@ -35,6 +35,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 }));
 
 import {
+  getDesignateZoneImportStatus,
   importDesignateZone,
   listDesignateZoneImports,
   removeDesignateZoneImport,
@@ -226,6 +227,42 @@ describe("Designate zone-file import", () => {
         path: "/zones/tasks/imports?limit=100&marker=" + importId,
       }),
     );
+  });
+
+  it.each([
+    ["PENDING", null, "pending"],
+    ["COMPLETE", zoneId, "succeeded"],
+    ["COMPLETE", null, "unverified"],
+    ["ERROR", null, "failed"],
+    ["UNKNOWN", null, "unverified"],
+  ] as const)("reads an exact %s task without forwarding its message", async (status, zone_id, outcome) => {
+    mocks.read.mockResolvedValueOnce({ ...task, status, zone_id, message: "Backend detail" });
+    await expect(getDesignateZoneImportStatus(scope, importId)).resolves.toMatchObject({
+      ok: true,
+      data: outcome,
+    });
+    expect(mocks.read).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: `/zones/tasks/imports/${importId}` }),
+    );
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
+  it.each([{ ...task, id: secondId }, { ...task, project_id: "another-project" }])(
+    "does not observe an unrelated import task",
+    async (response) => {
+      mocks.read.mockResolvedValueOnce(response);
+      await expect(getDesignateZoneImportStatus(scope, importId)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "not-found", retryable: false },
+      });
+    },
+  );
+
+  it("does not observe an import after the active region changes", async () => {
+    await expect(getDesignateZoneImportStatus({ ...scope, regionId: "RegionTwo" }, importId))
+      .resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    expect(mocks.endpoint).not.toHaveBeenCalled();
+    expect(mocks.read).not.toHaveBeenCalled();
   });
 
   describe("removing import history entries", () => {

@@ -46,9 +46,9 @@ export default async function DesignateZonePage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ recordset?: string | string[] }>;
+  searchParams: Promise<{ recordset?: string | string[]; export?: string | string[] }>;
 }) {
-  const [{ id }, { regionId, projectId }, { recordset }] = await Promise.all([
+  const [{ id }, { regionId, projectId }, { recordset, export: exportParam }] = await Promise.all([
     params,
     getSession(),
     searchParams,
@@ -80,6 +80,7 @@ export default async function DesignateZonePage({
   const primaryServers = zone.masters ?? [];
   const zoneKey = `${regionId}:${projectId}:${zone.id}`;
   const focusId = z.uuid().toLowerCase().safeParse(recordset).data;
+  const exportId = z.uuid().toLowerCase().safeParse(exportParam).data;
 
   return (
     <div className="space-y-6">
@@ -99,7 +100,8 @@ export default async function DesignateZonePage({
             zone={zone}
           />
           <DesignateZoneExportAction
-            key={`export:${zoneKey}`}
+            key={`export:${zoneKey}:${exportId ?? ""}`}
+            initialExportId={exportId}
             scope={{ regionId, projectId }}
             zone={zone}
           />

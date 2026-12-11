@@ -3,11 +3,12 @@ import "server-only";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
-  mutationErrorForStatus,
   mutationFailure,
+  mutationSuccess,
   type MutationFailure,
   type MutationResult,
 } from "@/lib/mutations";
+import type { OperationReadback } from "@/lib/operation-messages";
 import {
   canRemoveZoneImport,
   zoneImportInputError,
@@ -19,7 +20,7 @@ import {
   type DesignateScope,
 } from "@/lib/openstack/designate-server";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
-import { OpenStackPayloadError } from "@/lib/openstack/request";
+import { OpenStackPayloadError, OpenStackRequestError } from "@/lib/openstack/request";
 import { normalizeProjectId } from "@/lib/session";
 
 const taskCollection = "/v2/zones/tasks/imports";
@@ -54,6 +55,44 @@ function asZoneImport(task: ImportRecord): DesignateZoneImport {
     message: task.message?.slice(0, 512),
     created_at: task.created_at,
   };
+}
+
+async function readOwnedImport(
+  read: Awaited<ReturnType<typeof resolveDesignate>>["read"],
+  scope: DesignateScope,
+  id: string,
+) {
+  const task = importSchema.parse(await read(`${taskCollection}/${id}`));
+  if (task.id !== id || !isOwnedImport(task, scope.projectId))
+    throw new OpenStackRequestError(404, "Zone import not found");
+  return task;
+}
+
+export async function getDesignateZoneImportStatus(
+  expected: DesignateScope,
+  importId: string,
+): Promise<MutationResult<OperationReadback>> {
+  const guarded = await guardMutationContext(expected);
+  if (!guarded.ok) return guarded.result;
+  const scope = {
+    ...guarded.context.scope,
+    regionId: guarded.context.scope.regionId!,
+  };
+  const actionLabel = "check this zone import";
+  try {
+    const id = importIdSchema.safeParse(importId);
+    if (!id.success) throw new OpenStackRequestError(404, "Zone import not found");
+    const { read } = await resolveDesignate(scope);
+    const task = await readOwnedImport(read, scope, id.data);
+    const data =
+      task.status === "PENDING" ? "pending"
+      : task.status === "ERROR" ? "failed"
+      : task.status === "COMPLETE" && task.zone_id ? "succeeded"
+      : "unverified";
+    return mutationSuccess({ scope, data, message: "Zone import status checked." });
+  } catch (error) {
+    return designatePreflightFailure(error, actionLabel, scope);
+  }
 }
 
 export async function listDesignateZoneImports(scope: DesignateScope) {
@@ -101,10 +140,7 @@ export async function removeDesignateZoneImport(
   let connection;
   try {
     connection = await resolveDesignate(scope);
-    const task = importSchema.parse(await connection.read(path));
-    if (task.id !== id.data || !isOwnedImport(task, scope.projectId)) {
-      return mutationFailure(mutationErrorForStatus(404, actionLabel), scope);
-    }
+    const task = await readOwnedImport(connection.read, scope, id.data);
     if (!canRemoveZoneImport(task.status)) {
       return mutationFailure(
         {
