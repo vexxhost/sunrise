@@ -145,6 +145,7 @@ type ObservedOperationKind =
   | "magnum-node-group-create"
   | "barbican-order-create"
   | "volume-attachment-change"
+  | "instance-interface-change"
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -153,7 +154,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
@@ -166,6 +167,7 @@ export type OperationRequest = {
   | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
+  | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
@@ -242,7 +244,7 @@ export function createOperationMessage(
 ): OperationMessage {
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
-    request.kind === "volume-attachment-change";
+    request.kind === "volume-attachment-change" || request.kind === "instance-interface-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -312,6 +314,18 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "instance-interface-change") {
+    const attach = message.action === "attach";
+    const multiple = message.ports.length > 1;
+    const activity = state === "failed" || state === "unverified";
+    return {
+      title: state === "succeeded" ? (attach ? "Interface attached" : multiple ? "Interfaces detached" : "Interface detached")
+        : `Interface ${attach ? "attachment" : multiple ? "detachments" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Compute",
+      href: resourceDetailHref("instance", resourceId).replace(/\/overview$/, activity ? "/action-log" : "/interfaces"),
+      actionLabel: activity ? "View activity" : "View interfaces",
+    };
+  }
   if (kind === "volume-attachment-change") {
     const attach = message.action === "attach";
     return {

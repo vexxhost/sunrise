@@ -7,6 +7,7 @@ import { Link2, Link2Off, RefreshCw, Trash2 } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useInstanceInterfaceOperation } from "@/components/operations/useInstanceInterfaceOperation";
 import {
   AllowedAddressPairsFields,
   type AllowedAddressPairInput,
@@ -137,6 +138,8 @@ export function PortDetailActions({
 }: PortDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const recordInterfaceChange = useInstanceInterfaceOperation();
+  const portLabel = port.name || port.fixed_ips[0]?.ip_address || port.id;
   const [dialog, setDialog] = useState<PortDialog>(null);
   const [name, setName] = useState(port.name);
   const [description, setDescription] = useState(port.description);
@@ -371,6 +374,7 @@ export function PortDetailActions({
         setError(result.error.message);
         return;
       }
+      recordInterfaceChange("attach", serverId, [{ portId: result.data.port_id, result }], portLabel);
       setDialog(null);
       await refresh();
     });
@@ -386,6 +390,7 @@ export function PortDetailActions({
         setError(result.error.message);
         return;
       }
+      recordInterfaceChange("detach", port.device_id, [{ portId: port.id, result }], portLabel);
       setDialog(null);
       await refresh();
     });

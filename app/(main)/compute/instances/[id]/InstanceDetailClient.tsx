@@ -265,6 +265,7 @@ export function InstanceDetailClient({
                 projectId={projectId}
                 regionId={regionId}
                 serverId={server.id}
+                serverName={server.name || server.id}
               />
             </div>
           ) : null}
