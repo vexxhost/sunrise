@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
 import type { MutationScope } from "@/lib/mutations";
 import type { OpenStackServiceCapabilities } from "@/lib/openstack/capabilities";
@@ -120,6 +121,7 @@ export function PoolMutationDialog({
   onSuccess: (message: string) => void;
 } & PoolDialogOperations) {
   const creating = target.action === "create";
+  const registerComponent = useRegisterOctaviaComponent();
   const pool = creating ? undefined : target.pool;
   const [initial] = useState(() => ({
     name: pool?.name ?? "",
@@ -233,6 +235,9 @@ export function PoolMutationDialog({
           input,
         );
         if (result.ok) {
+          if (input.action === "create") {
+            registerComponent("octavia-pool-create", submission.loadBalancerId, result, input.name ?? "");
+          }
           onSuccess(result.message);
           return;
         }

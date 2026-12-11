@@ -1,4 +1,5 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
@@ -100,13 +101,17 @@ const operationKinds = {
 export type StorageSnapshotOperationKind =
   | "volume-snapshot-create"
   | "share-snapshot-create";
+export type OctaviaComponentOperationKind =
+  | "octavia-listener-create"
+  | "octavia-pool-create";
 
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-upload" | "glance-image-upload";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
-  | "instance-snapshot-create";
+  | "instance-snapshot-create"
+  | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
   resourceId: string;
@@ -114,10 +119,11 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | StorageSnapshotOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-snapshot-create" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
+  | { kind: OctaviaComponentOperationKind; loadBalancerId: string }
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -230,6 +236,20 @@ export function operationMessageDetails(message: OperationMessage): {
   reason?: string;
 } {
   const { kind, resourceId, state } = message;
+  if (kind === "octavia-listener-create" || kind === "octavia-pool-create") {
+    const listener = kind === "octavia-listener-create";
+    const resource = listener ? "Listener" : "Pool";
+    const verified = state === "succeeded" || state === "failed";
+    const detailPath = listener ? loadBalancerListenerPath : loadBalancerPoolPath;
+    return {
+      title: state === "succeeded" ? `${resource} provisioned`
+        : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: "Load Balancing",
+      href: verified ? detailPath(message.loadBalancerId, resourceId)
+        : resourceDetailHref("load-balancer", message.loadBalancerId),
+      actionLabel: verified ? (listener ? "View listener" : "View pool") : "View load balancer",
+    };
+  }
   if (kind === "instance-snapshot-create") {
     return {
       title: state === "succeeded"

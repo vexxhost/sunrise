@@ -10,6 +10,9 @@ vi.mock("@/hooks/queries/useLoadBalancers", () => ({
 vi.mock("@/hooks/queries/useQuotas", () => ({
   useProjectQuotaImpact: () => ({ issues: [] }),
 }));
+vi.mock("@/hooks/useRegisterOctaviaComponent", () => ({
+  useRegisterOctaviaComponent: () => vi.fn(),
+}));
 vi.mock("@/lib/openstack/octavia-actions", () => ({
   listOctaviaTlsSecretsAction: vi.fn(),
   mutateLoadBalancerListenerAction: vi.fn(),

@@ -131,6 +131,39 @@ describe("operation message history", () => {
     });
   });
 
+  it.each([
+    ["octavia-listener-create", "Listener", "listeners", "View listener"],
+    ["octavia-pool-create", "Pool", "pools", "View pool"],
+  ] as const)("keeps one %s outcome and only links to verified components", (kind, label, segment, actionLabel) => {
+    const item = createOperationMessage({
+      kind,
+      resourceId: "child-a",
+      loadBalancerId: "parent-a",
+      scope: baseScope,
+      name: "component-a",
+    }, 0, 1);
+    const parentHref = "/networking/load-balancers/parent-a";
+    const childHref = `${parentHref}/${segment}/child-a`;
+    const pending = addOperationMessage([], item);
+    expect(addOperationMessage(pending, item)).toBe(pending);
+    expect(operationMessageDetails(item)).toMatchObject({
+      title: `${label} creation requested`,
+      href: parentHref,
+    });
+    const [ready] = settleOperationMessage(pending, item.key, "succeeded");
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: `${label} provisioned`, href: childHref, actionLabel,
+    });
+    const [failed] = settleOperationMessage(pending, item.key, "failed");
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: `${label} creation failed`, href: childHref, actionLabel,
+    });
+    const [unverified] = settleOperationMessage(pending, item.key, "unverified");
+    expect(operationMessageDetails(unverified)).toMatchObject({
+      title: `${label} creation not verified`, href: parentHref, actionLabel: "View load balancer",
+    });
+  });
+
   it("keeps a volume and an instance with the same ID as separate operations", () => {
     const instance = launch("id-a");
     const target = { ...instance, kind: "volume-create" as const };
