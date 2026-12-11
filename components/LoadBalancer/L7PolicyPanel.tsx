@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Ellipsis, Pencil, Play, Plus, Pause, Trash2 } from "lucide-react";
 import {
   L7PolicyDialog,
@@ -66,6 +66,30 @@ export function L7PolicyPanel({
   const [target, setTarget] = useState<L7DialogTarget | null>(null);
   const [notice, setNotice] = useState("");
   const { loadBalancer, listeners, pools, l7Policies, l7Rules } = data;
+  const section = useRef<HTMLElement>(null);
+  const scrolledHash = useRef("");
+  useEffect(() => {
+    if (!listenerScoped) return;
+    const scrollToRoutingTarget = () => {
+      const { hash } = window.location;
+      if (!hash.startsWith("#l7-policy-") && !hash.startsWith("#l7-rule-")) {
+        scrolledHash.current = "";
+        return;
+      }
+      if (hash === scrolledHash.current) return;
+      const element = document.getElementById(hash.slice(1));
+      if (!element || !section.current?.contains(element)) return;
+      // The routing query can render this anchor after Next.js has handled the hash.
+      element.scrollIntoView({ block: "start", inline: "nearest" });
+      scrolledHash.current = hash;
+    };
+    const frame = window.requestAnimationFrame(scrollToRoutingTarget);
+    window.addEventListener("hashchange", scrollToRoutingTarget);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", scrollToRoutingTarget);
+    };
+  }, [listenerScoped, l7Policies, l7Rules]);
   const listenerById = new Map(
     listeners.map((listener) => [listener.id, listener]),
   );
@@ -80,7 +104,7 @@ export function L7PolicyPanel({
   };
   if (!showCreate && !l7Policies.length) return null;
   return (
-    <section className="space-y-3">
+    <section ref={section} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">L7 policies</h2>
@@ -172,7 +196,7 @@ export function L7PolicyPanel({
                 const listenerId = policy.listener_id;
                 const policyId = policy.id;
                 return (
-                  <TableRow key={policy.id}>
+                  <TableRow key={policy.id} id={`l7-policy-${policy.id}`} className="scroll-mt-24">
                     {listenerScoped ? null : (
                       <TableCell className="max-w-36 whitespace-normal wrap-anywhere">
                         {listener?.name || listenerId}
@@ -210,7 +234,8 @@ export function L7PolicyPanel({
                             return (
                               <div
                                 key={item.id}
-                                className="flex items-start justify-between gap-2"
+                                id={`l7-rule-${item.id}`}
+                                className="flex scroll-mt-24 items-start justify-between gap-2"
                               >
                                 <span className="min-w-0 wrap-anywhere">
                                   {item.type === "HOST_NAME"

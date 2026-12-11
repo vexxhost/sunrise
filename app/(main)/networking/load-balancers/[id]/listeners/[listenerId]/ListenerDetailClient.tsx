@@ -435,7 +435,7 @@ export function ListenerDetailClient({
       <TrafficStatistics stats={stats} />
 
       {showRouting ? (
-        <div id="l7-policies" className="space-y-3">
+        <div id="l7-policies" className="scroll-mt-24 space-y-3">
           {routing.isError ? (
             <MutationAlert variant="warning">
               Listener routing policies could not be refreshed.

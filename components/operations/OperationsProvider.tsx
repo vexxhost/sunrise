@@ -121,10 +121,21 @@ function OperationObserver({
           return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
         case "octavia-listener-create":
         case "octavia-pool-create":
-          return getOctaviaComponentCreateStatus(scope, message.kind, resourceId, message.loadBalancerId);
+          return getOctaviaComponentCreateStatus(scope, {
+            kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId,
+          });
         case "octavia-member-create":
         case "octavia-health-monitor-create":
-          return getOctaviaComponentCreateStatus(scope, message.kind, resourceId, message.loadBalancerId, message.poolId);
+          return getOctaviaComponentCreateStatus(scope, {
+            kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
+          });
+        case "octavia-l7-policy-create":
+        case "octavia-l7-rule-create":
+          return getOctaviaComponentCreateStatus(scope, {
+            kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId,
+            listenerId: message.listenerId,
+            ...(message.kind === "octavia-l7-rule-create" ? { policyId: message.policyId } : {}),
+          });
         default:
           return readOperationStatus[message.kind](scope, resourceId);
       }

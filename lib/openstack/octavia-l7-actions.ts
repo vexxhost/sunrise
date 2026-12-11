@@ -163,7 +163,7 @@ export async function mutateOctaviaL7Action(
   loadBalancerId: string,
   listenerId: string,
   input: OctaviaL7Mutation,
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<{ id: string } | null>> {
   const parent = idSchema.safeParse(loadBalancerId);
   const listenerRef = idSchema.safeParse(listenerId);
   const parsed = mutationSchema.safeParse(input);
@@ -442,7 +442,7 @@ export async function mutateOctaviaL7Action(
   const [method, actionLabel, successMessage] = operations[value.action];
   const isRule = value.action === "add-rule" || value.action === "edit-rule";
   const responseKey = isRule ? "rule" : "l7policy";
-  return executeOpenStackMutation<null>({
+  return executeOpenStackMutation<{ id: string } | null>({
     serviceType: "load-balancer",
     serviceName: "octavia",
     scope: active,
@@ -506,7 +506,7 @@ export async function mutateOctaviaL7Action(
         )
           throw new Error("Octavia did not return the requested header rule");
       }
-      return null;
+      return method === "POST" ? { id: resource.id } : null;
     },
   });
 }
