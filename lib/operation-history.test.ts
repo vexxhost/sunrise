@@ -242,6 +242,30 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([]);
   });
 
+  it("restores only complete Glance deletion receipts and keeps the image marker after receipt expiry", () => {
+    const { store, saveRaw } = fixture();
+    const upload = createOperationMessage({
+      kind: "glance-image-upload", scope, resourceId: vmId, name: "QA image",
+    }, now - 60, 1);
+    const batch = createOperationMessage({
+      kind: "glance-image-delete", scope, resourceId: vmId, name: "Bulk image deletion", imageIds: [vmId, otherId],
+    }, now, 2);
+    saveRaw([batch, upload]);
+    const restored = store().getSnapshot();
+    expect(restored).toEqual([batch, { ...upload, deletedResources: ["image"] }]);
+    saveRaw([restored[1]]);
+    expect(store().getSnapshot()).toEqual([restored[1]]);
+    for (const receipt of [
+      { ...batch, imageIds: [] },
+      { ...batch, imageIds: [otherId] },
+      { ...batch, imageIds: [vmId, vmId.toUpperCase()] },
+      { ...batch, state: "unverified" },
+    ]) {
+      saveRaw([receipt, upload]);
+      expect(store().getSnapshot()).toEqual([upload]);
+    }
+  });
+
   it.each(["single", "batch"] as const)("restores Nova %s termination evidence and retains the stale-link marker", (kind) => {
     const { store, saveRaw } = fixture();
     const request = { scope, name: "QA instance", resourceId: vmId };

@@ -12,6 +12,7 @@ import {
 } from "@/lib/operation-messages";
 import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
 import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
+import { glanceDeletedImageIds } from "@/lib/openstack/glance-image-deletion";
 import {
   novaLaunchBatchSize,
   novaLaunchReservationId,
@@ -73,6 +74,9 @@ const storedMessage = z.discriminatedUnion("kind", [
     targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
+  message.extend({
+    kind: z.literal("glance-image-delete"), imageIds: glanceDeletedImageIds, state: z.literal("succeeded"),
+  }),
   message.extend({ kind: z.literal("volume-snapshot-delete-batch"), targets: volumeSnapshotDeleteBatchTargets }),
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
@@ -149,6 +153,7 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
     if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
       continue;
     if (entry.permanentlyDeleted && entry.state !== "succeeded") continue;
+    if (entry.kind === "glance-image-delete" && entry.resourceId !== entry.imageIds[0]) continue;
     if (entry.kind === "instance-lifecycle-batch") {
       const { action, targets } = entry;
       if (targets.some(({ outcome, permanentlyDeleted }) =>

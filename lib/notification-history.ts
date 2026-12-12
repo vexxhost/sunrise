@@ -55,6 +55,7 @@ export function filterNotificationHistory(
     const text = [
       details.title, message.name, details.serviceName, notificationOutcomeLabels[message.state],
       details.reason, details.deletedResource?.label, message.resourceId, message.requestId,
+      ...(message.kind === "glance-image-delete" ? message.imageIds : []),
     ].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   });

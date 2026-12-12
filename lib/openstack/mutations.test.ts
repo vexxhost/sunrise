@@ -299,6 +299,9 @@ describe("OpenStack mutation executor", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       Response.json({ unexpected: true }, { status: 202 }),
     );
+    const transform = vi.fn(() => {
+      throw new TypeError("missing server payload");
+    });
 
     const result = await executeOpenStackMutation({
       actionLabel: "launch an instance",
@@ -309,15 +312,14 @@ describe("OpenStack mutation executor", () => {
       serviceName: "nova",
       serviceType: "compute",
       successMessage: "Instance api is being created.",
-      transform: () => {
-        throw new TypeError("missing server payload");
-      },
+      transform,
     });
 
     expect(result).toMatchObject({
       ok: false,
       error: { code: "invalid-response", retryable: true },
     });
+    expect(transform).toHaveBeenCalledExactlyOnceWith({ unexpected: true }, 202);
     const metrics = await metricsRegistry()!.metrics();
     expect(metrics).toContain(
       'sunrise_openstack_requests_total{method="POST",outcome="payload_error",service_type="compute",status_code="202"} 1',

@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -24,7 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { deleteImageAction, updateImageAction } from "@/lib/openstack/glance-actions";
-import { retainFailedTargets } from "@/lib/mutations";
+import { MAX_GLANCE_DELETE_BATCH_SIZE, summarizeGlanceImageDeletion } from "@/lib/openstack/glance-image-deletion";
 import type { Image, ImageVisibility } from "@/types/openstack";
 
 export type ImageMutationKind = "delete" | "edit";
@@ -54,6 +55,7 @@ export function ImageMutationDialog({
   projectId,
   regionId,
 }: ImageMutationDialogProps) {
+  const { registerOperation } = useOperations();
   const image = images[0];
   const [name, setName] = useState(image?.name || "");
   const [visibility, setVisibility] = useState<ImageVisibility>(
@@ -67,6 +69,7 @@ export function ImageMutationDialog({
   const [deleteTargets, setDeleteTargets] = useState(images);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const limitExceeded = deleteTargets.length > MAX_GLANCE_DELETE_BATCH_SIZE;
 
   if (!image) return null;
   const close = () => {
@@ -75,25 +78,25 @@ export function ImageMutationDialog({
   };
 
   const runDelete = () => {
-    if (!projectId || !regionId) return;
+    if (isPending || limitExceeded || !deleteTargets.length || !projectId || !regionId) return;
+    const scope = { projectId, regionId };
     startTransition(async () => {
-      const results = await Promise.all(
+      setError(null);
+      const results = await Promise.allSettled(
         deleteTargets.map((selected) =>
-          deleteImageAction({ projectId, regionId }, selected.id),
+          deleteImageAction(scope, selected.id),
         ),
       );
-      const failedTargets = retainFailedTargets(deleteTargets, results);
-      const failures = results.flatMap((result) =>
-        result.ok ? [] : [result.error.message],
-      );
-      if (failures.length) {
-        const deletedCount = deleteTargets.length - failedTargets.length;
-        setDeleteTargets(failedTargets);
+      const { failed, notification } = summarizeGlanceImageDeletion(scope, deleteTargets, results);
+      if (notification) registerOperation(notification);
+      if (failed.length) {
+        const deletedCount = deleteTargets.length - failed.length;
+        setDeleteTargets(failed.map(({ target }) => target));
         void onComplete();
         setError(
           deletedCount > 0
-            ? `${deletedCount} ${deletedCount === 1 ? "image was" : "images were"} deleted. ${failures[0]} Retry to delete only the remaining ${failedTargets.length}.`
-            : failures[0],
+            ? `${deletedCount} ${deletedCount === 1 ? "image was" : "images were"} deleted. ${failed[0].message} Only the remaining ${failed.length} can be retried.`
+            : failed[0].message,
         );
         return;
       }
@@ -109,11 +112,12 @@ export function ImageMutationDialog({
         open
         onOpenChange={(open) => !open && close()}
         title="Delete images?"
-        description="This permanently removes the selected image records and their stored data. Protected images must be unprotected first."
+        description="This permanently removes the selected images from Glance. Protected images must be unprotected first."
         confirmLabel="Delete images"
         pendingLabel="Deleting"
         pending={isPending}
-        error={error}
+        confirmDisabled={limitExceeded || !deleteTargets.length}
+        error={limitExceeded ? `Select up to ${MAX_GLANCE_DELETE_BATCH_SIZE} images per deletion.` : error}
         variant="destructive"
         onConfirm={runDelete}
       >

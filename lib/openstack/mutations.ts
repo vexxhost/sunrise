@@ -44,7 +44,7 @@ type OpenStackMutationOptions<T> = {
   serviceName: string;
   serviceType: string;
   successMessage: string;
-  transform?: (payload: unknown) => T;
+  transform?: (payload: unknown, status: number) => T;
   endpointOverride?: string;
   requireRegion?: boolean;
 } & (
@@ -280,7 +280,7 @@ export async function executeOpenStackMutation<T = null>({
 
   let data: T;
   try {
-    data = transform ? transform(payload) : (payload as T);
+    data = transform ? transform(payload, response.status) : (payload as T);
   } catch (error) {
     observeOpenStackRequest({
       durationSeconds: elapsedSeconds(startedAt),
@@ -302,7 +302,7 @@ export async function executeOpenStackMutation<T = null>({
       {
         code: "invalid-response",
         message:
-          "The action completed, but the service returned an unexpected response. Refresh before continuing.",
+          "The service returned an unexpected response. Refresh before continuing.",
         requestId: upstreamRequestId,
         retryable: true,
       },

@@ -14,6 +14,7 @@ import type {
   ImageVisibility,
 } from "@/types/openstack";
 import { z } from "zod";
+import { glanceDeleteImageId } from "./glance-image-deletion";
 
 const SERVICE = { serviceType: "image", serviceName: "glance" } as const;
 const resourceIdSchema = z.string().trim().min(1).max(255);
@@ -148,8 +149,8 @@ export async function updateImageAction(
 export async function deleteImageAction(
   scope: MutationScope,
   id: string,
-): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
+): Promise<MutationResult<{ id: string }>> {
+  const parsedId = parseInput(glanceDeleteImageId, id, scope);
   if (!parsedId.ok) return parsedId.result;
 
   return executeOpenStackMutation({
@@ -165,5 +166,9 @@ export async function deleteImageAction(
       `/compute/images/${parsedId.value}`,
     ],
     successMessage: "Image deleted.",
+    transform: (_payload, status) => {
+      if (status !== 204) throw new Error("Glance did not confirm image deletion");
+      return { id: parsedId.value };
+    },
   });
 }

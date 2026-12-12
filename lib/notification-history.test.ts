@@ -6,6 +6,7 @@ import {
   type NotificationHistoryRow,
 } from "./notification-history";
 import {
+  addOperationMessage,
   createOperationMessage,
   settleOperationMessage,
   updateOperationBatch,
@@ -207,6 +208,43 @@ describe("notification history view", () => {
     expect(new URL(details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(hard.key);
     expect(notificationHistoryRows([old, recoverable, { ...deleted, dismissed: true }])[0].details).toMatchObject({
       href: "/compute/instances", actionLabel: "View instances",
+    });
+  });
+
+  it("retargets only confirmed Glance images in the active scope and preserves Nova Activity links", () => {
+    const request = { kind: "glance-image-upload" as const, scope, name: "Same image name" };
+    const upload = createOperationMessage({ ...request, resourceId: "image-a" }, 1_000, 1);
+    const other = createOperationMessage({ ...request, resourceId: "image-b" }, 1_000, 2);
+    const foreign = createOperationMessage({
+      ...request, resourceId: "image-a", scope: { ...scope, projectId: "project-b" },
+    }, 1_000, 3);
+    const independent = createOperationMessage({ ...request, resourceId: "image-c" }, 1_000, 4);
+    const source = createOperationMessage({
+      kind: "instance-snapshot-create", scope, resourceId: "image-b", instanceId: "vm-a",
+      bootVolumeId: null, name: "Snapshot image",
+    }, 1_500, 5);
+    const [snapshot] = settleOperationMessage([source], source.key, "succeeded", 2_000);
+    const [pendingIssue] = settleOperationMessage([source], source.key, "failed", 2_000);
+    const batch = createOperationMessage({
+      kind: "glance-image-delete", scope, name: "Bulk image deletion", resourceId: "image-a", imageIds: ["image-a", "image-b"],
+    }, 3_000, 6);
+    const rows = notificationHistoryRows(addOperationMessage([upload, other, foreign, independent, snapshot, pendingIssue], batch));
+    const [deleted, old, second, untouchedScope, untouchedImage, snap, issue] = rows;
+    expect(deleted).toMatchObject({
+      message: { state: "succeeded", completedAt: 3_000 },
+      details: { title: "2 images deleted", href: "/compute/images", actionLabel: "View images" },
+    });
+    expect(old.message.completedAt).toBe(1_000);
+    for (const item of [old, second, snap]) {
+      expect(item.details).toMatchObject({ deletedResource: { label: "Resource deleted" }, actionLabel: "View deletion" });
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
+    }
+    expect(untouchedScope.details.href).toBe("/compute/images/image-a");
+    expect(untouchedImage.details.href).toBe("/compute/images/image-c");
+    expect(issue.details.href).toBe("/compute/instances/vm-a/action-log");
+    expect(keys(filterNotificationHistory([deleted], { ...defaults, query: "image-b" }))).toEqual([batch.key]);
+    expect(notificationHistoryRows([old.message, { ...batch, dismissed: true }])[0].details).toMatchObject({
+      href: "/compute/images", actionLabel: "View images",
     });
   });
 
