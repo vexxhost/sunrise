@@ -665,6 +665,7 @@ describe("Octavia L7 pool routing", () => {
         path: policyPath + "/rules/" + ruleId,
       }),
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: ruleId });
     mocks.getOctaviaListenerL7Policy.mockResolvedValueOnce({
       ...policy,
       rules: [],
@@ -677,6 +678,7 @@ describe("Octavia L7 pool routing", () => {
         path: policyPath,
       }),
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[1][0].transform(undefined, 204)).toEqual({ id: policyId });
   });
 
   it.each([
@@ -746,6 +748,7 @@ describe("Octavia L7 pool routing", () => {
         path: policyPath,
       }),
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: policyId });
   });
 
   it("rejects recovery when the policy or confirmed rule changed or is pending", async () => {

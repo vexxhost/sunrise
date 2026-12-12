@@ -458,7 +458,8 @@ export async function mutateOctaviaL7Action(
       "/quotas",
     ],
     transform: (payload) => {
-      if (method === "DELETE") return null;
+      if (value.action === "delete-rule") return { id: value.sourceRule.id };
+      if (value.action === "delete-policy" || value.action === "delete-failed-policy") return { id: value.policyId };
       const response = z
         .object({
           [responseKey]: z.object({

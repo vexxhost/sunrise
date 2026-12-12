@@ -243,11 +243,13 @@ function OperationObserver({
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
           });
         case "octavia-l7-policy-create":
+        case "octavia-l7-policy-delete":
         case "octavia-l7-rule-create":
+        case "octavia-l7-rule-delete":
           return getOctaviaComponentStatus(scope, {
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId,
             listenerId: message.listenerId,
-            ...(message.kind === "octavia-l7-rule-create" ? { policyId: message.policyId } : {}),
+            ...("policyId" in message ? { policyId: message.policyId } : {}),
           });
         default:
           return readOperationStatus[message.kind](scope, resourceId);

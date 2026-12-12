@@ -46,6 +46,37 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it.each(["l7-policy", "l7-rule"] as const)("restores a pending %s deletion and persists its marker", (resource) => {
+    const { store } = fixture();
+    const listenerId = "8d0293f8-e70e-41c5-8742-1061c15f01dd";
+    const policyId = "65c130a0-3624-440e-ad93-b6ef2a2dae3c";
+    const target = { scope, name: "Routing", resourceId: otherId, loadBalancerId: vmId, listenerId };
+    const creation = createOperationMessage(resource === "l7-rule"
+      ? { ...target, kind: "octavia-l7-rule-create", policyId }
+      : { ...target, kind: "octavia-l7-policy-create" }, now - 60_000, 1);
+    const receipt = { ...target, requestId: "req-routing-delete" };
+    const deletion = createOperationMessage(resource === "l7-rule"
+      ? { ...receipt, kind: "octavia-l7-rule-delete", policyId }
+      : { ...receipt, kind: "octavia-l7-policy-delete" }, now, 2);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30_000);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => [deletion, ready]);
+    disconnect();
+
+    const resumed = store();
+    const disconnectResumed = resumed.connect();
+    expect(resumed.getSnapshot()[0]).toMatchObject({ ...deletion, state: "pending" });
+    resumed.update((messages) => settleOperationMessage(messages, deletion.key, "succeeded", now + 1));
+    resumed.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), deletion.key));
+    disconnectResumed();
+    const rows = notificationHistoryRows(store(sessionKey, now + 1).getSnapshot());
+    expect(rows[0].message).toMatchObject({ key: deletion.key, dismissed: true });
+    expect(rows[1].message.deletedResources).toEqual([`octavia-${resource}`]);
+    const section = resource === "l7-rule" ? `#l7-policy-${policyId}` : "#l7-policies";
+    expect(rows[1].details.href).toBe(`/networking/load-balancers/${vmId}/listeners/${listenerId}${section}`);
+  });
+
   it.each(["member", "health-monitor"] as const)("restores the %s deletion scope and its exact child marker", (resource) => {
     const { store } = fixture();
     const poolId = "8d0293f8-e70e-41c5-8742-1061c15f01dd";

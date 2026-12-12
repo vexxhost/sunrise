@@ -398,6 +398,65 @@ describe("notification history view", () => {
     }
   });
 
+  it("retargets exact routing rule links, then prefers a later policy or listener deletion", () => {
+    const request = { name: "HTTPS routing", scope, loadBalancerId: "lb-a", listenerId: "listener-a" };
+    const listenerHref = "/networking/load-balancers/lb-a/listeners/listener-a";
+    const policyId = "policy-a";
+    const ruleTarget = { ...request, policyId, resourceId: "rule-a" };
+    const readyRule = { ...ruleTarget, kind: "octavia-l7-rule-create" } as const;
+    const readyPolicy = { ...request, kind: "octavia-l7-policy-create", resourceId: policyId } as const;
+    const previous = (request: Parameters<typeof createOperationMessage>[0], occurrence: number, outcome: "succeeded" | "failed" | "unverified" = "succeeded") => {
+      const message = createOperationMessage(request, 1_000, occurrence);
+      return settleOperationMessage([message], message.key, outcome, 2_000)[0];
+    };
+    const rule = previous(readyRule, 1);
+    const siblingRule = previous({ ...readyRule, resourceId: "rule-a-other" }, 2);
+    const policy = previous(readyPolicy, 3);
+    const otherScope = previous({ ...readyRule, scope: { ...scope, projectId: "project-b" } }, 4);
+    const otherPolicy = previous({ ...readyRule, policyId: "policy-b" }, 5);
+    const otherListener = previous({ ...readyRule, listenerId: "listener-b" }, 6);
+    const failed = previous({ ...ruleTarget, kind: "octavia-l7-rule-delete" }, 7, "failed");
+    const unknownRule = previous(readyRule, 8, "unverified");
+    const unknownPolicy = previous(readyPolicy, 9, "unverified");
+    const removeRule = createOperationMessage({ ...ruleTarget, kind: "octavia-l7-rule-delete" }, 3_000, 10);
+    const initial = [removeRule, rule, siblingRule, policy, otherScope, otherPolicy, otherListener, failed, unknownRule, unknownPolicy];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, removeRule.key, outcome, 4_000).slice(1)).toEqual(initial.slice(1));
+    }
+    const observed = settleOperationMessage(initial, removeRule.key, "succeeded", 4_000);
+    const rows = notificationHistoryRows(observed);
+    expect(rows[0].details).toMatchObject({ title: "Routing rule deleted", href: listenerHref + "#l7-policy-policy-a", actionLabel: "View policy" });
+    for (const index of [1, 7]) {
+      expect(rows[index].details).toMatchObject({ actionLabel: "View deletion", deletedResource: { label: "Routing rule removed" } });
+      expect(new URL(rows[index].details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(removeRule.key);
+    }
+    expect(rows[2].details.href).toBe(listenerHref + "#l7-rule-rule-a-other");
+    expect(rows[3].details.href).toBe(listenerHref + "#l7-policy-policy-a");
+    for (const index of [4, 5]) expect(rows[index].details.href).toBe(listenerHref + "#l7-rule-rule-a");
+    expect(rows[6].details.href).toBe(listenerHref.replace("listener-a", "listener-b") + "#l7-rule-rule-a");
+    expect(rows[8].details.href).toBe(listenerHref + "#l7-policy-policy-a");
+    expect(notificationHistoryRows([observed[1], { ...observed[0], dismissed: true }])[0].details.href)
+      .toBe(listenerHref + "#l7-policy-policy-a");
+
+    const removePolicy = createOperationMessage({ ...readyPolicy, kind: "octavia-l7-policy-delete" }, 5_000, 11);
+    const afterPolicy = settleOperationMessage([removePolicy, ...observed], removePolicy.key, "succeeded", 6_000);
+    const policyRows = notificationHistoryRows(afterPolicy);
+    expect(policyRows[0].details).toMatchObject({ title: "Routing policy deleted", href: listenerHref + "#l7-policies" });
+    for (const index of [1, 2, 3, 4, 8, 9]) {
+      expect(policyRows[index].details.deletedResource?.label).toBe("Routing policy removed");
+      expect(new URL(policyRows[index].details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(removePolicy.key);
+    }
+    for (const index of [5, 6, 7, 10]) expect(policyRows[index].details).not.toHaveProperty("deletedResource");
+    expect(notificationHistoryRows(afterPolicy.slice(1))[2].details.href).toBe(listenerHref + "#l7-policies");
+
+    const removeListener = createOperationMessage({ ...request, resourceId: request.listenerId, kind: "octavia-listener-delete" }, 7_000, 12);
+    const afterListener = settleOperationMessage([removeListener, ...afterPolicy], removeListener.key, "succeeded", 8_000);
+    for (const row of notificationHistoryRows(afterListener).slice(1, 4)) {
+      expect(row.details.deletedResource?.label).toBe("Listener removed");
+      expect(new URL(row.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(removeListener.key);
+    }
+  });
+
   it("retargets only owned DNS zone links and leaves import history and shared-zone access alone", () => {
     const request = { scope, resourceId: "zone-a", name: "example.test." };
     const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, 1_000, 1);
