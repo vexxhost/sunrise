@@ -17,7 +17,7 @@ import { useCloudContext } from "@/components/cloud/CloudContext";
 import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
 import {
-  shareAccessRulesQueryOptions, shareQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
+  shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
 import { snapshotsQueryOptions } from "@/hooks/queries/useVolumes";
 import { globalSearchIndexKey } from "@/lib/global-search";
@@ -63,6 +63,7 @@ import {
   getDesignateZoneImportStatusAction,
 } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
+import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
@@ -83,6 +84,7 @@ const readOperationStatus = {
   "dns-zone-create": getDesignateZoneCreateStatusAction,
   "dns-zone-import": getDesignateZoneImportStatusAction,
   "manila-share-create": getManilaShareCreateStatus,
+  "share-delete": getManilaShareDeleteStatus,
 };
 
 const OperationsContext = createContext<{
@@ -430,6 +432,13 @@ export function OperationsProvider({
         const { shareId } = message;
         void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
         void queryClient.invalidateQueries({ queryKey: shareAccessRulesQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
+      }
+      if (message.kind === "share-delete" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        void queryClient.invalidateQueries({ queryKey: sharesQueryOptions(regionId, projectId).queryKey });
+        void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, message.resourceId).queryKey });
+        if (outcome === "succeeded")
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
       }
       if (message.kind === "dns-recordset-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
