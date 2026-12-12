@@ -27,7 +27,7 @@ import {
 } from "@/lib/openstack/designate-recordset-input";
 import {
   recordsetProvisioningTarget,
-  type RecordsetProvisioningReceipt,
+  type RecordsetMutationReceipt,
 } from "@/lib/openstack/designate-recordset-receipts";
 import {
   canChangePrimaryZone,
@@ -1099,7 +1099,7 @@ export async function mutateDesignateRecordset(
       recordset: DesignateRecordset,
     ) => Promise<MutationFailure | null>;
   } = {},
-): Promise<MutationResult<RecordsetProvisioningReceipt | null>> {
+): Promise<MutationResult<RecordsetMutationReceipt | null>> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = {
@@ -1132,6 +1132,7 @@ export async function mutateDesignateRecordset(
   let connection;
   let body: Record<string, unknown> | undefined;
   let previousVersion: number | null | undefined;
+  let original: Pick<DesignateRecordset, "name" | "type"> | undefined;
   try {
     connection = await resolveDesignate(active);
     const zone =
@@ -1160,6 +1161,7 @@ export async function mutateDesignateRecordset(
       body = { ...settings, name: fqdn, type, records: normalized };
     } else {
       const recordset = recordsetSchema.parse(await connection.read(path));
+      original = recordset;
       previousVersion = recordset.version;
       if (
         recordset.id !== value.recordsetId ||
@@ -1211,7 +1213,7 @@ export async function mutateDesignateRecordset(
     return designatePreflightFailure(error, actionLabel, active);
   }
 
-  const result = await executeOpenStackMutation<RecordsetProvisioningReceipt | null>({
+  const result = await executeOpenStackMutation<RecordsetMutationReceipt | null>({
     ...service,
     scope: active,
     method,
@@ -1223,12 +1225,19 @@ export async function mutateDesignateRecordset(
     invalidates: [
       `/dns/${zoneAccess === "shared" ? "shared-zones" : "zones"}/${parent.data}`,
     ],
-    transform: (payload) => {
-      if (value.operation === "delete") return null;
+    transform: (payload, status) => {
       const record = recordsetProvisioningSchema.safeParse(payload).data;
       if (!record || record.zone_id !== parent.data ||
           normalizeProjectId(record.project_id) !== normalizeProjectId(active.projectId))
         return null;
+      if (value.operation === "delete") {
+        // Designate returns the removed storage record with DNS publication still pending.
+        if (status !== 202 || record.action !== "DELETE" || record.status !== "PENDING" ||
+            record.id !== value.recordsetId || !original ||
+            record.name.toLowerCase() !== original.name.toLowerCase() || record.type !== original.type ||
+            (previousVersion != null && record.version < previousVersion)) return null;
+        return { recordsetId: record.id, name: record.name, zoneId: parent.data, zoneAccess, operation: "delete" };
+      }
       if (value.operation === "create"
         ? record.name.toLowerCase() !== body?.name || record.type !== body?.type
         : record.id !== value.recordsetId || (previousVersion != null && record.version <= previousVersion))

@@ -1574,6 +1574,25 @@ describe("Designate project reads", () => {
     expect(transform({ ...ownedRecord, id: secondId, version: 4 })).toBeNull();
   });
 
+  it("extracts a scoped removal receipt only from the exact Designate 202 response", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone).mockResolvedValueOnce(ownedRecord);
+    await mutateDesignateRecordset(scope, firstId, { operation: "delete", recordsetId: recordId, version: 3 });
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    const accepted = { ...ownedRecord, status: "PENDING", action: "DELETE", version: 4, records: ["private-record"] };
+    expect(transform(accepted, 202)).toEqual({
+      recordsetId: recordId, name: ownedRecord.name, zoneId: firstId, zoneAccess: "owned", operation: "delete",
+    });
+    expect(transform(accepted, 204)).toBeNull();
+    expect(transform(null, 202)).toBeNull();
+    for (const changes of [
+      { id: secondId }, { zone_id: secondId }, { project_id: null }, { project_id: "another-project" },
+      { name: "replacement.example.test." }, { type: "TXT" }, { version: 2 },
+      { action: "NONE" }, { status: "ERROR" },
+    ]) {
+      expect(transform({ ...accepted, ...changes }, 202)).toBeNull();
+    }
+  });
+
   const receipt = { zoneId: firstId, zoneAccess: "owned", recordsetId: recordId, version: 3 };
   it.each([
     ["create", 3, "PENDING", "CREATE", "pending"],

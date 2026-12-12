@@ -1,7 +1,7 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
-import type { RecordsetProvisioningReceipt } from "@/lib/openstack/designate-recordset-receipts";
+import type { RecordsetProvisioningReceipt, RecordsetRemovalReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
@@ -165,7 +165,7 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
 }
 
 type AcknowledgedOperationKind =
-  "s3-bucket-create" | "s3-upload" | "glance-image-upload" | "glance-image-delete";
+  "s3-bucket-create" | "s3-upload" | "glance-image-upload" | "glance-image-delete" | "dns-recordset-delete";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
@@ -209,6 +209,7 @@ export type OperationRequest = {
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
   | ({ kind: "dns-recordset-change" } & Omit<RecordsetProvisioningReceipt, "recordsetId" | "name">)
+  | ({ kind: "dns-recordset-delete" } & Pick<RecordsetRemovalReceipt, "zoneId" | "zoneAccess">)
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
   | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
@@ -273,7 +274,8 @@ export function isObservedOperation(
     request.kind !== "s3-bucket-create" &&
     request.kind !== "s3-upload" &&
     request.kind !== "glance-image-upload" &&
-    request.kind !== "glance-image-delete"
+    request.kind !== "glance-image-delete" &&
+    request.kind !== "dns-recordset-delete"
   );
 }
 
@@ -331,7 +333,7 @@ export function messagesForScope(
 }
 
 export const deletionResourceKinds = [
-  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone",
+  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset",
   "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor", "octavia-l7-policy", "octavia-l7-rule",
 ] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
@@ -346,7 +348,12 @@ type OctaviaChildDeletionTarget =
   | OctaviaBackendDeletionTarget | OctaviaRoutingDeletionTarget;
 type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
+  | ({ kind: "dns-recordset"; id: string } & Pick<RecordsetRemovalReceipt, "zoneId" | "zoneAccess">)
   | OctaviaChildDeletionTarget;
+
+function dnsRecordsetTarget(message: Extract<OperationMessage, { kind: "dns-recordset-change" | "dns-recordset-delete" }>) {
+  return { kind: "dns-recordset", id: message.resourceId, zoneId: message.zoneId, zoneAccess: message.zoneAccess } as const;
+}
 
 function octaviaBackendLink({ kind, id, loadBalancerId, poolId }: OctaviaBackendDeletionTarget) {
   const member = kind === "octavia-member";
@@ -431,7 +438,10 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     case "dns-zone-export":
       return [{ kind: "dns-zone", id: message.zoneId }];
     case "dns-recordset-change":
-      return message.zoneAccess === "owned" ? [{ kind: "dns-zone", id: message.zoneId }] : [];
+    case "dns-recordset-delete": {
+      const parents: DeletionTarget[] = message.zoneAccess === "owned" ? [{ kind: "dns-zone", id: message.zoneId }] : [];
+      return message.kind === "dns-recordset-change" ? [...parents, dnsRecordsetTarget(message)] : parents;
+    }
     case "load-balancer-delete":
       return message.state === "failed" ? [{ kind: "load-balancer", id }] : [];
     case "octavia-listener-create":
@@ -516,6 +526,9 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
 }
 
 function deletionKey(scope: OperationScope, target: DeletionTarget) {
+  if (target.kind === "dns-recordset") {
+    return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(), target.zoneId.toLowerCase(), target.zoneAccess]);
+  }
   const parentId = "sourceId" in target ? target.sourceId : "loadBalancerId" in target ? target.loadBalancerId : undefined;
   return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(),
     ...(parentId ? [parentId.toLowerCase()] : []),
@@ -551,6 +564,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
       })] : [];
     case "dns-zone-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "dns-zone", id })] : [];
+    case "dns-recordset-delete":
+      return state === "succeeded" ? [deletionKey(scope, dnsRecordsetTarget(message))] : [];
     case "glance-image-delete":
       return state === "succeeded" ? message.imageIds.map((id) => deletionKey(scope, { kind: "image", id })) : [];
     case "instance-delete":
@@ -607,6 +622,15 @@ export function addOperationMessage(
   message: OperationMessage,
 ) {
   if (messages.some(({ key }) => key === message.key)) return messages;
+  if (message.kind === "dns-recordset-delete" && message.state === "succeeded") {
+    const removed = deletionKey(message.scope, dnsRecordsetTarget(message));
+    const history = messages.map((entry): OperationMessage =>
+      entry.kind === "dns-recordset-change" && entry.state === "pending" &&
+        deletionKey(entry.scope, dnsRecordsetTarget(entry)) === removed
+        ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
+        : entry);
+    return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
+  }
   const canReplace = isResize(message) || message.kind === "share-access-change" || message.kind === "dns-recordset-change";
   const history = canReplace
     ? messages.map((entry): OperationMessage =>
@@ -744,6 +768,9 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
   // Match the link itself: some receipts can link to an independently surviving resource.
   const target = potentialDeletionLinks(message).find((target) => {
     if (!message.deletedResources?.includes(target.kind)) return false;
+    if (target.kind === "dns-recordset") {
+      return details.href === zoneRecordsetsHref(target.zoneId, target.id, target.zoneAccess);
+    }
     if ("loadBalancerId" in target) {
       const { detailHref } = octaviaChildLink(target);
       // Rules share the listener URL with their policy but use a different fragment.
@@ -762,6 +789,14 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
   });
   if (!target) return details;
+  if (target.kind === "dns-recordset") {
+    return {
+      ...details,
+      href: zoneRecordsetsHref(target.zoneId, undefined, target.zoneAccess),
+      actionLabel: "View zone recordsets",
+      deletedResource: { key: deletionKey(message.scope, target), label: "Recordset removed" },
+    };
+  }
   if ("loadBalancerId" in target) {
     const { href, actionLabel, label } = octaviaChildLink(target);
     return {
@@ -917,6 +952,15 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.dns,
       href: success ? `${zoneHref}?${new URLSearchParams({ export: resourceId })}` : zoneHref,
       actionLabel: success ? "Open export" : "View zone",
+    };
+  }
+  if (kind === "dns-recordset-delete") {
+    return {
+      title: "Recordset removed from Designate",
+      serviceName: notificationServiceNames.dns,
+      href: zoneRecordsetsHref(message.zoneId, undefined, message.zoneAccess),
+      actionLabel: "View zone recordsets",
+      reason: "DNS propagation is not verified.",
     };
   }
   if (kind === "dns-recordset-change") {
