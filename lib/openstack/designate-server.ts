@@ -26,6 +26,10 @@ import {
   resolveRecordsetName,
 } from "@/lib/openstack/designate-recordset-input";
 import {
+  recordsetProvisioningTarget,
+  type RecordsetProvisioningReceipt,
+} from "@/lib/openstack/designate-recordset-receipts";
+import {
   canChangePrimaryZone,
   canDeleteZone,
   canRefreshSecondaryZone,
@@ -124,6 +128,10 @@ const recordsetSchema = z.object({
   version: z.number().int().nonnegative().nullish(),
   managed: z.boolean().nullish(),
 });
+const recordsetProvisioningSchema = recordsetSchema.pick({
+  id: true, zone_id: true, project_id: true, name: true, type: true, status: true, action: true,
+}).extend({ version: recordsetProvisioningTarget.shape.version });
+const recordsetStatusReceipt = recordsetProvisioningTarget.extend({ recordsetId: uuid });
 
 export type DesignateZone = z.output<typeof zoneSchema>;
 export type DesignateRecordset = z.output<typeof recordsetSchema>;
@@ -482,6 +490,54 @@ export async function getDesignateZoneCreateStatus(
       },
       active,
     );
+  }
+}
+
+export async function getDesignateRecordsetStatus(
+  scope: Scope,
+  input: unknown,
+): Promise<MutationResult<OperationObservation>> {
+  const parsed = recordsetStatusReceipt.safeParse(input);
+  if (!parsed.success) return mutationFailure({
+    code: "validation-failed", message: "Invalid recordset change receipt.", retryable: false,
+  }, scope);
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = { ...guarded.context.scope, regionId: guarded.context.scope.regionId! };
+  if (!isServiceEnabled(getServicePolicy(), "dns", active.regionId)) return mutationFailure({
+    code: "service-unavailable", message: "DNS is unavailable.", retryable: false,
+  }, active);
+
+  const { zoneId, zoneAccess, recordsetId, version, operation } = parsed.data;
+  const notVerified = () => mutationFailure({
+    code: "not-found", message: "Could not match this recordset change.", retryable: false,
+  }, active);
+  try {
+    const { read } = await resolveDesignate(active);
+    if (zoneAccess === "shared") await readIncomingZone(read, active, zoneId);
+    else await readOwnedZone(read, active, zoneId);
+    const record = recordsetProvisioningSchema.safeParse(
+      await read(`/v2/zones/${zoneId}/recordsets/${recordsetId}`),
+    ).data;
+    if (!record || record.id !== recordsetId || record.zone_id !== zoneId ||
+        normalizeProjectId(record.project_id) !== normalizeProjectId(active.projectId) ||
+        record.version > version || record.action === "DELETE")
+      return notVerified();
+
+    let data: OperationObservation = "pending";
+    if (record.version === version) {
+      if (record.status === "ACTIVE" && record.action === "NONE") data = "succeeded";
+      if (record.status === "ERROR" && record.action === operation.toUpperCase()) data = "failed";
+    }
+    return mutationSuccess({ data, scope: active, message: "DNS recordset status checked." });
+  } catch (error) {
+    unstable_rethrow(error);
+    const forbidden = error instanceof OpenStackRequestError && error.status === 403;
+    return mutationFailure({
+      code: forbidden ? "permission-denied" : "service-unavailable",
+      message: "Could not verify DNS recordset status.",
+      retryable: !forbidden,
+    }, active);
   }
 }
 
@@ -997,7 +1053,7 @@ export async function mutateDesignateRecordset(
       recordset: DesignateRecordset,
     ) => Promise<MutationFailure | null>;
   } = {},
-): Promise<MutationResult<null>> {
+): Promise<MutationResult<RecordsetProvisioningReceipt | null>> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = {
@@ -1029,6 +1085,7 @@ export async function mutateDesignateRecordset(
       : `${zonePath}/${value.recordsetId}`;
   let connection;
   let body: Record<string, unknown> | undefined;
+  let previousVersion: number | null | undefined;
   try {
     connection = await resolveDesignate(active);
     const zone =
@@ -1057,6 +1114,7 @@ export async function mutateDesignateRecordset(
       body = { ...settings, name: fqdn, type, records: normalized };
     } else {
       const recordset = recordsetSchema.parse(await connection.read(path));
+      previousVersion = recordset.version;
       if (
         recordset.id !== value.recordsetId ||
         recordset.zone_id !== parent.data ||
@@ -1107,7 +1165,7 @@ export async function mutateDesignateRecordset(
     return designatePreflightFailure(error, actionLabel, active);
   }
 
-  const result = await executeOpenStackMutation({
+  const result = await executeOpenStackMutation<RecordsetProvisioningReceipt | null>({
     ...service,
     scope: active,
     method,
@@ -1119,7 +1177,21 @@ export async function mutateDesignateRecordset(
     invalidates: [
       `/dns/${zoneAccess === "shared" ? "shared-zones" : "zones"}/${parent.data}`,
     ],
-    transform: () => null,
+    transform: (payload) => {
+      if (value.operation === "delete") return null;
+      const record = recordsetProvisioningSchema.safeParse(payload).data;
+      if (!record || record.zone_id !== parent.data ||
+          normalizeProjectId(record.project_id) !== normalizeProjectId(active.projectId))
+        return null;
+      if (value.operation === "create"
+        ? record.name.toLowerCase() !== body?.name || record.type !== body?.type
+        : record.id !== value.recordsetId || (previousVersion != null && record.version <= previousVersion))
+        return null;
+      return {
+        recordsetId: record.id, name: record.name, zoneId: parent.data, zoneAccess,
+        operation: value.operation, version: record.version,
+      };
+    },
   });
   if (
     value.operation !== "create" &&

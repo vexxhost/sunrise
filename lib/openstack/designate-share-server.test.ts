@@ -30,6 +30,7 @@ import {
 } from "./designate-share-server";
 import {
   DesignateRecordsetCursorError,
+  getDesignateRecordsetStatus,
   getIncomingDesignateZone,
   listDesignateRecordsets,
   listIncomingDesignateZoneRecordsets,
@@ -315,6 +316,23 @@ describe("incoming Designate zone shares", () => {
     expect(mocks.read).toHaveBeenCalledWith(
       expect.objectContaining({ path: verifyPath }),
     );
+  });
+
+  it("tracks the recipient's recordset only while the zone is shared to that recipient", async () => {
+    const receipt = { zoneId, zoneAccess: "shared", recordsetId, version: 1, operation: "create" };
+    mockVerifiedZone();
+    mocks.read.mockResolvedValueOnce(recordset);
+    await expect(getDesignateRecordsetStatus(recipient, receipt)).resolves.toMatchObject({
+      ok: true, data: "succeeded",
+    });
+    expect(mocks.read).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: verifyPath }));
+    expect(mocks.read).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      path: `/zones/${zoneId}/recordsets/${recordsetId}`,
+    }));
+
+    mocks.read.mockClear().mockResolvedValueOnce(sharedZone).mockResolvedValueOnce({ shared_zones: [] });
+    await expect(getDesignateRecordsetStatus(recipient, receipt)).resolves.toMatchObject({ ok: false });
+    expect(mocks.read).toHaveBeenCalledTimes(2);
   });
 
   it("returns the summary without private attributes on the recipient route", async () => {

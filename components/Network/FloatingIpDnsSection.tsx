@@ -6,6 +6,7 @@ import { Plus, RefreshCw } from "lucide-react";
 import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
 import { DesignateRecordsetActions } from "@/components/Dns/DesignateRecordsetActions";
+import { useRecordsetOperation } from "@/components/Dns/useRecordsetOperation";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
@@ -227,6 +228,7 @@ function CreateRecordDialog({
   instance?: FloatingIpInstanceBinding;
   onChanged: (zoneId: string) => void;
 }) {
+  const trackRecordset = useRecordsetOperation();
   const formId = useId();
   const [open, setOpen] = useState(false);
   const [zoneId, setZoneId] = useState("");
@@ -299,6 +301,7 @@ function CreateRecordDialog({
                   setError(result.error.message);
                   return;
                 }
+                trackRecordset(result);
                 setOpen(false);
                 onChanged(zoneId);
               } catch {

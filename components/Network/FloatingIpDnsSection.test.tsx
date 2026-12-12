@@ -13,6 +13,9 @@ vi.mock("@/lib/openstack/floating-ip-dns-actions", () => ({
 vi.mock("@/components/Dns/DesignateRecordsetActions", () => ({
   DesignateRecordsetActions: () => <span>Recordset edit and delete</span>,
 }));
+vi.mock("@/components/Dns/useRecordsetOperation", () => ({
+  useRecordsetOperation: () => vi.fn(),
+}));
 
 import { FloatingIpDnsSection, useFloatingIpDns } from "./FloatingIpDnsSection";
 

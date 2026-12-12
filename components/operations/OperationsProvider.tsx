@@ -51,6 +51,7 @@ import {
 import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
 import {
+  getDesignateRecordsetStatusAction,
   getDesignateZoneCreateStatusAction,
   getDesignateZoneExportStatusAction,
   getDesignateZoneImportStatusAction,
@@ -188,6 +189,11 @@ function OperationObserver({
           return getManilaShareAccessStatus(scope, { action: message.action, shareId: message.shareId, ruleId: resourceId });
         case "dns-zone-export":
           return getDesignateZoneExportStatusAction(scope, message.zoneId, resourceId);
+        case "dns-recordset-change":
+          return getDesignateRecordsetStatusAction(scope, {
+            zoneId: message.zoneId, zoneAccess: message.zoneAccess, recordsetId: resourceId,
+            operation: message.operation, version: message.version,
+          });
         case "magnum-cluster-create":
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId });
         case "magnum-node-group-create":
@@ -400,6 +406,14 @@ export function OperationsProvider({
         const { shareId } = message;
         void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
         void queryClient.invalidateQueries({ queryKey: shareAccessRulesQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
+      }
+      if (message.kind === "dns-recordset-change" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const { zoneId, zoneAccess } = message;
+        const zones = zoneAccess === "shared" ? "shared-zones" : "zones";
+        void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "designate", zones, zoneId, "recordsets"], exact: true });
+        if (zoneAccess === "owned")
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "floating-ip-dns"] });
       }
       if (isInstanceLifecycleKind(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

@@ -18,6 +18,7 @@ import {
   mutateDesignateZoneShare,
 } from "@/lib/openstack/designate-share-server";
 import {
+  getDesignateRecordsetStatus,
   getDesignateZoneCreateStatus,
   listDesignateRecordsets,
   listDesignateZoneNameservers,
@@ -159,6 +160,10 @@ export async function getDesignateZoneCreateStatusAction(
   zoneId: unknown,
 ) {
   return getDesignateZoneCreateStatus(scope, zoneId);
+}
+
+export async function getDesignateRecordsetStatusAction(scope: DesignateScope, input: unknown) {
+  return getDesignateRecordsetStatus(scope, input);
 }
 
 export async function mutateDesignateRecordsetAction(

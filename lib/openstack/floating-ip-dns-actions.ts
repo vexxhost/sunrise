@@ -330,7 +330,7 @@ export async function listFloatingIpDnsSummariesAction(
 export async function createFloatingIpDnsRecordAction(
   scope: DesignateScope,
   input: z.input<typeof createSchema>,
-): Promise<MutationResult<null>> {
+): ReturnType<typeof mutateDesignateRecordset> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = { ...guarded.context.scope, regionId: scope.regionId };
@@ -379,7 +379,7 @@ export async function changeInstanceFloatingIpDnsRecordAction(
   target: z.input<typeof targetSchema>,
   zoneId: string,
   input: RecordsetMutation,
-): Promise<MutationResult<null>> {
+): ReturnType<typeof mutateDesignateRecordset> {
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = { ...guarded.context.scope, regionId: scope.regionId };

@@ -31,6 +31,7 @@ vi.mock("@/lib/openstack/mutations", () => ({
 import {
   DesignateRecordsetCursorError,
   getDesignateProjectLimits,
+  getDesignateRecordsetStatus,
   getDesignateZone,
   getDesignateZoneCreateStatus,
   listDesignateRecordsets,
@@ -1453,6 +1454,71 @@ describe("Designate project reads", () => {
         body: { ...createRecord.fields, name: "www.example.test." },
       }),
     );
+  });
+
+  it("extracts a provisioning receipt without returning record values", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone);
+    await mutateDesignateRecordset(scope, firstId, createRecord);
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    const accepted = { ...ownedRecord, name: "www.example.test.", type: "A", version: 1 };
+    expect(transform(accepted)).toEqual({
+      recordsetId: recordId, name: accepted.name, zoneId: firstId, zoneAccess: "owned",
+      version: 1, operation: "create",
+    });
+    for (const payload of [null, { ...accepted, name: "other.example.test." },
+      { ...accepted, project_id: "other-project" }, { ...accepted, version: null }]) {
+      expect(transform(payload)).toBeNull();
+    }
+  });
+
+  it("only tracks an edit when Designate returns the target's next version", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone).mockResolvedValueOnce(ownedRecord);
+    await mutateDesignateRecordset(scope, firstId, {
+      operation: "update", recordsetId: recordId, version: 3, fields: { ttl: 300 },
+    });
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform({ ...ownedRecord, version: 4, ttl: 300 })).toMatchObject({
+      recordsetId: recordId, version: 4, operation: "update",
+    });
+    expect(transform(ownedRecord)).toBeNull();
+    expect(transform({ ...ownedRecord, id: secondId, version: 4 })).toBeNull();
+  });
+
+  const receipt = { zoneId: firstId, zoneAccess: "owned", recordsetId: recordId, version: 3 };
+  it.each([
+    ["create", 3, "PENDING", "CREATE", "pending"],
+    ["create", 3, "ACTIVE", "NONE", "succeeded"],
+    ["create", 3, "ERROR", "CREATE", "failed"],
+    ["create", 3, "ERROR", "UPDATE", "pending"],
+    ["update", 2, "ACTIVE", "NONE", "pending"],
+    ["update", 3, "PENDING", "UPDATE", "pending"],
+    ["update", 3, "ACTIVE", "UPDATE", "pending"],
+    ["update", 3, "ACTIVE", "NONE", "succeeded"],
+    ["update", 3, "ERROR", "UPDATE", "failed"],
+  ] as const)("reads %s at version %i, %s/%s as %s", async (operation, version, status, action, data) => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone)
+      .mockResolvedValueOnce({ ...ownedRecord, version, status, action, records: ["private-record-value"] });
+    const result = await getDesignateRecordsetStatus(scope, { ...receipt, operation });
+    expect(result).toMatchObject({ ok: true, data, scope });
+    expect(JSON.stringify(result)).not.toContain("private-record-value");
+  });
+
+  it.each([
+    { version: 4 }, { zone_id: secondId }, { id: secondId }, { project_id: null },
+    { project_id: "other-project" }, { status: "ERROR", action: "DELETE" },
+  ])("cannot settle a different or deleted recordset change (%j)", async (changes) => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone).mockResolvedValueOnce({ ...ownedRecord, ...changes });
+    await expect(getDesignateRecordsetStatus(scope, { ...receipt, operation: "update" })).resolves.toMatchObject({
+      ok: false, error: { code: "not-found", retryable: false },
+    });
+  });
+
+  it("does not mistake a missing record after acceptance for success or failure", async () => {
+    mocks.openstackRequest.mockResolvedValueOnce(zone)
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "private backend detail"));
+    const result = await getDesignateRecordsetStatus(scope, { ...receipt, operation: "create" });
+    expect(result).toMatchObject({ ok: false, error: { retryable: true } });
+    expect(JSON.stringify(result)).not.toContain("private backend detail");
   });
 
   it.each([
