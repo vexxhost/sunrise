@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createOperationMessage } from "@/lib/operation-messages";
-import { OperationToast } from "./OperationToast";
+import { OperationToast, operationToastDuration } from "./OperationToast";
 
 const launch = createOperationMessage({
   kind: "instance-launch",
@@ -12,6 +12,15 @@ const launch = createOperationMessage({
 const dismiss = () => {};
 
 describe("OperationToast", () => {
+  it.each([
+    ["succeeded", 6_000],
+    ["unverified", 6_000],
+    ["failed", 12_000],
+    ["review-required", 12_000],
+  ] as const)("keeps %s visible for %i milliseconds", (state, duration) => {
+    expect(operationToastDuration(state)).toBe(duration);
+  });
+
   it.each([
     ["succeeded", "success", "bg-status-success-soft", "text-status-success", "Instance ready", "View instance"],
     ["failed", "danger", "bg-status-danger-soft", "text-status-danger", "Instance launch failed", "View activity"],

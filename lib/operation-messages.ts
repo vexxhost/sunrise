@@ -433,8 +433,8 @@ export function unannouncedOperationMessages(
   messages: readonly OperationMessage[],
   announced: ReadonlySet<string>,
 ) {
-  return messages.filter(({ state, unread, dismissed, key }) =>
-    state !== "pending" && unread && !dismissed && !announced.has(key),
+  return messages.filter((message): message is OperationMessage & { state: OperationOutcome } =>
+    message.state !== "pending" && message.unread && !message.dismissed && !announced.has(message.key),
   );
 }
 
