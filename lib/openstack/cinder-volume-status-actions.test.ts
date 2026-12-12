@@ -12,11 +12,12 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
 
-import { getCinderVolumeCreateStatus, getCinderVolumeDeleteStatus } from "./cinder-volume-status-actions";
+import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "./cinder-volume-status-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const anotherId = "1a2cfe02-2296-4367-a537-16eae9d45d63";
+const failedId = "ad659c69-c0a0-4b56-8b09-32b5e5dab4dd";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -163,5 +164,56 @@ describe("Cinder volume deletion status", () => {
     await expect(getCinderVolumeDeleteStatus(scope, id)).resolves.toMatchObject({
       ok: false, error: { retryable: false },
     });
+  });
+});
+
+describe("Cinder bulk volume deletion readback", () => {
+  it("scans the scoped inventory once for multiple exact 404s and retains an explicit failure", async () => {
+    mock.read.mockImplementation(async ({ path }) => {
+      if (path === `/volumes/${failedId}`) return {
+        volume: { id: failedId, status: "error_deleting", "os-vol-tenant-attr:tenant_id": scope.projectId },
+      };
+      if (path.startsWith("/volumes?")) return { volumes: path.includes("marker=") ? [] : [{ id: anotherId }] };
+      throw new OpenStackRequestError(404, "Missing");
+    });
+    await expect(getCinderVolumeDeleteBatchStatus(scope, [
+      { id, requestId: "req-deleted" }, { id: anotherId }, { id: failedId },
+    ])).resolves.toMatchObject({ ok: true, data: expect.arrayContaining([
+      { id, requestId: "req-deleted", outcome: "succeeded" }, { id: failedId, outcome: "failed" },
+    ]) });
+    expect(mock.guard).toHaveBeenCalledTimes(1);
+    expect(mock.read.mock.calls.slice(3).map(([request]) => request.path)).toEqual([
+      "/volumes?all_tenants=0&limit=100&sort_key=id&sort_dir=asc",
+      `/volumes?all_tenants=0&limit=100&sort_key=id&sort_dir=asc&marker=${anotherId}`,
+    ]);
+    const result = await getCinderVolumeDeleteBatchStatus(scope, [{ id: anotherId }]);
+    expect(result).toMatchObject({ ok: true, data: [] });
+  });
+
+  it("does not mark mismatched, unreadable, or retryable targets as deleted", async () => {
+    mock.read.mockImplementation(async ({ path }) => {
+      if (path === `/volumes/${id}`) return {
+        volume: { id, status: "deleted", "os-vol-tenant-attr:tenant_id": "another-project" },
+      };
+      if (path === `/volumes/${anotherId}`) throw new OpenStackRequestError(404, "Missing");
+      if (path === `/volumes/${failedId}`) throw new OpenStackRequestError(429, "Retry");
+      throw new OpenStackRequestError(403, "Denied");
+    });
+    await expect(getCinderVolumeDeleteBatchStatus(scope, [{ id }, { id: anotherId }, { id: failedId }]))
+      .resolves.toMatchObject({ ok: true, data: [{ id, outcome: "unverified" }, { id: anotherId, outcome: "unverified" }] });
+  });
+
+  it("rejects duplicate or already-resolved targets and makes no reads after a scope change", async () => {
+    await expect(getCinderVolumeDeleteBatchStatus(scope, [{ id }, { id: id.toUpperCase() }])).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    await expect(getCinderVolumeDeleteBatchStatus(scope, [{ id, outcome: "succeeded" }])).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    mock.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
+    await expect(getCinderVolumeDeleteBatchStatus(scope, [{ id }])).resolves.toMatchObject({
+      ok: false, error: { code: "context-changed" },
+    });
+    expect(mock.read).not.toHaveBeenCalled();
   });
 });

@@ -1,13 +1,15 @@
 import { z } from "zod";
 import {
   isObservedOperation,
-  instanceLifecycleBatchState,
+  isBatchOperation,
+  operationBatchState,
   operationKey,
   operationReadbackTiming,
-  reconcileInstanceLifecycleBatch,
+  reconcileOperationBatch,
   reconcileVolumeDeletionHistory,
   type OperationMessage,
 } from "@/lib/operation-messages";
+import { volumeDeleteBatchTargets } from "@/lib/openstack/cinder-volume-delete-receipts";
 import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
 import {
   novaLaunchBatchSize,
@@ -68,6 +70,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     action: novaLifecycleAction,
     targets: novaLifecycleBatchTargets,
   }),
+  message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
   message.extend({
@@ -134,7 +137,7 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
     let entry: OperationMessage = parsed.data;
     if (seen.has(entry.key) || !matchesOperationKey(entry) || entry.acceptedAt > now + MAX_CLOCK_SKEW_MS)
       continue;
-    if (entry.kind === "instance-lifecycle-batch" && instanceLifecycleBatchState(entry.targets) !== entry.state)
+    if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
       continue;
 
     if (entry.state === "pending") {
@@ -143,8 +146,8 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
       const deadline = entry.acceptedAt + operationReadbackTiming(entry).deadline;
       if (deadline < now - COMPLETED_RETENTION_MS) continue;
       if (restoring && deadline <= now) {
-        if (entry.kind === "instance-lifecycle-batch") {
-          entry = { ...reconcileInstanceLifecycleBatch(entry, [], now, true), unread: false };
+        if (isBatchOperation(entry)) {
+          entry = { ...reconcileOperationBatch(entry, [], now, true), unread: false };
         } else {
           entry.state = "unverified";
           entry.completedAt = now;

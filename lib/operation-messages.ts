@@ -1,8 +1,9 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
+import type { VolumeDeleteBatchTarget } from "@/lib/openstack/cinder-volume-delete-receipts";
 import type { RecordsetProvisioningReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
-import type { NovaLifecycleBatchObservation, NovaLifecycleBatchReceipt } from "@/lib/openstack/nova-lifecycle-receipts";
+import type { NovaLifecycleBatchReceipt } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
@@ -165,6 +166,7 @@ type ObservedOperationKind =
   | "barbican-order-create"
   | "volume-attachment-change"
   | "volume-delete"
+  | "volume-delete-batch"
   | "instance-interface-change"
   | StorageSnapshotDeleteKind
   | OctaviaComponentOperationKind;
@@ -175,9 +177,10 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "volume-delete-batch" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
+  | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
   | { kind: SimpleInstanceLifecycleKind }
@@ -212,7 +215,14 @@ export type ObservedOperationMessage = Exclude<
   OperationMessage,
   { kind: AcknowledgedOperationKind }
 >;
-export type InstanceLifecycleBatchMessage = Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>;
+export type BatchOperationMessage = Extract<OperationMessage, { kind: "instance-lifecycle-batch" | "volume-delete-batch" }>;
+export type BatchOperationObservation = Omit<VolumeDeleteBatchTarget, "outcome"> & {
+  outcome: NonNullable<VolumeDeleteBatchTarget["outcome"]>;
+};
+
+export function isBatchOperation(message: OperationMessage): message is BatchOperationMessage {
+  return message.kind === "instance-lifecycle-batch" || message.kind === "volume-delete-batch";
+}
 
 const HISTORY_LIMIT = 50;
 export const DEFAULT_OPERATION_POLL_INTERVAL = 5_000;
@@ -309,15 +319,32 @@ function linkedVolumeId(message: OperationMessage) {
 
 export function volumeHistoryKey(message: OperationMessage) {
   const id = linkedVolumeId(message);
-  return id === undefined ? undefined : JSON.stringify([operationScopeKey(message.scope), id.toLowerCase()]);
+  return id === undefined ? undefined : scopedVolumeKey(message.scope, id);
+}
+
+function scopedVolumeKey(scope: OperationScope, id: string) {
+  return JSON.stringify([operationScopeKey(scope), id.toLowerCase()]);
+}
+
+export function confirmedVolumeDeletionKeys(message: OperationMessage) {
+  if (message.kind === "volume-delete" && message.state === "succeeded") {
+    return [scopedVolumeKey(message.scope, message.resourceId)];
+  }
+  if (message.kind === "volume-delete-batch") {
+    return message.targets.filter(({ outcome }) => outcome === "succeeded")
+      .map(({ id }) => scopedVolumeKey(message.scope, id));
+  }
+  return [];
 }
 
 export function reconcileVolumeDeletionHistory(messages: OperationMessage[]) {
   const deleted = new Set<string>();
   for (const message of messages) {
-    if (!message.volumeDeleted && !(message.kind === "volume-delete" && message.state === "succeeded")) continue;
-    const key = volumeHistoryKey(message);
-    if (key) deleted.add(key);
+    for (const key of confirmedVolumeDeletionKeys(message)) deleted.add(key);
+    if (message.volumeDeleted) {
+      const key = volumeHistoryKey(message);
+      if (key) deleted.add(key);
+    }
   }
   if (!deleted.size) return messages;
   // Keep the marker on affected entries even if the deletion itself leaves history.
@@ -368,51 +395,52 @@ export function settleOperationMessage(
   ]));
 }
 
-export function instanceLifecycleBatchState(targets: NovaLifecycleBatchReceipt["targets"]) {
+export function operationBatchState(targets: BatchOperationMessage["targets"]) {
   if (targets.some(({ outcome }) => !outcome)) return "pending";
   if (targets.some(({ outcome }) => outcome === "failed")) return "failed";
   if (targets.some(({ outcome }) => outcome === "unverified")) return "unverified";
   return "succeeded";
 }
 
-export function reconcileInstanceLifecycleBatch(
-  message: InstanceLifecycleBatchMessage,
-  observations: readonly NovaLifecycleBatchObservation[],
+export function reconcileOperationBatch<T extends BatchOperationMessage>(
+  message: T,
+  observations: readonly BatchOperationObservation[],
   recordedAt: number,
   stopWaiting = false,
-) {
+): T {
   if (message.state !== "pending") return message;
   const updates = new Map(observations.map((observation) => [observation.id, observation]));
   let changed = false;
   const targets = message.targets.map((target) => {
     if (target.outcome) return target;
     const observation = updates.get(target.id);
-    const outcome = observation?.requestId === target.requestId ? observation.outcome
+    const outcome = observation && observation.requestId === target.requestId ? observation.outcome
       : stopWaiting ? "unverified" : undefined;
     if (!outcome) return target;
     changed = true;
     return { ...target, outcome };
   });
   if (!changed) return message;
-  const state = instanceLifecycleBatchState(targets);
+  const state = operationBatchState(targets);
   if (state === "pending") return { ...message, targets };
-  return { ...message, targets, state, completedAt: recordedAt, unread: true } satisfies InstanceLifecycleBatchMessage;
+  return { ...message, targets, state, completedAt: recordedAt, unread: true };
 }
 
-export function updateInstanceLifecycleBatch(
+export function updateOperationBatch(
   messages: OperationMessage[],
   key: string,
-  observations: readonly NovaLifecycleBatchObservation[],
+  observations: readonly BatchOperationObservation[],
   recordedAt: number,
   stopWaiting = false,
 ) {
   const message = messages.find((entry) => entry.key === key);
-  if (message?.kind !== "instance-lifecycle-batch") return messages;
-  const updated = reconcileInstanceLifecycleBatch(message, observations, recordedAt, stopWaiting);
+  if (!message || !isBatchOperation(message)) return messages;
+  const updated = reconcileOperationBatch(message, observations, recordedAt, stopWaiting);
   if (updated === message) return messages;
-  return updated.state === "pending"
+  const next = updated.state === "pending"
     ? messages.map((entry) => entry === message ? updated : entry)
-    : limitCompletedMessages([updated, ...messages.filter((entry) => entry !== message)]);
+    : [updated, ...messages.filter((entry) => entry !== message)];
+  return limitCompletedMessages(updated.kind === "volume-delete-batch" ? reconcileVolumeDeletionHistory(next) : next);
 }
 
 export function dismissOperationMessages(
@@ -668,6 +696,25 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
         : "/compute/instances",
       actionLabel: batch ? "View activity" : "View instances",
+    };
+  }
+  if (kind === "volume-delete-batch") {
+    const count = message.targets.length;
+    const deleted = message.targets.filter(({ outcome }) => outcome === "succeeded").length;
+    const failed = message.targets.filter(({ outcome }) => outcome === "failed").length;
+    const unknown = message.targets.filter(({ outcome }) => outcome === "unverified").length;
+    const volumes = count === 1 ? "volume" : "volumes";
+    const reason = state === "pending" ? `${deleted + failed + unknown} of ${count} checked`
+      : state === "succeeded" ? undefined
+      : [`${deleted} deleted`, failed ? `${failed} failed` : null, unknown ? `${unknown} not verified` : null].filter(Boolean).join("; ");
+    return {
+      title: state === "succeeded" ? `${count} ${volumes} deleted`
+        : state === "pending" ? `Deleting ${count} ${volumes}`
+        : state === "failed" ? "Volume deletion incomplete" : "Volume deletion not verified",
+      serviceName: notificationServiceNames.volume,
+      href: "/compute/volumes",
+      actionLabel: "View volumes",
+      ...(reason ? { reason } : {}),
     };
   }
   if (kind === "volume-delete") {

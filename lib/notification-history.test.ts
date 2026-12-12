@@ -8,6 +8,7 @@ import {
 import {
   createOperationMessage,
   settleOperationMessage,
+  updateOperationBatch,
   type OperationMessage,
 } from "./operation-messages";
 
@@ -102,5 +103,16 @@ describe("notification history view", () => {
         resourceDeleted: true, href: "/compute/volumes", actionLabel: "View volumes",
       });
     }
+  });
+
+  it("points a confirmed deletion to its batch even when another volume is still pending", () => {
+    const batch = createOperationMessage({
+      kind: "volume-delete-batch", scope, resourceId: "batch-a", name: "Bulk volume deletion",
+      targets: [{ id: ready.resourceId }, { id: "another-volume" }],
+    }, 6_000, 1);
+    const history = updateOperationBatch([batch, ready], batch.key, [{ id: ready.resourceId, outcome: "succeeded" }], 7_000);
+    const [, old] = notificationHistoryRows(history);
+    expect(old.details).toMatchObject({ title: "Volume ready", resourceDeleted: true, actionLabel: "View deletion" });
+    expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
   });
 });
