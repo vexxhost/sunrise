@@ -28,7 +28,7 @@ import {
   type NotificationMuteChange,
   type NotificationMuteRules,
 } from "@/lib/notification-preferences";
-import { OperationToast } from "./OperationToast";
+import { OperationToast, operationToastDuration } from "./OperationToast";
 import {
   addOperationMessage,
   createOperationMessage,
@@ -521,6 +521,7 @@ export function OperationsProvider({
         {
           id: key,
           toasterId: scopeKey,
+          duration: operationToastDuration(message.state),
           onDismiss: remove,
           onAutoClose: remove,
         },
@@ -593,7 +594,6 @@ export function OperationsProvider({
           visibleToasts={2}
           containerAriaLabel="Operation notifications"
           toastOptions={{
-            duration: 6_000,
             className: "w-full",
           }}
         />

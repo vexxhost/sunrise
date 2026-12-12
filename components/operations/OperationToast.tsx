@@ -6,35 +6,44 @@ import { Button } from "@/components/ui/button";
 import {
   operationMessageDetails,
   type OperationMessage,
+  type OperationOutcome,
 } from "@/lib/operation-messages";
 import { cn } from "@/lib/utils";
 
 const appearances = {
   succeeded: {
     tone: "success",
+    duration: 6_000,
     Icon: CircleCheck,
     surface: "border-status-success-border bg-status-success-soft",
     accent: "text-status-success",
   },
   failed: {
     tone: "danger",
+    duration: 12_000,
     Icon: CircleAlert,
     surface: "border-status-danger-border bg-status-danger-soft",
     accent: "text-status-danger",
   },
   "review-required": {
     tone: "info",
+    duration: 12_000,
     Icon: Info,
     surface: "border-border bg-popover",
     accent: "text-primary",
   },
   unverified: {
     tone: "default",
+    duration: 6_000,
     Icon: TriangleAlert,
     surface: "border-border bg-popover",
     accent: "text-muted-foreground",
   },
 } as const;
+
+export function operationToastDuration(state: OperationOutcome) {
+  return appearances[state].duration;
+}
 
 export function OperationToast({
   message,
