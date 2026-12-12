@@ -173,6 +173,15 @@ export function ShareMutationDialog({
           requestId: result.requestId,
           scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
         });
+      } else if ((action === "recycle" || action === "restore") && result.scope.regionId) {
+        registerOperation({
+          kind: "share-recycle-change",
+          action,
+          resourceId: share.id,
+          name: confirmationName,
+          requestId: result.requestId,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        });
       }
       await onComplete(action === "delete" || action === "recycle");
       onOpenChange();

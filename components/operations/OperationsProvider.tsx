@@ -18,7 +18,7 @@ import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQ
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
 import { loadBalancerDetailsQueryOptions, loadBalancersQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import {
-  shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
+  recycledSharesQueryOptions, shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
 import { snapshotsQueryOptions } from "@/hooks/queries/useVolumes";
 import { globalSearchIndexKey } from "@/lib/global-search";
@@ -68,6 +68,7 @@ import {
 } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
 import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-status-actions";
+import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycle-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
@@ -198,6 +199,8 @@ function OperationObserver({
           });
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
+        case "share-recycle-change":
+          return getManilaShareRecycleStatus(scope, { id: resourceId, action: message.action });
         case "share-access-change":
           return getManilaShareAccessStatus(scope, { action: message.action, shareId: message.shareId, ruleId: resourceId });
         case "dns-zone-export":
@@ -452,6 +455,16 @@ export function OperationsProvider({
         void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, message.resourceId).queryKey });
         if (outcome === "succeeded")
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+      }
+      if (message.kind === "share-recycle-change" && outcome === "succeeded") {
+        const { regionId, projectId } = message.scope;
+        const keys = [
+          sharesQueryOptions(regionId, projectId).queryKey,
+          recycledSharesQueryOptions(regionId, projectId).queryKey,
+          shareQueryOptions(regionId, projectId, message.resourceId).queryKey,
+          globalSearchIndexKey(regionId, projectId),
+        ];
+        for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey, exact: true });
       }
       if (message.kind === "load-balancer-delete" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

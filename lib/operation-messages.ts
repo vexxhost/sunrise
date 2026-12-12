@@ -174,6 +174,7 @@ type ObservedOperationKind =
   | "instance-resize"
   | InstanceLifecycleKind
   | "share-resize"
+  | "share-recycle-change"
   | "share-delete"
   | "load-balancer-delete"
   | "share-access-change"
@@ -195,7 +196,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -205,6 +206,7 @@ export type OperationRequest = {
   | { kind: SimpleInstanceLifecycleKind }
   | { kind: "instance-rebuild"; imageId: string; bootVolumeId?: string }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
+  | { kind: "share-recycle-change"; action: "recycle" | "restore" }
   | { kind: "share-access-change"; action: "grant" | "revoke"; shareId: string }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
@@ -313,7 +315,7 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
-    request.kind === "share-delete" || request.kind === "load-balancer-delete" ||
+    request.kind === "share-delete" || request.kind === "share-recycle-change" || request.kind === "load-balancer-delete" ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
     isStorageSnapshotDeletion(request.kind) || isOctaviaComponentDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
@@ -506,6 +508,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "volume", id }];
     case "manila-share-create":
     case "share-resize":
+    case "share-recycle-change":
       return [{ kind: "share", id }];
     case "share-access-change":
       return [{ kind: "share", id: message.shareId }];
@@ -649,7 +652,8 @@ export function addOperationMessage(
         : entry);
     return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
   }
-  const canReplace = isResize(message) || message.kind === "share-access-change" || message.kind === "dns-recordset-change";
+  const canReplace = isResize(message) || message.kind === "share-access-change" ||
+    message.kind === "share-recycle-change" || message.kind === "dns-recordset-change";
   const history = canReplace
     ? messages.map((entry): OperationMessage =>
         entry.state === "pending" && operationKey(entry) === operationKey(message) &&
@@ -1004,6 +1008,19 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.dns,
       href: zoneRecordsetsHref(message.zoneId, state === "unverified" ? undefined : resourceId, message.zoneAccess),
       actionLabel: state === "unverified" ? "View zone recordsets" : "View recordset",
+    };
+  }
+  if (kind === "share-recycle-change") {
+    const recycle = message.action === "recycle";
+    const verified = state === "succeeded";
+    const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+    return {
+      title: verified ? (recycle ? "Share moved to recycle bin" : "Share restored")
+        : `Share ${recycle ? "recycle" : "restore"} ${suffix}`,
+      serviceName: notificationServiceNames.share,
+      href: verified ? resourceDetailHref("share", resourceId)
+        : recycle ? "/shared-file-systems/shares/recycle-bin" : deletionDestinations.share.href,
+      actionLabel: verified ? "View share" : recycle ? "View recycle bin" : deletionDestinations.share.actionLabel,
     };
   }
   if (kind === "instance-resize" || kind === "share-resize") {
