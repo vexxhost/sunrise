@@ -16,6 +16,7 @@ import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
+import { loadBalancerDetailsQueryOptions, loadBalancersQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import {
   shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
@@ -71,7 +72,7 @@ import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
 import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
-import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
+import { getOctaviaLoadBalancerCreateStatus, getOctaviaLoadBalancerDeleteStatus } from "@/lib/openstack/octavia-load-balancer-status-actions";
 import { getCinderSnapshotDeleteBatchStatus, getStorageSnapshotStatus } from "@/lib/openstack/storage-snapshot-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
 import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-status-actions";
@@ -81,6 +82,7 @@ const readOperationStatus = {
   "volume-create": getCinderVolumeCreateStatus,
   "volume-delete": getCinderVolumeDeleteStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
+  "load-balancer-delete": getOctaviaLoadBalancerDeleteStatus,
   "dns-zone-create": getDesignateZoneCreateStatusAction,
   "dns-zone-import": getDesignateZoneImportStatusAction,
   "manila-share-create": getManilaShareCreateStatus,
@@ -439,6 +441,16 @@ export function OperationsProvider({
         void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, message.resourceId).queryKey });
         if (outcome === "succeeded")
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+      }
+      if (message.kind === "load-balancer-delete" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const details = loadBalancerDetailsQueryOptions(regionId, projectId, message.resourceId);
+        void queryClient.invalidateQueries({ queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey, exact: true });
+        void queryClient.invalidateQueries({ queryKey: details.queryKey, refetchType: outcome === "succeeded" ? "none" : "active" });
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "load-balancing"] });
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        }
       }
       if (message.kind === "dns-recordset-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

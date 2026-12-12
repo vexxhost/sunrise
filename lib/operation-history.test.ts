@@ -266,6 +266,22 @@ describe("tab-scoped operation history", () => {
     }
   });
 
+  it("restores an Octavia deletion and preserves the original resource marker when that receipt ages out", () => {
+    const { store, saveRaw } = fixture();
+    const request = { scope, resourceId: vmId, name: "QA load balancer" };
+    const create = createOperationMessage({ ...request, kind: "load-balancer-create" }, now - 60, 1);
+    const deletion = createOperationMessage({ ...request, kind: "load-balancer-delete", requestId: `req-${vmId}` }, now - 20, 2);
+    const [ready] = settleOperationMessage([create], create.key, "succeeded", now - 30);
+    saveRaw([deletion, ready]);
+    expect(store().getSnapshot()).toEqual([deletion, ready]);
+    const [removed] = settleOperationMessage([deletion], deletion.key, "succeeded", now);
+    saveRaw([removed, ready]);
+    const restored = store().getSnapshot();
+    expect(restored).toEqual([removed, { ...ready, deletedResources: ["load-balancer"] }]);
+    saveRaw([restored[1]]);
+    expect(store().getSnapshot()).toEqual([restored[1]]);
+  });
+
   it.each(["single", "batch"] as const)("restores Nova %s termination evidence and retains the stale-link marker", (kind) => {
     const { store, saveRaw } = fixture();
     const request = { scope, name: "QA instance", resourceId: vmId };
