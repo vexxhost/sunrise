@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { ShieldMinus, ShieldPlus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,17 +30,31 @@ import {
 import type { MutationScope } from "@/lib/mutations";
 import type { ManilaShareAccessRule } from "@/types/openstack";
 
+function useShareAccessNotification(shareId: string, shareName: string) {
+  const { registerOperation } = useOperations();
+  return (action: "grant" | "revoke", ruleId: string | undefined, scope: MutationScope, requestId?: string) => {
+    if (!ruleId || !scope.regionId) return;
+    registerOperation({
+      kind: "share-access-change", action, resourceId: ruleId, shareId, name: shareName,
+      scope: { projectId: scope.projectId, regionId: scope.regionId }, requestId,
+    });
+  };
+}
+
 export function GrantShareAccessDialog({
   onComplete,
   onOpenChange,
   scope,
   shareId,
+  shareName,
 }: {
   onComplete: () => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
   shareId: string;
+  shareName: string;
 }) {
+  const trackAccess = useShareAccessNotification(shareId, shareName);
   const [accessType, setAccessType] = useState<
     "ip" | "cert" | "user" | "cephx"
   >("ip");
@@ -69,6 +84,7 @@ export function GrantShareAccessDialog({
         setError(result.error.message);
         return;
       }
+      trackAccess("grant", result.data?.id, result.scope, result.requestId);
       await onComplete();
       onOpenChange();
     });
@@ -169,13 +185,16 @@ export function RevokeShareAccessDialog({
   rule,
   scope,
   shareId,
+  shareName,
 }: {
   onComplete: () => Promise<void> | void;
   onOpenChange: () => void;
   rule: ManilaShareAccessRule;
   scope: MutationScope;
   shareId: string;
+  shareName: string;
 }) {
+  const trackAccess = useShareAccessNotification(shareId, shareName);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -187,6 +206,7 @@ export function RevokeShareAccessDialog({
         setError(result.error.message);
         return;
       }
+      trackAccess("revoke", rule.id, result.scope, result.requestId);
       await onComplete();
       onOpenChange();
     });

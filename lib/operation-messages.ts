@@ -150,6 +150,7 @@ type ObservedOperationKind =
   | "instance-resize"
   | InstanceLifecycleKind
   | "share-resize"
+  | "share-access-change"
   | "dns-zone-import"
   | "dns-zone-export"
   | "magnum-node-group-create"
@@ -164,7 +165,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
@@ -172,6 +173,7 @@ export type OperationRequest = {
   | { kind: SimpleInstanceLifecycleKind }
   | { kind: "instance-rebuild"; imageId: string; bootVolumeId?: string }
   | { kind: "share-resize"; size: number; direction: "extend" | "shrink" }
+  | { kind: "share-access-change"; action: "grant" | "revoke"; shareId: string }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
@@ -258,7 +260,8 @@ export function createOperationMessage(
 ): OperationMessage {
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
-    request.kind === "volume-attachment-change" || request.kind === "instance-interface-change";
+    request.kind === "volume-attachment-change" || request.kind === "instance-interface-change" ||
+    request.kind === "share-access-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -285,7 +288,7 @@ export function addOperationMessage(
   message: OperationMessage,
 ) {
   if (messages.some(({ key }) => key === message.key)) return messages;
-  const history = isResize(message)
+  const history = isResize(message) || message.kind === "share-access-change"
     ? messages.map((entry): OperationMessage =>
         entry.state === "pending" && operationKey(entry) === operationKey(message)
           ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
@@ -435,6 +438,17 @@ export function operationMessageDetails(message: OperationMessage): {
       serviceName: notificationServiceNames.compute,
       href: resourceDetailHref("instance", resourceId).replace(/\/overview$/, activity ? "/action-log" : "/interfaces"),
       actionLabel: activity ? "View activity" : "View interfaces",
+    };
+  }
+  if (kind === "share-access-change") {
+    const grant = message.action === "grant";
+    const change = grant ? "grant" : "revocation";
+    const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+    return {
+      title: state === "succeeded" ? (grant ? "Share access granted" : "Share access revoked") : `Share access ${change} ${suffix}`,
+      serviceName: notificationServiceNames.share,
+      href: `${resourceDetailHref("share", message.shareId)}#access-rules`,
+      actionLabel: "View access rules",
     };
   }
   if (kind === "volume-attachment-change") {

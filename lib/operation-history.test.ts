@@ -167,6 +167,19 @@ describe("tab-scoped operation history", () => {
     },
   );
 
+  it("restores share access receipts without storing client identities or keys", () => {
+    const { store, storage } = fixture();
+    const first = store();
+    first.connect();
+    const entries = (["grant", "revoke"] as const).map((action, index) => createOperationMessage({
+      kind: "share-access-change", action, resourceId: otherId, shareId: vmId,
+      scope, name: "QA share",
+    }, now, index + 1));
+    first.update(() => entries.map((entry) => ({ ...entry, access_to: "private-client", access_key: "private-key" })));
+    expect(storage.getItem(storageKey)).not.toContain("private-");
+    expect(store().getSnapshot()).toEqual(entries);
+  });
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();

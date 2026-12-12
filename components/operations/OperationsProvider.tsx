@@ -16,6 +16,7 @@ import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
+import { shareAccessRulesQueryOptions, shareQueryOptions } from "@/hooks/queries/useManila";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
@@ -55,6 +56,7 @@ import {
   getDesignateZoneImportStatusAction,
 } from "@/lib/openstack/designate-actions";
 import { getManilaShareCreateStatus } from "@/lib/openstack/manila-share-create-status-actions";
+import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
@@ -182,6 +184,8 @@ function OperationObserver({
           });
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
+        case "share-access-change":
+          return getManilaShareAccessStatus(scope, { action: message.action, shareId: message.shareId, ruleId: resourceId });
         case "dns-zone-export":
           return getDesignateZoneExportStatusAction(scope, message.zoneId, resourceId);
         case "magnum-cluster-create":
@@ -390,6 +394,12 @@ export function OperationsProvider({
         ];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+      }
+      if (message.kind === "share-access-change" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const { shareId } = message;
+        void queryClient.invalidateQueries({ queryKey: shareQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
+        void queryClient.invalidateQueries({ queryKey: shareAccessRulesQueryOptions(regionId, projectId, shareId).queryKey, exact: true });
       }
       if (isInstanceLifecycleKind(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
