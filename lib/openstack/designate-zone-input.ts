@@ -3,6 +3,7 @@ import { z } from "zod";
 export const MAX_ZONE_TTL = 2_147_483_647;
 export const MAX_ZONE_DESCRIPTION = 160;
 export const MAX_ZONE_NAME = 254;
+export const designateZoneDeletionName = z.string().max(MAX_ZONE_NAME).regex(/^(?:[a-z0-9-]+\.)+$/i);
 
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const name = z

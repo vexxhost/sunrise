@@ -282,6 +282,22 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([restored[1]]);
   });
 
+  it("restores a pending Designate deletion and keeps the marker if the receipt leaves history", () => {
+    const { store, saveRaw } = fixture();
+    const request = { scope, resourceId: vmId, name: "zone.example.test." };
+    const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, now - 60, 1);
+    const deletion = createOperationMessage({ ...request, kind: "dns-zone-delete", requestId: `req-${vmId}` }, now - 20, 2);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30);
+    saveRaw([deletion, ready, { ...deletion, name: "*.example.test." }]);
+    expect(store().getSnapshot()).toEqual([deletion, ready]);
+    const [removed] = settleOperationMessage([deletion], deletion.key, "succeeded", now);
+    saveRaw([removed, ready]);
+    const restored = store().getSnapshot();
+    expect(restored).toEqual([removed, { ...ready, deletedResources: ["dns-zone"] }]);
+    saveRaw([restored[1]]);
+    expect(store().getSnapshot()).toEqual([restored[1]]);
+  });
+
   it.each(["single", "batch"] as const)("restores Nova %s termination evidence and retains the stale-link marker", (kind) => {
     const { store, saveRaw } = fixture();
     const request = { scope, name: "QA instance", resourceId: vmId };

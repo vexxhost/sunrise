@@ -12,6 +12,7 @@ import {
 } from "@/lib/operation-messages";
 import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
 import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
+import { designateZoneDeletionName } from "@/lib/openstack/designate-zone-input";
 import { glanceDeletedImageIds } from "@/lib/openstack/glance-image-deletion";
 import {
   novaLaunchBatchSize,
@@ -63,6 +64,7 @@ const storedMessage = z.discriminatedUnion("kind", [
       "dns-zone-import", "manila-share-create", "share-delete", "glance-image-upload",
     ]),
   }),
+  message.extend({ kind: z.literal("dns-zone-delete"), name: designateZoneDeletionName }),
   message.extend({
     kind: z.literal("instance-launch-batch"),
     resourceId: novaLaunchReservationId,

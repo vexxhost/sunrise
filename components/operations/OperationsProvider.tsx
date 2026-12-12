@@ -60,6 +60,7 @@ import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-ac
 import {
   getDesignateRecordsetStatusAction,
   getDesignateZoneCreateStatusAction,
+  getDesignateZoneDeleteStatusAction,
   getDesignateZoneExportStatusAction,
   getDesignateZoneImportStatusAction,
 } from "@/lib/openstack/designate-actions";
@@ -199,6 +200,8 @@ function OperationObserver({
           return getManilaShareAccessStatus(scope, { action: message.action, shareId: message.shareId, ruleId: resourceId });
         case "dns-zone-export":
           return getDesignateZoneExportStatusAction(scope, message.zoneId, resourceId);
+        case "dns-zone-delete":
+          return getDesignateZoneDeleteStatusAction(scope, resourceId, message.name);
         case "dns-recordset-change":
           return getDesignateRecordsetStatusAction(scope, {
             zoneId: message.zoneId, zoneAccess: message.zoneAccess, recordsetId: resourceId,
@@ -459,6 +462,18 @@ export function OperationsProvider({
         void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "designate", zones, zoneId, "recordsets"], exact: true });
         if (zoneAccess === "owned")
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "floating-ip-dns"] });
+      }
+      if (message.kind === "dns-zone-delete" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const prefix = [regionId, projectId, "designate"];
+        void queryClient.invalidateQueries({ queryKey: [...prefix, "zones"], exact: true });
+        void queryClient.invalidateQueries({
+          queryKey: [...prefix, "zones", message.resourceId], refetchType: outcome === "succeeded" ? "none" : "active",
+        });
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "floating-ip-dns"] });
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        }
       }
       if (isStorageSnapshotDeletion(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

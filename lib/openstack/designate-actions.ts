@@ -20,6 +20,7 @@ import {
 import {
   getDesignateRecordsetStatus,
   getDesignateZoneCreateStatus,
+  getDesignateZoneDeleteStatus,
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
@@ -160,6 +161,10 @@ export async function getDesignateZoneCreateStatusAction(
   zoneId: unknown,
 ) {
   return getDesignateZoneCreateStatus(scope, zoneId);
+}
+
+export async function getDesignateZoneDeleteStatusAction(scope: DesignateScope, zoneId: unknown, name: unknown) {
+  return getDesignateZoneDeleteStatus(scope, zoneId, name);
 }
 
 export async function getDesignateRecordsetStatusAction(scope: DesignateScope, input: unknown) {
