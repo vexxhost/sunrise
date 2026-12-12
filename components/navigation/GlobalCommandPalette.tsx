@@ -58,7 +58,6 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { GLOBAL_SEARCH_EVENT } from "@/components/navigation/global-search-events";
 import { createActionIcons } from "@/components/resources/CreateResourceMenu";
 import {
   enrichGlobalSearchResources,
@@ -80,6 +79,7 @@ import {
 import type { ServiceDirectoryId } from "@/lib/openstack/service-directory";
 import type { ResourceKind } from "@/lib/resource-preferences";
 import { cn } from "@/lib/utils";
+import { HeaderControl } from "./HeaderMenu";
 
 const resourceIcons: Record<
   ResourceKind,
@@ -289,16 +289,8 @@ export function GlobalCommandPalette() {
       }
     }
 
-    function handleOpenSearch() {
-      setOpen(true);
-    }
-
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener(GLOBAL_SEARCH_EVENT, handleOpenSearch);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener(GLOBAL_SEARCH_EVENT, handleOpenSearch);
-    };
+    return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
 
   const indexedResources = searchIndex.data?.resources;
@@ -385,16 +377,14 @@ export function GlobalCommandPalette() {
         </kbd>
       </Button>
 
-      <Button
-        variant="outline"
-        size="icon"
-        className="hidden shrink-0 text-muted-foreground min-[384px]:inline-flex xl:hidden"
+      <HeaderControl
+        className="xl:hidden"
         onClick={() => setOpen(true)}
         aria-label="Search Sunrise (Control or Command K)"
         title="Search Sunrise"
       >
         <Search className="size-4" aria-hidden="true" />
-      </Button>
+      </HeaderControl>
 
       <CommandDialog
         open={open}

@@ -31,10 +31,9 @@ export function ProjectSelector() {
       selectedItem={selectedProject}
       label="Project"
       icon={FolderKanban}
-      displayKey="name"
+      itemLabel={(project) => project.name}
       onSelect={handleSelect}
-      listClassName="min-w-[240px] max-w-[min(22rem,calc(100vw-2rem))] max-h-[400px] overflow-y-auto"
-      iconOnly
+      className="w-64"
     />
   );
 }

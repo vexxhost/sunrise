@@ -9,13 +9,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
+import { HeaderControl, HeaderPopover, headerMenuRowClass, headerMenuTitleClass } from "@/components/navigation/HeaderMenu";
+import { cn } from "@/lib/utils";
 import {
   notificationHistoryHref, notificationHistoryRows, notificationPreviewLimit, type NotificationHistoryRow,
 } from "@/lib/notification-history";
@@ -141,36 +139,31 @@ export function MessageCenter() {
       }}
     >
       <PopoverTrigger asChild>
-        <Button
+        <HeaderControl
           ref={bellControl}
-          variant="outline"
-          size="icon"
           aria-label="Message center"
           aria-description={unread ? "New operation messages" : undefined}
           title={notificationsMuted ? "Message center (notifications muted)" : "Message center"}
-          className="relative hover:bg-muted"
         >
-          <BellIcon aria-hidden="true" className="size-3.5" />
+          <BellIcon aria-hidden="true" className="size-4" />
           {unread ? (
             <span
               className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary"
               aria-hidden="true"
             />
           ) : null}
-        </Button>
+        </HeaderControl>
       </PopoverTrigger>
-      <PopoverContent
-        align="end"
+      <HeaderPopover
         aria-label="Message center"
         onCloseAutoFocus={(event) => {
           if (preferencesOpen) event.preventDefault();
         }}
-        collisionPadding={12}
-        className="flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+        className="flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-96 flex-col overflow-hidden"
       >
-        <header className="shrink-0 border-b px-3 py-2">
+        <div className="shrink-0 border-b px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-x-2">
-            <h2 className="py-1 text-sm font-semibold">Tasks and notifications</h2>
+            <h2 className={cn(headerMenuTitleClass, "py-1")}>Tasks and notifications</h2>
             <Button
               type="button"
               size="sm"
@@ -221,7 +214,7 @@ export function MessageCenter() {
               Could not save notification preference.
             </p>
           ) : null}
-        </header>
+        </div>
         <div className="min-h-0 overflow-y-auto overscroll-contain">
           {running.length ? (
             <section aria-label="In progress">
@@ -255,21 +248,21 @@ export function MessageCenter() {
           ) : null}
           {!running.length && !previous.length ? (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              No operation messages
+              No notifications
             </p>
           ) : null}
         </div>
-        <footer className="shrink-0 border-t p-1.5">
+        <div className="shrink-0 border-t p-1.5">
           <Link
             href={notificationHistoryHref}
-            className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full justify-between" })}
+            className={cn(headerMenuRowClass, "justify-between")}
             onNavigate={() => setOpen(false)}
           >
             View all
             <ArrowRight aria-hidden="true" className="size-4" />
           </Link>
-        </footer>
-      </PopoverContent>
+        </div>
+    </HeaderPopover>
       <NotificationPreferencesDialog
         open={preferencesOpen}
         onOpenChange={setPreferencesOpen}
