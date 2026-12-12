@@ -5,6 +5,7 @@ import {
   operationKey,
   operationReadbackTiming,
   reconcileInstanceLifecycleBatch,
+  reconcileVolumeDeletionHistory,
   type OperationMessage,
 } from "@/lib/operation-messages";
 import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
@@ -38,6 +39,7 @@ const message = z.object({
   state: z.enum(["pending", "succeeded", "failed", "unverified", "review-required"]),
   unread: z.boolean(),
   dismissed: z.boolean().optional(),
+  volumeDeleted: z.literal(true).optional(),
   failure: z.object({
     state: z.literal("failed"),
     reason: z.literal("nova-no-valid-host").optional(),
@@ -168,7 +170,7 @@ function restore(raw: string | null, sessionKey: string, now: number) {
   if (!raw || raw.length > MAX_STORAGE_LENGTH) return [];
   const parsed = envelope.safeParse(JSON.parse(raw));
   if (!parsed.success || parsed.data.sessionKey !== sessionKey) return [];
-  return eligibleEntries(parsed.data.entries, now, true);
+  return reconcileVolumeDeletionHistory(eligibleEntries(parsed.data.entries, now, true));
 }
 
 type HistoryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;

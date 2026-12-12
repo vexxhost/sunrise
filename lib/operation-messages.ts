@@ -205,6 +205,7 @@ export type OperationMessage = OperationRequest & {
   state: "pending" | OperationOutcome;
   unread: boolean;
   dismissed?: boolean;
+  volumeDeleted?: true;
   failure?: OperationFailure;
 };
 export type ObservedOperationMessage = Exclude<
@@ -295,6 +296,38 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
+function linkedVolumeId(message: OperationMessage) {
+  switch (message.kind) {
+    case "volume-create":
+    case "volume-attachment-change":
+    case "volume-delete":
+      return message.resourceId;
+    case "volume-snapshot-create":
+      return message.sourceId;
+  }
+}
+
+export function volumeHistoryKey(message: OperationMessage) {
+  const id = linkedVolumeId(message);
+  return id === undefined ? undefined : JSON.stringify([operationScopeKey(message.scope), id.toLowerCase()]);
+}
+
+export function reconcileVolumeDeletionHistory(messages: OperationMessage[]) {
+  const deleted = new Set<string>();
+  for (const message of messages) {
+    if (!message.volumeDeleted && !(message.kind === "volume-delete" && message.state === "succeeded")) continue;
+    const key = volumeHistoryKey(message);
+    if (key) deleted.add(key);
+  }
+  if (!deleted.size) return messages;
+  // Keep the marker on affected entries even if the deletion itself leaves history.
+  return messages.map((message): OperationMessage => {
+    if (message.volumeDeleted || (message.kind === "volume-delete" && message.state === "succeeded")) return message;
+    const key = volumeHistoryKey(message);
+    return key && deleted.has(key) ? { ...message, volumeDeleted: true } : message;
+  });
+}
+
 export function addOperationMessage(
   messages: OperationMessage[],
   message: OperationMessage,
@@ -309,7 +342,7 @@ export function addOperationMessage(
           ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
           : entry)
     : messages;
-  return limitCompletedMessages([message, ...history]);
+  return limitCompletedMessages(reconcileVolumeDeletionHistory([message, ...history]));
 }
 
 function limitCompletedMessages(messages: OperationMessage[]) {
@@ -327,12 +360,12 @@ export function settleOperationMessage(
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
-  return limitCompletedMessages([
+  return limitCompletedMessages(reconcileVolumeDeletionHistory([
     typeof outcome === "string"
       ? { ...target, state: outcome, completedAt, unread: true }
       : { ...target, state: outcome.state, completedAt, failure: outcome, unread: true },
     ...messages.filter((message) => message.key !== key),
-  ]);
+  ]));
 }
 
 export function instanceLifecycleBatchState(targets: NovaLifecycleBatchReceipt["targets"]) {
@@ -410,13 +443,24 @@ function octaviaProvisioningTitle(resource: string, state: OperationMessage["sta
     : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`;
 }
 
-export function operationMessageDetails(message: OperationMessage): {
+type OperationMessageDetails = {
   title: string;
   serviceName: NotificationServiceName;
   href: string;
   actionLabel: string;
   reason?: string;
-} {
+  resourceDeleted?: true;
+};
+
+export function operationMessageDetails(message: OperationMessage): OperationMessageDetails {
+  const details = describeOperationMessage(message);
+  const volumeId = message.volumeDeleted ? linkedVolumeId(message) : undefined;
+  return volumeId !== undefined && details.href === resourceDetailHref("volume", volumeId)
+    ? { ...details, resourceDeleted: true, href: "/compute/volumes", actionLabel: "View volumes" }
+    : details;
+}
+
+function describeOperationMessage(message: OperationMessage): OperationMessageDetails {
   const { kind, resourceId, state } = message;
   if (kind === "instance-lifecycle-batch") {
     const { action, targets } = message;

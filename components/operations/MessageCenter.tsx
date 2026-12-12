@@ -17,27 +17,25 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import {
-  operationMessageDetails,
-  type OperationMessage,
-} from "@/lib/operation-messages";
-import { notificationHistoryHref, notificationPreviewLimit } from "@/lib/notification-history";
+  notificationHistoryHref, notificationHistoryRows, notificationPreviewLimit, type NotificationHistoryRow,
+} from "@/lib/notification-history";
 import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
 import { NotificationStateIcon } from "./NotificationStateIcon";
 import { NotificationPreferencesDialog } from "./NotificationPreferencesDialog";
 import { useOperations } from "./OperationsProvider";
 
 function MessageEntry({
-  message,
+  row,
   now,
   onNavigate,
   onDismiss,
 }: {
-  message: OperationMessage;
+  row: NotificationHistoryRow;
   now: number;
   onNavigate: () => void;
   onDismiss?: () => void;
 }) {
-  const details = operationMessageDetails(message);
+  const { message, details } = row;
   const timestamp = message.completedAt ?? message.acceptedAt;
   const dateTime = new Date(timestamp).toISOString();
   const exactTime = formatUtcTimestamp(dateTime);
@@ -67,9 +65,11 @@ function MessageEntry({
           >
             {relativeTime}
           </time>
+          {details.resourceDeleted ? <span className="text-xs text-muted-foreground">Resource deleted</span> : null}
           <Link
             href={details.href}
-            onClick={onNavigate}
+            prefetch={false}
+            onNavigate={onNavigate}
             className="text-xs font-medium underline-offset-4 hover:underline"
           >
             {details.actionLabel}
@@ -113,8 +113,9 @@ export function MessageCenter() {
   const muteControl = useRef<HTMLButtonElement>(null);
   const bellControl = useRef<HTMLButtonElement>(null);
   const unread = messages.some((message) => message.unread);
-  const running = messages.filter(({ state }) => state === "pending");
-  const previous = messages.filter(({ state, dismissed }) => state !== "pending" && !dismissed);
+  const rows = notificationHistoryRows(messages);
+  const running = rows.filter(({ message }) => message.state === "pending");
+  const previous = rows.filter(({ message }) => message.state !== "pending" && !message.dismissed);
   const BellIcon = notificationsMuted ? BellOff : Bell;
 
   useEffect(() => {
@@ -228,8 +229,8 @@ export function MessageCenter() {
                 In progress{running.length > notificationPreviewLimit ? ` (${running.length})` : null}
               </h3>
               <ul className="divide-y">
-                {running.slice(0, notificationPreviewLimit).map((message) => (
-                  <MessageEntry key={message.key} message={message} now={now} onNavigate={() => setOpen(false)} />
+                {running.slice(0, notificationPreviewLimit).map((row) => (
+                  <MessageEntry key={row.message.key} row={row} now={now} onNavigate={() => setOpen(false)} />
                 ))}
               </ul>
             </section>
@@ -240,13 +241,13 @@ export function MessageCenter() {
                 Previous{previous.length > notificationPreviewLimit ? ` (${previous.length})` : null}
               </h3>
               <ul className="divide-y">
-                {previous.slice(0, notificationPreviewLimit).map((message) => (
+                {previous.slice(0, notificationPreviewLimit).map((row) => (
                   <MessageEntry
-                    key={message.key}
-                    message={message}
+                    key={row.message.key}
+                    row={row}
                     now={now}
                     onNavigate={() => setOpen(false)}
-                    onDismiss={() => dismiss(message.key)}
+                    onDismiss={() => dismiss(row.message.key)}
                   />
                 ))}
               </ul>
