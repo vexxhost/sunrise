@@ -46,7 +46,7 @@ export function BucketsClient({
   initialData: BucketsData;
 }) {
   const router = useRouter();
-  const { registerOperation } = useOperations();
+  const { messages, registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const {
     data = initialData,
@@ -160,10 +160,14 @@ export function BucketsClient({
 
   const handleDelete = async () => {
     if (!deleteTarget || deleting) return;
+    const bucket = deleteTarget.name;
+    const bucketLinksBeforeDelete = new Set(messages
+      .filter((entry) => (entry.kind === "s3-bucket-create" || entry.kind === "s3-upload") && entry.resourceId === bucket)
+      .map(({ key }) => key));
     setDeleting(true);
     setError(null);
     setMessage(null);
-    const result = await deleteBucket(scope, deleteTarget.name);
+    const result = await deleteBucket(scope, bucket);
     setDeleting(false);
     if (!result.ok) {
       if (result.error.code === "authentication-required") {
@@ -174,7 +178,17 @@ export function BucketsClient({
       return;
     }
     setDeleteTarget(null);
-    setMessage(result.message);
+    if (result.data.confirmedRemoval && result.scope.regionId) {
+      registerOperation({
+        kind: "s3-bucket-delete",
+        resourceId: result.data.bucket,
+        name: result.data.bucket,
+        scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        requestId: result.requestId,
+      }, { bucketLinksBeforeDelete });
+    } else {
+      setMessage(result.message);
+    }
     await refetch();
   };
 

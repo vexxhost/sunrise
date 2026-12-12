@@ -165,7 +165,7 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
 }
 
 type AcknowledgedOperationKind =
-  "s3-bucket-create" | "s3-upload" | "glance-image-upload" | "glance-image-delete" | "dns-recordset-delete";
+  "s3-bucket-create" | "s3-bucket-delete" | "s3-upload" | "glance-image-upload" | "glance-image-delete" | "dns-recordset-delete";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
@@ -217,7 +217,7 @@ export type OperationRequest = {
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
-  | { kind: "s3-bucket-create" | "glance-image-upload" }
+  | { kind: "s3-bucket-create" | "s3-bucket-delete" | "glance-image-upload" }
   | { kind: "glance-image-delete"; imageIds: string[] }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -230,6 +230,7 @@ export type OperationMessage = OperationRequest & {
   unread: boolean;
   dismissed?: boolean;
   deletedResources?: DeletionResourceKind[];
+  bucketDeletedBy?: string;
   permanentlyDeleted?: true;
   failure?: OperationFailure;
 };
@@ -237,6 +238,9 @@ export type ObservedOperationMessage = Exclude<
   OperationMessage,
   { kind: AcknowledgedOperationKind }
 >;
+export type OperationRegistrationOptions = {
+  bucketLinksBeforeDelete?: ReadonlySet<string>;
+};
 export type BatchOperationMessage = Extract<OperationMessage, { kind: BatchOperationKind }>;
 export type BatchOperationObservation = Omit<VolumeDeleteBatchTarget, "outcome"> & {
   outcome: NonNullable<VolumeDeleteBatchTarget["outcome"]>;
@@ -272,6 +276,7 @@ export function isObservedOperation(
 ): request is Extract<OperationRequest, { kind: ObservedOperationKind }> {
   return (
     request.kind !== "s3-bucket-create" &&
+    request.kind !== "s3-bucket-delete" &&
     request.kind !== "s3-upload" &&
     request.kind !== "glance-image-upload" &&
     request.kind !== "glance-image-delete" &&
@@ -287,7 +292,7 @@ export function operationScopeKey(scope: OperationScope) {
 }
 
 export function operationKey(
-  { scope, kind, resourceId }: OperationRequest,
+  { scope, kind, resourceId }: Pick<OperationRequest, "scope" | "kind" | "resourceId">,
   occurrence?: number | string,
 ) {
   const identity = [operationScopeKey(scope), kind, resourceId];
@@ -540,6 +545,8 @@ function deletionKey(scope: OperationScope, target: DeletionTarget) {
 export function confirmedDeletionKeys(message: OperationMessage) {
   const { scope, resourceId: id, state } = message;
   switch (message.kind) {
+    case "s3-bucket-delete":
+      return state === "succeeded" ? [message.key] : [];
     case "load-balancer-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "load-balancer", id })] : [];
     case "octavia-listener-delete":
@@ -620,8 +627,19 @@ export function reconcileDeletionHistory(messages: OperationMessage[]) {
 export function addOperationMessage(
   messages: OperationMessage[],
   message: OperationMessage,
+  { bucketLinksBeforeDelete }: OperationRegistrationOptions = {},
 ) {
   if (messages.some(({ key }) => key === message.key)) return messages;
+  if (message.kind === "s3-bucket-delete" && message.state === "succeeded" && bucketLinksBeforeDelete?.size) {
+    // Bucket names can be reused. Tag only exact prior entries captured before DeleteBucket.
+    const history = messages.map((entry): OperationMessage =>
+      (entry.kind === "s3-bucket-create" || entry.kind === "s3-upload") && !entry.bucketDeletedBy &&
+        entry.state === "succeeded" && bucketLinksBeforeDelete.has(entry.key) &&
+        entry.resourceId === message.resourceId && operationScopeKey(entry.scope) === operationScopeKey(message.scope)
+        ? { ...entry, bucketDeletedBy: message.key }
+        : entry);
+    return limitCompletedMessages([message, ...history]);
+  }
   if (message.kind === "dns-recordset-delete" && message.state === "succeeded") {
     const removed = deletionKey(message.scope, dnsRecordsetTarget(message));
     const history = messages.map((entry): OperationMessage =>
@@ -764,6 +782,12 @@ type OperationMessageDetails = {
 
 export function operationMessageDetails(message: OperationMessage): OperationMessageDetails {
   const details = describeOperationMessage(message);
+  if ((message.kind === "s3-bucket-create" || message.kind === "s3-upload") && message.bucketDeletedBy) {
+    return {
+      ...details, href: "/object-storage/buckets", actionLabel: "View buckets",
+      deletedResource: { key: message.bucketDeletedBy, label: "Bucket removed" },
+    };
+  }
   if (!message.deletedResources?.length) return details;
   // Match the link itself: some receipts can link to an independently surviving resource.
   const target = potentialDeletionLinks(message).find((target) => {
@@ -809,6 +833,14 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
 
 function describeOperationMessage(message: OperationMessage): OperationMessageDetails {
   const { kind, resourceId, state } = message;
+  if (kind === "s3-bucket-delete") {
+    return {
+      title: "Bucket deleted",
+      serviceName: notificationServiceNames["object-storage"],
+      href: "/object-storage/buckets",
+      actionLabel: "View buckets",
+    };
+  }
   if (kind === "glance-image-delete") {
     const count = message.imageIds.length;
     return {

@@ -53,6 +53,7 @@ import {
   type ObservedOperationMessage,
   type OperationMessage,
   type OperationReadback,
+  type OperationRegistrationOptions,
   type OperationSettlement,
   type OperationRequest,
 } from "@/lib/operation-messages";
@@ -93,7 +94,7 @@ const readOperationStatus = {
 
 const OperationsContext = createContext<{
   messages: OperationMessage[];
-  registerOperation: (request: OperationRequest) => void;
+  registerOperation: (request: OperationRequest, options?: OperationRegistrationOptions) => void;
   markSeen: () => void;
   dismissCompleted: (key?: string) => void;
   clearHistory: () => void;
@@ -375,13 +376,13 @@ export function OperationsProvider({
     };
   }, [scopeKey]);
 
-  const registerOperation = useCallback((request: OperationRequest) => {
+  const registerOperation = useCallback((request: OperationRequest, options?: OperationRegistrationOptions) => {
     const message = createOperationMessage(
       request,
       Date.now(),
       crypto.randomUUID(),
     );
-    historyStore.update((current) => addOperationMessage(current, message));
+    historyStore.update((current) => addOperationMessage(current, message, options));
   }, [historyStore]);
 
   const onOutcome = useCallback(
