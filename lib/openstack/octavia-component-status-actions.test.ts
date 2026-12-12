@@ -259,6 +259,86 @@ describe.each([
   });
 });
 
+describe.each([
+  ["octavia-member-delete", "member", { pool_id: poolId }],
+  ["octavia-health-monitor-delete", "healthmonitor", { pools: [{ id: poolId }] }],
+] as const)("%s readback", (kind, resource, linkage) => {
+  const member = resource === "member";
+  const pool = { id: poolId, project_id: scope.projectId, loadbalancers: [{ id: loadBalancerId }], members: [] };
+  const child = { id, project_id: scope.projectId, ...linkage };
+  const absent = new OpenStackRequestError(404, "Not found");
+  const status = () => getOctaviaComponentStatus(scope, { kind, id, loadBalancerId, poolId });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+    mock.enabled.mockReturnValue(true);
+  });
+
+  it.each([
+    ["PENDING_DELETE", "pending"],
+    ["ACTIVE", "pending"],
+    ["ERROR", "failed"],
+    ["DELETED", "succeeded"],
+  ])("reports verified %s as %s", async (provisioning_status, expected) => {
+    mock.read.mockResolvedValueOnce({ pool }).mockResolvedValueOnce({ [resource]: { ...child, provisioning_status } });
+    await expect(status()).resolves.toMatchObject({ ok: true, data: expected, scope });
+  });
+
+  it.each([
+    [undefined, "succeeded"],
+    [null, "succeeded"],
+    [otherId, "succeeded"],
+    [id, "pending"],
+  ])("compares the missing child against the pool's exact reference %s", async (ref, expected) => {
+    const topology = member
+      ? { ...pool, members: ref ? [{ id: ref }] : [] }
+      : { ...pool, healthmonitor_id: ref };
+    mock.read.mockResolvedValueOnce({ pool: topology }).mockRejectedValueOnce(absent);
+    await expect(status()).resolves.toMatchObject({ ok: true, data: expected });
+    const request = { regionId: scope.regionId, serviceType: "load-balancer", serviceName: "octavia", errorMode: "throw" };
+    expect(mock.read).toHaveBeenNthCalledWith(1, {
+      ...request,
+      path: `/v2/lbaas/pools/${poolId}?fields=id&fields=project_id&fields=loadbalancers&fields=members${member ? "" : "&fields=healthmonitor_id"}`,
+    });
+    expect(mock.read).toHaveBeenNthCalledWith(2, {
+      ...request,
+      path: member ? `/v2/lbaas/pools/${poolId}/members/${id}?fields=id&fields=project_id&fields=pool_id&fields=provisioning_status`
+        : `/v2/lbaas/healthmonitors/${id}?fields=id&fields=project_id&fields=pools&fields=provisioning_status`,
+    });
+  });
+
+  it.each([
+    { members: undefined },
+    { members: [{}] },
+    { healthmonitor_id: "invalid" },
+  ])("does not corroborate a 404 with malformed topology (%j)", async (changes) => {
+    mock.read.mockResolvedValueOnce({ pool: { ...pool, ...changes } }).mockRejectedValueOnce(absent);
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found", retryable: false } });
+  });
+
+  it("does not use a different load balancer's pool to verify absence", async () => {
+    mock.read.mockResolvedValueOnce({ pool: { ...pool, loadbalancers: [{ id: otherId }] } });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(mock.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report success when the child is present in another pool", async () => {
+    const elsewhere = member ? { pool_id: otherId } : { pools: [{ id: otherId }] };
+    mock.read.mockResolvedValueOnce({ pool })
+      .mockResolvedValueOnce({ [resource]: { ...child, ...elsewhere, provisioning_status: "DELETED" } });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+  });
+
+  it("does not mistake a forbidden child or missing pool for deletion", async () => {
+    mock.read.mockResolvedValueOnce({ pool }).mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "permission-denied", retryable: false } });
+    mock.read.mockRejectedValueOnce(absent);
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { retryable: true } });
+    expect(mock.read).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("%s readback", (kind) => {
   const isRule = kind === "octavia-l7-rule-create";
   const target = { kind, id, loadBalancerId, listenerId, ...(isRule ? { policyId } : {}) };

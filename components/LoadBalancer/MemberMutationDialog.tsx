@@ -146,6 +146,12 @@ export function MemberMutationDialog({
               result,
               input.name ?? "",
             );
+          } else if (input.action === "delete" && target.action === "delete") {
+            registerComponent(
+              { kind: "octavia-member-delete", loadBalancerId: initial.parentId, poolId: initial.poolId },
+              result,
+              target.member.name || formatOctaviaMemberAddress(target.member),
+            );
           }
           onSuccess(result.message);
           return;

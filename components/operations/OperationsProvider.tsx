@@ -39,6 +39,7 @@ import {
   isBatchOperation,
   isInstanceLifecycleKind,
   isObservedOperation,
+  isOctaviaComponentDeletion,
   isStorageSnapshotDeletion,
   messagesForScope,
   operationMessageDetails,
@@ -236,6 +237,8 @@ function OperationObserver({
           });
         case "octavia-member-create":
         case "octavia-health-monitor-create":
+        case "octavia-member-delete":
+        case "octavia-health-monitor-delete":
           return getOctaviaComponentStatus(scope, {
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
           });
@@ -457,7 +460,7 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
       }
-      if ((message.kind === "octavia-listener-delete" || message.kind === "octavia-pool-delete") &&
+      if (isOctaviaComponentDeletion(message.kind) && "loadBalancerId" in message &&
           (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const details = loadBalancerDetailsQueryOptions(regionId, projectId, message.loadBalancerId);

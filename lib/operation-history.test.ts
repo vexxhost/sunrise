@@ -46,6 +46,30 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it.each(["member", "health-monitor"] as const)("restores the %s deletion scope and its exact child marker", (resource) => {
+    const { store } = fixture();
+    const poolId = "8d0293f8-e70e-41c5-8742-1061c15f01dd";
+    const request = { scope, name: "QA child", resourceId: otherId, loadBalancerId: vmId, poolId };
+    const creation = createOperationMessage({ ...request, kind: `octavia-${resource}-create` }, now - 60_000, 1);
+    const deletion = createOperationMessage({ ...request, kind: `octavia-${resource}-delete` }, now, 2);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30_000);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => [deletion, ready]);
+    disconnect();
+
+    const resumed = store();
+    const disconnectResumed = resumed.connect();
+    expect(resumed.getSnapshot()[0]).toMatchObject({ key: deletion.key, state: "pending", poolId });
+    resumed.update((messages) => settleOperationMessage(messages, deletion.key, "succeeded", now + 1));
+    resumed.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), deletion.key));
+    disconnectResumed();
+    const rows = notificationHistoryRows(store(sessionKey, now + 1).getSnapshot());
+    expect(rows[0].message).toMatchObject({ key: deletion.key, dismissed: true });
+    expect(rows[1].message.deletedResources).toEqual([`octavia-${resource}`]);
+    expect(rows[1].details.href).toBe(`/networking/load-balancers/${vmId}/pools/${poolId}${resource === "member" ? "#members" : ""}`);
+  });
+
   it.each(["listener", "pool"] as const)("restores a pending %s deletion and persists its stale-link marker", (resource) => {
     const { store } = fixture();
     const request = { scope, name: "QA child", resourceId: otherId, loadBalancerId: vmId };

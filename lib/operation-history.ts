@@ -112,7 +112,11 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.enum(["octavia-listener-create", "octavia-pool-create", "octavia-listener-delete", "octavia-pool-delete"]),
     loadBalancerId: uuid,
   }),
-  message.extend({ kind: z.enum(["octavia-member-create", "octavia-health-monitor-create"]), loadBalancerId: uuid, poolId: uuid }),
+  message.extend({
+    kind: z.enum(["octavia-member-create", "octavia-health-monitor-create", "octavia-member-delete", "octavia-health-monitor-delete"]),
+    loadBalancerId: uuid,
+    poolId: uuid,
+  }),
   message.extend({ kind: z.literal("octavia-l7-policy-create"), loadBalancerId: uuid, listenerId: uuid }),
   message.extend({ kind: z.literal("octavia-l7-rule-create"), loadBalancerId: uuid, listenerId: uuid, policyId: uuid }),
   message.extend({ kind: z.literal("s3-bucket-create"), resourceId: identifier }),
