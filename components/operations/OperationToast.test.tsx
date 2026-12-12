@@ -13,10 +13,10 @@ const dismiss = () => {};
 
 describe("OperationToast", () => {
   it.each([
-    ["succeeded", "success", "bg-status-success-soft", "Instance ready", "View instance"],
-    ["failed", "danger", "bg-status-danger-soft", "Instance launch failed", "View activity"],
-    ["unverified", "default", "bg-popover", "Instance launch not verified", "View instance"],
-  ] as const)("applies the Sunrise theme and action for %s", (state, tone, fill, title, action) => {
+    ["succeeded", "success", "bg-status-success-soft", "text-status-success", "Instance ready", "View instance"],
+    ["failed", "danger", "bg-status-danger-soft", "text-status-danger", "Instance launch failed", "View activity"],
+    ["unverified", "default", "bg-popover", "text-muted-foreground", "Instance launch not verified", "View instance"],
+  ] as const)("applies the Sunrise theme and action for %s", (state, tone, fill, accent, title, action) => {
     const markup = renderToStaticMarkup(
       <OperationToast message={{ ...launch, state }} onDismiss={dismiss} />,
     );
@@ -25,6 +25,13 @@ describe("OperationToast", () => {
     expect(markup).toContain(title);
     expect(markup).toContain(action);
     expect(markup).toContain('aria-label="Dismiss notification"');
+    const link = markup.match(/<a\b[^>]*>/)?.[0];
+    expect(link).toContain(accent);
+    expect(link).toContain("text-xs");
+    expect(link).toContain("min-h-6");
+    expect(link).toContain("focus-visible:outline-current");
+    expect(link).not.toContain("bg-surface");
+    expect(link).not.toMatch(/\bborder\b/);
   });
 
   it("uses the Activity link and an optional reason for a confirmed failure", () => {
@@ -53,5 +60,6 @@ describe("OperationToast", () => {
     expect(markup).toContain('data-operation-toast="info"');
     expect(markup).toContain("Instance resize ready to review");
     expect(markup).toContain('href="/compute/instances/test-instance/overview"');
+    expect(markup.match(/<a\b[^>]*>/)?.[0]).toContain("text-primary");
   });
 });

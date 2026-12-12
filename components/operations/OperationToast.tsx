@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRight, CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   operationMessageDetails,
   type OperationMessage,
@@ -66,10 +66,13 @@ export function OperationToast({
           href={details.href}
           prefetch={false}
           onNavigate={onDismiss}
-          className={buttonVariants({ variant: "outline", size: "sm" })}
+          className={cn(
+            "inline-flex min-h-6 max-w-full items-center gap-1 rounded-xs text-xs font-medium underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current",
+            accent,
+          )}
         >
-          {details.actionLabel}
-          <ArrowRight aria-hidden="true" className="size-3.5" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{details.actionLabel}</span>
+          <ArrowRight aria-hidden="true" className="size-3 shrink-0" />
         </Link>
       </div>
       <Button

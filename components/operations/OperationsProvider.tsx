@@ -16,7 +16,10 @@ import { toast, Toaster } from "sonner";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { containersQueryOptions, orderQueryOptions, ordersQueryOptions, secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { instanceSnapshotStatusQueryOptions } from "@/hooks/queries/useInstanceSnapshotStatus";
-import { shareAccessRulesQueryOptions, shareQueryOptions } from "@/hooks/queries/useManila";
+import {
+  shareAccessRulesQueryOptions, shareQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
+} from "@/hooks/queries/useManila";
+import { snapshotsQueryOptions } from "@/hooks/queries/useVolumes";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
@@ -34,6 +37,7 @@ import {
   instanceLifecycleOperations,
   isInstanceLifecycleKind,
   isObservedOperation,
+  isStorageSnapshotDeletion,
   messagesForScope,
   operationMessageDetails,
   operationReadbackTiming,
@@ -66,7 +70,7 @@ import type { NovaLifecycleBatchObservation } from "@/lib/openstack/nova-lifecyc
 import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
-import { getStorageSnapshotCreateStatus } from "@/lib/openstack/storage-snapshot-create-status-actions";
+import { getStorageSnapshotStatus } from "@/lib/openstack/storage-snapshot-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
 import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-status-actions";
 
@@ -211,7 +215,9 @@ function OperationObserver({
           });
         case "volume-snapshot-create":
         case "share-snapshot-create":
-          return getStorageSnapshotCreateStatus(scope, message.kind, resourceId, message.sourceId);
+        case "volume-snapshot-delete":
+        case "share-snapshot-delete":
+          return getStorageSnapshotStatus(scope, message.kind, resourceId, message.sourceId);
         case "octavia-listener-create":
         case "octavia-pool-create":
           return getOctaviaComponentCreateStatus(scope, {
@@ -414,6 +420,18 @@ export function OperationsProvider({
         void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "designate", zones, zoneId, "recordsets"], exact: true });
         if (zoneAccess === "owned")
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "floating-ip-dns"] });
+      }
+      if (isStorageSnapshotDeletion(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const volume = message.kind === "volume-snapshot-delete";
+        const listKey = volume
+          ? snapshotsQueryOptions(regionId, projectId).queryKey
+          : shareSnapshotsQueryOptions(regionId, projectId).queryKey;
+        const detailKey = volume
+          ? [regionId, projectId, "snapshot", message.resourceId]
+          : shareSnapshotQueryOptions(regionId, projectId, message.resourceId).queryKey;
+        void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+        void queryClient.invalidateQueries({ queryKey: detailKey });
       }
       if (isInstanceLifecycleKind(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

@@ -110,6 +110,31 @@ describe("operation message history", () => {
     });
   });
 
+  it.each([
+    ["volume-snapshot-delete", "Volume snapshot", "deleted", "/compute/snapshots"],
+    ["share-snapshot-delete", "Share snapshot", "removed", "/shared-file-systems/snapshots"],
+  ] as const)("links %s to the list unless the failed snapshot still exists", (kind, resource, verb, list) => {
+    const request = {
+      kind, sourceId: "source-a", resourceId: "snapshot-a", scope: baseScope, name: "QA snapshot",
+    };
+    const pending = createOperationMessage(request, 100, 1);
+    const second = createOperationMessage(request, 200, 2);
+    expect(second.key).not.toBe(pending.key);
+    for (const [outcome, title] of [
+      ["succeeded", `${resource} ${verb}`],
+      ["unverified", `${resource} deletion not verified`],
+    ] as const) {
+      const [message] = settleOperationMessage([pending], pending.key, outcome, 300);
+      expect(operationMessageDetails(message)).toMatchObject({
+        title, href: list, actionLabel: "View snapshots",
+      });
+    }
+    const [failed] = settleOperationMessage([pending], pending.key, "failed", 300);
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: `${resource} deletion failed`, href: `${list}/snapshot-a`, actionLabel: "View snapshot",
+    });
+  });
+
   it("publishes one bulk power result after resolving each exact receipt", () => {
     const targets = [
       { id: "vm-a", requestId: "req-start-a" },

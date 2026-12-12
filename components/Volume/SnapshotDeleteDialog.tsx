@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useStorageSnapshotDeletion } from "@/components/operations/useStorageSnapshotDeletion";
 import { deleteSnapshotAction } from "@/lib/openstack/cinder-actions";
 import type { Snapshot } from "@/types/openstack";
 
@@ -23,6 +24,7 @@ export function SnapshotDeleteDialog({
   regionId,
   snapshots,
 }: SnapshotDeleteDialogProps) {
+  const trackDeletion = useStorageSnapshotDeletion("volume-snapshot-delete");
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -45,6 +47,10 @@ export function SnapshotDeleteDialog({
         void onComplete();
         setError(failures[0]);
         return;
+      }
+      if (snapshots.length === 1) {
+        const [snapshot] = snapshots;
+        trackDeletion(results[0], { ...snapshot, sourceId: snapshot.volume_id });
       }
       onOpenChange(false);
       void onComplete();

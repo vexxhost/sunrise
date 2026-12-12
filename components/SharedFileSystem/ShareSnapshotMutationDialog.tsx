@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useStorageSnapshotDeletion } from "@/components/operations/useStorageSnapshotDeletion";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,6 +39,7 @@ export function ShareSnapshotMutationDialog({
   scope: MutationScope;
   snapshot: ManilaShareSnapshot;
 }) {
+  const trackDeletion = useStorageSnapshotDeletion("share-snapshot-delete");
   const [name, setName] = useState(snapshot.name ?? "");
   const [description, setDescription] = useState(snapshot.description ?? "");
   const [confirmation, setConfirmation] = useState("");
@@ -63,6 +65,7 @@ export function ShareSnapshotMutationDialog({
         setError(result.error.message);
         return;
       }
+      if (action === "delete") trackDeletion(result, { ...snapshot, sourceId: snapshot.share_id });
       await onComplete(action === "delete");
       onOpenChange();
     });

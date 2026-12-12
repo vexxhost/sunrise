@@ -87,7 +87,10 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.literal("instance-interface-change"), action: interfaceAction,
     ports: z.array(z.object({ portId: uuid, requestId: novaRequestId })).min(1).max(100),
   }),
-  message.extend({ kind: z.enum(["volume-snapshot-create", "share-snapshot-create"]), sourceId: uuid }),
+  message.extend({
+    kind: z.enum(["volume-snapshot-create", "share-snapshot-create", "volume-snapshot-delete", "share-snapshot-delete"]),
+    sourceId: uuid,
+  }),
   message.extend({ kind: z.enum(["octavia-listener-create", "octavia-pool-create"]), loadBalancerId: uuid }),
   message.extend({ kind: z.enum(["octavia-member-create", "octavia-health-monitor-create"]), loadBalancerId: uuid, poolId: uuid }),
   message.extend({ kind: z.literal("octavia-l7-policy-create"), loadBalancerId: uuid, listenerId: uuid }),
