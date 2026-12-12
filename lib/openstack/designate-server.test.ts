@@ -34,6 +34,7 @@ import {
   getDesignateRecordsetStatus,
   getDesignateZone,
   getDesignateZoneCreateStatus,
+  getDesignateZoneDeleteStatus,
   listDesignateRecordsets,
   listDesignateZoneNameservers,
   listDesignateZones,
@@ -976,6 +977,93 @@ describe("Designate project reads", () => {
     });
   });
 
+  it.each([
+    ["PRIMARY", "PENDING", "DELETE", "pending"],
+    ["PRIMARY", "ACTIVE", "NONE", "pending"],
+    ["PRIMARY", "ERROR", "UPDATE", "pending"],
+    ["PRIMARY", "ERROR", "DELETE", "failed"],
+    ["PRIMARY", "DELETED", "DELETE", "pending"],
+    ["SECONDARY", "DELETED", "NONE", "succeeded"],
+  ] as const)("checks deletion of a %s zone in %s/%s as %s", async (type, status, action, data) => {
+    mocks.openstackRequest.mockResolvedValueOnce({ ...zone, type, status, action, email: "private@example.test" });
+    const result = await getDesignateZoneDeleteStatus(scope, firstId.toUpperCase(), zone.name);
+    expect(result).toMatchObject({ ok: true, data, message: "DNS zone deletion status checked." });
+    expect(JSON.stringify(result)).not.toContain("private@example.test");
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `/v2/zones/${firstId}`, regionId: scope.regionId,
+    }));
+  });
+
+  it.each([{ id: secondId }, { name: "different.test." }, { project_id: "another-project", shared: true }])(
+    "does not fall back to inventory for a detail identity mismatch (%j)", async (changes) => {
+      mocks.openstackRequest.mockResolvedValueOnce({ ...zone, status: "DELETED", action: "NONE", ...changes });
+      await expect(getDesignateZoneDeleteStatus(scope, firstId, zone.name)).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", retryable: false },
+      });
+      expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("uses the immutable original zone name across pages and does not confuse it with a replacement UUID", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(404, "not found"))
+      .mockResolvedValueOnce({ zones: [{ ...zone, id: secondId }], links: {
+        next: `https://example.test/other/v2/zones?marker=${secondId}&name=not-used.test.`,
+      } })
+      .mockResolvedValueOnce({ zones: [] });
+    await expect(getDesignateZoneDeleteStatus(scope, firstId, zone.name)).resolves.toMatchObject({
+      ok: true, data: "succeeded", scope,
+    });
+    expect(mocks.openstackRequest.mock.calls.map(([{ path }]) => path)).toEqual([
+      `/v2/zones/${firstId}`,
+      "/v2/zones?name=example.test.&limit=100",
+      `/v2/zones?name=example.test.&limit=100&marker=${secondId}`,
+    ]);
+  });
+
+  it("keeps a detail 404 pending when the target is still in the inventory", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(404, "not found"))
+      .mockResolvedValueOnce({ zones: [{ ...zone, status: "PENDING", action: "DELETE" }] });
+    await expect(getDesignateZoneDeleteStatus(scope, firstId, zone.name)).resolves.toMatchObject({
+      ok: true, data: "pending",
+    });
+  });
+
+  it.each([
+    { something_else: [] },
+    { zones: [{ ...zone, id: secondId, name: "invalid-filter.test." }] },
+    { zones: [], links: { next: "https://example.test/v2/zones?marker=invalid" } },
+  ])("cannot confirm absence from a malformed or unfiltered inventory (%j)", async (inventory) => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(404, "not found"))
+      .mockResolvedValueOnce(inventory);
+    await expect(getDesignateZoneDeleteStatus(scope, firstId, zone.name)).resolves.toMatchObject({
+      ok: false, error: { retryable: false },
+    });
+  });
+
+  it.each([
+    [401, "permission-denied", false],
+    [403, "permission-denied", false],
+    [404, "service-unavailable", true],
+    [503, "service-unavailable", true],
+  ])("does not confirm absence when the inventory returns HTTP %s", async (status, code, retryable) => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(404, "not found"))
+      .mockRejectedValueOnce(new OpenStackRequestError(status, "private upstream detail"));
+    const result = await getDesignateZoneDeleteStatus(scope, firstId, zone.name);
+    expect(result).toMatchObject({ ok: false, error: { code, retryable } });
+    expect(JSON.stringify(result)).not.toContain("private upstream detail");
+  });
+
+  it("rejects a wildcard or changed project before consulting Designate", async () => {
+    await expect(getDesignateZoneDeleteStatus(scope, firstId, "*.example.test.")).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    await expect(getDesignateZoneDeleteStatus({ ...scope, projectId: "another-project" }, firstId, zone.name)).resolves.toMatchObject({
+      ok: false, error: { code: "context-changed" },
+    });
+    expect(mocks.getServiceEndpoint).not.toHaveBeenCalled();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
   it("shares the zone version with list edits but keeps other optional properties in details", async () => {
     const secondary = {
       ...zone,
@@ -1257,6 +1345,8 @@ describe("Designate project reads", () => {
         removedResource: { kind: "dns-zone", id: firstId },
       }),
     );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform({ id: secondId, email: "private@example.test" })).toEqual({ id: firstId, name: zone.name });
   });
 
   it.each(["other.test.", "example.test", "Example.test.", "example.test. "])(

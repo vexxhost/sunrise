@@ -163,6 +163,7 @@ type ObservedOperationKind =
   | "load-balancer-delete"
   | "share-access-change"
   | "dns-zone-import"
+  | "dns-zone-delete"
   | "dns-zone-export"
   | "dns-recordset-change"
   | "magnum-node-group-create"
@@ -291,7 +292,7 @@ export function createOperationMessage(
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "load-balancer-delete" ||
-    request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
+    request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
     isStorageSnapshotDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
@@ -314,9 +315,11 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer"] as const;
+export const deletionResourceKinds = [
+  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone",
+] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
-type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
 
 const deletionDestinations = {
@@ -329,6 +332,7 @@ const deletionDestinations = {
   "load-balancer": {
     detailKind: "load-balancer", href: "/networking/load-balancers", actionLabel: "View load balancers", label: "Load balancer removed",
   },
+  "dns-zone": { detailKind: "dns-zone", href: "/dns/zones", actionLabel: "View zones", label: "Zone removed" },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -350,6 +354,14 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "image", id }];
     case "load-balancer-create":
       return [{ kind: "load-balancer", id }];
+    case "dns-zone-create":
+      return [{ kind: "dns-zone", id }];
+    case "dns-zone-delete":
+      return message.state === "failed" ? [{ kind: "dns-zone", id }] : [];
+    case "dns-zone-export":
+      return [{ kind: "dns-zone", id: message.zoneId }];
+    case "dns-recordset-change":
+      return message.zoneAccess === "owned" ? [{ kind: "dns-zone", id: message.zoneId }] : [];
     case "load-balancer-delete":
       return message.state === "failed" ? [{ kind: "load-balancer", id }] : [];
     case "octavia-listener-create":
@@ -405,6 +417,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
   switch (message.kind) {
     case "load-balancer-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "load-balancer", id })] : [];
+    case "dns-zone-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "dns-zone", id })] : [];
     case "glance-image-delete":
       return state === "succeeded" ? message.imageIds.map((id) => deletionKey(scope, { kind: "image", id })) : [];
     case "instance-delete":
@@ -595,6 +609,7 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
     return details.href === detailHref ||
       (kind === "load-balancer" && details.href.startsWith(`${detailHref}/`)) ||
+      (kind === "dns-zone" && (details.href.startsWith(`${detailHref}?`) || details.href.startsWith(`${detailHref}#`))) ||
       (kind === "share" && details.href === `${detailHref}#access-rules`) || (kind === "instance" &&
       ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
   });
@@ -623,6 +638,17 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames["load-balancer"],
       href: failed ? resourceDetailHref(detailKind, resourceId) : href,
       actionLabel: failed ? "View load balancer" : actionLabel,
+    };
+  }
+  if (kind === "dns-zone-delete") {
+    const failed = state === "failed";
+    const suffix = state === "pending" ? "requested" : failed ? "failed" : "not verified";
+    const { href, actionLabel, detailKind } = deletionDestinations["dns-zone"];
+    return {
+      title: state === "succeeded" ? "DNS zone deleted" : `DNS zone deletion ${suffix}`,
+      serviceName: notificationServiceNames.dns,
+      href: failed ? resourceDetailHref(detailKind, resourceId) : href,
+      actionLabel: failed ? "View zone" : actionLabel,
     };
   }
   if (kind === "instance-lifecycle-batch") {

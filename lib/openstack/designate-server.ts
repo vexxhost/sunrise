@@ -33,10 +33,12 @@ import {
   canChangePrimaryZone,
   canDeleteZone,
   canRefreshSecondaryZone,
+  designateZoneDeletionName,
   zoneMutationSchema,
 } from "@/lib/openstack/designate-zone-input";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import {
+  OpenStackConnectionError,
   OpenStackPayloadError,
   OpenStackRequestError,
   serviceVersionedPath,
@@ -256,12 +258,14 @@ export async function readDesignateCollection<T extends { id: string }>(
   read: DesignateRead,
   path: string,
   parsePage: (payload: unknown) => { items: T[]; next?: string | null },
+  filters?: URLSearchParams,
 ) {
   const collected = new Map<string, T>();
   const seenMarkers = new Set<string>();
   let marker: string | undefined;
   for (let page = 0; page < maxPages; page++) {
-    const query = new URLSearchParams({ limit: String(pageSize) });
+    const query = new URLSearchParams(filters);
+    query.set("limit", String(pageSize));
     if (marker) query.set("marker", marker);
     const { items, next } = parsePage(await read(`${path}?${query}`));
     for (const item of items) collected.set(item.id, item);
@@ -434,16 +438,18 @@ export async function getDesignateZone(scope: Scope, zoneId: string) {
   return zoneDetailsSchema.parse(payload);
 }
 
-export async function getDesignateZoneCreateStatus(
+async function readDesignateZoneStatus(
   scope: Scope,
   zoneId: unknown,
+  deletion?: { name: unknown },
 ): Promise<MutationResult<OperationObservation>> {
   const id = uuid.safeParse(zoneId);
-  if (!id.success) {
+  const parsedName = deletion ? designateZoneDeletionName.safeParse(deletion.name) : undefined;
+  if (!id.success || (parsedName && !parsedName.success)) {
     return mutationFailure(
       {
         code: "validation-failed",
-        message: "Invalid zone ID.",
+        message: deletion ? "Invalid DNS zone deletion reference." : "Invalid zone ID.",
         retryable: false,
       },
       scope,
@@ -465,32 +471,68 @@ export async function getDesignateZoneCreateStatus(
       active,
     );
   }
+  const action = deletion ? "deletion" : "creation";
+  const deleteName = parsedName?.data;
+  const checked = (data: OperationObservation) => mutationSuccess({
+    data, message: `DNS zone ${action} status checked.`, scope: active,
+  });
+  const notVerified = () => mutationFailure({
+    code: "not-found", message: "Could not verify the DNS zone in this project.", retryable: false,
+  }, active);
   try {
     const { read } = await resolveDesignate(active);
-    const { zone } = await readOwnedZone(read, active, id.data);
-    return mutationSuccess({
-      data:
-        zone.status === "ACTIVE" && zone.action === "NONE"
-          ? "succeeded"
-          : zone.status === "ERROR" && zone.action === "CREATE"
-            ? "failed"
-            : "pending",
-      message: "DNS zone creation status checked.",
-      scope: active,
-    });
+    if (!deleteName) {
+      const { zone } = await readOwnedZone(read, active, id.data);
+      if (zone.status === "ACTIVE" && zone.action === "NONE") return checked("succeeded");
+      return checked(zone.status === "ERROR" && zone.action === "CREATE" ? "failed" : "pending");
+    }
+
+    let response: unknown;
+    try {
+      response = await read(`/v2/zones/${id.data}`);
+    } catch (error) {
+      // Only a service 404 can trigger the inventory check, not an ownership mismatch.
+      if (!(error instanceof OpenStackRequestError) || error.status !== 404) throw error;
+      const expectedName = deleteName.toLowerCase();
+      const zones = await readDesignateCollection(read, "/v2/zones", (payload) => {
+        const page = zonesPageSchema.parse(payload);
+        if (page.zones.some((zone) => zone.name.toLowerCase() !== expectedName))
+          throw new OpenStackPayloadError("Designate returned a zone outside the name filter");
+        return { items: page.zones, next: page.links?.next };
+      }, new URLSearchParams({ name: deleteName }));
+      // A replacement may reuse the same name. Only the original UUID matters.
+      const present = zones.find((zone) => zone.id === id.data);
+      if (present && !ownsZone(present, active)) return notVerified();
+      return checked(present ? "pending" : "succeeded");
+    }
+
+    const zone = zoneSchema.parse(response);
+    if (zone.id !== id.data || !ownsZone(zone, active) ||
+        zone.name.toLowerCase() !== deleteName.toLowerCase()) return notVerified();
+    if (zone.status === "DELETED" && zone.action === "NONE") return checked("succeeded");
+    return checked(zone.status === "ERROR" && zone.action === "DELETE" ? "failed" : "pending");
   } catch (error) {
     unstable_rethrow(error);
-    const forbidden =
-      error instanceof OpenStackRequestError && error.status === 403;
+    const status = error instanceof OpenStackRequestError ? error.status : undefined;
+    const forbidden = status === 403 || (Boolean(deletion) && status === 401);
     return mutationFailure(
       {
         code: forbidden ? "permission-denied" : "service-unavailable",
-        message: "Could not verify DNS zone creation status.",
-        retryable: !forbidden,
+        message: `Could not verify DNS zone ${action} status.`,
+        retryable: !forbidden && (!deletion || error instanceof OpenStackConnectionError ||
+          status === 404 || status === 408 || status === 429 || (status !== undefined && status >= 500)),
       },
       active,
     );
   }
+}
+
+export async function getDesignateZoneCreateStatus(scope: Scope, zoneId: unknown) {
+  return readDesignateZoneStatus(scope, zoneId);
+}
+
+export async function getDesignateZoneDeleteStatus(scope: Scope, zoneId: unknown, name: unknown) {
+  return readDesignateZoneStatus(scope, zoneId, { name });
 }
 
 export async function getDesignateRecordsetStatus(
@@ -906,6 +948,7 @@ export async function mutateDesignateZone(
   const conflict = (message: string) =>
     mutationFailure({ code: "conflict", message, retryable: true }, active);
   let connection;
+  let deletionTarget: { id: string; name: string } | null = null;
   try {
     connection = await resolveDesignate(active);
     if (id) {
@@ -966,6 +1009,9 @@ export async function mutateDesignateZone(
           active,
         );
       }
+      if (value.operation === "delete") {
+        deletionTarget = { id: zone.id, name: zone.name };
+      }
     }
   } catch (error) {
     return designatePreflightFailure(error, actionLabel, active);
@@ -997,7 +1043,7 @@ export async function mutateDesignateZone(
       ? { removedResource: { kind: "dns-zone", id: value.zoneId } as const }
       : {}),
     transform: (payload) => {
-      if (!creating) return null;
+      if (!creating) return deletionTarget;
       const zone = zoneSchema.parse(payload);
       if (!ownsZone(zone, active))
         throw new OpenStackPayloadError(

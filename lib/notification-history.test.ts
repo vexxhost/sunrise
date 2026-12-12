@@ -287,6 +287,48 @@ describe("notification history view", () => {
     });
   });
 
+  it("retargets only owned DNS zone links and leaves import history and shared-zone access alone", () => {
+    const request = { scope, resourceId: "zone-a", name: "example.test." };
+    const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, 1_000, 1);
+    const record = {
+      ...request, kind: "dns-recordset-change", resourceId: "record-a", zoneId: "zone-a",
+      operation: "create", version: 1,
+    } as const;
+    const owned = createOperationMessage({ ...record, zoneAccess: "owned" }, 1_000, 2);
+    const shared = createOperationMessage({ ...record, zoneAccess: "shared", resourceId: "record-b" }, 1_000, 3);
+    const exportFile = createOperationMessage({
+      ...request, kind: "dns-zone-export", resourceId: "export-a", zoneId: "zone-a",
+    }, 1_000, 4);
+    const imported = createOperationMessage({ ...request, kind: "dns-zone-import", resourceId: "import-a" }, 1_000, 5);
+    const otherScope = createOperationMessage({
+      ...request, kind: "dns-zone-create", scope: { ...scope, projectId: "project-b" },
+    }, 1_000, 6);
+    const otherZone = createOperationMessage({ ...request, kind: "dns-zone-create", resourceId: "zone-a-other" }, 1_000, 7);
+    const completed = [creation, owned, exportFile, shared, imported, otherScope, otherZone]
+      .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);
+    const deletion = createOperationMessage({ ...request, kind: "dns-zone-delete", requestId: "req-delete-zone" }, 3_000, 8);
+    const initial = [deletion, ...completed];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, deletion.key, outcome, 4_000).slice(1)).toEqual(completed);
+    }
+
+    const [removed, ready, added, exported, sharedEntry, importEntry, elsewhere, replacement] =
+      notificationHistoryRows(settleOperationMessage(initial, deletion.key, "succeeded", 4_000));
+    expect(removed.details).toMatchObject({ title: "DNS zone deleted", href: "/dns/zones", actionLabel: "View zones" });
+    expect(ready.message.completedAt).toBe(2_000);
+    for (const item of [ready, added, exported]) {
+      expect(item.details).toMatchObject({ deletedResource: { label: "Zone removed" }, actionLabel: "View deletion" });
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    }
+    expect(sharedEntry.details.href).toBe("/dns/shared-zones/zone-a?recordset=record-b#zone-recordsets");
+    expect(importEntry.details.href).toBe("/dns/imports");
+    expect(elsewhere.details.href).toBe("/dns/zones/zone-a");
+    expect(replacement.details.href).toBe("/dns/zones/zone-a-other");
+    expect(notificationHistoryRows([ready.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+      href: "/dns/zones", actionLabel: "View zones",
+    });
+  });
+
   it("links only permanently deleted targets to the exact bulk receipt, including during tracking", () => {
     const [first, second] = [launch, createOperationMessage({ ...launch, resourceId: "vm-b" }, 1_000, 1)]
       .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);

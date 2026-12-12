@@ -528,6 +528,7 @@ export function DesignateZoneDeleteDialog({
   onClose: () => void;
   onDeleted?: () => void;
 }) {
+  const { registerOperation } = useOperations();
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirmationId = useId();
@@ -554,6 +555,15 @@ export function DesignateZoneDeleteDialog({
             router.refresh();
           }
           return;
+        }
+        if (result.status === "success" && result.data && result.scope.regionId) {
+          registerOperation({
+            kind: "dns-zone-delete",
+            resourceId: result.data.id,
+            name: result.data.name,
+            requestId: result.requestId,
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          });
         }
         void queryClient.invalidateQueries({
           queryKey: [...key, zone.id],
