@@ -207,6 +207,13 @@ export function L7PolicyDialog({
         } else if (input.action === "add-rule") {
           registerComponent({ kind: "octavia-l7-rule-create", ...parent, policyId: input.policyId }, result,
             original.target.action === "add-rule" ? original.target.label : "Routing rule");
+        } else if (original.target.action === "confirm") {
+          const { label } = original.target;
+          if (input.action === "delete-policy" || input.action === "delete-failed-policy") {
+            registerComponent({ kind: "octavia-l7-policy-delete", ...parent }, result, label);
+          } else if (input.action === "delete-rule") {
+            registerComponent({ kind: "octavia-l7-rule-delete", ...parent, policyId: input.policyId }, result, label);
+          }
         }
         onSuccess(result.message);
       } catch {

@@ -117,8 +117,12 @@ const storedMessage = z.discriminatedUnion("kind", [
     loadBalancerId: uuid,
     poolId: uuid,
   }),
-  message.extend({ kind: z.literal("octavia-l7-policy-create"), loadBalancerId: uuid, listenerId: uuid }),
-  message.extend({ kind: z.literal("octavia-l7-rule-create"), loadBalancerId: uuid, listenerId: uuid, policyId: uuid }),
+  message.extend({
+    kind: z.enum(["octavia-l7-policy-create", "octavia-l7-policy-delete"]), loadBalancerId: uuid, listenerId: uuid,
+  }),
+  message.extend({
+    kind: z.enum(["octavia-l7-rule-create", "octavia-l7-rule-delete"]), loadBalancerId: uuid, listenerId: uuid, policyId: uuid,
+  }),
   message.extend({ kind: z.literal("s3-bucket-create"), resourceId: identifier }),
   message.extend({
     kind: z.literal("s3-upload"), resourceId: identifier, mode: z.enum(["direct", "proxy"]),

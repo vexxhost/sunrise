@@ -122,11 +122,13 @@ export function isStorageSnapshotDeletion(kind: string): kind is StorageSnapshot
 }
 type OctaviaComponentDeleteKind =
   | "octavia-listener-delete" | "octavia-pool-delete"
-  | "octavia-member-delete" | "octavia-health-monitor-delete";
+  | "octavia-member-delete" | "octavia-health-monitor-delete"
+  | "octavia-l7-policy-delete" | "octavia-l7-rule-delete";
 
 export function isOctaviaComponentDeletion(kind: string): kind is OctaviaComponentDeleteKind {
   return kind === "octavia-listener-delete" || kind === "octavia-pool-delete" ||
-    kind === "octavia-member-delete" || kind === "octavia-health-monitor-delete";
+    kind === "octavia-member-delete" || kind === "octavia-health-monitor-delete" ||
+    kind === "octavia-l7-policy-delete" || kind === "octavia-l7-rule-delete";
 }
 
 export type OctaviaComponentTarget =
@@ -136,8 +138,8 @@ export type OctaviaComponentTarget =
     loadBalancerId: string;
     poolId: string;
   }
-  | { kind: "octavia-l7-policy-create"; loadBalancerId: string; listenerId: string }
-  | { kind: "octavia-l7-rule-create"; loadBalancerId: string; listenerId: string; policyId: string };
+  | { kind: "octavia-l7-policy-create" | "octavia-l7-policy-delete"; loadBalancerId: string; listenerId: string }
+  | { kind: "octavia-l7-rule-create" | "octavia-l7-rule-delete"; loadBalancerId: string; listenerId: string; policyId: string };
 type OctaviaComponentOperationKind = OctaviaComponentTarget["kind"];
 
 export const instanceLifecycleOperations = {
@@ -330,15 +332,18 @@ export function messagesForScope(
 
 export const deletionResourceKinds = [
   "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone",
-  "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor",
+  "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor", "octavia-l7-policy", "octavia-l7-rule",
 ] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
 type OctaviaBackendDeletionTarget = {
   kind: "octavia-member" | "octavia-health-monitor"; id: string; loadBalancerId: string; poolId: string;
 };
+type OctaviaRoutingDeletionTarget = { id: string; loadBalancerId: string; listenerId: string } & (
+  { kind: "octavia-l7-policy" } | { kind: "octavia-l7-rule"; policyId: string }
+);
 type OctaviaChildDeletionTarget =
   | { kind: "octavia-listener" | "octavia-pool"; id: string; loadBalancerId: string }
-  | OctaviaBackendDeletionTarget;
+  | OctaviaBackendDeletionTarget | OctaviaRoutingDeletionTarget;
 type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
   | OctaviaChildDeletionTarget;
@@ -355,8 +360,27 @@ function octaviaBackendLink({ kind, id, loadBalancerId, poolId }: OctaviaBackend
   };
 }
 
+function octaviaRoutingLink(target: OctaviaRoutingDeletionTarget) {
+  const listener = loadBalancerListenerPath(target.loadBalancerId, target.listenerId);
+  const id = encodeURIComponent(target.id);
+  return target.kind === "octavia-l7-rule" ? {
+    detailHref: `${listener}#l7-rule-${id}`,
+    detailAction: "View rule",
+    href: `${listener}#l7-policy-${encodeURIComponent(target.policyId)}`,
+    actionLabel: "View policy",
+    label: "Routing rule removed",
+  } : {
+    detailHref: `${listener}#l7-policy-${id}`,
+    detailAction: "View policy",
+    href: `${listener}#l7-policies`,
+    actionLabel: "View policies",
+    label: "Routing policy removed",
+  };
+}
+
 function octaviaChildLink(target: OctaviaChildDeletionTarget) {
   if ("poolId" in target) return octaviaBackendLink(target);
+  if ("listenerId" in target) return octaviaRoutingLink(target);
   const { kind, id, loadBalancerId } = target;
   const listener = kind === "octavia-listener";
   return {
@@ -438,11 +462,23 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       ];
     }
     case "octavia-l7-policy-create":
+    case "octavia-l7-policy-delete":
     case "octavia-l7-rule-create":
-      return [
-        { kind: "load-balancer", id: message.loadBalancerId },
-        { kind: "octavia-listener", id: message.listenerId, loadBalancerId: message.loadBalancerId },
+    case "octavia-l7-rule-delete": {
+      const { kind, state, loadBalancerId, listenerId } = message;
+      const rule = "policyId" in message;
+      const parents: DeletionTarget[] = [
+        { kind: "load-balancer", id: loadBalancerId },
+        { kind: "octavia-listener", id: listenerId, loadBalancerId },
       ];
+      if (rule || !isOctaviaComponentDeletion(kind) || state === "failed") {
+        parents.push({ kind: "octavia-l7-policy", id: rule ? message.policyId : id, loadBalancerId, listenerId });
+      }
+      if (rule && (kind === "octavia-l7-rule-create" || state === "failed")) {
+        parents.push({ kind: "octavia-l7-rule", id, loadBalancerId, listenerId, policyId: message.policyId });
+      }
+      return parents;
+    }
     case "instance-launch-batch": {
       const failedId = message.failure?.batch?.failedInstanceId;
       return failedId ? [{ kind: "instance", id: failedId }] : [];
@@ -483,7 +519,9 @@ function deletionKey(scope: OperationScope, target: DeletionTarget) {
   const parentId = "sourceId" in target ? target.sourceId : "loadBalancerId" in target ? target.loadBalancerId : undefined;
   return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(),
     ...(parentId ? [parentId.toLowerCase()] : []),
-    ...("poolId" in target ? [target.poolId.toLowerCase()] : [])]);
+    ...("poolId" in target ? [target.poolId.toLowerCase()] : []),
+    ...("listenerId" in target ? [target.listenerId.toLowerCase()] : []),
+    ...("policyId" in target ? [target.policyId.toLowerCase()] : [])]);
 }
 
 export function confirmedDeletionKeys(message: OperationMessage) {
@@ -502,6 +540,14 @@ export function confirmedDeletionKeys(message: OperationMessage) {
       return state === "succeeded" ? [deletionKey(scope, {
         kind: message.kind === "octavia-member-delete" ? "octavia-member" : "octavia-health-monitor",
         id, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
+      })] : [];
+    case "octavia-l7-policy-delete":
+      return state === "succeeded" ? [deletionKey(scope, {
+        kind: "octavia-l7-policy", id, loadBalancerId: message.loadBalancerId, listenerId: message.listenerId,
+      })] : [];
+    case "octavia-l7-rule-delete":
+      return state === "succeeded" ? [deletionKey(scope, {
+        kind: "octavia-l7-rule", id, loadBalancerId: message.loadBalancerId, listenerId: message.listenerId, policyId: message.policyId,
       })] : [];
     case "dns-zone-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "dns-zone", id })] : [];
@@ -677,6 +723,12 @@ function octaviaProvisioningTitle(resource: string, state: OperationMessage["sta
     : `${resource} creation ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`;
 }
 
+function octaviaDeletionTitle(resource: string, state: OperationMessage["state"], removal = false) {
+  if (state === "succeeded") return `${resource} ${removal ? "removed" : "deleted"}`;
+  const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+  return `${resource} ${removal ? "removal" : "deletion"} ${suffix}`;
+}
+
 type OperationMessageDetails = {
   title: string;
   serviceName: NotificationServiceName;
@@ -694,6 +746,11 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
     if (!message.deletedResources?.includes(target.kind)) return false;
     if ("loadBalancerId" in target) {
       const { detailHref } = octaviaChildLink(target);
+      // Rules share the listener URL with their policy but use a different fragment.
+      if (target.kind === "octavia-l7-policy" && "policyId" in message) {
+        const rule = octaviaRoutingLink({ ...target, kind: "octavia-l7-rule", id: message.resourceId, policyId: target.id });
+        if (details.href === rule.detailHref) return true;
+      }
       return details.href === detailHref || details.href.startsWith(`${detailHref}#`);
     }
     const { kind, id } = target;
@@ -888,18 +945,20 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       ...(kind === "share-resize" && state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
     };
   }
-  if (kind === "octavia-l7-policy-create" || kind === "octavia-l7-rule-create") {
-    const rule = kind === "octavia-l7-rule-create";
-    const verified = state === "succeeded" || state === "failed";
-    const policyId = rule ? message.policyId : resourceId;
-    const section = verified && rule ? `l7-rule-${encodeURIComponent(resourceId)}`
-      : verified || rule ? `l7-policy-${encodeURIComponent(policyId)}`
-      : "l7-policies";
+  if (kind === "octavia-l7-policy-create" || kind === "octavia-l7-rule-create" ||
+      kind === "octavia-l7-policy-delete" || kind === "octavia-l7-rule-delete") {
+    const resource = "policyId" in message ? "Routing rule" : "Routing policy";
+    const parent = { id: resourceId, loadBalancerId: message.loadBalancerId, listenerId: message.listenerId };
+    const child = "policyId" in message
+      ? octaviaRoutingLink({ ...parent, kind: "octavia-l7-rule", policyId: message.policyId })
+      : octaviaRoutingLink({ ...parent, kind: "octavia-l7-policy" });
+    const deleting = isOctaviaComponentDeletion(kind);
+    const showChild = state === "failed" || (!deleting && state === "succeeded");
     return {
-      title: octaviaProvisioningTitle(rule ? "Routing rule" : "Routing policy", state),
+      title: deleting ? octaviaDeletionTitle(resource, state) : octaviaProvisioningTitle(resource, state),
       serviceName: notificationServiceNames["load-balancer"],
-      href: `${loadBalancerListenerPath(message.loadBalancerId, message.listenerId)}#${section}`,
-      actionLabel: verified && rule ? "View rule" : verified || rule ? "View policy" : "View policies",
+      href: showChild ? child.detailHref : child.href,
+      actionLabel: showChild ? child.detailAction : child.actionLabel,
     };
   }
   if (kind === "octavia-member-create" || kind === "octavia-health-monitor-create" ||
@@ -912,11 +971,9 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       id: resourceId, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
     });
     const showChild = deleting ? state === "failed" : !member || state === "succeeded" || state === "failed";
-    const pendingLabel = member ? "removal" : "deletion";
     return {
       title: !deleting ? octaviaProvisioningTitle(resource, state)
-        : state === "succeeded" ? `${resource} ${member ? "removed" : "deleted"}`
-        : `${resource} ${pendingLabel} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+        : octaviaDeletionTitle(resource, state, member),
       serviceName: notificationServiceNames["load-balancer"],
       href: showChild ? child.detailHref : child.href,
       actionLabel: showChild ? child.detailAction : child.actionLabel,
@@ -932,8 +989,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       kind: listener ? "octavia-listener" : "octavia-pool", id: resourceId, loadBalancerId: message.loadBalancerId,
     });
     return {
-      title: !deleting ? octaviaProvisioningTitle(resource, state) : state === "succeeded" ? `${resource} deleted`
-        : `${resource} deletion ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      title: deleting ? octaviaDeletionTitle(resource, state) : octaviaProvisioningTitle(resource, state),
       serviceName: notificationServiceNames["load-balancer"],
       href: showChild ? child.detailHref : resourceDetailHref("load-balancer", message.loadBalancerId),
       actionLabel: showChild ? child.detailAction : "View load balancer",
