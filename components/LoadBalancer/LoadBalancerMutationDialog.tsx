@@ -10,6 +10,7 @@ import {
 } from "@/components/LoadBalancer/OctaviaTags";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -52,6 +53,7 @@ export function LoadBalancerMutationDialog({
   scope: MutationScope;
   tagSupport: OpenStackFeatureSupport;
 }) {
+  const { registerOperation } = useOperations();
   const [initial] = useState(() => ({ loadBalancer, scope }));
   const original = initial.loadBalancer;
   const originalTags = Array.isArray(original.tags) ? original.tags : undefined;
@@ -101,6 +103,20 @@ export function LoadBalancerMutationDialog({
     });
   };
 
+  const remove = async () => {
+    const result = await deleteLoadBalancerAction(initial.scope, original.id);
+    if (result.ok && result.status === "success" && result.scope.regionId) {
+      registerOperation({
+        kind: "load-balancer-delete",
+        resourceId: original.id,
+        name: confirmationLabel,
+        requestId: result.requestId,
+        scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+      });
+    }
+    return result;
+  };
+
   if (action === "delete") {
     return (
       <MutationConfirmationDialog
@@ -110,9 +126,7 @@ export function LoadBalancerMutationDialog({
         confirmLabel="Delete load balancer"
         description="This permanently removes the load balancer. Listener and pool topology must be removed first."
         error={error}
-        onConfirm={() =>
-          run(() => deleteLoadBalancerAction(initial.scope, original.id), true)
-        }
+        onConfirm={() => run(remove, true)}
         onOpenChange={(open) => !open && close()}
         open
         pending={pending}

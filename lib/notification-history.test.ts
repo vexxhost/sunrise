@@ -248,6 +248,45 @@ describe("notification history view", () => {
     });
   });
 
+  it("links an Octavia removal only to the same load balancer and its topology", () => {
+    const request = { scope, resourceId: "lb-a", name: "Front door" };
+    const creation = createOperationMessage({ ...request, kind: "load-balancer-create" }, 1_000, 1);
+    const listenerRequest = {
+      ...request, kind: "octavia-listener-create", resourceId: "listener-a", loadBalancerId: request.resourceId,
+    } as const;
+    const listener = createOperationMessage(listenerRequest, 1_000, 2);
+    const member = createOperationMessage({
+      ...request, kind: "octavia-member-create", resourceId: "member-a", loadBalancerId: request.resourceId, poolId: "pool-a",
+    }, 1_000, 3);
+    const rule = createOperationMessage({
+      ...request, kind: "octavia-l7-rule-create", resourceId: "rule-a", loadBalancerId: request.resourceId,
+      policyId: "policy-a", listenerId: "listener-a",
+    }, 1_000, 4);
+    const unrelated = createOperationMessage({ ...listenerRequest, loadBalancerId: "lb-a-other" }, 1_000, 5);
+    const otherScope = createOperationMessage({ ...listenerRequest, scope: { ...scope, regionId: "RegionTwo" } }, 1_000, 6);
+    const completed = [creation, listener, member, rule, unrelated, otherScope]
+      .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);
+    const deletion = createOperationMessage({ ...request, kind: "load-balancer-delete", requestId: "req-delete-lb" }, 3_000, 7);
+    const initial = [deletion, ...completed];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, deletion.key, outcome, 4_000).slice(1)).toEqual(completed);
+    }
+
+    const observed = settleOperationMessage(initial, deletion.key, "succeeded", 4_000);
+    const [removed, ready, ...children] = notificationHistoryRows(observed);
+    expect(removed.details).toMatchObject({ title: "Load balancer deleted", href: "/networking/load-balancers" });
+    expect(ready.message.completedAt).toBe(2_000);
+    for (const item of [ready, ...children.slice(0, 3)]) {
+      expect(item.details).toMatchObject({ deletedResource: { label: "Load balancer removed" }, actionLabel: "View deletion" });
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    }
+    expect(children[3].details.href).toBe("/networking/load-balancers/lb-a-other/listeners/listener-a");
+    expect(children[4].details.href).toBe("/networking/load-balancers/lb-a/listeners/listener-a");
+    expect(notificationHistoryRows([ready.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+      href: "/networking/load-balancers", actionLabel: "View load balancers",
+    });
+  });
+
   it("links only permanently deleted targets to the exact bulk receipt, including during tracking", () => {
     const [first, second] = [launch, createOperationMessage({ ...launch, resourceId: "vm-b" }, 1_000, 1)]
       .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);

@@ -160,6 +160,7 @@ type ObservedOperationKind =
   | InstanceLifecycleKind
   | "share-resize"
   | "share-delete"
+  | "load-balancer-delete"
   | "share-access-change"
   | "dns-zone-import"
   | "dns-zone-export"
@@ -289,7 +290,8 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
-    request.kind === "share-delete" || request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
+    request.kind === "share-delete" || request.kind === "load-balancer-delete" ||
+    request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
     isStorageSnapshotDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
@@ -312,9 +314,9 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share", "image"] as const;
+export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer"] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
-type DeletionTarget = { kind: "volume" | "instance" | "share" | "image"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
 
 const deletionDestinations = {
@@ -324,6 +326,9 @@ const deletionDestinations = {
   instance: { detailKind: "instance", href: "/compute/instances", actionLabel: "View instances", label: "Resource deleted" },
   share: { detailKind: "share", href: "/shared-file-systems/shares", actionLabel: "View shares", label: "Share removed" },
   image: { detailKind: "image", href: "/compute/images", actionLabel: "View images", label: "Resource deleted" },
+  "load-balancer": {
+    detailKind: "load-balancer", href: "/networking/load-balancers", actionLabel: "View load balancers", label: "Load balancer removed",
+  },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -343,6 +348,17 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "instance", id: message.instanceId }, { kind: "image", id }];
     case "glance-image-upload":
       return [{ kind: "image", id }];
+    case "load-balancer-create":
+      return [{ kind: "load-balancer", id }];
+    case "load-balancer-delete":
+      return message.state === "failed" ? [{ kind: "load-balancer", id }] : [];
+    case "octavia-listener-create":
+    case "octavia-pool-create":
+    case "octavia-member-create":
+    case "octavia-health-monitor-create":
+    case "octavia-l7-policy-create":
+    case "octavia-l7-rule-create":
+      return [{ kind: "load-balancer", id: message.loadBalancerId }];
     case "instance-launch-batch": {
       const failedId = message.failure?.batch?.failedInstanceId;
       return failedId ? [{ kind: "instance", id: failedId }] : [];
@@ -387,6 +403,8 @@ function deletionKey(scope: OperationScope, target: DeletionTarget) {
 export function confirmedDeletionKeys(message: OperationMessage) {
   const { scope, resourceId: id, state } = message;
   switch (message.kind) {
+    case "load-balancer-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "load-balancer", id })] : [];
     case "glance-image-delete":
       return state === "succeeded" ? message.imageIds.map((id) => deletionKey(scope, { kind: "image", id })) : [];
     case "instance-delete":
@@ -575,7 +593,9 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
   const target = potentialDeletionLinks(message).find(({ kind, id }) => {
     if (!message.deletedResources?.includes(kind)) return false;
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
-    return details.href === detailHref || (kind === "share" && details.href === `${detailHref}#access-rules`) || (kind === "instance" &&
+    return details.href === detailHref ||
+      (kind === "load-balancer" && details.href.startsWith(`${detailHref}/`)) ||
+      (kind === "share" && details.href === `${detailHref}#access-rules`) || (kind === "instance" &&
       ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
   });
   if (!target) return details;
@@ -592,6 +612,17 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.image,
       href: deletionDestinations.image.href,
       actionLabel: deletionDestinations.image.actionLabel,
+    };
+  }
+  if (kind === "load-balancer-delete") {
+    const failed = state === "failed";
+    const suffix = state === "pending" ? "requested" : failed ? "failed" : "not verified";
+    const { href, actionLabel, detailKind } = deletionDestinations["load-balancer"];
+    return {
+      title: state === "succeeded" ? "Load balancer deleted" : `Load balancer deletion ${suffix}`,
+      serviceName: notificationServiceNames["load-balancer"],
+      href: failed ? resourceDetailHref(detailKind, resourceId) : href,
+      actionLabel: failed ? "View load balancer" : actionLabel,
     };
   }
   if (kind === "instance-lifecycle-batch") {
