@@ -11,7 +11,7 @@ import {
   type OperationMessage,
 } from "@/lib/operation-messages";
 import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
-import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
+import { recordsetProvisioningTarget, recordsetZoneTarget } from "@/lib/openstack/designate-recordset-receipts";
 import { designateZoneDeletionName } from "@/lib/openstack/designate-zone-input";
 import { glanceDeletedImageIds } from "@/lib/openstack/glance-image-deletion";
 import {
@@ -96,6 +96,7 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("share-access-change"), action: z.enum(["grant", "revoke"]), shareId: uuid }),
   message.extend({ kind: z.literal("dns-zone-export"), zoneId: uuid }),
   message.extend({ kind: z.literal("dns-recordset-change"), ...recordsetProvisioningTarget.shape }),
+  message.extend({ kind: z.literal("dns-recordset-delete"), ...recordsetZoneTarget.shape, state: z.literal("succeeded") }),
   message.extend({ kind: z.literal("magnum-cluster-create"), timeoutMinutes: z.int().min(1).max(1_440) }),
   message.extend({ kind: z.literal("magnum-node-group-create"), clusterId: uuid }),
   message.extend({ kind: z.literal("barbican-order-create"), orderType: z.enum(["key", "asymmetric"]) }),

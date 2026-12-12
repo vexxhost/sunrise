@@ -712,6 +712,18 @@ describe("incoming Designate zone shares", () => {
     },
   );
 
+  it("returns a shared-zone removal receipt for the recipient-owned record only", async () => {
+    mockVerifiedZone();
+    mocks.read.mockResolvedValueOnce(recordset);
+    await mutateDesignateRecordset(recipient, zoneId, remove, shared);
+    const [{ transform }] = mocks.write.mock.calls[0];
+    const accepted = { ...recordset, action: "DELETE", status: "PENDING", version: 2 };
+    expect(transform(accepted, 202)).toEqual({
+      name: recordset.name, recordsetId, zoneId, zoneAccess: "shared", operation: "delete",
+    });
+    expect(transform({ ...accepted, project_id: zone.project_id }, 202)).toBeNull();
+  });
+
   it.each([create, update, remove])(
     "blocks all writes when the share was revoked",
     async (input) => {

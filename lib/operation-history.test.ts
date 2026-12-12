@@ -46,6 +46,30 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("restores shared recordset removal links without replaying the receipt", () => {
+    const { store } = fixture();
+    const request = { name: "test.example.test.", scope, zoneId: vmId, zoneAccess: "shared", resourceId: otherId } as const;
+    const creation = createOperationMessage({ ...request, kind: "dns-recordset-change", operation: "create", version: 1 }, now - 60_000, 1);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30_000);
+    const removal = createOperationMessage({ ...request, kind: "dns-recordset-delete" }, now, 2);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => addOperationMessage([ready], removal));
+    disconnect();
+
+    const restored = store();
+    const disconnectRestored = restored.connect();
+    expect(restored.isRestoredOutcome(removal.key)).toBe(true);
+    expect(notificationHistoryRows(restored.getSnapshot())[1].details.actionLabel).toBe("View deletion");
+    restored.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), removal.key));
+    disconnectRestored();
+    expect(notificationHistoryRows(store().getSnapshot())[1].details).toMatchObject({
+      href: `/dns/shared-zones/${vmId}#zone-recordsets`,
+      actionLabel: "View zone recordsets",
+      deletedResource: { label: "Recordset removed" },
+    });
+  });
+
   it.each(["l7-policy", "l7-rule"] as const)("restores a pending %s deletion and persists its marker", (resource) => {
     const { store } = fixture();
     const listenerId = "8d0293f8-e70e-41c5-8742-1061c15f01dd";

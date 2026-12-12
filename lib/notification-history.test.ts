@@ -457,6 +457,52 @@ describe("notification history view", () => {
     }
   });
 
+  it.each(["owned", "shared"] as const)("retires only the deleted recordset in a zone with %s access", (zoneAccess) => {
+    const request = { name: "service.example.test.", scope, zoneId: "zone-a", zoneAccess, resourceId: "record-a" };
+    const change = { ...request, kind: "dns-recordset-change", operation: "create", version: 1 } as const;
+    const zoneHref = `/dns/${zoneAccess === "owned" ? "zones" : "shared-zones"}/zone-a`;
+    const ready = (overrides: Partial<typeof change> = {}) => {
+      const item = createOperationMessage({ ...change, ...overrides }, 1_000, 1);
+      return settleOperationMessage([item], item.key, "succeeded", 2_000)[0];
+    };
+    const original = ready();
+    const replacement = ready({ resourceId: "record-b" });
+    const otherScope = ready({ scope: { ...scope, projectId: "project-b" } });
+    const otherZone = ready({ zoneId: "zone-b" });
+    const otherAccess = ready({ zoneAccess: zoneAccess === "owned" ? "shared" : "owned" });
+    const pending = createOperationMessage({ ...change, operation: "update", version: 2 }, 2_100, 2);
+    const unrelatedPending = createOperationMessage({ ...change, resourceId: "record-c" }, 2_100, 3);
+    const deletion = createOperationMessage({ ...request, kind: "dns-recordset-delete" }, 3_000, 4);
+    expect(deletion).toMatchObject({ state: "succeeded", completedAt: 3_000 });
+    const observed = addOperationMessage([original, replacement, otherScope, otherZone, otherAccess, pending, unrelatedPending], deletion);
+    const [removed, old, newer, elsewhere, siblingZone, otherView, superseded, untouched] = notificationHistoryRows(observed);
+    expect(removed.details).toMatchObject({
+      title: "Recordset removed from Designate", reason: "DNS propagation is not verified.",
+      href: zoneHref + "#zone-recordsets",
+    });
+    expect(old.message.completedAt).toBe(2_000);
+    expect(old.details).toMatchObject({ actionLabel: "View deletion", deletedResource: { label: "Recordset removed" } });
+    expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    expect(newer.details.href).toBe(zoneHref + "?recordset=record-b#zone-recordsets");
+    for (const item of [elsewhere, siblingZone, otherView]) expect(item.details).not.toHaveProperty("deletedResource");
+    expect(superseded.message).toMatchObject({ state: "unverified", unread: false });
+    expect(untouched.message.state).toBe("pending");
+    expect(notificationHistoryRows([old.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+      actionLabel: "View zone recordsets", href: zoneHref + "#zone-recordsets",
+    });
+
+    const deleteZone = createOperationMessage({ ...request, kind: "dns-zone-delete", resourceId: "zone-a" }, 4_000, 5);
+    const afterZoneRemoval = settleOperationMessage([deleteZone, ...observed], deleteZone.key, "succeeded", 5_000);
+    if (zoneAccess === "owned") {
+      for (const row of notificationHistoryRows(afterZoneRemoval).slice(1, 3)) {
+        expect(row.details.deletedResource?.label).toBe("Zone removed");
+        expect(new URL(row.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deleteZone.key);
+      }
+    } else {
+      expect(notificationHistoryRows(afterZoneRemoval)[1].details.href).toBe(zoneHref + "#zone-recordsets");
+    }
+  });
+
   it("retargets only owned DNS zone links and leaves import history and shared-zone access alone", () => {
     const request = { scope, resourceId: "zone-a", name: "example.test." };
     const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, 1_000, 1);
