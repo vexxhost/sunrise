@@ -109,9 +109,15 @@ const operationKinds = {
   },
 } as const;
 
+export type StorageSnapshotDeleteKind = "volume-snapshot-delete" | "share-snapshot-delete";
 export type StorageSnapshotOperationKind =
   | "volume-snapshot-create"
-  | "share-snapshot-create";
+  | "share-snapshot-create"
+  | StorageSnapshotDeleteKind;
+
+export function isStorageSnapshotDeletion(kind: string): kind is StorageSnapshotDeleteKind {
+  return kind === "volume-snapshot-delete" || kind === "share-snapshot-delete";
+}
 export type OctaviaComponentTarget =
   | { kind: "octavia-listener-create" | "octavia-pool-create"; loadBalancerId: string }
   | { kind: "octavia-member-create" | "octavia-health-monitor-create"; loadBalancerId: string; poolId: string }
@@ -159,6 +165,7 @@ type ObservedOperationKind =
   | "barbican-order-create"
   | "volume-attachment-change"
   | "instance-interface-change"
+  | StorageSnapshotDeleteKind
   | OctaviaComponentOperationKind;
 
 export type OperationRequest = {
@@ -264,7 +271,8 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "instance-interface-change" ||
-    request.kind === "share-access-change" || request.kind === "dns-recordset-change";
+    request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
+    isStorageSnapshotDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -615,6 +623,19 @@ export function operationMessageDetails(message: OperationMessage): {
         ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
         : "/compute/instances",
       actionLabel: batch ? "View activity" : "View instances",
+    };
+  }
+  if (isStorageSnapshotDeletion(kind)) {
+    const volume = kind === "volume-snapshot-delete";
+    const resource = volume ? "Volume snapshot" : "Share snapshot";
+    const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+    return {
+      title: state === "succeeded" ? `${resource} ${volume ? "deleted" : "removed"}` : `${resource} deletion ${suffix}`,
+      serviceName: volume ? notificationServiceNames.volume : notificationServiceNames.share,
+      href: state === "failed"
+        ? resourceDetailHref(volume ? "instance-snapshot" : "share-snapshot", resourceId)
+        : volume ? "/compute/snapshots" : "/shared-file-systems/snapshots",
+      actionLabel: state === "failed" ? "View snapshot" : "View snapshots",
     };
   }
   const reason = kind === "instance-launch" && state === "failed" &&

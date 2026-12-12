@@ -5,17 +5,18 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 const mock = vi.hoisted(() => ({
   guard: vi.fn(),
   enabled: vi.fn(),
-  readCinder: vi.fn(),
-  readManila: vi.fn(),
+  read: vi.fn(),
 }));
 vi.mock("@/lib/mutation-context", () => ({ guardMutationContext: mock.guard }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
-vi.mock("./request-server", () => ({ openstackRequest: mock.readCinder }));
-vi.mock("./manila-server", () => ({ getShareSnapshot: mock.readManila }));
+vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
+vi.mock("./manila-server", () => ({
+  MANILA_SERVICE: { serviceType: "sharev2", serviceName: "manila" },
+}));
 vi.mock("./capabilities-server", () => ({ CINDER_BASELINE_MICROVERSION: "3.0" }));
 
-import { getStorageSnapshotCreateStatus } from "./storage-snapshot-create-status-actions";
+import { getStorageSnapshotStatus } from "./storage-snapshot-status-actions";
 
 const scope = {
   projectId: "46c46c4d397f48728e0affe7c1fe5c40",
@@ -28,8 +29,12 @@ const owner = "46C46C4D-397F-4872-8E0A-FFE7C1FE5C40";
 
 describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s readback", (kind) => {
   const isVolume = kind === "volume-snapshot-create";
-  const read = isVolume ? mock.readCinder : mock.readManila;
-  const status = () => getStorageSnapshotCreateStatus(scope, kind, id.toUpperCase(), sourceId);
+  const { read } = mock;
+  const path = isVolume ? "/snapshots" : `/${scope.projectId}/snapshots`;
+  const status = () => getStorageSnapshotStatus(scope, kind, id.toUpperCase(), sourceId);
+  const deletionStatus = () => getStorageSnapshotStatus(
+    scope, isVolume ? "volume-snapshot-delete" : "share-snapshot-delete", id, sourceId,
+  );
   const snapshot = ({
     snapshotId = id,
     source = sourceId,
@@ -39,7 +44,7 @@ describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s 
     const data = { id: snapshotId, status: state, provider_location: "private-backend-value" };
     return isVolume
       ? { snapshot: { ...data, volume_id: source, "os-extended-snapshot-attributes:project_id": project } }
-      : { ...data, share_id: source, project_id: project };
+      : { snapshot: { ...data, share_id: source, project_id: project } };
   };
 
   beforeEach(() => {
@@ -63,7 +68,7 @@ describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s 
     expect(mock.guard).toHaveBeenCalledExactlyOnceWith(scope);
     expect(mock.enabled).toHaveBeenCalledExactlyOnceWith({}, isVolume ? "volume" : "share", scope.regionId);
     if (isVolume) {
-      expect(mock.readCinder).toHaveBeenCalledExactlyOnceWith({
+      expect(read).toHaveBeenCalledExactlyOnceWith({
         regionId: scope.regionId,
         serviceType: "volumev3",
         serviceName: "cinder",
@@ -71,10 +76,16 @@ describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s 
         path: `/snapshots/${id}`,
         errorMode: "throw",
       });
-      expect(mock.readManila).not.toHaveBeenCalled();
     } else {
-      expect(mock.readManila).toHaveBeenCalledExactlyOnceWith(id);
-      expect(mock.readCinder).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledExactlyOnceWith({
+        regionId: scope.regionId,
+        serviceType: "sharev2",
+        serviceName: "manila",
+        apiVersion: "2.51",
+        apiVersionHeader: "X-OpenStack-Manila-API-Version",
+        path: `${path}/${id}`,
+        errorMode: "throw",
+      });
     }
   });
 
@@ -110,10 +121,68 @@ describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s 
     await expect(status()).rejects.toMatchObject({ digest: expect.stringContaining(";/auth/refresh;") });
   });
 
+  it.each([
+    ["deleting", "pending"], ["available", "pending"], ["error", "pending"],
+    ["deferred_deleting", "pending"], ["error_deferred_deleting", "pending"],
+    ["deleted", "succeeded"], ["error_deleting", "failed"],
+  ] as const)("checks deletion in state %s without returning the payload", async (state, data) => {
+    read.mockResolvedValue(snapshot({ state }));
+    const result = await deletionStatus();
+    expect(result).toMatchObject({ ok: true, data, message: "Snapshot deletion status checked." });
+    expect(JSON.stringify(result)).not.toContain("private-backend-value");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not mistake a different owner for a removed snapshot", async () => {
+    read.mockResolvedValue(snapshot({ project: "other-project" }));
+    await expect(deletionStatus()).resolves.toMatchObject({
+      ok: false, error: { code: "not-found", retryable: false },
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms absence only after reaching the end of the project inventory", async () => {
+    read.mockRejectedValueOnce(new OpenStackRequestError(404, "snapshot missing"))
+      .mockResolvedValueOnce({ snapshots: [{ id: otherId }] })
+      .mockResolvedValueOnce({ snapshots: [] });
+    await expect(deletionStatus()).resolves.toMatchObject({ ok: true, data: "succeeded" });
+    const list = `${path}?all_tenants=0&limit=100&sort_key=id&sort_dir=asc`;
+    expect(read).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: list }));
+    expect(read).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      path: list + (isVolume ? `&marker=${otherId}` : "&offset=1"),
+    }));
+  });
+
+  it("keeps polling if the supposedly missing snapshot is on a later page", async () => {
+    read.mockRejectedValueOnce(new OpenStackRequestError(404, "snapshot missing"))
+      .mockResolvedValueOnce({ snapshots: [{ id: otherId }] })
+      .mockResolvedValueOnce({ snapshots: [{ id }] });
+    await expect(deletionStatus()).resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it("does not claim an incomplete inventory proves absence", async () => {
+    read.mockRejectedValueOnce(new OpenStackRequestError(404, "snapshot missing"))
+      .mockResolvedValueOnce({ snapshots: [{ id: otherId }] })
+      .mockResolvedValueOnce({ snapshots: [{ id: otherId }] });
+    await expect(deletionStatus()).resolves.toMatchObject({ ok: true, data: "unverified" });
+  });
+
+  it.each([403, 404, 503])("does not infer removal when the inventory fails with HTTP %s", async (code) => {
+    read.mockRejectedValueOnce(new OpenStackRequestError(404, "snapshot missing"))
+      .mockRejectedValueOnce(new OpenStackRequestError(code, "inventory unavailable"));
+    await expect(deletionStatus()).resolves.toMatchObject({ ok: false, error: { retryable: code !== 403 } });
+  });
+
+  it("does not infer removal from a malformed inventory", async () => {
+    read.mockRejectedValueOnce(new OpenStackRequestError(404, "snapshot missing"))
+      .mockResolvedValueOnce({ some_other_collection: [] });
+    await expect(deletionStatus()).resolves.toMatchObject({ ok: false });
+  });
+
   it("does not read the service for invalid input, changed scope, or a disabled service", async () => {
-    await expect(getStorageSnapshotCreateStatus(scope, kind, id, "invalid"))
+    await expect(getStorageSnapshotStatus(scope, kind, id, "invalid"))
       .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
-    await expect(getStorageSnapshotCreateStatus(scope, "unsupported", id, sourceId))
+    await expect(getStorageSnapshotStatus(scope, "unsupported", id, sourceId))
       .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
     expect(mock.guard).not.toHaveBeenCalled();
     mock.guard.mockResolvedValueOnce({

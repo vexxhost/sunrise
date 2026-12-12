@@ -194,6 +194,16 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([record]);
   });
 
+  it("restores both kinds of single snapshot deletion receipt", () => {
+    const { store, saveRaw } = fixture();
+    const entries = (["volume-snapshot-delete", "share-snapshot-delete"] as const)
+      .map((kind, index) => createOperationMessage({
+        kind, scope, name: "QA snapshot", resourceId: otherId, sourceId: vmId,
+      }, now, index + 1));
+    saveRaw(entries);
+    expect(store().getSnapshot()).toEqual(entries);
+  });
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();
