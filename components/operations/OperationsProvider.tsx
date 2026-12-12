@@ -52,7 +52,7 @@ import {
   type OperationSettlement,
   type OperationRequest,
 } from "@/lib/operation-messages";
-import { getCinderVolumeCreateStatus } from "@/lib/openstack/cinder-volume-create-status-actions";
+import { getCinderVolumeCreateStatus, getCinderVolumeDeleteStatus } from "@/lib/openstack/cinder-volume-status-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
 import {
   getDesignateRecordsetStatusAction,
@@ -77,6 +77,7 @@ import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-sta
 const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
   "volume-create": getCinderVolumeCreateStatus,
+  "volume-delete": getCinderVolumeDeleteStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
   "dns-zone-create": getDesignateZoneCreateStatusAction,
   "dns-zone-import": getDesignateZoneImportStatusAction,
@@ -396,6 +397,15 @@ export function OperationsProvider({
         const keys = [["volumes"], ["volume", message.resourceId], ["servers"], ["server", message.serverId]];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+      }
+      if (message.kind === "volume-delete" && (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const keys = [["volumes"], ["volume", message.resourceId]];
+        if (outcome === "succeeded") keys.push(["project-quotas", "storage"]);
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+        if (outcome === "succeeded")
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
       }
       if (message.kind === "instance-interface-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

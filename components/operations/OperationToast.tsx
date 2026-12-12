@@ -59,7 +59,7 @@ export function OperationToast({
       <div className="min-w-0 space-y-1.5">
         <p className="text-sm font-semibold [overflow-wrap:anywhere]">{details.title}</p>
         <div className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-          <p>{message.name}</p>
+          <p className="line-clamp-2">{message.name}</p>
           {details.reason ? <p>{details.reason}</p> : null}
         </div>
         <Link
