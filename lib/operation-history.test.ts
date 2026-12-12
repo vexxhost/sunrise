@@ -46,6 +46,27 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it.each(["recycle", "restore"] as const)("resumes a pending share %s and restores the completed result silently", (action) => {
+    const { store } = fixture();
+    const message = createOperationMessage({
+      kind: "share-recycle-change", scope, action, resourceId: otherId, name: "QA share", requestId: "req-share",
+    }, now, 1);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => [message]);
+    disconnect();
+
+    const resumed = store();
+    const disconnectResumed = resumed.connect();
+    expect(resumed.getSnapshot()[0]).toMatchObject({ key: message.key, action, state: "pending" });
+    expect(resumed.isRestoredOutcome(message.key)).toBe(false);
+    resumed.update((messages) => settleOperationMessage(messages, message.key, "succeeded", now + 1));
+    disconnectResumed();
+    const complete = store(sessionKey, now + 1);
+    expect(notificationHistoryRows(complete.getSnapshot())[0].details.href).toBe(`/shared-file-systems/shares/${otherId}`);
+    expect(complete.isRestoredOutcome(message.key)).toBe(true);
+  });
+
   it("persists only scoped, occurrence-specific S3 deletion links", () => {
     const { store, saveRaw } = fixture();
     const request = { name: "qa-bucket", scope, resourceId: "qa-bucket" };

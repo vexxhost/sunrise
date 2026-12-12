@@ -1325,7 +1325,7 @@ async function changeShareRecycleState(
   if (!guarded.ok) return guarded.result;
   const { scope } = guarded.context;
   if (!scope.regionId) return validationFailure(scope, "Select a region first.");
-  const id = parseInput(z.uuid(), shareId, scope);
+  const id = parseInput(z.uuid().toLowerCase(), shareId, scope);
   if (!id.ok) return id.result;
   const support = await manilaRecycleBinSupport(scope.regionId);
   if (support.status !== "supported" || !support.requestedMicroversion) {
@@ -1343,6 +1343,7 @@ async function changeShareRecycleState(
   if (!existing.ok) return existing.result;
   const share = existing.value;
   if (
+    share.id !== id.value ||
     !share.project_id ||
     normalizeMutationProjectId(share.project_id) !==
       normalizeMutationProjectId(scope.projectId)

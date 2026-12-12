@@ -258,7 +258,7 @@ describe("Manila mutation actions", () => {
   });
 
   it.each([undefined, "project-b"])("does not move a share without verified ownership (%s)", async (projectId) => {
-    mocks.getShare.mockResolvedValueOnce({ status: "available", project_id: projectId });
+    mocks.getShare.mockResolvedValueOnce({ id: "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c", status: "available", project_id: projectId });
     await expect(recycleShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
       ok: false,
     });
@@ -267,12 +267,23 @@ describe("Manila mutation actions", () => {
 
   it("prevents restore once permanent deletion has started", async () => {
     mocks.getShare.mockResolvedValueOnce({
+      id: "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c",
       project_id: scope.projectId,
       is_soft_deleted: true,
       status: "deleting",
     });
     await expect(restoreShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
       ok: false,
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge a recycle action for a mismatched share ID", async () => {
+    mocks.getShare.mockResolvedValueOnce({
+      id: "3735a710-d548-4138-8bda-8a0a6037f67d", status: "available", project_id: scope.projectId,
+    });
+    await expect(recycleShareAction(scope, "e3dbac25-f2d4-40f3-aaee-f648dbfe7d2c")).resolves.toMatchObject({
+      ok: false, error: { code: "not-found" },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });

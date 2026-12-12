@@ -93,6 +93,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.literal("instance-rebuild"), requestId: novaRequestId, imageId: uuid, bootVolumeId: uuid.optional(),
   }),
   message.extend({ kind: z.literal("share-resize"), size: z.int().min(1).max(1_048_576), direction: z.enum(["extend", "shrink"]) }),
+  message.extend({ kind: z.literal("share-recycle-change"), action: z.enum(["recycle", "restore"]) }),
   message.extend({ kind: z.literal("share-access-change"), action: z.enum(["grant", "revoke"]), shareId: uuid }),
   message.extend({ kind: z.literal("dns-zone-export"), zoneId: uuid }),
   message.extend({ kind: z.literal("dns-recordset-change"), ...recordsetProvisioningTarget.shape }),

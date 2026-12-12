@@ -95,6 +95,51 @@ describe("notification history view", () => {
     expect(keys(filterNotificationHistory(rows, { ...defaults, query: "resource deleted" }))).toEqual([ready.key]);
   });
 
+  it("keeps a recycled share's links through restore and retires them only after permanent deletion", () => {
+    const request = { name: "QA share", scope, resourceId: "share-a" };
+    const activeHref = "/shared-file-systems/shares/share-a";
+    const creation = createOperationMessage({ ...request, kind: "manila-share-create" }, 1_000, 1);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", 2_000);
+    const recycle = createOperationMessage({
+      ...request, kind: "share-recycle-change", action: "recycle", requestId: "req-recycle",
+    }, 3_000, 2);
+    const restore = createOperationMessage({
+      ...request, kind: "share-recycle-change", action: "restore", requestId: "req-restore",
+    }, 5_000, 3);
+    expect(restore.key).not.toBe(recycle.key);
+    const [pending] = notificationHistoryRows([recycle]);
+    expect(pending.details).toMatchObject({ title: "Share recycle requested", href: "/shared-file-systems/shares/recycle-bin" });
+    const [moved] = settleOperationMessage([recycle], recycle.key, "succeeded", 4_000);
+    const afterRestore = settleOperationMessage(addOperationMessage([moved, ready], restore), restore.key, "succeeded", 6_000);
+    for (const row of notificationHistoryRows(afterRestore)) {
+      expect(row.details.href).toBe(activeHref);
+      expect(row.details).not.toHaveProperty("deletedResource");
+    }
+
+    const permanent = createOperationMessage({ ...request, kind: "share-delete" }, 7_000, 4);
+    const observed = settleOperationMessage([permanent, ...afterRestore], permanent.key, "succeeded", 8_000);
+    for (const row of notificationHistoryRows(observed).slice(1)) {
+      expect(row.details).toMatchObject({ actionLabel: "View deletion", deletedResource: { label: "Share removed" } });
+      expect(new URL(row.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(permanent.key);
+    }
+    expect(notificationHistoryRows(observed.slice(1))[0].details.href).toBe("/shared-file-systems/shares");
+  });
+
+  it("silently supersedes only an older pending recycle change for the same share and scope", () => {
+    const request = { name: "QA share", scope, resourceId: "share-a", kind: "share-recycle-change" } as const;
+    const first = createOperationMessage({ ...request, action: "recycle" }, 1_000, 1);
+    const otherScope = createOperationMessage({
+      ...request, scope: { ...scope, projectId: "project-b" }, action: "recycle",
+    }, 1_000, 2);
+    const otherShare = createOperationMessage({ ...request, resourceId: "share-b", action: "recycle" }, 1_000, 3);
+    const restored = createOperationMessage({ ...request, action: "restore" }, 2_000, 4);
+    const observed = addOperationMessage([first, otherScope, otherShare], restored);
+    expect(observed[0].state).toBe("pending");
+    expect(observed[1]).toMatchObject({ state: "unverified", completedAt: 2_000, unread: false });
+    expect(observed.slice(2)).toEqual([otherScope, otherShare]);
+    expect(settleOperationMessage(observed, first.key, "succeeded", 3_000)).toBe(observed);
+  });
+
   it("falls back to the volume list when the deletion is dismissed or unavailable", () => {
     const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
     const wrongScope = createOperationMessage({ ...deletion, scope: { ...scope, regionId: "RegionTwo" } }, 6_000, 4);
