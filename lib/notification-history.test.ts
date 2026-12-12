@@ -346,6 +346,58 @@ describe("notification history view", () => {
     expect(notificationHistoryRows(afterParentDeletion)[1].details.href).toBe("/networking/load-balancers");
   });
 
+  it.each([
+    ["member", "Pool member removed", "#member-child-a", "#members", "View members"],
+    ["health-monitor", "Health monitor deleted", "#health-monitor", "", "View pool"],
+  ] as const)("keeps %s removal separate from the surviving pool and any replacement", (resource, title, hash, fallback, actionLabel) => {
+    const request = { name: "Backend", scope, loadBalancerId: "lb-a", poolId: "pool-a", resourceId: "child-a" };
+    const poolHref = "/networking/load-balancers/lb-a/pools/pool-a";
+    const creationKind = `octavia-${resource}-create` as const;
+    const deletionKind = `octavia-${resource}-delete` as const;
+    const complete = (item: OperationMessage, outcome: "succeeded" | "unverified" | "failed" = "succeeded") =>
+      settleOperationMessage([item], item.key, outcome, 2_000)[0];
+    const ready = complete(createOperationMessage({ ...request, kind: creationKind }, 1_000, 1));
+    const unverified = complete(createOperationMessage({ ...request, kind: creationKind }, 1_000, 2), "unverified");
+    const replacement = complete(createOperationMessage({ ...request, kind: creationKind, resourceId: "child-b" }, 1_000, 3));
+    const otherPool = complete(createOperationMessage({ ...request, kind: creationKind, poolId: "pool-b" }, 1_000, 4));
+    const otherScope = complete(createOperationMessage({
+      ...request, kind: creationKind, scope: { ...scope, regionId: "RegionTwo" },
+    }, 1_000, 5));
+    const pool = complete(createOperationMessage({ ...request, kind: "octavia-pool-create", resourceId: "pool-a" }, 1_000, 6));
+    const failed = complete(createOperationMessage({ ...request, kind: deletionKind }, 1_000, 7), "failed");
+    const deletion = createOperationMessage({ ...request, kind: deletionKind }, 3_000, 8);
+    expect(deletion.key).not.toBe(failed.key);
+    const initial = [deletion, ready, replacement, otherPool, otherScope, pool, failed];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, deletion.key, outcome, 4_000).slice(1)).toEqual(initial.slice(1));
+    }
+
+    const observed = settleOperationMessage(initial, deletion.key, "succeeded", 4_000);
+    const [receipt, old, newer, elsewhere, otherRegion, poolEntry, retry] = notificationHistoryRows(observed);
+    expect(receipt.details).toMatchObject({ title, href: poolHref + fallback, actionLabel });
+    for (const linked of [old, retry]) {
+      expect(linked.details.actionLabel).toBe("View deletion");
+      expect(new URL(linked.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    }
+    expect(newer.details.href).toBe(poolHref + hash.replace("child-a", "child-b"));
+    expect(elsewhere.details.href).toBe(poolHref.replace("pool-a", "pool-b") + hash);
+    expect(otherRegion.details.href).toBe(poolHref + hash);
+    expect(poolEntry.details.href).toBe(poolHref);
+    expect(notificationHistoryRows([old.message, { ...receipt.message, dismissed: true }])[0].details)
+      .toMatchObject({ href: poolHref + fallback, actionLabel });
+    const unverifiedRow = notificationHistoryRows(
+      settleOperationMessage([deletion, unverified], deletion.key, "succeeded", 4_000),
+    )[1];
+    expect(unverifiedRow.details.actionLabel).toBe(resource === "member" ? "View members" : "View deletion");
+
+    const removePool = createOperationMessage({ ...request, kind: "octavia-pool-delete", resourceId: "pool-a" }, 5_000, 9);
+    const afterPool = settleOperationMessage([removePool, ...observed], removePool.key, "succeeded", 6_000);
+    for (const item of notificationHistoryRows(afterPool).slice(1, 3)) {
+      expect(item.details.deletedResource?.label).toBe("Pool removed");
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(removePool.key);
+    }
+  });
+
   it("retargets only owned DNS zone links and leaves import history and shared-zone access alone", () => {
     const request = { scope, resourceId: "zone-a", name: "example.test." };
     const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, 1_000, 1);

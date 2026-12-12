@@ -171,6 +171,13 @@ export function HealthMonitorMutationDialog({
               result,
               input.settings.name?.trim() || `${input.settings.type} monitor`,
             );
+          } else if (input.action === "delete" && original.target.action === "delete") {
+            const { monitor, pool } = original.target;
+            registerComponent(
+              { kind: "octavia-health-monitor-delete", loadBalancerId: original.loadBalancerId, poolId: pool.id },
+              result,
+              monitor.name?.trim() || `${monitor.type} monitor`,
+            );
           }
           onSuccess(result.message);
           return;

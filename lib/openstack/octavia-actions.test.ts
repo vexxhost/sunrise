@@ -651,6 +651,7 @@ describe("Octavia health monitor actions", () => {
     expect(mocks.executeOpenStackMutation.mock.calls[0][0]).not.toHaveProperty(
       "body",
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: monitorId });
   });
 });
 
@@ -1014,6 +1015,7 @@ describe("Octavia member actions", () => {
         path: `/v2/lbaas/pools/${poolId}/members/${memberId}`,
       }),
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: memberId });
   });
 });
 

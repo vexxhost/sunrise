@@ -2278,7 +2278,7 @@ export async function mutateOctaviaPoolMemberAction(
       "/quotas",
     ],
     transform: (payload) => {
-      if (value.action === "delete") return null;
+      if (value.action === "delete") return { id: value.id.toLowerCase() };
       const response = z
         .object({
           member: z.object({
@@ -2574,7 +2574,7 @@ export async function mutateOctaviaHealthMonitorAction(
       "/quotas",
     ],
     transform: (payload) => {
-      if (value.action === "delete") return null;
+      if (value.action === "delete") return { id: value.id.toLowerCase() };
       const response = z
         .object({
           healthmonitor: z.object({
