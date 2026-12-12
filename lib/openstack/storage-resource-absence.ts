@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 type AbsenceReadback = "pending" | "succeeded" | "unverified";
+type StorageCollection = "snapshots" | "volumes" | "shares";
 
 const resources = z.array(z.object({ id: z.uuid().toLowerCase() }));
 const paginationLinks = z.array(z.object({ rel: z.string() })).nullish();
@@ -8,7 +9,7 @@ const pageResponse = z.record(z.string(), z.unknown());
 
 export async function checkStorageResourcesAbsence(
   read: (suffix: string) => Promise<unknown>,
-  resource: "snapshots" | "volumes",
+  resource: StorageCollection,
   ids: readonly string[],
   pagination: "marker" | "offset",
 ) {
@@ -43,7 +44,7 @@ export async function checkStorageResourcesAbsence(
 
 export async function checkStorageResourceAbsence(
   read: (suffix: string) => Promise<unknown>,
-  resource: "snapshots" | "volumes",
+  resource: StorageCollection,
   id: string,
   pagination: "marker" | "offset",
 ): Promise<AbsenceReadback> {

@@ -165,6 +165,15 @@ export function ShareMutationDialog({
         );
         return;
       }
+      if (action === "delete" && result.scope.regionId) {
+        registerOperation({
+          kind: "share-delete",
+          resourceId: share.id,
+          name: confirmationName,
+          requestId: result.requestId,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        });
+      }
       await onComplete(action === "delete" || action === "recycle");
       onOpenChange();
     });

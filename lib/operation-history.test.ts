@@ -194,16 +194,25 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([record]);
   });
 
-  it("restores pending volume and snapshot deletion receipts", () => {
+  it("restores pending volume, share and snapshot deletion receipts", () => {
     const { store, saveRaw } = fixture();
     const snapshots = (["volume-snapshot-delete", "share-snapshot-delete"] as const)
       .map((kind, index) => createOperationMessage({
         kind, scope, name: "QA snapshot", resourceId: otherId, sourceId: vmId,
       }, now, index + 1));
     const volume = createOperationMessage({ kind: "volume-delete", scope, name: "QA volume", resourceId: vmId }, now, 3);
-    const entries = [volume, ...snapshots];
+    const share = createOperationMessage({ kind: "share-delete", scope, name: "QA share", resourceId: vmId, requestId: `req-${vmId}` }, now, 4);
+    const entries = [share, volume, ...snapshots];
     saveRaw(entries);
     expect(store().getSnapshot()).toEqual(entries);
+    const create = createOperationMessage({ kind: "manila-share-create", scope, name: share.name, resourceId: vmId }, now - 60, 5);
+    const [ready] = settleOperationMessage([create], create.key, "succeeded", now);
+    const [removed] = settleOperationMessage([share], share.key, "succeeded", now);
+    saveRaw([removed, ready]);
+    const restored = store().getSnapshot();
+    expect(restored).toEqual([removed, { ...ready, deletedResources: ["share"] }]);
+    saveRaw([restored[1]]);
+    expect(store().getSnapshot()).toEqual([restored[1]]);
   });
 
   it("restores partial bulk deletion without promoting the remaining volumes to success", () => {

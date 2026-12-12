@@ -159,6 +159,7 @@ type ObservedOperationKind =
   | "instance-resize"
   | InstanceLifecycleKind
   | "share-resize"
+  | "share-delete"
   | "share-access-change"
   | "dns-zone-import"
   | "dns-zone-export"
@@ -286,7 +287,7 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
-    request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
+    request.kind === "share-delete" || request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
     isStorageSnapshotDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
@@ -309,9 +310,9 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance"] as const;
+export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share"] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
-type DeletionTarget = { kind: "volume" | "instance"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
 
 const deletionDestinations = {
@@ -319,6 +320,7 @@ const deletionDestinations = {
   "volume-snapshot": { detailKind: "instance-snapshot", href: "/compute/snapshots", actionLabel: "View snapshots", label: "Resource deleted" },
   "share-snapshot": { detailKind: "share-snapshot", href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", label: "Snapshot removed" },
   instance: { detailKind: "instance", href: "/compute/instances", actionLabel: "View instances", label: "Resource deleted" },
+  share: { detailKind: "share", href: "/shared-file-systems/shares", actionLabel: "View shares", label: "Share removed" },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -346,6 +348,13 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     }
     case "volume-create":
       return [{ kind: "volume", id }];
+    case "manila-share-create":
+    case "share-resize":
+      return [{ kind: "share", id }];
+    case "share-access-change":
+      return [{ kind: "share", id: message.shareId }];
+    case "share-delete":
+      return message.state === "failed" ? [{ kind: "share", id }] : [];
     case "volume-attachment-change":
       return [{ kind: "volume", id }, { kind: "instance", id: message.serverId }];
     case "volume-delete":
@@ -353,7 +362,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     case "volume-snapshot-create":
       return [{ kind: "volume", id: message.sourceId }, { kind: "volume-snapshot", id, sourceId: message.sourceId }];
     case "share-snapshot-create":
-      return [{ kind: "share-snapshot", id, sourceId: message.sourceId }];
+      return [{ kind: "share-snapshot", id, sourceId: message.sourceId }, { kind: "share", id: message.sourceId }];
     case "volume-snapshot-delete":
     case "share-snapshot-delete":
       return message.state === "succeeded" ? [] : [{
@@ -383,6 +392,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
         : [];
     case "volume-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "volume", id })] : [];
+    case "share-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "share", id })] : [];
     case "volume-snapshot-delete":
     case "share-snapshot-delete":
       return state === "succeeded" ? [deletionKey(scope, {
@@ -557,7 +568,7 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
   const target = potentialDeletionLinks(message).find(({ kind, id }) => {
     if (!message.deletedResources?.includes(kind)) return false;
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
-    return details.href === detailHref || (kind === "instance" &&
+    return details.href === detailHref || (kind === "share" && details.href === `${detailHref}#access-rules`) || (kind === "instance" &&
       ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
   });
   if (!target) return details;
@@ -797,14 +808,17 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       ...(reason ? { reason } : {}),
     };
   }
-  if (kind === "volume-delete") {
+  if (kind === "volume-delete" || kind === "share-delete") {
+    const volume = kind === "volume-delete";
     const failed = state === "failed";
     const suffix = state === "pending" ? "requested" : failed ? "failed" : "not verified";
+    const resource = volume ? "Volume" : "Share";
+    const { detailKind, href, actionLabel } = deletionDestinations[volume ? "volume" : "share"];
     return {
-      title: state === "succeeded" ? "Volume deleted" : `Volume deletion ${suffix}`,
-      serviceName: notificationServiceNames.volume,
-      href: failed ? resourceDetailHref("volume", resourceId) : "/compute/volumes",
-      actionLabel: failed ? "View volume" : "View volumes",
+      title: state === "succeeded" ? (volume ? "Volume deleted" : "Share removed") : `${resource} deletion ${suffix}`,
+      serviceName: notificationServiceNames[volume ? "volume" : "share"],
+      href: failed ? resourceDetailHref(detailKind, resourceId) : href,
+      actionLabel: failed ? `View ${resource.toLowerCase()}` : actionLabel,
     };
   }
   if (isStorageSnapshotDeletion(kind)) {

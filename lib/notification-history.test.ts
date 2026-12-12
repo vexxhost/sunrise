@@ -151,6 +151,40 @@ describe("notification history view", () => {
     });
   });
 
+  it("links only stale share details and access rules to the exact confirmed deletion", () => {
+    const request = { scope, resourceId: "share-a", name: "Share A" };
+    const create = createOperationMessage({ ...request, kind: "manila-share-create" }, 1_000, 1);
+    const resize = createOperationMessage({ ...request, kind: "share-resize", direction: "extend", size: 2 }, 1_000, 2);
+    const grant = createOperationMessage({
+      ...request, kind: "share-access-change", action: "grant", resourceId: "rule-a", shareId: request.resourceId,
+    }, 1_000, 3);
+    const snapshot = createOperationMessage({
+      ...request, kind: "share-snapshot-create", resourceId: "snapshot-a", sourceId: request.resourceId,
+    }, 1_000, 4);
+    const otherScope = createOperationMessage({ ...request, kind: "manila-share-create", scope: { ...scope, projectId: "project-b" } }, 1_000, 5);
+    const deletion = createOperationMessage({ ...request, kind: "share-delete", requestId: "req-delete-share" }, 3_000, 6);
+    const completed = [create, resize, grant, snapshot, otherScope]
+      .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);
+    const [notVerifiedSnapshot] = settleOperationMessage([snapshot], snapshot.key, "unverified", 2_000);
+    const initial = [deletion, ...completed, notVerifiedSnapshot];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, deletion.key, outcome, 4_000).slice(1)).toEqual(initial.slice(1));
+    }
+    const observed = settleOperationMessage(initial, deletion.key, "succeeded", 4_000);
+    const [removed, ready, resized, granted, snapshotReady, foreign, snapshotParent] = notificationHistoryRows(observed);
+    expect(removed.details).toMatchObject({ title: "Share removed", href: "/shared-file-systems/shares", actionLabel: "View shares" });
+    expect(ready.message.completedAt).toBe(2_000);
+    for (const entry of [ready, resized, granted, snapshotParent]) {
+      expect(entry.details).toMatchObject({ deletedResource: { label: "Share removed" }, actionLabel: "View deletion" });
+      expect(new URL(entry.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    }
+    expect(snapshotReady.details).toMatchObject({ href: "/shared-file-systems/snapshots/snapshot-a", actionLabel: "View snapshot" });
+    expect(foreign.details).toMatchObject({ href: "/shared-file-systems/shares/share-a", actionLabel: "View share" });
+    expect(notificationHistoryRows([ready.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+      href: "/shared-file-systems/shares", actionLabel: "View shares",
+    });
+  });
+
   it("preserves the instance receipt and follows the exact permanent deletion after a soft or failed attempt", () => {
     const [instance] = settleOperationMessage([launch], launch.key, "succeeded", 3_000);
     const [hard, soft] = ["req-hard-delete", "req-soft-delete"].map((requestId) => createOperationMessage({
