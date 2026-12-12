@@ -18,6 +18,7 @@ import {
   novaLifecycleBatchReceipt,
   novaLifecycleReceipt,
   type NovaLifecycleBatchObservation,
+  type NovaPermanentDeletion,
 } from "./nova-lifecycle-receipts";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -28,7 +29,7 @@ const receiptSchema = z.discriminatedUnion("action", [
   novaLifecycleReceipt.extend({ action: novaLifecycleAction }),
   novaLifecycleReceipt.extend({ action: z.literal("rebuild"), imageId: uuid, bootVolumeId: uuid.optional() }),
 ]);
-type LifecycleReadback = NovaLifecycleBatchObservation["outcome"] | "pending";
+type LifecycleReadback = NovaLifecycleBatchObservation["outcome"] | "pending" | NovaPermanentDeletion;
 const serverSchema = z.object({
   server: z.object({
     id: uuid,
@@ -99,7 +100,12 @@ function lifecycleReadback(
     const events = action.events?.filter(({ event }) => deleteEvents.has(event));
     if (action.message === "Error" || events?.some(({ result }) => result === "Error"))
       return "failed";
-    return removed && events?.some(({ result }) => result === "Success") ? "succeeded" : "pending";
+    if (!removed || !events?.some(({ result }) => result === "Success")) return "pending";
+    // Both actions can hide the server, but only termination is irreversible.
+    if (server?.status !== "SOFT_DELETED" && events.some(({ event, result }) =>
+      event === "compute_terminate_instance" && result === "Success"))
+      return { state: "succeeded", permanentlyDeleted: true };
+    return "succeeded";
   }
   if (removed) return "unverified";
   const expected = completion[action.action];
@@ -253,7 +259,9 @@ export async function getNovaLifecycleBatchStatus(
       return { id, requestId, outcome };
     }));
     for (const { id, requestId, outcome } of current) {
-      if (outcome !== "pending") observations.push({ id, requestId, outcome });
+      if (outcome === "pending") continue;
+      observations.push(typeof outcome === "string" ? { id, requestId, outcome }
+        : { id, requestId, outcome: outcome.state, permanentlyDeleted: outcome.permanentlyDeleted });
     }
   }
   return mutationSuccess({ scope: active, data: observations, message: "Instance batch lifecycle status checked." });

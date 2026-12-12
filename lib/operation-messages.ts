@@ -3,7 +3,7 @@ import { notificationServiceNames, type NotificationServiceName } from "@/lib/no
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
 import type { RecordsetProvisioningReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
-import type { NovaLifecycleBatchReceipt } from "@/lib/openstack/nova-lifecycle-receipts";
+import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
@@ -16,8 +16,8 @@ export type OperationFailure = {
   reason?: "nova-no-valid-host";
   batch?: { failedCount: number; failedInstanceId: string };
 };
-export type OperationReadback = "pending" | OperationOutcome | OperationFailure;
-export type OperationSettlement = OperationOutcome | OperationFailure;
+export type OperationSettlement = OperationOutcome | OperationFailure | NovaPermanentDeletion;
+export type OperationReadback = "pending" | OperationSettlement;
 
 const operationKinds = {
   "instance-launch": {
@@ -210,6 +210,7 @@ export type OperationMessage = OperationRequest & {
   unread: boolean;
   dismissed?: boolean;
   deletedResources?: DeletionResourceKind[];
+  permanentlyDeleted?: true;
   failure?: OperationFailure;
 };
 export type ObservedOperationMessage = Exclude<
@@ -219,6 +220,7 @@ export type ObservedOperationMessage = Exclude<
 export type BatchOperationMessage = Extract<OperationMessage, { kind: BatchOperationKind }>;
 export type BatchOperationObservation = Omit<VolumeDeleteBatchTarget, "outcome"> & {
   outcome: NonNullable<VolumeDeleteBatchTarget["outcome"]>;
+  permanentlyDeleted?: true;
 };
 
 export function isBatchOperation(message: OperationMessage): message is BatchOperationMessage {
@@ -307,23 +309,45 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot"] as const;
+export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance"] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
-type DeletionTarget = { kind: "volume"; id: string }
+type DeletionTarget = { kind: "volume" | "instance"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
 
 const deletionDestinations = {
   volume: { detailKind: "volume", href: "/compute/volumes", actionLabel: "View volumes", label: "Resource deleted" },
   "volume-snapshot": { detailKind: "instance-snapshot", href: "/compute/snapshots", actionLabel: "View snapshots", label: "Resource deleted" },
   "share-snapshot": { detailKind: "share-snapshot", href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", label: "Snapshot removed" },
+  instance: { detailKind: "instance", href: "/compute/instances", actionLabel: "View instances", label: "Resource deleted" },
 } as const;
+
+function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
+  return message.state === "failed" && message.action !== "delete"
+    ? message.targets.find(({ outcome }) => outcome === "failed")
+    : undefined;
+}
 
 function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
   const { resourceId: id } = message;
   switch (message.kind) {
+    case "instance-launch":
+    case "instance-resize":
+    case "instance-interface-change":
+      return [{ kind: "instance", id }];
+    case "instance-snapshot-create":
+      return [{ kind: "instance", id: message.instanceId }];
+    case "instance-launch-batch": {
+      const failedId = message.failure?.batch?.failedInstanceId;
+      return failedId ? [{ kind: "instance", id: failedId }] : [];
+    }
+    case "instance-lifecycle-batch": {
+      const target = instanceBatchActivityTarget(message);
+      return target ? [{ kind: "instance", id: target.id }] : [];
+    }
     case "volume-create":
-    case "volume-attachment-change":
       return [{ kind: "volume", id }];
+    case "volume-attachment-change":
+      return [{ kind: "volume", id }, { kind: "instance", id: message.serverId }];
     case "volume-delete":
       return message.state === "succeeded" ? [] : [{ kind: "volume", id }];
     case "volume-snapshot-create":
@@ -336,18 +360,27 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
         kind: message.kind === "volume-snapshot-delete" ? "volume-snapshot" : "share-snapshot", id, sourceId: message.sourceId,
       }];
     default:
-      return [];
+      return isInstanceLifecycleKind(message.kind) && message.kind !== "instance-delete"
+        ? [{ kind: "instance", id }] : [];
   }
 }
 
 function deletionKey(scope: OperationScope, target: DeletionTarget) {
   return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(),
-    ...(target.kind === "volume" ? [] : [target.sourceId.toLowerCase()])]);
+    ...("sourceId" in target ? [target.sourceId.toLowerCase()] : [])]);
 }
 
 export function confirmedDeletionKeys(message: OperationMessage) {
   const { scope, resourceId: id, state } = message;
   switch (message.kind) {
+    case "instance-delete":
+      return state === "succeeded" && message.permanentlyDeleted
+        ? [deletionKey(scope, { kind: "instance", id })] : [];
+    case "instance-lifecycle-batch":
+      return message.action === "delete"
+        ? message.targets.filter(({ outcome, permanentlyDeleted }) => outcome === "succeeded" && permanentlyDeleted)
+          .map(({ id }) => deletionKey(scope, { kind: "instance", id }))
+        : [];
     case "volume-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "volume", id })] : [];
     case "volume-snapshot-delete":
@@ -419,10 +452,13 @@ export function settleOperationMessage(
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
+  const state = typeof outcome === "string" ? outcome : outcome.state;
   return limitCompletedMessages(reconcileDeletionHistory([
-    typeof outcome === "string"
-      ? { ...target, state: outcome, completedAt, unread: true }
-      : { ...target, state: outcome.state, completedAt, failure: outcome, unread: true },
+    {
+      ...target, state, completedAt, unread: true,
+      ...(typeof outcome !== "string" && (outcome.state === "failed" ? { failure: outcome }
+        : target.kind === "instance-delete" ? { permanentlyDeleted: outcome.permanentlyDeleted } : {})),
+    },
     ...messages.filter((message) => message.key !== key),
   ]));
 }
@@ -450,7 +486,9 @@ export function reconcileOperationBatch<T extends BatchOperationMessage>(
       : stopWaiting ? "unverified" : undefined;
     if (!outcome) return target;
     changed = true;
-    return { ...target, outcome };
+    const permanentlyDeleted = message.kind === "instance-lifecycle-batch" && message.action === "delete" &&
+      outcome === "succeeded" && observation?.permanentlyDeleted;
+    return { ...target, outcome, ...(permanentlyDeleted && { permanentlyDeleted }) };
   });
   if (!changed) return message;
   const state = operationBatchState(targets);
@@ -472,7 +510,7 @@ export function updateOperationBatch(
   const next = updated.state === "pending"
     ? messages.map((entry) => entry === message ? updated : entry)
     : [updated, ...messages.filter((entry) => entry !== message)];
-  return limitCompletedMessages(updated.kind === "instance-lifecycle-batch" ? next : reconcileDeletionHistory(next));
+  return limitCompletedMessages(reconcileDeletionHistory(next));
 }
 
 export function dismissOperationMessages(
@@ -515,9 +553,13 @@ type OperationMessageDetails = {
 export function operationMessageDetails(message: OperationMessage): OperationMessageDetails {
   const details = describeOperationMessage(message);
   if (!message.deletedResources?.length) return details;
-  // A snapshot receipt can instead link to its source volume or share.
-  const target = potentialDeletionLinks(message).find(({ kind, id }) =>
-    message.deletedResources?.includes(kind) && details.href === resourceDetailHref(deletionDestinations[kind].detailKind, id));
+  // Match the link itself: some receipts can link to an independently surviving resource.
+  const target = potentialDeletionLinks(message).find(({ kind, id }) => {
+    if (!message.deletedResources?.includes(kind)) return false;
+    const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
+    return details.href === detailHref || (kind === "instance" &&
+      ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
+  });
   if (!target) return details;
   const { href, actionLabel, label } = deletionDestinations[target.kind];
   return { ...details, href, actionLabel, deletedResource: { key: deletionKey(message.scope, target), label } };
@@ -532,7 +574,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     const instanceLabel = count === 1 ? "instance" : "instances";
     const succeeded = targets.filter(({ outcome }) => outcome === "succeeded").length;
     const failed = targets.filter(({ outcome }) => outcome === "failed");
-    const activityTarget = state === "failed" && action !== "delete" ? failed[0] : undefined;
+    const activityTarget = instanceBatchActivityTarget(message);
     const unresolved = targets.filter(({ outcome }) => outcome === undefined).length;
     const unverified = targets.filter(({ outcome }) => outcome === "unverified").length;
     return {

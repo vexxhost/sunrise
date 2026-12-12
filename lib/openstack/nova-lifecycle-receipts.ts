@@ -13,6 +13,7 @@ export const novaLifecycleReceipt = z.object({
 
 export const novaLifecycleBatchTargets = z.array(novaLifecycleReceipt.extend({
   outcome: z.enum(["succeeded", "failed", "unverified"]).optional(),
+  permanentlyDeleted: z.literal(true).optional(),
 })).min(1).max(MAX_NOVA_LIFECYCLE_BATCH_SIZE)
   .refine((targets) => new Set(targets.map(({ id }) => id)).size === targets.length);
 
@@ -23,4 +24,7 @@ export const novaLifecycleBatchReceipt = z.object({
 
 export type NovaLifecycleBatchReceipt = z.output<typeof novaLifecycleBatchReceipt>;
 export type NovaLifecycleBatchTarget = NovaLifecycleBatchReceipt["targets"][number];
-export type NovaLifecycleBatchObservation = Required<NovaLifecycleBatchTarget>;
+export type NovaLifecycleBatchObservation = NovaLifecycleBatchTarget & {
+  outcome: NonNullable<NovaLifecycleBatchTarget["outcome"]>;
+};
+export type NovaPermanentDeletion = { state: "succeeded"; permanentlyDeleted: true };

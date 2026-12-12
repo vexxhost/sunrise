@@ -536,6 +536,39 @@ describe("operation message history", () => {
     expect(addOperationMessage([ready], attach)).toHaveLength(2);
   });
 
+  it("retargets only links to the deleted instance, keeping independent images and volumes", () => {
+    const request = { name: "Instance with data", scope: baseScope, resourceId: "vm-a" };
+    const remove = createOperationMessage({ ...request, kind: "instance-delete", requestId: "req-delete" }, 2, 1);
+    const interfaces = createOperationMessage({
+      ...request, kind: "instance-interface-change", action: "attach", ports: [{ portId: "port-a", requestId: "req-if" }],
+    }, 0, 1);
+    const snapshot = createOperationMessage({
+      ...request, kind: "instance-snapshot-create", instanceId: request.resourceId, resourceId: "image-a", bootVolumeId: null,
+    }, 0, 1);
+    const attachment = createOperationMessage({
+      ...request, kind: "volume-attachment-change", action: "attach", serverId: request.resourceId,
+      resourceId: "volume-a", requestId: "req-volume",
+    }, 0, 1);
+    const otherScope = launch(request.resourceId, { ...baseScope, projectId: "other-project" });
+    const otherRegion = launch(request.resourceId, { ...baseScope, regionId: "RegionTwo" });
+    const notDeleted = launch("different-vm");
+    const completed = (entry: OperationMessage, outcome: "succeeded" | "failed") =>
+      settleOperationMessage([entry], entry.key, outcome, 1)[0];
+    const applyDeletion = (entries: OperationMessage[]) =>
+      settleOperationMessage([remove, ...entries], remove.key, { state: "succeeded", permanentlyDeleted: true }, 3).slice(1);
+
+    const result = applyDeletion([completed(interfaces, "succeeded"), completed(snapshot, "failed"), completed(attachment, "failed")]);
+    for (const entry of result) {
+      expect(operationMessageDetails(entry)).toMatchObject({ href: "/compute/instances", actionLabel: "View instances" });
+    }
+    const [image, volume, ...unchanged] = applyDeletion([
+      completed(snapshot, "succeeded"), completed(attachment, "succeeded"), otherScope, otherRegion, notDeleted,
+    ]);
+    expect(operationMessageDetails(image)).toMatchObject({ href: "/compute/images/image-a", actionLabel: "View image" });
+    expect(operationMessageDetails(volume)).toMatchObject({ href: "/compute/volumes/volume-a", actionLabel: "View volume" });
+    expect(unchanged).toEqual([otherScope, otherRegion, notDeleted]);
+  });
+
   it.each([
     ["key", "Symmetric key"],
     ["asymmetric", "Asymmetric key pair"],
