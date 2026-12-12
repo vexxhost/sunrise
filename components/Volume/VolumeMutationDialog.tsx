@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -82,6 +83,7 @@ export function VolumeMutationDialog({
   volumes,
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
@@ -189,6 +191,16 @@ export function VolumeMutationDialog({
             const failures = results.flatMap((result) =>
               result.ok ? [] : [result.error.message],
             );
+            const result = results[0];
+            if (volumes.length === 1 && result?.ok && result.scope.regionId) {
+              registerOperation({
+                kind: "volume-delete",
+                resourceId: volume.id,
+                name: volume.name || volume.id,
+                scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+                requestId: result.requestId,
+              });
+            }
             return failures.length
               ? { ok: false, error: { message: failures[0] } }
               : { ok: true };

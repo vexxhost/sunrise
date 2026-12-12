@@ -18,6 +18,7 @@ import { MANILA_BASELINE_MICROVERSION, manilaMicroversion } from "./manila-micro
 import { MANILA_SERVICE } from "./manila-server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
+import { checkStorageResourceAbsence } from "./storage-resource-absence";
 
 const resourceId = z.uuid().toLowerCase();
 const requestSchema = z.object({
@@ -49,34 +50,6 @@ const shareSnapshot = z.object({
   sourceId: snapshot.share_id,
   projectId: snapshot.project_id,
 }));
-const snapshotPage = z.object({
-  snapshots: z.array(z.object({ id: resourceId })),
-  snapshots_links: z.array(z.object({ rel: z.string() })).nullish(),
-});
-
-async function checkSnapshotAbsence(
-  read: (suffix: string) => Promise<unknown>,
-  id: string,
-  isVolume: boolean,
-): Promise<OperationReadback> {
-  const seen = new Set<string>();
-  const query = new URLSearchParams({ all_tenants: "0", limit: "100", sort_key: "id", sort_dir: "asc" });
-  // Confirm removal from the project list, not physical reclamation on Manila.
-  // Advance locally rather than following upstream pagination URLs.
-  for (let page = 0; page < 10; page++) {
-    const data = snapshotPage.parse(await read(`?${query}`));
-    if (data.snapshots.some((snapshot) => snapshot.id === id)) return "pending";
-    if (data.snapshots.length === 0)
-      return data.snapshots_links?.some(({ rel }) => rel === "next") ? "unverified" : "succeeded";
-    for (const snapshot of data.snapshots) {
-      if (seen.has(snapshot.id)) return "unverified";
-      seen.add(snapshot.id);
-    }
-    if (isVolume) query.set("marker", data.snapshots.at(-1)!.id);
-    else query.set("offset", String(seen.size));
-  }
-  return "unverified";
-}
 
 export async function getStorageSnapshotStatus(
   scope: MutationScope,
@@ -126,7 +99,8 @@ export async function getStorageSnapshotStatus(
       response = await read(`/${request.snapshotId}`);
     } catch (error) {
       if (!deleting || !(error instanceof OpenStackRequestError) || error.status !== 404) throw error;
-      const data = await checkSnapshotAbsence(read, request.snapshotId, isVolume);
+      // Confirm removal from the project list, not physical reclamation on Manila.
+      const data = await checkStorageResourceAbsence(read, "snapshots", request.snapshotId, isVolume ? "marker" : "offset");
       return mutationSuccess({ data, message, scope: active });
     }
     const snapshot = (isVolume ? volumeSnapshot : shareSnapshot).safeParse(response);

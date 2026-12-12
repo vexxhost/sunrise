@@ -194,12 +194,14 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([record]);
   });
 
-  it("restores both kinds of single snapshot deletion receipt", () => {
+  it("restores pending volume and snapshot deletion receipts", () => {
     const { store, saveRaw } = fixture();
-    const entries = (["volume-snapshot-delete", "share-snapshot-delete"] as const)
+    const snapshots = (["volume-snapshot-delete", "share-snapshot-delete"] as const)
       .map((kind, index) => createOperationMessage({
         kind, scope, name: "QA snapshot", resourceId: otherId, sourceId: vmId,
       }, now, index + 1));
+    const volume = createOperationMessage({ kind: "volume-delete", scope, name: "QA volume", resourceId: vmId }, now, 3);
+    const entries = [volume, ...snapshots];
     saveRaw(entries);
     expect(store().getSnapshot()).toEqual(entries);
   });

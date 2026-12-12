@@ -164,6 +164,7 @@ type ObservedOperationKind =
   | "magnum-node-group-create"
   | "barbican-order-create"
   | "volume-attachment-change"
+  | "volume-delete"
   | "instance-interface-change"
   | StorageSnapshotDeleteKind
   | OctaviaComponentOperationKind;
@@ -270,7 +271,7 @@ export function createOperationMessage(
 ): OperationMessage {
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
-    request.kind === "volume-attachment-change" || request.kind === "instance-interface-change" ||
+    request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" ||
     isStorageSnapshotDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
@@ -623,6 +624,16 @@ export function operationMessageDetails(message: OperationMessage): {
         ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
         : "/compute/instances",
       actionLabel: batch ? "View activity" : "View instances",
+    };
+  }
+  if (kind === "volume-delete") {
+    const failed = state === "failed";
+    const suffix = state === "pending" ? "requested" : failed ? "failed" : "not verified";
+    return {
+      title: state === "succeeded" ? "Volume deleted" : `Volume deletion ${suffix}`,
+      serviceName: notificationServiceNames.volume,
+      href: failed ? resourceDetailHref("volume", resourceId) : "/compute/volumes",
+      actionLabel: failed ? "View volume" : "View volumes",
     };
   }
   if (isStorageSnapshotDeletion(kind)) {

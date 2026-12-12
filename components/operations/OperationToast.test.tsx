@@ -35,17 +35,20 @@ describe("OperationToast", () => {
   });
 
   it("uses the Activity link and an optional reason for a confirmed failure", () => {
+    const name = "LongInstanceName".repeat(15);
     const markup = renderToStaticMarkup(
       <OperationToast
         message={{
           ...launch,
+          name,
           state: "failed",
           failure: { state: "failed", reason: "nova-no-valid-host" },
         }}
         onDismiss={dismiss}
       />,
     );
-    expect(markup).toContain("No suitable compute host was available.");
+    expect(markup).toContain(`<p class="line-clamp-2">${name}</p>`);
+    expect(markup).toContain("<p>No suitable compute host was available.</p>");
     expect(markup).toContain('href="/compute/instances/test-instance/action-log"');
   });
 

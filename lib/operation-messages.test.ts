@@ -110,6 +110,24 @@ describe("operation message history", () => {
     });
   });
 
+  it("keeps a volume deletion pending until it settles and only links to the resource on failure", () => {
+    const request = {
+      kind: "volume-delete" as const, scope: baseScope, name: "QA volume", resourceId: "volume-a", requestId: "req-delete",
+    };
+    const pending = createOperationMessage(request, 100, 1);
+    expect(pending.state).toBe("pending");
+    expect(createOperationMessage(request, 110, 2).key).toBe(pending.key);
+    expect(createOperationMessage({ ...request, requestId: "req-retry" }, 120, 3).key).not.toBe(pending.key);
+    const listLink = { href: "/compute/volumes", actionLabel: "View volumes" };
+    expect(operationMessageDetails(pending)).toMatchObject({ ...listLink, title: "Volume deletion requested" });
+    expect(operationMessageDetails(settleOperationMessage([pending], pending.key, "succeeded")[0]))
+      .toMatchObject({ ...listLink, title: "Volume deleted" });
+    expect(operationMessageDetails(settleOperationMessage([pending], pending.key, "unverified")[0]))
+      .toMatchObject({ ...listLink, title: "Volume deletion not verified" });
+    expect(operationMessageDetails(settleOperationMessage([pending], pending.key, "failed")[0]))
+      .toMatchObject({ title: "Volume deletion failed", href: "/compute/volumes/volume-a", actionLabel: "View volume" });
+  });
+
   it.each([
     ["volume-snapshot-delete", "Volume snapshot", "deleted", "/compute/snapshots"],
     ["share-snapshot-delete", "Share snapshot", "removed", "/shared-file-systems/snapshots"],
