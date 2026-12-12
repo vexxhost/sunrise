@@ -457,6 +457,58 @@ describe("notification history view", () => {
     }
   });
 
+  it("keeps history links bound to the exact S3 bucket deletion even after name reuse", () => {
+    const request = { name: "work-artifacts", resourceId: "work-artifacts", scope };
+    const create = (occurrence: number) => createOperationMessage({ ...request, kind: "s3-bucket-create" }, 1_000, occurrence);
+    const upload = (occurrence: number, mode: "direct" | "proxy") => createOperationMessage({
+      ...request, kind: "s3-upload", mode, prefix: "builds/",
+    }, 1_000, occurrence);
+    const otherScope = createOperationMessage({
+      ...request, kind: "s3-bucket-create", scope: { ...scope, projectId: "project-b" },
+    }, 1_000, 6);
+    const otherBucket = createOperationMessage({
+      ...request, kind: "s3-bucket-create", resourceId: "other-bucket",
+    }, 1_000, 7);
+    const original = create(1);
+    const originalDirect = upload(2, "direct");
+    const originalProxy = upload(3, "proxy");
+    const newer = create(4);
+    const newerUpload = upload(5, "proxy");
+    const remove = (occurrence: number) => createOperationMessage({ ...request, kind: "s3-bucket-delete" }, 1_000, occurrence);
+    const first = remove(8);
+    const history = [newer, newerUpload, original, originalDirect, originalProxy, otherScope, otherBucket];
+    const captured = {
+      bucketLinksBeforeDelete: new Set([original.key, originalDirect.key, originalProxy.key, otherScope.key, otherBucket.key]),
+    };
+    const initial = addOperationMessage(history, first, captured);
+    expect(first).toMatchObject({ state: "succeeded", completedAt: 1_000 });
+    expect(addOperationMessage(initial, first, { bucketLinksBeforeDelete: new Set([newer.key]) })).toBe(initial);
+    const [receipt, newerBucket, newerFile, ...older] = notificationHistoryRows(initial);
+    expect(receipt.details).toMatchObject({ title: "Bucket deleted", href: "/object-storage/buckets" });
+    expect(newerBucket.details.href).toBe("/object-storage/buckets/work-artifacts");
+    expect(newerFile.details.href).toBe("/object-storage/buckets/work-artifacts?prefix=builds%2F");
+    for (const row of older.slice(0, 3)) {
+      expect(row.message.completedAt).toBe(1_000);
+      expect(row.details).toMatchObject({ actionLabel: "View deletion", deletedResource: { label: "Bucket removed" } });
+      expect(new URL(row.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(first.key);
+    }
+    for (const row of older.slice(3)) expect(row.details).not.toHaveProperty("deletedResource");
+
+    const second = remove(9);
+    const afterSecond = addOperationMessage(initial, second, {
+      bucketLinksBeforeDelete: new Set([newer.key, newerUpload.key, original.key]),
+    });
+    const rows = notificationHistoryRows(afterSecond);
+    expect(rows[2].details.deletedResource?.key).toBe(second.key);
+    expect(rows[4].details.deletedResource?.key).toBe(first.key);
+    const latest = addOperationMessage(afterSecond, create(10));
+    expect(notificationHistoryRows(latest)[0].details.href).toBe("/object-storage/buckets/work-artifacts");
+    const dismissed = afterSecond.map(message => message.key === first.key ? { ...message, dismissed: true } : message);
+    expect(notificationHistoryRows(dismissed)[4].details).toMatchObject({
+      actionLabel: "View buckets", href: "/object-storage/buckets",
+    });
+  });
+
   it.each(["owned", "shared"] as const)("retires only the deleted recordset in a zone with %s access", (zoneAccess) => {
     const request = { name: "service.example.test.", scope, zoneId: "zone-a", zoneAccess, resourceId: "record-a" };
     const change = { ...request, kind: "dns-recordset-change", operation: "create", version: 1 } as const;

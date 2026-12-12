@@ -124,9 +124,13 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({
     kind: z.enum(["octavia-l7-rule-create", "octavia-l7-rule-delete"]), loadBalancerId: uuid, listenerId: uuid, policyId: uuid,
   }),
-  message.extend({ kind: z.literal("s3-bucket-create"), resourceId: identifier }),
+  message.extend({
+    kind: z.literal("s3-bucket-create"), resourceId: identifier, bucketDeletedBy: message.shape.key.optional(),
+  }),
+  message.extend({ kind: z.literal("s3-bucket-delete"), resourceId: identifier, state: z.literal("succeeded") }),
   message.extend({
     kind: z.literal("s3-upload"), resourceId: identifier, mode: z.enum(["direct", "proxy"]),
+    bucketDeletedBy: message.shape.key.optional(),
     prefix: z.string().max(1_024).refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
   }),
 ]) satisfies z.ZodType<OperationMessage>;
@@ -140,10 +144,15 @@ const keyParts = z.union([
   z.tuple([z.string(), z.string(), z.string()]),
   z.tuple([z.string(), z.string(), z.string(), requestId.or(z.int().positive())]),
 ]);
-function matchesOperationKey(entry: OperationMessage) {
+function matchesOperationKey(
+  key: string,
+  entry: Pick<OperationMessage, "scope" | "kind" | "resourceId">,
+  requireOccurrence = false,
+) {
   try {
-    const parsed = keyParts.safeParse(JSON.parse(entry.key));
-    return parsed.success && operationKey(entry, parsed.data[3]) === entry.key;
+    const parsed = keyParts.safeParse(JSON.parse(key));
+    return parsed.success && (!requireOccurrence || parsed.data[3] !== undefined) &&
+      operationKey(entry, parsed.data[3]) === key;
   } catch {
     return false;
   }
@@ -162,8 +171,12 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
     let entry: OperationMessage = volumeDeleted
       ? { ...stored, deletedResources: [...new Set(["volume" as const, ...(stored.deletedResources ?? [])])] }
       : stored;
-    if (seen.has(entry.key) || !matchesOperationKey(entry) || entry.acceptedAt > now + MAX_CLOCK_SKEW_MS)
+    if (seen.has(entry.key) || !matchesOperationKey(entry.key, entry, entry.kind === "s3-bucket-delete") ||
+        entry.acceptedAt > now + MAX_CLOCK_SKEW_MS)
       continue;
+    if (entry.bucketDeletedBy && !matchesOperationKey(entry.bucketDeletedBy, { ...entry, kind: "s3-bucket-delete" }, true)) {
+      delete entry.bucketDeletedBy;
+    }
     if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
       continue;
     if (entry.permanentlyDeleted && entry.state !== "succeeded") continue;

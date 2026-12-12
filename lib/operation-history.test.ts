@@ -46,6 +46,36 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("persists only scoped, occurrence-specific S3 deletion links", () => {
+    const { store, saveRaw } = fixture();
+    const request = { name: "qa-bucket", scope, resourceId: "qa-bucket" };
+    const before = createOperationMessage({ ...request, kind: "s3-bucket-create" }, now, 1);
+    const removal = createOperationMessage({ ...request, kind: "s3-bucket-delete" }, now, 2);
+    const replacement = createOperationMessage({ ...request, kind: "s3-bucket-create" }, now, 3);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => addOperationMessage([before], removal, { bucketLinksBeforeDelete: new Set([before.key]) }));
+    first.update((messages) => addOperationMessage(messages, replacement));
+    disconnect();
+
+    const restored = store();
+    const disconnectRestored = restored.connect();
+    const [current, deleted, old] = notificationHistoryRows(restored.getSnapshot());
+    expect(restored.isRestoredOutcome(removal.key)).toBe(true);
+    expect(current.details.href).toBe("/object-storage/buckets/qa-bucket");
+    expect(deleted.details.actionLabel).toBe("View buckets");
+    expect(old.details.deletedResource?.key).toBe(removal.key);
+    restored.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), removal.key));
+    disconnectRestored();
+    expect(notificationHistoryRows(store().getSnapshot())[2].details.href).toBe("/object-storage/buckets");
+
+    const wrongScope = createOperationMessage({
+      ...request, kind: "s3-bucket-delete", scope: { ...scope, projectId: "another-project" },
+    }, now, 4);
+    saveRaw([{ ...before, bucketDeletedBy: wrongScope.key }, wrongScope]);
+    expect(notificationHistoryRows(store().getSnapshot())[0].details.href).toBe("/object-storage/buckets/qa-bucket");
+  });
+
   it("restores shared recordset removal links without replaying the receipt", () => {
     const { store } = fixture();
     const request = { name: "test.example.test.", scope, zoneId: vmId, zoneAccess: "shared", resourceId: otherId } as const;

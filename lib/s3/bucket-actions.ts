@@ -413,7 +413,7 @@ export async function createBucket(
 export async function deleteBucket(
   expectedScope: MutationScope,
   bucket: string,
-): Promise<MutationResult<{ bucket: string }>> {
+): Promise<MutationResult<{ bucket: string; confirmedRemoval?: true }>> {
   const prepared = await prepareMutation(expectedScope);
   if (!prepared.ok) return prepared.result;
 
@@ -429,10 +429,14 @@ export async function deleteBucket(
     );
   }
 
+  let confirmedRemoval = false;
+  let requestId: string | undefined;
   try {
-    await prepared.client.send(
+    const result = await prepared.client.send(
       new DeleteBucketCommand({ Bucket: normalizedBucket }),
     );
+    confirmedRemoval = result.$metadata?.httpStatusCode === 204;
+    requestId = result.$metadata?.requestId;
   } catch (error) {
     return mutationFailure(
       s3MutationError(
@@ -447,6 +451,14 @@ export async function deleteBucket(
   }
 
   revalidateBuckets();
+  if (!confirmedRemoval) {
+    return mutationSuccess({
+      data: { bucket: normalizedBucket },
+      message: 'Bucket deletion was accepted. Refresh to check the bucket.',
+      scope: prepared.scope,
+      requestId,
+    });
+  }
   try {
     await removeSavedResourcePreferences(
       [{ kind: 'bucket', id: normalizedBucket }],
@@ -462,9 +474,10 @@ export async function deleteBucket(
     });
   }
   return mutationSuccess({
-    data: { bucket: normalizedBucket },
+    data: { bucket: normalizedBucket, confirmedRemoval: true },
     message: `Bucket ${normalizedBucket} was deleted.`,
     scope: prepared.scope,
+    requestId,
   });
 }
 

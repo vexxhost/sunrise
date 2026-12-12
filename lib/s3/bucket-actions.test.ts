@@ -131,16 +131,35 @@ describe('S3 bucket lifecycle actions', () => {
   });
 
   it('removes a deleted bucket from saved resources', async () => {
+    mocks.send.mockResolvedValueOnce({ $metadata: { httpStatusCode: 204, requestId: 'tx-delete' } });
     const result = await deleteBucket(scope, 'project-artifacts');
 
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({
+      ok: true,
+      scope,
+      requestId: 'tx-delete',
+      data: { bucket: 'project-artifacts', confirmedRemoval: true },
+    });
     expect(mocks.removeSavedResourcePreferences).toHaveBeenCalledWith(
       [{ kind: 'bucket', id: 'project-artifacts' }],
       scope,
     );
   });
 
+  it('does not claim confirmed removal from a nonstandard success response', async () => {
+    mocks.send.mockResolvedValueOnce({ $metadata: { httpStatusCode: 202 } });
+    const result = await deleteBucket(scope, 'project-artifacts');
+    expect(result).toMatchObject({
+      ok: true,
+      data: { bucket: 'project-artifacts' },
+      message: 'Bucket deletion was accepted. Refresh to check the bucket.',
+    });
+    if (result.ok) expect(result.data).not.toHaveProperty('confirmedRemoval');
+    expect(mocks.removeSavedResourcePreferences).not.toHaveBeenCalled();
+  });
+
   it('keeps a successful bucket deletion successful when preference cleanup fails', async () => {
+    mocks.send.mockResolvedValueOnce({ $metadata: { httpStatusCode: 204 } });
     mocks.removeSavedResourcePreferences.mockRejectedValue(
       new Error('cookie unavailable'),
     );
