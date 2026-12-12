@@ -1,4 +1,4 @@
-import { operationMessageDetails, volumeHistoryKey, type OperationMessage } from "@/lib/operation-messages";
+import { confirmedVolumeDeletionKeys, operationMessageDetails, volumeHistoryKey, type OperationMessage } from "@/lib/operation-messages";
 
 export const notificationHistoryHref = "/notifications";
 export const notificationPreviewLimit = 5;
@@ -19,9 +19,10 @@ export const notificationOutcomeLabels = {
 export function notificationHistoryRows(messages: readonly OperationMessage[]) {
   const deletions = new Map<string, string>();
   for (const message of messages) {
-    if (message.kind !== "volume-delete" || message.state !== "succeeded" || message.dismissed) continue;
-    const key = volumeHistoryKey(message);
-    if (key && !deletions.has(key)) deletions.set(key, message.key);
+    if (message.dismissed) continue;
+    for (const key of confirmedVolumeDeletionKeys(message)) {
+      if (!deletions.has(key)) deletions.set(key, message.key);
+    }
   }
   return messages.map((message) => {
     const details = operationMessageDetails(message);

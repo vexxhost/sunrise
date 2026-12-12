@@ -10,7 +10,7 @@ import {
   operationScopeKey,
   settleOperationMessage,
   unannouncedOperationMessages,
-  updateInstanceLifecycleBatch,
+  updateOperationBatch,
   type OperationMessage,
 } from "./operation-messages";
 
@@ -169,6 +169,29 @@ describe("operation message history", () => {
     expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes", resourceDeleted: true });
   });
 
+  it("invalidates only successfully deleted volumes during a partially checked batch", () => {
+    const first = createOperationMessage({ kind: "volume-create", scope: baseScope, resourceId: "volume-a", name: "Disk" }, 10, 1);
+    const second = createOperationMessage({ ...first, resourceId: "volume-b" }, 10, 1);
+    const batch = createOperationMessage({
+      kind: "volume-delete-batch", scope: baseScope, resourceId: "batch", name: "Bulk volume deletion",
+      targets: [{ id: first.resourceId }, { id: second.resourceId, requestId: "req-b" }],
+    }, 20, 1);
+    const pending = updateOperationBatch([batch, first, second], batch.key, [{ id: first.resourceId, outcome: "succeeded" }], 30);
+    expect(pending[1]).toMatchObject({ volumeDeleted: true });
+    expect(pending[2]).toBe(second);
+    expect(operationMessageDetails(pending[0])).toMatchObject({ title: "Deleting 2 volumes", reason: "1 of 2 checked" });
+    expect(updateOperationBatch(pending, batch.key, [{ id: second.resourceId, outcome: "succeeded" }], 40)).toBe(pending);
+    expect(unannouncedOperationMessages(pending, new Set())).toEqual([]);
+    const finished = updateOperationBatch(pending, batch.key, [{ id: second.resourceId, requestId: "req-b", outcome: "failed" }], 40);
+    expect(unannouncedOperationMessages(finished, new Set())).toEqual([finished[0]]);
+    expect(operationMessageDetails(finished[0])).toMatchObject({
+      title: "Volume deletion incomplete", reason: "1 deleted; 1 failed", href: "/compute/volumes",
+    });
+    expect(finished[2]).toBe(second);
+    const [expired] = updateOperationBatch(pending, batch.key, [], 40, true);
+    expect(operationMessageDetails(expired)).toMatchObject({ title: "Volume deletion not verified", reason: "1 deleted; 1 not verified" });
+  });
+
   it.each([
     ["volume-snapshot-delete", "Volume snapshot", "deleted", "/compute/snapshots"],
     ["share-snapshot-delete", "Share snapshot", "removed", "/shared-file-systems/snapshots"],
@@ -204,16 +227,16 @@ describe("operation message history", () => {
       scope: baseScope, name: "Bulk start",
     }, 100, 1);
     const history = [batch];
-    expect(updateInstanceLifecycleBatch(history, batch.key, [
+    expect(updateOperationBatch(history, batch.key, [
       { ...targets[0], requestId: "stale-request", outcome: "failed" },
     ], 200)).toBe(history);
-    const partial = updateInstanceLifecycleBatch(history, batch.key, [{ ...targets[0], outcome: "succeeded" }], 300);
+    const partial = updateOperationBatch(history, batch.key, [{ ...targets[0], outcome: "succeeded" }], 300);
     expect(partial[0]).toMatchObject({
       state: "pending", unread: false, targets: [{ ...targets[0], outcome: "succeeded" }, targets[1]],
     });
     expect(operationMessageDetails(partial[0]).reason).toBe("1 of 2 checked");
     expect(unannouncedOperationMessages(partial, new Set())).toEqual([]);
-    const finished = updateInstanceLifecycleBatch(partial, batch.key, [
+    const finished = updateOperationBatch(partial, batch.key, [
       { ...targets[0], outcome: "failed" },
       { ...targets[1], outcome: "succeeded" },
     ], 400);
@@ -222,7 +245,7 @@ describe("operation message history", () => {
     expect(operationMessageDetails(finished[0])).toMatchObject({
       title: "2 instances started", href: "/compute/instances",
     });
-    expect(updateInstanceLifecycleBatch(finished, batch.key, [], 500, true)).toBe(finished);
+    expect(updateOperationBatch(finished, batch.key, [], 500, true)).toBe(finished);
   });
 
   it.each([
@@ -246,7 +269,7 @@ describe("operation message history", () => {
     expect(operationMessageDetails(ready)).toMatchObject({
       title: `Instance ${success}`, href: "/compute/instances/vm-a/overview", serviceName: "Compute",
     });
-    const [finished] = updateInstanceLifecycleBatch([batch], batch.key,
+    const [finished] = updateOperationBatch([batch], batch.key,
       targets.map((target) => ({ ...target, outcome: "succeeded" })), 200);
     expect(operationMessageDetails(finished)).toMatchObject({
       title: `2 instances ${success}`, href: "/compute/instances", serviceName: "Compute",
@@ -275,13 +298,13 @@ describe("operation message history", () => {
       expect(operationMessageDetails(finished)).toMatchObject({ ...listLink, title });
     }
 
-    const [mixed] = updateInstanceLifecycleBatch([batch], batch.key, [
+    const [mixed] = updateOperationBatch([batch], batch.key, [
       { ...targets[0], outcome: "succeeded" }, { ...targets[1], outcome: "failed" },
     ], 200);
     expect(operationMessageDetails(mixed)).toMatchObject({
       ...listLink, title: "1 of 2 failed to delete", reason: "1 succeeded, 1 failed, 0 not verified",
     });
-    const [success] = updateInstanceLifecycleBatch([batch], batch.key,
+    const [success] = updateOperationBatch([batch], batch.key,
       targets.map((target) => ({ ...target, outcome: "succeeded" })), 200);
     expect(operationMessageDetails(success)).toMatchObject({ ...listLink, title: "2 instances deleted" });
   });
@@ -296,11 +319,11 @@ describe("operation message history", () => {
       kind: "instance-lifecycle-batch", action: "stop", targets, resourceId: "batch-b",
       scope: baseScope, name: "3 of 4 requests tracked",
     }, 100, 1);
-    const partial = updateInstanceLifecycleBatch([batch], batch.key, [
+    const partial = updateOperationBatch([batch], batch.key, [
       { ...targets[0], outcome: "succeeded" },
       { ...targets[1], outcome: "failed" },
     ], 200);
-    const [expired] = updateInstanceLifecycleBatch(partial, batch.key, [], 600_100, true);
+    const [expired] = updateOperationBatch(partial, batch.key, [], 600_100, true);
     expect(expired.state).toBe("failed");
     expect(operationMessageDetails(expired)).toMatchObject({
       title: "1 of 3 failed to stop",
@@ -308,7 +331,7 @@ describe("operation message history", () => {
       href: "/compute/instances/vm-b/action-log",
       reason: "1 succeeded, 1 failed, 1 not verified",
     });
-    const [unverified] = updateInstanceLifecycleBatch([batch], batch.key, [], 600_100, true);
+    const [unverified] = updateOperationBatch([batch], batch.key, [], 600_100, true);
     expect(operationMessageDetails(unverified)).toMatchObject({
       title: "Could not verify stop for 3 instances",
       href: "/compute/instances",

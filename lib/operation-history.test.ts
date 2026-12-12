@@ -9,7 +9,7 @@ import {
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
-  updateInstanceLifecycleBatch,
+  updateOperationBatch,
   type OperationMessage,
   type OperationScope,
 } from "./operation-messages";
@@ -135,7 +135,7 @@ describe("tab-scoped operation history", () => {
       kind: "instance-lifecycle-batch", action: "stop", targets,
       resourceId: vmId, name: "Bulk stop", scope,
     }, now, 1);
-    const partial = updateInstanceLifecycleBatch([batch], batch.key, [{ ...targets[0], outcome: "failed" }], now + 1);
+    const partial = updateOperationBatch([batch], batch.key, [{ ...targets[0], outcome: "failed" }], now + 1);
     saveRaw(partial);
     const fresh = store();
     expect(fresh.getSnapshot()).toEqual(partial);
@@ -204,6 +204,20 @@ describe("tab-scoped operation history", () => {
     const entries = [volume, ...snapshots];
     saveRaw(entries);
     expect(store().getSnapshot()).toEqual(entries);
+  });
+
+  it("restores partial bulk deletion without promoting the remaining volumes to success", () => {
+    const { store, saveRaw } = fixture();
+    const batch = createOperationMessage({
+      kind: "volume-delete-batch", scope, name: "Bulk volume deletion", resourceId: vmId,
+      targets: [{ id: vmId }, { id: otherId }],
+    }, now - 60, 2);
+    const partial = updateOperationBatch([batch], batch.key, [{ id: vmId, outcome: "succeeded" }], now);
+    saveRaw(partial);
+    expect(store().getSnapshot()).toEqual(partial);
+    expect(store(sessionKey, now + 10 * 60_000).getSnapshot()).toMatchObject([{
+      state: "unverified", unread: false, targets: [{ id: vmId, outcome: "succeeded" }, { id: otherId, outcome: "unverified" }],
+    }]);
   });
 
   it("reconciles existing stored deletions and retains the marker after the deletion entry ages out of history", () => {
