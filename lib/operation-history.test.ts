@@ -243,10 +243,27 @@ describe("tab-scoped operation history", () => {
     saveRaw([ready, { ...deleted, dismissed: true }]);
     const restored = store();
     restored.connect();
-    expect(restored.getSnapshot()[0]).toEqual({ ...ready, volumeDeleted: true });
+    expect(restored.getSnapshot()[0]).toEqual({ ...ready, deletedResources: ["volume"] });
     const day = 24 * 60 * 60 * 1000;
-    expect(store(sessionKey, now + day - 15).getSnapshot()).toEqual([{ ...ready, volumeDeleted: true }]);
+    expect(store(sessionKey, now + day - 15).getSnapshot()).toEqual([{ ...ready, deletedResources: ["volume"] }]);
     expect(store("other-session", now).getSnapshot()).toEqual([]);
+  });
+
+  it("migrates existing volume markers and restores independent snapshot markers after reload", () => {
+    const { store, saveRaw, storage } = fixture();
+    const created = createOperationMessage({ kind: "volume-create", scope, name: "QA volume", resourceId: vmId }, now - 50, 1);
+    const [ready] = settleOperationMessage([created], created.key, "succeeded", now - 10);
+    const snapshot = createOperationMessage({
+      kind: "volume-snapshot-create", scope, resourceId: otherId, sourceId: vmId, name: "QA snapshot",
+    }, now - 40, 2);
+    const [snapshotReady] = settleOperationMessage([snapshot], snapshot.key, "succeeded", now - 20);
+    const snapshotEntry = { ...snapshotReady, deletedResources: ["volume", "volume-snapshot"] };
+    saveRaw([{ ...ready, volumeDeleted: true }, snapshotEntry]);
+    const history = store();
+    history.connect();
+    expect(history.getSnapshot()).toEqual([{ ...ready, deletedResources: ["volume"] }, snapshotEntry]);
+    expect(storage.getItem(storageKey)).not.toContain("volumeDeleted");
+    expect(store().getSnapshot()).toEqual(history.getSnapshot());
   });
 
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {

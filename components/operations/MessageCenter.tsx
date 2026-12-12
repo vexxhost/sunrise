@@ -63,7 +63,7 @@ function MessageEntry({
           >
             {relativeTime}
           </time>
-          {details.resourceDeleted ? <span className="text-xs text-muted-foreground">Resource deleted</span> : null}
+          {details.deletedResource ? <span className="text-xs text-muted-foreground">{details.deletedResource.label}</span> : null}
           <Link
             href={details.href}
             prefetch={false}

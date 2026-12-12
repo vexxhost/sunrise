@@ -209,7 +209,7 @@ export type OperationMessage = OperationRequest & {
   state: "pending" | OperationOutcome;
   unread: boolean;
   dismissed?: boolean;
-  volumeDeleted?: true;
+  deletedResources?: DeletionResourceKind[];
   failure?: OperationFailure;
 };
 export type ObservedOperationMessage = Exclude<
@@ -307,52 +307,83 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-function linkedVolumeId(message: OperationMessage) {
+export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot"] as const;
+type DeletionResourceKind = typeof deletionResourceKinds[number];
+type DeletionTarget = { kind: "volume"; id: string }
+  | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
+
+const deletionDestinations = {
+  volume: { detailKind: "volume", href: "/compute/volumes", actionLabel: "View volumes", label: "Resource deleted" },
+  "volume-snapshot": { detailKind: "instance-snapshot", href: "/compute/snapshots", actionLabel: "View snapshots", label: "Resource deleted" },
+  "share-snapshot": { detailKind: "share-snapshot", href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", label: "Snapshot removed" },
+} as const;
+
+function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
+  const { resourceId: id } = message;
   switch (message.kind) {
     case "volume-create":
     case "volume-attachment-change":
+      return [{ kind: "volume", id }];
     case "volume-delete":
-      return message.resourceId;
+      return message.state === "succeeded" ? [] : [{ kind: "volume", id }];
     case "volume-snapshot-create":
-      return message.sourceId;
+      return [{ kind: "volume", id: message.sourceId }, { kind: "volume-snapshot", id, sourceId: message.sourceId }];
+    case "share-snapshot-create":
+      return [{ kind: "share-snapshot", id, sourceId: message.sourceId }];
+    case "volume-snapshot-delete":
+    case "share-snapshot-delete":
+      return message.state === "succeeded" ? [] : [{
+        kind: message.kind === "volume-snapshot-delete" ? "volume-snapshot" : "share-snapshot", id, sourceId: message.sourceId,
+      }];
+    default:
+      return [];
   }
 }
 
-export function volumeHistoryKey(message: OperationMessage) {
-  const id = linkedVolumeId(message);
-  return id === undefined ? undefined : scopedVolumeKey(message.scope, id);
+function deletionKey(scope: OperationScope, target: DeletionTarget) {
+  return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(),
+    ...(target.kind === "volume" ? [] : [target.sourceId.toLowerCase()])]);
 }
 
-function scopedVolumeKey(scope: OperationScope, id: string) {
-  return JSON.stringify([operationScopeKey(scope), id.toLowerCase()]);
-}
-
-export function confirmedVolumeDeletionKeys(message: OperationMessage) {
-  if (message.kind === "volume-delete" && message.state === "succeeded") {
-    return [scopedVolumeKey(message.scope, message.resourceId)];
+export function confirmedDeletionKeys(message: OperationMessage) {
+  const { scope, resourceId: id, state } = message;
+  switch (message.kind) {
+    case "volume-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "volume", id })] : [];
+    case "volume-snapshot-delete":
+    case "share-snapshot-delete":
+      return state === "succeeded" ? [deletionKey(scope, {
+        kind: message.kind === "volume-snapshot-delete" ? "volume-snapshot" : "share-snapshot",
+        id, sourceId: message.sourceId,
+      })] : [];
+    case "volume-delete-batch":
+      return message.targets.filter(({ outcome }) => outcome === "succeeded")
+        .map(({ id }) => deletionKey(scope, { kind: "volume", id }));
+    case "volume-snapshot-delete-batch":
+      return message.targets.filter(({ outcome }) => outcome === "succeeded")
+        .map(({ id, sourceId }) => deletionKey(scope, { kind: "volume-snapshot", id, sourceId }));
+    default:
+      return [];
   }
-  if (message.kind === "volume-delete-batch") {
-    return message.targets.filter(({ outcome }) => outcome === "succeeded")
-      .map(({ id }) => scopedVolumeKey(message.scope, id));
-  }
-  return [];
 }
 
-export function reconcileVolumeDeletionHistory(messages: OperationMessage[]) {
+export function reconcileDeletionHistory(messages: OperationMessage[]) {
   const deleted = new Set<string>();
   for (const message of messages) {
-    for (const key of confirmedVolumeDeletionKeys(message)) deleted.add(key);
-    if (message.volumeDeleted) {
-      const key = volumeHistoryKey(message);
-      if (key) deleted.add(key);
+    for (const key of confirmedDeletionKeys(message)) deleted.add(key);
+    if (message.deletedResources?.length) {
+      for (const target of potentialDeletionLinks(message)) {
+        if (message.deletedResources.includes(target.kind)) deleted.add(deletionKey(message.scope, target));
+      }
     }
   }
   if (!deleted.size) return messages;
   // Keep the marker on affected entries even if the deletion itself leaves history.
   return messages.map((message): OperationMessage => {
-    if (message.volumeDeleted || (message.kind === "volume-delete" && message.state === "succeeded")) return message;
-    const key = volumeHistoryKey(message);
-    return key && deleted.has(key) ? { ...message, volumeDeleted: true } : message;
+    const newMarkers = potentialDeletionLinks(message)
+      .filter((target) => !message.deletedResources?.includes(target.kind) && deleted.has(deletionKey(message.scope, target)))
+      .map(({ kind }) => kind);
+    return newMarkers.length ? { ...message, deletedResources: [...(message.deletedResources ?? []), ...newMarkers] } : message;
   });
 }
 
@@ -370,7 +401,7 @@ export function addOperationMessage(
           ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
           : entry)
     : messages;
-  return limitCompletedMessages(reconcileVolumeDeletionHistory([message, ...history]));
+  return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
 }
 
 function limitCompletedMessages(messages: OperationMessage[]) {
@@ -388,7 +419,7 @@ export function settleOperationMessage(
 ) {
   const target = messages.find((message) => message.key === key);
   if (!target || target.state !== "pending") return messages;
-  return limitCompletedMessages(reconcileVolumeDeletionHistory([
+  return limitCompletedMessages(reconcileDeletionHistory([
     typeof outcome === "string"
       ? { ...target, state: outcome, completedAt, unread: true }
       : { ...target, state: outcome.state, completedAt, failure: outcome, unread: true },
@@ -441,7 +472,7 @@ export function updateOperationBatch(
   const next = updated.state === "pending"
     ? messages.map((entry) => entry === message ? updated : entry)
     : [updated, ...messages.filter((entry) => entry !== message)];
-  return limitCompletedMessages(updated.kind === "volume-delete-batch" ? reconcileVolumeDeletionHistory(next) : next);
+  return limitCompletedMessages(updated.kind === "instance-lifecycle-batch" ? next : reconcileDeletionHistory(next));
 }
 
 export function dismissOperationMessages(
@@ -478,15 +509,18 @@ type OperationMessageDetails = {
   href: string;
   actionLabel: string;
   reason?: string;
-  resourceDeleted?: true;
+  deletedResource?: { key: string; label: string };
 };
 
 export function operationMessageDetails(message: OperationMessage): OperationMessageDetails {
   const details = describeOperationMessage(message);
-  const volumeId = message.volumeDeleted ? linkedVolumeId(message) : undefined;
-  return volumeId !== undefined && details.href === resourceDetailHref("volume", volumeId)
-    ? { ...details, resourceDeleted: true, href: "/compute/volumes", actionLabel: "View volumes" }
-    : details;
+  if (!message.deletedResources?.length) return details;
+  // A snapshot receipt can instead link to its source volume or share.
+  const target = potentialDeletionLinks(message).find(({ kind, id }) =>
+    message.deletedResources?.includes(kind) && details.href === resourceDetailHref(deletionDestinations[kind].detailKind, id));
+  if (!target) return details;
+  const { href, actionLabel, label } = deletionDestinations[target.kind];
+  return { ...details, href, actionLabel, deletedResource: { key: deletionKey(message.scope, target), label } };
 }
 
 function describeOperationMessage(message: OperationMessage): OperationMessageDetails {

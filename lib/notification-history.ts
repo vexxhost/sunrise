@@ -1,4 +1,4 @@
-import { confirmedVolumeDeletionKeys, operationMessageDetails, volumeHistoryKey, type OperationMessage } from "@/lib/operation-messages";
+import { confirmedDeletionKeys, operationMessageDetails, type OperationMessage } from "@/lib/operation-messages";
 
 export const notificationHistoryHref = "/notifications";
 export const notificationPreviewLimit = 5;
@@ -20,13 +20,13 @@ export function notificationHistoryRows(messages: readonly OperationMessage[]) {
   const deletions = new Map<string, string>();
   for (const message of messages) {
     if (message.dismissed) continue;
-    for (const key of confirmedVolumeDeletionKeys(message)) {
+    for (const key of confirmedDeletionKeys(message)) {
       if (!deletions.has(key)) deletions.set(key, message.key);
     }
   }
   return messages.map((message) => {
     const details = operationMessageDetails(message);
-    const key = details.resourceDeleted ? volumeHistoryKey(message) : undefined;
+    const key = details.deletedResource?.key;
     const deletion = key ? deletions.get(key) : undefined;
     return {
       message,
@@ -54,7 +54,7 @@ export function filterNotificationHistory(
     if (!terms.length) return true;
     const text = [
       details.title, message.name, details.serviceName, notificationOutcomeLabels[message.state],
-      details.reason, details.resourceDeleted ? "Resource deleted" : undefined, message.resourceId, message.requestId,
+      details.reason, details.deletedResource?.label, message.resourceId, message.requestId,
     ].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   });
