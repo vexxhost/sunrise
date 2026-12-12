@@ -2,7 +2,8 @@
 
 import { ArrowLeft, ArrowRight, Bell, Search, Settings2, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { ProjectContextHeader } from "@/components/overview/ProjectContextHeader";
@@ -15,6 +16,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   filterNotificationHistory,
+  notificationEntryHref,
+  notificationEntryParam,
+  notificationHistoryHref,
   notificationHistoryRows,
   notificationOutcomeLabels,
   type NotificationHistoryRow,
@@ -27,6 +31,10 @@ import { NotificationPreferencesDialog } from "./NotificationPreferencesDialog";
 import { useOperations } from "./OperationsProvider";
 
 const initialFilters = { query: "", service: "", outcome: "", includeDismissed: false };
+
+function selectEntry(key?: string) {
+  window.history.replaceState(null, "", key ? notificationEntryHref(key) : notificationHistoryHref);
+}
 
 function NotificationTime({ timestamp, dateOnly = false }: { timestamp: number; dateOnly?: boolean }) {
   const iso = new Date(timestamp).toISOString();
@@ -72,6 +80,7 @@ function NotificationDetails({
             {details.title}
           </h2>
           {message.dismissed ? <Badge variant="outline">Dismissed</Badge> : null}
+          {details.resourceDeleted ? <Badge variant="outline">Resource deleted</Badge> : null}
         </div>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{message.name}</p>
         {details.reason ? <p className="text-sm [overflow-wrap:anywhere]">{details.reason}</p> : null}
@@ -116,7 +125,7 @@ function NotificationDetails({
 function ScopedHistory() {
   const { messages, dismissCompleted, markSeen } = useOperations();
   const [filters, setFilters] = useState(initialFilters);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedKey = useSearchParams().get(notificationEntryParam);
   const heading = useRef<HTMLHeadingElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const itemButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -127,7 +136,7 @@ function ScopedHistory() {
     [rows],
   );
   const visible = filterNotificationHistory(rows, filters);
-  const selected = visible.find(({ message }) => message.key === selectedKey);
+  const selected = rows.find(({ message }) => message.key === selectedKey && (filters.includeDismissed || !message.dismissed));
   const activeKey = selected?.message.key;
   const filtered = Boolean(filters.query || filters.service || filters.outcome || filters.includeDismissed);
 
@@ -142,7 +151,7 @@ function ScopedHistory() {
   }, [activeKey]);
 
   function changeFilters(patch: Partial<typeof initialFilters>) {
-    setSelectedKey(null);
+    if (selectedKey) selectEntry();
     setFilters((current) => ({ ...current, ...patch }));
   }
 
@@ -151,7 +160,7 @@ function ScopedHistory() {
       heading.current?.focus();
     } else if (activeKey === key) {
       focusOnReturn.current = "";
-      setSelectedKey(null);
+      selectEntry();
     } else {
       search.current?.focus();
     }
@@ -241,7 +250,7 @@ function ScopedHistory() {
                     aria-pressed={isSelected}
                     onClick={() => {
                       if (isSelected) heading.current?.focus();
-                      else setSelectedKey(message.key);
+                      else selectEntry(message.key);
                     }}
                     className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-1 px-2 py-3 text-left hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
@@ -257,6 +266,7 @@ function ScopedHistory() {
                       <span>{details.serviceName}</span>
                       <NotificationTime timestamp={message.completedAt ?? message.acceptedAt} dateOnly />
                       {message.dismissed ? <Badge variant="outline">Dismissed</Badge> : null}
+                      {details.resourceDeleted ? <Badge variant="outline">Resource deleted</Badge> : null}
                     </span>
                   </button>
                   {message.state !== "pending" && !message.dismissed ? (
@@ -288,7 +298,7 @@ function ScopedHistory() {
           headingRef={heading}
           onBack={() => {
             focusOnReturn.current = selected.message.key;
-            setSelectedKey(null);
+            selectEntry();
           }}
           onDismiss={() => dismiss(selected.message.key)}
         />
@@ -334,7 +344,9 @@ export function NotificationHistory() {
         onOpenChange={setPreferencesOpen}
         onRestoreFocus={() => preferencesControl.current?.focus()}
       />
-      <ScopedHistory key={scopeKey} />
+      <Suspense>
+        <ScopedHistory key={scopeKey} />
+      </Suspense>
     </div>
   );
 }

@@ -128,6 +128,47 @@ describe("operation message history", () => {
       .toMatchObject({ title: "Volume deletion failed", href: "/compute/volumes/volume-a", actionLabel: "View volume" });
   });
 
+  it("only invalidates links to the exact deleted volume in the same project and region", () => {
+    const request = { kind: "volume-create" as const, scope: baseScope, resourceId: "volume-a", name: "Same disk name" };
+    const volume = createOperationMessage(request, 10, 1);
+    const deletion = createOperationMessage({ ...request, kind: "volume-delete", resourceId: "VOLUME-A" }, 20, 2);
+    const otherEntries = [
+      createOperationMessage({ ...request, resourceId: "volume-b" }, 10, 1),
+      createOperationMessage({ ...request, scope: { ...baseScope, projectId: "project-b" } }, 10, 1),
+      createOperationMessage({ ...request, scope: { ...baseScope, regionId: "RegionTwo" } }, 10, 1),
+      launch("volume-a"),
+    ];
+    for (const outcome of ["failed", "unverified"] as const) {
+      const [, old] = settleOperationMessage([deletion, volume], deletion.key, outcome, 30);
+      expect(old).toBe(volume);
+    }
+    const [deleted, pending, ...untouched] = settleOperationMessage([deletion, volume, ...otherEntries], deletion.key, "succeeded", 30);
+    expect(untouched).toEqual(otherEntries);
+    expect(pending).toEqual({ ...volume, volumeDeleted: true });
+    expect(deleted).not.toHaveProperty("volumeDeleted");
+    const [lateReady] = settleOperationMessage([pending], pending.key, "succeeded", 40);
+    expect(operationMessageDetails(lateReady)).toMatchObject({
+      title: "Volume ready", resourceDeleted: true, href: "/compute/volumes",
+    });
+    expect(addOperationMessage([deleted], volume)[0]).toEqual(pending);
+  });
+
+  it("preserves links to associated snapshots and instance activity", () => {
+    const target = { scope: baseScope, resourceId: "volume-a", name: "QA volume" };
+    const deleteMessage = createOperationMessage({ ...target, kind: "volume-delete" }, 100, 1);
+    const attach = createOperationMessage({ ...target, kind: "volume-attachment-change", action: "attach", serverId: "instance-a" }, 10, 1);
+    const snapshot = createOperationMessage({ ...target, kind: "volume-snapshot-create", sourceId: target.resourceId, resourceId: "snapshot-a" }, 20, 1);
+    const history = settleOperationMessage([deleteMessage, attach, snapshot], deleteMessage.key, "succeeded", 200);
+    const [failure] = settleOperationMessage(history, attach.key, "failed", 300);
+    const [available] = settleOperationMessage(history, snapshot.key, "succeeded", 300);
+    const [unknown] = settleOperationMessage(history, snapshot.key, "unverified", 300);
+    expect(operationMessageDetails(failure)).toMatchObject({ href: "/compute/instances/instance-a/action-log" });
+    expect(operationMessageDetails(failure)).not.toHaveProperty("resourceDeleted");
+    expect(operationMessageDetails(available)).toMatchObject({ href: "/compute/snapshots/snapshot-a" });
+    expect(operationMessageDetails(available)).not.toHaveProperty("resourceDeleted");
+    expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes", resourceDeleted: true });
+  });
+
   it.each([
     ["volume-snapshot-delete", "Volume snapshot", "deleted", "/compute/snapshots"],
     ["share-snapshot-delete", "Share snapshot", "removed", "/shared-file-systems/snapshots"],

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   filterNotificationHistory,
+  notificationEntryParam,
   notificationHistoryRows,
   type NotificationHistoryRow,
 } from "./notification-history";
@@ -26,6 +27,9 @@ const waiting = createOperationMessage({
 }, 5_000, 3);
 const dismissed: OperationMessage = { ...failed, dismissed: true, unread: false };
 const defaults = { query: "", service: "", outcome: "", includeDismissed: false };
+const deletion = createOperationMessage({
+  kind: "volume-delete", scope, resourceId: volume.resourceId, name: volume.name,
+}, 6_000, 4);
 
 function keys(rows: NotificationHistoryRow[]) {
   return rows.map(({ message }) => message.key);
@@ -76,5 +80,27 @@ describe("notification history view", () => {
     });
     expect(restored.message).toMatchObject({ dismissed: true, state: "failed" });
     expect(restored.details.href).toBe("/compute/instances/vm-a/action-log");
+  });
+
+  it("preserves the original notification and links to the exact confirmed deletion in history", () => {
+    const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
+    const rows = notificationHistoryRows([old, deleted]);
+    expect(rows[0].message).toMatchObject({ name: ready.name, state: "succeeded", completedAt: 4_000 });
+    expect(rows[0].details).toMatchObject({ title: "Volume ready", resourceDeleted: true, actionLabel: "View deletion" });
+    const url = new URL(rows[0].details.href, "https://sunrise.test");
+    expect(url.pathname).toBe("/notifications");
+    expect(url.searchParams.get(notificationEntryParam)).toBe(deleted.key);
+    expect(keys(filterNotificationHistory(rows, { ...defaults, query: "resource deleted" }))).toEqual([ready.key]);
+  });
+
+  it("falls back to the volume list when the deletion is dismissed or unavailable", () => {
+    const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
+    const wrongScope = createOperationMessage({ ...deletion, scope: { ...scope, regionId: "RegionTwo" } }, 6_000, 4);
+    const [other] = settleOperationMessage([wrongScope], wrongScope.key, "succeeded", 7_000);
+    for (const history of [[old, { ...deleted, dismissed: true }], [old, other], [old]]) {
+      expect(notificationHistoryRows(history)[0].details).toMatchObject({
+        resourceDeleted: true, href: "/compute/volumes", actionLabel: "View volumes",
+      });
+    }
   });
 });

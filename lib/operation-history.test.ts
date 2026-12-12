@@ -206,6 +206,22 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual(entries);
   });
 
+  it("reconciles existing stored deletions and retains the marker after the deletion entry ages out of history", () => {
+    const { store, saveRaw } = fixture();
+    const request = { scope, name: "QA volume", resourceId: vmId };
+    const created = createOperationMessage({ ...request, kind: "volume-create" }, now - 50, 1);
+    const deletion = createOperationMessage({ ...request, kind: "volume-delete" }, now - 40, 2);
+    const [ready] = settleOperationMessage([created], created.key, "succeeded", now - 10);
+    const [deleted] = settleOperationMessage([deletion], deletion.key, "succeeded", now - 20);
+    saveRaw([ready, { ...deleted, dismissed: true }]);
+    const restored = store();
+    restored.connect();
+    expect(restored.getSnapshot()[0]).toEqual({ ...ready, volumeDeleted: true });
+    const day = 24 * 60 * 60 * 1000;
+    expect(store(sessionKey, now + day - 15).getSnapshot()).toEqual([{ ...ready, volumeDeleted: true }]);
+    expect(store("other-session", now).getSnapshot()).toEqual([]);
+  });
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();
