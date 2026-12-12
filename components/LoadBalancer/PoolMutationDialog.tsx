@@ -241,6 +241,12 @@ export function PoolMutationDialog({
               result,
               input.name ?? "",
             );
+          } else if (input.action === "delete" && target.action === "delete") {
+            registerComponent(
+              { kind: "octavia-pool-delete", loadBalancerId: submission.loadBalancerId },
+              result,
+              target.pool.name ?? "",
+            );
           }
           onSuccess(result.message);
           return;

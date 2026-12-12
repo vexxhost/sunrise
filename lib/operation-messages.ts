@@ -120,8 +120,14 @@ export type StorageSnapshotOperationKind =
 export function isStorageSnapshotDeletion(kind: string): kind is StorageSnapshotDeleteKind {
   return kind === "volume-snapshot-delete" || kind === "share-snapshot-delete";
 }
+type OctaviaComponentDeleteKind = "octavia-listener-delete" | "octavia-pool-delete";
+
+export function isOctaviaComponentDeletion(kind: string): kind is OctaviaComponentDeleteKind {
+  return kind === "octavia-listener-delete" || kind === "octavia-pool-delete";
+}
+
 export type OctaviaComponentTarget =
-  | { kind: "octavia-listener-create" | "octavia-pool-create"; loadBalancerId: string }
+  | { kind: "octavia-listener-create" | "octavia-pool-create" | OctaviaComponentDeleteKind; loadBalancerId: string }
   | { kind: "octavia-member-create" | "octavia-health-monitor-create"; loadBalancerId: string; poolId: string }
   | { kind: "octavia-l7-policy-create"; loadBalancerId: string; listenerId: string }
   | { kind: "octavia-l7-rule-create"; loadBalancerId: string; listenerId: string; policyId: string };
@@ -293,7 +299,7 @@ export function createOperationMessage(
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "load-balancer-delete" ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
-    isStorageSnapshotDeletion(request.kind);
+    isStorageSnapshotDeletion(request.kind) || isOctaviaComponentDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -317,10 +323,22 @@ export function messagesForScope(
 
 export const deletionResourceKinds = [
   "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone",
+  "octavia-listener", "octavia-pool",
 ] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
+type OctaviaChildDeletionTarget = { kind: "octavia-listener" | "octavia-pool"; id: string; loadBalancerId: string };
 type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone"; id: string }
-  | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
+  | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
+  | OctaviaChildDeletionTarget;
+
+function octaviaChildLink({ kind, id, loadBalancerId }: OctaviaChildDeletionTarget) {
+  const listener = kind === "octavia-listener";
+  return {
+    detailHref: (listener ? loadBalancerListenerPath : loadBalancerPoolPath)(loadBalancerId, id),
+    detailAction: listener ? "View listener" : "View pool",
+    label: listener ? "Listener removed" : "Pool removed",
+  };
+}
 
 const deletionDestinations = {
   volume: { detailKind: "volume", href: "/compute/volumes", actionLabel: "View volumes", label: "Resource deleted" },
@@ -366,11 +384,28 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return message.state === "failed" ? [{ kind: "load-balancer", id }] : [];
     case "octavia-listener-create":
     case "octavia-pool-create":
+    case "octavia-listener-delete":
+    case "octavia-pool-delete": {
+      const { kind, loadBalancerId, state } = message;
+      const parent: DeletionTarget = { kind: "load-balancer", id: loadBalancerId };
+      return isOctaviaComponentDeletion(kind) && state !== "failed" ? [parent] : [
+        parent,
+        { kind: kind === "octavia-listener-create" || kind === "octavia-listener-delete"
+          ? "octavia-listener" : "octavia-pool", id, loadBalancerId },
+      ];
+    }
     case "octavia-member-create":
     case "octavia-health-monitor-create":
+      return [
+        { kind: "load-balancer", id: message.loadBalancerId },
+        { kind: "octavia-pool", id: message.poolId, loadBalancerId: message.loadBalancerId },
+      ];
     case "octavia-l7-policy-create":
     case "octavia-l7-rule-create":
-      return [{ kind: "load-balancer", id: message.loadBalancerId }];
+      return [
+        { kind: "load-balancer", id: message.loadBalancerId },
+        { kind: "octavia-listener", id: message.listenerId, loadBalancerId: message.loadBalancerId },
+      ];
     case "instance-launch-batch": {
       const failedId = message.failure?.batch?.failedInstanceId;
       return failedId ? [{ kind: "instance", id: failedId }] : [];
@@ -408,8 +443,9 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
 }
 
 function deletionKey(scope: OperationScope, target: DeletionTarget) {
+  const parentId = "sourceId" in target ? target.sourceId : "loadBalancerId" in target ? target.loadBalancerId : undefined;
   return JSON.stringify([operationScopeKey(scope), target.kind, target.id.toLowerCase(),
-    ...("sourceId" in target ? [target.sourceId.toLowerCase()] : [])]);
+    ...(parentId ? [parentId.toLowerCase()] : [])]);
 }
 
 export function confirmedDeletionKeys(message: OperationMessage) {
@@ -417,6 +453,12 @@ export function confirmedDeletionKeys(message: OperationMessage) {
   switch (message.kind) {
     case "load-balancer-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "load-balancer", id })] : [];
+    case "octavia-listener-delete":
+    case "octavia-pool-delete":
+      return state === "succeeded" ? [deletionKey(scope, {
+        kind: message.kind === "octavia-listener-delete" ? "octavia-listener" : "octavia-pool",
+        id, loadBalancerId: message.loadBalancerId,
+      })] : [];
     case "dns-zone-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "dns-zone", id })] : [];
     case "glance-image-delete":
@@ -604,8 +646,13 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
   const details = describeOperationMessage(message);
   if (!message.deletedResources?.length) return details;
   // Match the link itself: some receipts can link to an independently surviving resource.
-  const target = potentialDeletionLinks(message).find(({ kind, id }) => {
-    if (!message.deletedResources?.includes(kind)) return false;
+  const target = potentialDeletionLinks(message).find((target) => {
+    if (!message.deletedResources?.includes(target.kind)) return false;
+    if ("loadBalancerId" in target) {
+      const { detailHref } = octaviaChildLink(target);
+      return details.href === detailHref || details.href.startsWith(`${detailHref}#`);
+    }
+    const { kind, id } = target;
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
     return details.href === detailHref ||
       (kind === "load-balancer" && details.href.startsWith(`${detailHref}/`)) ||
@@ -614,6 +661,14 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
   });
   if (!target) return details;
+  if ("loadBalancerId" in target) {
+    return {
+      ...details,
+      href: resourceDetailHref("load-balancer", target.loadBalancerId),
+      actionLabel: "View load balancer",
+      deletedResource: { key: deletionKey(message.scope, target), label: octaviaChildLink(target).label },
+    };
+  }
   const { href, actionLabel, label } = deletionDestinations[target.kind];
   return { ...details, href, actionLabel, deletedResource: { key: deletionKey(message.scope, target), label } };
 }
@@ -817,17 +872,21 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       actionLabel: member ? (verified ? "View member" : "View members") : "View health monitor",
     };
   }
-  if (kind === "octavia-listener-create" || kind === "octavia-pool-create") {
-    const listener = kind === "octavia-listener-create";
+  if (kind === "octavia-listener-create" || kind === "octavia-pool-create" ||
+      kind === "octavia-listener-delete" || kind === "octavia-pool-delete") {
+    const listener = kind === "octavia-listener-create" || kind === "octavia-listener-delete";
+    const deleting = isOctaviaComponentDeletion(kind);
     const resource = listener ? "Listener" : "Pool";
-    const verified = state === "succeeded" || state === "failed";
-    const detailPath = listener ? loadBalancerListenerPath : loadBalancerPoolPath;
+    const showChild = state === "failed" || (!deleting && state === "succeeded");
+    const child = octaviaChildLink({
+      kind: listener ? "octavia-listener" : "octavia-pool", id: resourceId, loadBalancerId: message.loadBalancerId,
+    });
     return {
-      title: octaviaProvisioningTitle(resource, state),
+      title: !deleting ? octaviaProvisioningTitle(resource, state) : state === "succeeded" ? `${resource} deleted`
+        : `${resource} deletion ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames["load-balancer"],
-      href: verified ? detailPath(message.loadBalancerId, resourceId)
-        : resourceDetailHref("load-balancer", message.loadBalancerId),
-      actionLabel: verified ? (listener ? "View listener" : "View pool") : "View load balancer",
+      href: showChild ? child.detailHref : resourceDetailHref("load-balancer", message.loadBalancerId),
+      actionLabel: showChild ? child.detailAction : "View load balancer",
     };
   }
   if (kind === "instance-snapshot-create") {

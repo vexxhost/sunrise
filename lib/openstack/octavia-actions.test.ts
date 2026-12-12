@@ -1910,6 +1910,7 @@ describe("Octavia pool actions", () => {
       scope.regionId,
       scope.projectId,
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: poolId });
   });
 
   it("blocks deletion if a fresh read finds a disabled L7 redirect to the pool", async () => {
@@ -3352,6 +3353,7 @@ describe("Octavia listener actions", () => {
     expect(mocks.executeOpenStackMutation.mock.calls[0][0]).not.toHaveProperty(
       "body",
     );
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].transform(undefined, 204)).toEqual({ id: listenerId });
   });
 });
 

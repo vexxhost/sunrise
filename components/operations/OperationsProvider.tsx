@@ -72,7 +72,7 @@ import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/n
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
 import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
-import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
+import { getOctaviaComponentStatus } from "@/lib/openstack/octavia-component-status-actions";
 import { getOctaviaLoadBalancerCreateStatus, getOctaviaLoadBalancerDeleteStatus } from "@/lib/openstack/octavia-load-balancer-status-actions";
 import { getCinderSnapshotDeleteBatchStatus, getStorageSnapshotStatus } from "@/lib/openstack/storage-snapshot-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
@@ -229,17 +229,19 @@ function OperationObserver({
           return getStorageSnapshotStatus(scope, message.kind, resourceId, message.sourceId);
         case "octavia-listener-create":
         case "octavia-pool-create":
-          return getOctaviaComponentCreateStatus(scope, {
+        case "octavia-listener-delete":
+        case "octavia-pool-delete":
+          return getOctaviaComponentStatus(scope, {
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId,
           });
         case "octavia-member-create":
         case "octavia-health-monitor-create":
-          return getOctaviaComponentCreateStatus(scope, {
+          return getOctaviaComponentStatus(scope, {
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId, poolId: message.poolId,
           });
         case "octavia-l7-policy-create":
         case "octavia-l7-rule-create":
-          return getOctaviaComponentCreateStatus(scope, {
+          return getOctaviaComponentStatus(scope, {
             kind: message.kind, id: resourceId, loadBalancerId: message.loadBalancerId,
             listenerId: message.listenerId,
             ...(message.kind === "octavia-l7-rule-create" ? { policyId: message.policyId } : {}),
@@ -454,6 +456,15 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "load-balancing"] });
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
+      }
+      if ((message.kind === "octavia-listener-delete" || message.kind === "octavia-pool-delete") &&
+          (outcome === "succeeded" || outcome === "failed")) {
+        const { regionId, projectId } = message.scope;
+        const details = loadBalancerDetailsQueryOptions(regionId, projectId, message.loadBalancerId);
+        void queryClient.invalidateQueries({ queryKey: details.queryKey });
+        void queryClient.invalidateQueries({ queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey, exact: true });
+        if (outcome === "succeeded")
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "load-balancing"] });
       }
       if (message.kind === "dns-recordset-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

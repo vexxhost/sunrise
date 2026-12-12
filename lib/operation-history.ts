@@ -108,7 +108,10 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.enum(["volume-snapshot-create", "share-snapshot-create", "volume-snapshot-delete", "share-snapshot-delete"]),
     sourceId: uuid,
   }),
-  message.extend({ kind: z.enum(["octavia-listener-create", "octavia-pool-create"]), loadBalancerId: uuid }),
+  message.extend({
+    kind: z.enum(["octavia-listener-create", "octavia-pool-create", "octavia-listener-delete", "octavia-pool-delete"]),
+    loadBalancerId: uuid,
+  }),
   message.extend({ kind: z.enum(["octavia-member-create", "octavia-health-monitor-create"]), loadBalancerId: uuid, poolId: uuid }),
   message.extend({ kind: z.literal("octavia-l7-policy-create"), loadBalancerId: uuid, listenerId: uuid }),
   message.extend({ kind: z.literal("octavia-l7-rule-create"), loadBalancerId: uuid, listenerId: uuid, policyId: uuid }),
