@@ -16,7 +16,7 @@ vi.mock("./manila-server", () => ({
 }));
 vi.mock("./capabilities-server", () => ({ CINDER_BASELINE_MICROVERSION: "3.0" }));
 
-import { getStorageSnapshotStatus } from "./storage-snapshot-status-actions";
+import { getCinderSnapshotDeleteBatchStatus, getStorageSnapshotStatus } from "./storage-snapshot-status-actions";
 
 const scope = {
   projectId: "46c46c4d397f48728e0affe7c1fe5c40",
@@ -26,6 +26,54 @@ const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const sourceId = "1901c75e-44ee-4e88-9763-99116fec51e8";
 const otherId = "99d00d5c-59d1-4efa-bb61-3941f75d260b";
 const owner = "46C46C4D-397F-4872-8E0A-FFE7C1FE5C40";
+
+describe("bulk Cinder snapshot deletion", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+    mock.enabled.mockReturnValue(true);
+  });
+
+  it("checks one scoped inventory for all missing details without marking a still-visible snapshot as deleted", async () => {
+    mock.read.mockImplementation(async ({ path }) => {
+      if (path.startsWith("/snapshots?")) return { snapshots: path.includes("marker=") ? [] : [{ id: otherId }] };
+      throw new OpenStackRequestError(404, "Missing");
+    });
+    await expect(getCinderSnapshotDeleteBatchStatus(scope, [{ id, sourceId }, { id: otherId, sourceId }]))
+      .resolves.toMatchObject({ ok: true, data: [{ id, outcome: "succeeded" }] });
+    expect(mock.guard).toHaveBeenCalledExactlyOnceWith(scope);
+    expect(mock.read.mock.calls.map(([request]) => request.path)).toEqual([
+      `/snapshots/${id}`, `/snapshots/${otherId}`, "/snapshots?all_tenants=0&limit=100&sort_key=id&sort_dir=asc",
+      `/snapshots?all_tenants=0&limit=100&sort_key=id&sort_dir=asc&marker=${otherId}`,
+    ]);
+  });
+
+  it("keeps exact per-snapshot outcomes and does not mistake a different source or owner for deletion", async () => {
+    mock.read.mockResolvedValueOnce({ snapshot: { id, volume_id: sourceId, status: "error_deleting", "os-extended-snapshot-attributes:project_id": owner } });
+    mock.read.mockResolvedValueOnce({ snapshot: { id: otherId, volume_id: id, status: "deleted", "os-extended-snapshot-attributes:project_id": owner } });
+    mock.read.mockResolvedValueOnce({ snapshot: { id: sourceId, volume_id: id, status: "deleted", "os-extended-snapshot-attributes:project_id": "other-project" } });
+    await expect(getCinderSnapshotDeleteBatchStatus(scope, [{ id, sourceId, requestId: "req-test" },
+      { id: otherId, sourceId }, { id: sourceId, sourceId: id }])).resolves.toMatchObject({ ok: true, data: [
+      { id, requestId: "req-test", outcome: "failed" },
+      { id: otherId, outcome: "unverified" },
+      { id: sourceId, outcome: "unverified" },
+    ] });
+    expect(mock.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects incomplete or duplicate receipts and does not read after a scope change", async () => {
+    for (const receipt of [[{ id }], [{ id, sourceId, outcome: "succeeded" }], [{ id, sourceId }, { id: id.toUpperCase(), sourceId }]]) {
+      await expect(getCinderSnapshotDeleteBatchStatus(scope, receipt)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    mock.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
+    await expect(getCinderSnapshotDeleteBatchStatus(scope, [{ id, sourceId }])).resolves.toMatchObject({
+      ok: false, error: { code: "context-changed" },
+    });
+    expect(mock.read).not.toHaveBeenCalled();
+  });
+});
 
 describe.each(["volume-snapshot-create", "share-snapshot-create"] as const)("%s readback", (kind) => {
   const isVolume = kind === "volume-snapshot-create";

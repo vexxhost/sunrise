@@ -14,10 +14,11 @@ import {
 import type { BatchOperationObservation, OperationReadback } from "@/lib/operation-messages";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { CINDER_BASELINE_MICROVERSION } from "./capabilities-server";
-import { volumeDeleteBatchTargets, volumeDeleteReceipt } from "./cinder-volume-delete-receipts";
-import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+import { volumeDeleteBatchTargets, volumeDeleteReceipt } from "./cinder-deletion-receipts";
+import { cinderDeletionOutcome, readCinderDeletionBatch, retryableDeletionRead } from "./cinder-deletion-readback";
+import { OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
-import { checkStorageResourceAbsence, checkStorageResourcesAbsence } from "./storage-resource-absence";
+import { checkStorageResourceAbsence } from "./storage-resource-absence";
 
 const volumeId = volumeDeleteReceipt.shape.id;
 const volumeObservation = z.object({
@@ -85,7 +86,7 @@ async function getVolumeStatus(
     }
 
     const data = deleting
-      ? deletionOutcome(volume.status)
+      ? cinderDeletionOutcome(volume.status)
       : volume.status === "error" ? "failed"
         : volume.status === "available" || volume.status === "in-use" ? "succeeded" : "pending";
     return mutationSuccess({ data, message, scope: active });
@@ -96,7 +97,7 @@ async function getVolumeStatus(
       {
         code: deleting && (status === 401 || status === 403) ? "permission-denied" : "service-unavailable",
         message: `Could not verify volume ${action} status.`,
-        retryable: !deleting || status === 404 || retryableRead(error),
+        retryable: !deleting || status === 404 || retryableDeletionRead(error),
       },
       active,
     );
@@ -125,16 +126,6 @@ function matchesVolume(volume: z.output<typeof volumeObservation>["volume"], id:
     normalizeMutationProjectId(projectId);
 }
 
-function deletionOutcome(status: string) {
-  return status === "error_deleting" ? "failed" : status === "deleted" ? "succeeded" : "pending";
-}
-
-function retryableRead(error: unknown) {
-  const status = error instanceof OpenStackRequestError ? error.status : undefined;
-  return error instanceof OpenStackConnectionError || status === 408 || status === 429 ||
-    (status !== undefined && status >= 500);
-}
-
 export async function getCinderVolumeDeleteBatchStatus(
   scope: MutationScope,
   reference: unknown,
@@ -146,36 +137,9 @@ export async function getCinderVolumeDeleteBatchStatus(
   const context = await getVolumeReadContext(scope);
   if (!context.ok) return context.result;
   const { active, read } = context;
-  const observations: BatchOperationObservation[] = [];
-  const missing: typeof parsed.data = [];
-  const concurrency = 5;
-  for (let index = 0; index < parsed.data.length; index += concurrency) {
-    await Promise.all(parsed.data.slice(index, index + concurrency).map(async (target) => {
-      try {
-        const { volume } = volumeObservation.parse(await read(`/${target.id}`));
-        const outcome = matchesVolume(volume, target.id, active.projectId) ? deletionOutcome(volume.status) : "unverified";
-        if (outcome !== "pending") observations.push({ ...target, outcome });
-      } catch (error) {
-        unstable_rethrow(error);
-        if (error instanceof OpenStackRequestError && error.status === 404) missing.push(target);
-        else if (!retryableRead(error)) observations.push({ ...target, outcome: "unverified" });
-      }
-    }));
-  }
-  if (missing.length) {
-    try {
-      const results = await checkStorageResourcesAbsence(read, "volumes", missing.map(({ id }) => id), "marker");
-      for (const target of missing) {
-        const outcome = results.get(target.id);
-        if (outcome && outcome !== "pending") observations.push({ ...target, outcome });
-      }
-    } catch (error) {
-      unstable_rethrow(error);
-      const status = error instanceof OpenStackRequestError ? error.status : undefined;
-      if (status !== 404 && !retryableRead(error)) {
-        observations.push(...missing.map((target) => ({ ...target, outcome: "unverified" as const })));
-      }
-    }
-  }
+  const observations = await readCinderDeletionBatch("volumes", parsed.data, async ({ id }) => {
+    const { volume } = volumeObservation.parse(await read(`/${id}`));
+    return matchesVolume(volume, id, active.projectId) ? cinderDeletionOutcome(volume.status) : "unverified";
+  }, read);
   return mutationSuccess({ scope: active, data: observations, message: "Volume deletion batch checked." });
 }

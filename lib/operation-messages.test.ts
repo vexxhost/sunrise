@@ -217,6 +217,20 @@ describe("operation message history", () => {
     });
   });
 
+  it("keeps grouped snapshot deletion pending until resolved and then links to the snapshot list", () => {
+    const batch = createOperationMessage({
+      kind: "volume-snapshot-delete-batch", scope: baseScope, resourceId: "batch", name: "Bulk snapshot deletion",
+      targets: [{ id: "snapshot-a", sourceId: "volume-a" }, { id: "snapshot-b", sourceId: "volume-a" }],
+    }, 10, 1);
+    const partial = updateOperationBatch([batch], batch.key, [{ id: "snapshot-a", outcome: "succeeded" }], 20);
+    expect(operationMessageDetails(partial[0])).toMatchObject({ title: "Deleting 2 snapshots", reason: "1 of 2 checked" });
+    expect(unannouncedOperationMessages(partial, new Set())).toEqual([]);
+    const [settled] = updateOperationBatch(partial, batch.key, [{ id: "snapshot-b", outcome: "succeeded" }], 30);
+    expect(operationMessageDetails(settled)).toMatchObject({ title: "2 snapshots deleted", href: "/compute/snapshots", actionLabel: "View snapshots" });
+    const [mixed] = updateOperationBatch(partial, batch.key, [{ id: "snapshot-b", outcome: "failed" }], 30);
+    expect(operationMessageDetails(mixed)).toMatchObject({ title: "Snapshot deletion incomplete", reason: "1 deleted; 1 failed" });
+  });
+
   it("publishes one bulk power result after resolving each exact receipt", () => {
     const targets = [
       { id: "vm-a", requestId: "req-start-a" },

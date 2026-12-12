@@ -11,12 +11,14 @@ import {
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
-import type { OperationReadback } from "@/lib/operation-messages";
+import type { BatchOperationObservation, OperationReadback } from "@/lib/operation-messages";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { CINDER_BASELINE_MICROVERSION } from "./capabilities-server";
+import { volumeSnapshotDeleteBatchTargets } from "./cinder-deletion-receipts";
+import { cinderDeletionOutcome, readCinderDeletionBatch, retryableDeletionRead } from "./cinder-deletion-readback";
 import { MANILA_BASELINE_MICROVERSION, manilaMicroversion } from "./manila-microversions";
 import { MANILA_SERVICE } from "./manila-server";
-import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+import { OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 import { checkStorageResourceAbsence } from "./storage-resource-absence";
 
@@ -51,6 +53,38 @@ const shareSnapshot = z.object({
   projectId: snapshot.project_id,
 }));
 
+async function getSnapshotReadContext(scope: MutationScope, isVolume: boolean) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), isVolume ? "volume" : "share", regionId)) {
+    return { ok: false as const, result: mutationFailure({
+      code: "service-unavailable",
+      message: "The snapshot service is unavailable.",
+      retryable: false,
+    }, active) };
+  }
+
+  const service = isVolume
+    ? {
+        serviceType: "volumev3",
+        serviceName: "cinder",
+        apiVersion: `volume ${CINDER_BASELINE_MICROVERSION}`,
+      }
+    : { ...MANILA_SERVICE, ...manilaMicroversion(MANILA_BASELINE_MICROVERSION) };
+  const path = isVolume ? "/snapshots" : `/${encodeURIComponent(active.projectId)}/snapshots`;
+  const read = (suffix: string) => openstackRequest<unknown>({
+    ...service, regionId, path: `${path}${suffix}`, errorMode: "throw",
+  });
+  return { ok: true as const, active, read };
+}
+
+function matchesSnapshot(snapshot: z.output<typeof volumeSnapshot>, id: string, sourceId: string, projectId: string) {
+  return snapshot.id === id && snapshot.sourceId === sourceId &&
+    normalizeMutationProjectId(snapshot.projectId) === normalizeMutationProjectId(projectId);
+}
+
 export async function getStorageSnapshotStatus(
   scope: MutationScope,
   kind: unknown,
@@ -66,32 +100,12 @@ export async function getStorageSnapshotStatus(
     }, scope);
   }
 
-  const guarded = await guardMutationContext(scope);
-  if (!guarded.ok) return guarded.result;
-  const active = guarded.context.scope;
-  const regionId = active.regionId!;
   const request = parsed.data;
   const isVolume = request.kind === "volume-snapshot-create" || request.kind === "volume-snapshot-delete";
   const deleting = request.kind === "volume-snapshot-delete" || request.kind === "share-snapshot-delete";
-  if (!isServiceEnabled(getServicePolicy(), isVolume ? "volume" : "share", regionId)) {
-    return mutationFailure({
-      code: "service-unavailable",
-      message: "The snapshot service is unavailable.",
-      retryable: false,
-    }, active);
-  }
-
-  const service = isVolume
-    ? {
-        serviceType: "volumev3",
-        serviceName: "cinder",
-        apiVersion: `volume ${CINDER_BASELINE_MICROVERSION}`,
-      }
-    : { ...MANILA_SERVICE, ...manilaMicroversion(MANILA_BASELINE_MICROVERSION) };
-  const path = isVolume ? "/snapshots" : `/${encodeURIComponent(active.projectId)}/snapshots`;
-  const read = (suffix: string) => openstackRequest<unknown>({
-    ...service, regionId, path: `${path}${suffix}`, errorMode: "throw",
-  });
+  const context = await getSnapshotReadContext(scope, isVolume);
+  if (!context.ok) return context.result;
+  const { active, read } = context;
   const message = deleting ? "Snapshot deletion status checked." : "Snapshot creation status checked.";
   try {
     let response: unknown;
@@ -105,10 +119,7 @@ export async function getStorageSnapshotStatus(
     }
     const snapshot = (isVolume ? volumeSnapshot : shareSnapshot).safeParse(response);
 
-    if (!snapshot.success || snapshot.data.id !== request.snapshotId ||
-        snapshot.data.sourceId !== request.sourceId ||
-        normalizeMutationProjectId(snapshot.data.projectId) !==
-          normalizeMutationProjectId(active.projectId)) {
+    if (!snapshot.success || !matchesSnapshot(snapshot.data, request.snapshotId, request.sourceId, active.projectId)) {
       return mutationFailure({
         code: "not-found",
         message: "Could not verify the snapshot in this project.",
@@ -118,7 +129,7 @@ export async function getStorageSnapshotStatus(
 
     const status = snapshot.data.status.toLowerCase();
     const data = deleting
-      ? status === "deleted" ? "succeeded" : status === "error_deleting" ? "failed" : "pending"
+      ? cinderDeletionOutcome(status)
       : status === "available" ? "succeeded" : status === "error" ? "failed" : status === "creating" ? "pending" : "unverified";
     return mutationSuccess({ data, message, scope: active });
   } catch (error) {
@@ -127,8 +138,25 @@ export async function getStorageSnapshotStatus(
     return mutationFailure({
       code: status === 401 || status === 403 ? "permission-denied" : "service-unavailable",
       message: deleting ? "Could not verify snapshot deletion status." : "Could not verify snapshot creation status.",
-      retryable: error instanceof OpenStackConnectionError || status === 404 ||
-        status === 408 || status === 429 || (status !== undefined && status >= 500),
+      retryable: status === 404 || retryableDeletionRead(error),
     }, active);
   }
+}
+
+export async function getCinderSnapshotDeleteBatchStatus(
+  scope: MutationScope,
+  reference: unknown,
+): Promise<MutationResult<BatchOperationObservation[]>> {
+  const parsed = volumeSnapshotDeleteBatchTargets.safeParse(reference);
+  if (!parsed.success || parsed.data.some(({ outcome }) => outcome)) return mutationFailure({
+    code: "validation-failed", message: "Invalid snapshot deletion batch.", retryable: false,
+  }, scope);
+  const context = await getSnapshotReadContext(scope, true);
+  if (!context.ok) return context.result;
+  const { active, read } = context;
+  const data = await readCinderDeletionBatch("snapshots", parsed.data, async ({ id, sourceId }) => {
+    const snapshot = volumeSnapshot.parse(await read(`/${id}`));
+    return matchesSnapshot(snapshot, id, sourceId, active.projectId) ? cinderDeletionOutcome(snapshot.status) : "unverified";
+  }, read);
+  return mutationSuccess({ scope: active, data, message: "Volume snapshot deletion batch checked." });
 }

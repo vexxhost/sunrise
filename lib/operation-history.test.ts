@@ -220,6 +220,19 @@ describe("tab-scoped operation history", () => {
     }]);
   });
 
+  it("restores only complete snapshot targets and preserves each source volume", () => {
+    const { store, saveRaw } = fixture();
+    const batch = createOperationMessage({
+      kind: "volume-snapshot-delete-batch", scope, name: "Bulk snapshot deletion", resourceId: vmId,
+      targets: [{ id: vmId, sourceId: otherId }, { id: otherId, sourceId: vmId }],
+    }, now - 60, 2);
+    const partial = updateOperationBatch([batch], batch.key, [{ id: vmId, outcome: "succeeded" }], now);
+    saveRaw(partial);
+    expect(store().getSnapshot()).toEqual(partial);
+    saveRaw([{ ...batch, targets: [{ id: vmId }] }]);
+    expect(store().getSnapshot()).toEqual([]);
+  });
+
   it("reconciles existing stored deletions and retains the marker after the deletion entry ages out of history", () => {
     const { store, saveRaw } = fixture();
     const request = { scope, name: "QA volume", resourceId: vmId };
