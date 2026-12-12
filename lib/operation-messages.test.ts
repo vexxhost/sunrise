@@ -89,6 +89,27 @@ describe("operation message history", () => {
     expect(operationMessageDetails(granted)).toMatchObject({ title: "Share access granted" });
   });
 
+  it("links scoped DNS changes and ignores a pending version superseded by a newer edit", () => {
+    const request = {
+      kind: "dns-recordset-change", zoneId: "zone-a", resourceId: "record-a",
+      zoneAccess: "shared", name: "test.example.org.", scope: baseScope,
+    } as const;
+    const create = createOperationMessage({ ...request, version: 1, operation: "create" }, 100, 1);
+    const update = createOperationMessage({ ...request, version: 2, operation: "update" }, 200, 2);
+    const history = addOperationMessage([create], update);
+    expect(history[1]).toMatchObject({ state: "unverified", unread: false });
+    expect(settleOperationMessage(history, create.key, "succeeded", 300)).toBe(history);
+    expect(unannouncedOperationMessages(history, new Set())).toEqual([]);
+    const [ready] = settleOperationMessage(history, update.key, "succeeded", 300);
+    expect(operationMessageDetails(ready)).toMatchObject({
+      title: "DNS recordset updated", serviceName: "DNS",
+      href: "/dns/shared-zones/zone-a?recordset=record-a#zone-recordsets", actionLabel: "View recordset",
+    });
+    expect(operationMessageDetails(history[1])).toMatchObject({
+      href: "/dns/shared-zones/zone-a#zone-recordsets", actionLabel: "View zone recordsets",
+    });
+  });
+
   it("publishes one bulk power result after resolving each exact receipt", () => {
     const targets = [
       { id: "vm-a", requestId: "req-start-a" },

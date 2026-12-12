@@ -7,6 +7,7 @@ import {
   reconcileInstanceLifecycleBatch,
   type OperationMessage,
 } from "@/lib/operation-messages";
+import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
 import {
   novaLaunchBatchSize,
   novaLaunchReservationId,
@@ -77,6 +78,7 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("share-resize"), size: z.int().min(1).max(1_048_576), direction: z.enum(["extend", "shrink"]) }),
   message.extend({ kind: z.literal("share-access-change"), action: z.enum(["grant", "revoke"]), shareId: uuid }),
   message.extend({ kind: z.literal("dns-zone-export"), zoneId: uuid }),
+  message.extend({ kind: z.literal("dns-recordset-change"), ...recordsetProvisioningTarget.shape }),
   message.extend({ kind: z.literal("magnum-cluster-create"), timeoutMinutes: z.int().min(1).max(1_440) }),
   message.extend({ kind: z.literal("magnum-node-group-create"), clusterId: uuid }),
   message.extend({ kind: z.literal("barbican-order-create"), orderType: z.enum(["key", "asymmetric"]) }),

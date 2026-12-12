@@ -1,8 +1,9 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
+import type { RecordsetProvisioningReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import type { NovaLifecycleBatchObservation, NovaLifecycleBatchReceipt } from "@/lib/openstack/nova-lifecycle-receipts";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
 export type OperationScope = { projectId: string; regionId: string };
@@ -153,6 +154,7 @@ type ObservedOperationKind =
   | "share-access-change"
   | "dns-zone-import"
   | "dns-zone-export"
+  | "dns-recordset-change"
   | "magnum-node-group-create"
   | "barbican-order-create"
   | "volume-attachment-change"
@@ -165,7 +167,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | "instance-lifecycle-batch" | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
@@ -176,6 +178,7 @@ export type OperationRequest = {
   | { kind: "share-access-change"; action: "grant" | "revoke"; shareId: string }
   | { kind: "dns-zone-import" }
   | { kind: "dns-zone-export"; zoneId: string }
+  | ({ kind: "dns-recordset-change" } & Omit<RecordsetProvisioningReceipt, "recordsetId" | "name">)
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
   | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
@@ -261,7 +264,7 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "instance-interface-change" ||
-    request.kind === "share-access-change";
+    request.kind === "share-access-change" || request.kind === "dns-recordset-change";
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
     ? request.requestId : undefined;
   return {
@@ -288,9 +291,12 @@ export function addOperationMessage(
   message: OperationMessage,
 ) {
   if (messages.some(({ key }) => key === message.key)) return messages;
-  const history = isResize(message) || message.kind === "share-access-change"
+  const canReplace = isResize(message) || message.kind === "share-access-change" || message.kind === "dns-recordset-change";
+  const history = canReplace
     ? messages.map((entry): OperationMessage =>
-        entry.state === "pending" && operationKey(entry) === operationKey(message)
+        entry.state === "pending" && operationKey(entry) === operationKey(message) &&
+          (message.kind !== "dns-recordset-change" || (entry.kind === message.kind &&
+            entry.zoneId === message.zoneId && entry.zoneAccess === message.zoneAccess && entry.version < message.version))
           ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
           : entry)
     : messages;
@@ -515,6 +521,17 @@ export function operationMessageDetails(message: OperationMessage): {
       serviceName: notificationServiceNames.dns,
       href: success ? `${zoneHref}?${new URLSearchParams({ export: resourceId })}` : zoneHref,
       actionLabel: success ? "Open export" : "View zone",
+    };
+  }
+  if (kind === "dns-recordset-change") {
+    const create = message.operation === "create";
+    const change = create ? "creation" : "update";
+    const suffix = state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified";
+    return {
+      title: state === "succeeded" ? (create ? "DNS recordset added" : "DNS recordset updated") : `DNS recordset ${change} ${suffix}`,
+      serviceName: notificationServiceNames.dns,
+      href: zoneRecordsetsHref(message.zoneId, state === "unverified" ? undefined : resourceId, message.zoneAccess),
+      actionLabel: state === "unverified" ? "View zone recordsets" : "View recordset",
     };
   }
   if (kind === "instance-resize" || kind === "share-resize") {

@@ -180,6 +180,20 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual(entries);
   });
 
+  it("restores versioned DNS receipts without retaining values or descriptions", () => {
+    const { store, storage } = fixture();
+    const first = store();
+    first.connect();
+    const record = createOperationMessage({
+      kind: "dns-recordset-change", version: 2, operation: "update", zoneAccess: "owned",
+      zoneId: otherId, resourceId: vmId, name: "test.example.org.", scope,
+    }, now, 1);
+    const withExtraFields = { ...record, records: ["private-value"], description: "private-note" };
+    first.update(() => [withExtraFields]);
+    expect(storage.getItem(storageKey)).not.toContain("private-");
+    expect(store().getSnapshot()).toEqual([record]);
+  });
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();

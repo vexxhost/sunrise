@@ -1,5 +1,7 @@
 "use client";
 
+import { useRecordsetOperation } from "@/components/Dns/useRecordsetOperation";
+
 import { Plus, Trash2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, useTransition, type FormEvent } from "react";
@@ -146,6 +148,7 @@ export function DesignateRecordsetActions({
     setDialog(next);
   }
 
+  const trackRecordset = useRecordsetOperation();
   function run(input: RecordsetMutation) {
     setError(undefined);
     startTransition(async () => {
@@ -162,6 +165,7 @@ export function DesignateRecordsetActions({
           if (result.error.code === "conflict") onChanged();
           return;
         }
+        trackRecordset(result);
         setDialog(null);
         onChanged();
       } catch {
