@@ -150,7 +150,7 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
 }
 
 type AcknowledgedOperationKind =
-  "s3-bucket-create" | "s3-upload" | "glance-image-upload";
+  "s3-bucket-create" | "s3-upload" | "glance-image-upload" | "glance-image-delete";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
@@ -200,6 +200,7 @@ export type OperationRequest = {
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
+  | { kind: "glance-image-delete"; imageIds: string[] }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
 
@@ -254,7 +255,8 @@ export function isObservedOperation(
   return (
     request.kind !== "s3-bucket-create" &&
     request.kind !== "s3-upload" &&
-    request.kind !== "glance-image-upload"
+    request.kind !== "glance-image-upload" &&
+    request.kind !== "glance-image-delete"
   );
 }
 
@@ -310,9 +312,9 @@ export function messagesForScope(
   return messages.filter((message) => key === operationScopeKey(message.scope));
 }
 
-export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share"] as const;
+export const deletionResourceKinds = ["volume", "volume-snapshot", "share-snapshot", "instance", "share", "image"] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
-type DeletionTarget = { kind: "volume" | "instance" | "share"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share" | "image"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string };
 
 const deletionDestinations = {
@@ -321,6 +323,7 @@ const deletionDestinations = {
   "share-snapshot": { detailKind: "share-snapshot", href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", label: "Snapshot removed" },
   instance: { detailKind: "instance", href: "/compute/instances", actionLabel: "View instances", label: "Resource deleted" },
   share: { detailKind: "share", href: "/shared-file-systems/shares", actionLabel: "View shares", label: "Share removed" },
+  image: { detailKind: "image", href: "/compute/images", actionLabel: "View images", label: "Resource deleted" },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -337,7 +340,9 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     case "instance-interface-change":
       return [{ kind: "instance", id }];
     case "instance-snapshot-create":
-      return [{ kind: "instance", id: message.instanceId }];
+      return [{ kind: "instance", id: message.instanceId }, { kind: "image", id }];
+    case "glance-image-upload":
+      return [{ kind: "image", id }];
     case "instance-launch-batch": {
       const failedId = message.failure?.batch?.failedInstanceId;
       return failedId ? [{ kind: "instance", id: failedId }] : [];
@@ -382,6 +387,8 @@ function deletionKey(scope: OperationScope, target: DeletionTarget) {
 export function confirmedDeletionKeys(message: OperationMessage) {
   const { scope, resourceId: id, state } = message;
   switch (message.kind) {
+    case "glance-image-delete":
+      return state === "succeeded" ? message.imageIds.map((id) => deletionKey(scope, { kind: "image", id })) : [];
     case "instance-delete":
       return state === "succeeded" && message.permanentlyDeleted
         ? [deletionKey(scope, { kind: "instance", id })] : [];
@@ -578,6 +585,15 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
 
 function describeOperationMessage(message: OperationMessage): OperationMessageDetails {
   const { kind, resourceId, state } = message;
+  if (kind === "glance-image-delete") {
+    const count = message.imageIds.length;
+    return {
+      title: count === 1 ? "Image deleted" : `${count} images deleted`,
+      serviceName: notificationServiceNames.image,
+      href: deletionDestinations.image.href,
+      actionLabel: deletionDestinations.image.actionLabel,
+    };
+  }
   if (kind === "instance-lifecycle-batch") {
     const { action, targets } = message;
     const { success } = instanceLifecycleOperations[`instance-${action}`];
