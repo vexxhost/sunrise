@@ -254,6 +254,13 @@ export function ListenerMutationDialog({
             result,
             input.name?.trim() || `${input.protocol}:${input.port}`,
           );
+        } else if (input.action === "delete" && target.action === "delete") {
+          const { name, protocol, protocol_port } = target.listener;
+          registerComponent(
+            { kind: "octavia-listener-delete", loadBalancerId: initial.loadBalancerId },
+            result,
+            name?.trim() || `${protocol}:${protocol_port}`,
+          );
         }
         onSuccess(result.message);
       } catch {

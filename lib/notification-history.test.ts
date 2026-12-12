@@ -287,6 +287,65 @@ describe("notification history view", () => {
     });
   });
 
+  it.each([
+    ["listener", "listeners", "Listener"],
+    ["pool", "pools", "Pool"],
+  ] as const)("retargets only links through the deleted Octavia %s", (resource, collection, label) => {
+    const request = { name: "Front door", scope, loadBalancerId: "lb-a", resourceId: "child-a" };
+    const detailHref = `/networking/load-balancers/lb-a/${collection}/child-a`;
+    const parentHref = "/networking/load-balancers/lb-a";
+    const creationKind = `octavia-${resource}-create` as const;
+    const deletionKind = `octavia-${resource}-delete` as const;
+    const complete = (item: OperationMessage, outcome: "succeeded" | "unverified" | "failed" = "succeeded") =>
+      settleOperationMessage([item], item.key, outcome, 2_000)[0];
+    const ready = complete(createOperationMessage({ ...request, kind: creationKind }, 1_000, 1));
+    const nested = complete(createOperationMessage(resource === "listener"
+      ? { ...request, kind: "octavia-l7-rule-create", resourceId: "rule-a", listenerId: "child-a", policyId: "policy-a" }
+      : { ...request, kind: "octavia-member-create", resourceId: "member-a", poolId: "child-a" }, 1_000, 2));
+    const sibling = complete(createOperationMessage({ ...request, kind: creationKind, resourceId: "child-a-other" }, 1_000, 3));
+    const elsewhere = complete(createOperationMessage({
+      ...request, kind: creationKind, scope: { ...scope, projectId: "project-b" },
+    }, 1_000, 4));
+    const parent = complete(createOperationMessage({ ...request, kind: "load-balancer-create", resourceId: "lb-a" }, 1_000, 5));
+    const wrongParent = complete(createOperationMessage({ ...request, kind: creationKind, loadBalancerId: "lb-b" }, 1_000, 6));
+    const priorFailure = complete(createOperationMessage({ ...request, kind: deletionKind }, 1_000, 7), "failed");
+    const deleteRequest = { ...request, kind: deletionKind, requestId: "req-delete-child" };
+    const deletion = createOperationMessage(deleteRequest, 3_000, 8);
+    expect(deletion.key).not.toBe(priorFailure.key);
+    expect(createOperationMessage(deleteRequest, 3_000, 9).key).toBe(deletion.key);
+    const initial = [deletion, ready, nested, sibling, elsewhere, parent, wrongParent, priorFailure];
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage(initial, deletion.key, outcome, 4_000).slice(1)).toEqual(initial.slice(1));
+    }
+
+    const observed = settleOperationMessage(initial, deletion.key, "succeeded", 4_000);
+    const [removed, child, nestedEntry, siblingEntry, otherEntry, parentEntry, otherParent, failure] = notificationHistoryRows(observed);
+    expect(removed.details).toMatchObject({ title: `${label} deleted`, href: parentHref, actionLabel: "View load balancer" });
+    for (const item of [child, nestedEntry, failure]) {
+      expect(item.details).toMatchObject({ deletedResource: { label: `${label} removed` }, actionLabel: "View deletion" });
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    }
+    expect(child.message.completedAt).toBe(2_000);
+    expect(siblingEntry.details.href).toBe(`${detailHref}-other`);
+    expect(otherEntry.details.href).toBe(detailHref);
+    expect(otherParent.details.href).toBe(`/networking/load-balancers/lb-b/${collection}/child-a`);
+    expect(parentEntry.details.href).toBe(parentHref);
+    expect(notificationHistoryRows([{ ...child.message, state: "unverified" }, removed.message])[0].details)
+      .not.toHaveProperty("deletedResource");
+    expect(notificationHistoryRows([child.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+      href: parentHref, actionLabel: "View load balancer",
+    });
+
+    const parentDeletion = createOperationMessage({ ...request, kind: "load-balancer-delete", resourceId: "lb-a" }, 5_000, 9);
+    const [parentReceipt, ...afterParentDeletion] =
+      settleOperationMessage([parentDeletion, ...observed], parentDeletion.key, "succeeded", 6_000);
+    for (const item of notificationHistoryRows([...afterParentDeletion.slice(0, 3), parentReceipt]).slice(0, 3)) {
+      expect(item.details.deletedResource?.label).toBe("Load balancer removed");
+      expect(new URL(item.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(parentDeletion.key);
+    }
+    expect(notificationHistoryRows(afterParentDeletion)[1].details.href).toBe("/networking/load-balancers");
+  });
+
   it("retargets only owned DNS zone links and leaves import history and shared-zone access alone", () => {
     const request = { scope, resourceId: "zone-a", name: "example.test." };
     const creation = createOperationMessage({ ...request, kind: "dns-zone-create" }, 1_000, 1);

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { notificationHistoryRows } from "./notification-history";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "./operation-history";
 import {
   addOperationMessage,
@@ -45,6 +46,29 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it.each(["listener", "pool"] as const)("restores a pending %s deletion and persists its stale-link marker", (resource) => {
+    const { store } = fixture();
+    const request = { scope, name: "QA child", resourceId: otherId, loadBalancerId: vmId };
+    const creation = createOperationMessage({ ...request, kind: `octavia-${resource}-create` }, now - 60_000, 1);
+    const deletion = createOperationMessage({ ...request, kind: `octavia-${resource}-delete` }, now, 2);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30_000);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => [deletion, ready]);
+    disconnect();
+
+    const resumed = store();
+    const disconnectResumed = resumed.connect();
+    expect(resumed.getSnapshot()[0]).toMatchObject({ key: deletion.key, state: "pending" });
+    resumed.update((messages) => settleOperationMessage(messages, deletion.key, "succeeded", now + 1));
+    resumed.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), deletion.key));
+    disconnectResumed();
+    const rows = notificationHistoryRows(store(sessionKey, now + 1).getSnapshot());
+    expect(rows[0].message).toMatchObject({ key: deletion.key, dismissed: true });
+    expect(rows[1].message.deletedResources).toEqual([`octavia-${resource}`]);
+    expect(rows[1].details.href).toBe(`/networking/load-balancers/${vmId}`);
+  });
+
   it("restores unread and dismissed outcomes silently and resumes pending receipts", () => {
     const { store, storage } = fixture();
     const first = store();

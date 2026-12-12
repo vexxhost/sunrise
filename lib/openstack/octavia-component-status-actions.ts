@@ -11,7 +11,7 @@ import {
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
-import type { OperationReadback } from "@/lib/operation-messages";
+import { isOctaviaComponentDeletion, type OperationReadback } from "@/lib/operation-messages";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -19,7 +19,10 @@ import { openstackRequest } from "./request-server";
 const uuid = z.uuid().toLowerCase();
 const target = { id: uuid, loadBalancerId: uuid };
 const requestSchema = z.discriminatedUnion("kind", [
-  z.object({ ...target, kind: z.enum(["octavia-listener-create", "octavia-pool-create"]) }),
+  z.object({
+    ...target,
+    kind: z.enum(["octavia-listener-create", "octavia-pool-create", "octavia-listener-delete", "octavia-pool-delete"]),
+  }),
   z.object({ ...target, poolId: uuid, kind: z.enum(["octavia-member-create", "octavia-health-monitor-create"]) }),
   z.object({ ...target, listenerId: uuid, kind: z.literal("octavia-l7-policy-create") }),
   z.object({ ...target, listenerId: uuid, policyId: uuid, kind: z.literal("octavia-l7-rule-create") }),
@@ -32,6 +35,10 @@ const singleParent = z.tuple([z.object({ id: uuid })]);
 const loadBalancerChild = identitySchema.extend({ loadbalancers: singleParent });
 const provisioning = { provisioning_status: z.string() };
 const componentSchema = loadBalancerChild.extend(provisioning);
+const topologySchema = identitySchema.extend({
+  listeners: z.array(z.object({ id: uuid })).optional(),
+  pools: z.array(z.object({ id: uuid })).optional(),
+});
 const memberSchema = identitySchema.extend({ ...provisioning, pool_id: uuid.optional() });
 const monitorSchema = identitySchema.extend({ ...provisioning, pools: singleParent });
 const listenerChild = identitySchema.extend({ listener_id: uuid });
@@ -41,6 +48,8 @@ const ruleSchema = identitySchema.extend({ ...provisioning, l7policy_id: uuid.op
 const resourceNames = {
   "octavia-listener-create": "listener",
   "octavia-pool-create": "pool",
+  "octavia-listener-delete": "listener",
+  "octavia-pool-delete": "pool",
   "octavia-member-create": "pool member",
   "octavia-health-monitor-create": "health monitor",
   "octavia-l7-policy-create": "routing policy",
@@ -59,7 +68,7 @@ async function readComponent(regionId: string, key: string, path: string, ...fie
   return payload?.[key];
 }
 
-export async function getOctaviaComponentCreateStatus(
+export async function getOctaviaComponentStatus(
   scope: MutationScope,
   reference: unknown,
 ): Promise<MutationResult<OperationReadback>> {
@@ -86,6 +95,7 @@ export async function getOctaviaComponentCreateStatus(
 
   const request = parsed.data;
   const resource = resourceNames[request.kind];
+  const deleting = isOctaviaComponentDeletion(request.kind);
   const notVerified = () => mutationFailure({
     code: "not-found",
     message: `Could not verify the ${resource} on this load balancer.`,
@@ -96,6 +106,8 @@ export async function getOctaviaComponentCreateStatus(
       normalizeMutationProjectId(active.projectId);
   const belongsToLoadBalancer = (component: z.infer<typeof loadBalancerChild>, id: string) =>
     matches(component, id) && component.loadbalancers[0].id === request.loadBalancerId;
+  const checkedDeletion = (data: OperationReadback) =>
+    mutationSuccess({ data, message: "Component deletion status checked.", scope: active });
 
   try {
     let status: string;
@@ -150,11 +162,28 @@ export async function getOctaviaComponentCreateStatus(
         status = rule.data.provisioning_status;
       }
     } else {
-      const component = componentSchema.safeParse(await readComponent(
-        regionId, resource, `${resource}s/${request.id}`, "loadbalancers", "provisioning_status",
-      ));
+      const collection = resource === "listener" ? "listeners" : "pools";
+      let payload: unknown;
+      try {
+        payload = await readComponent(regionId, resource, `${collection}/${request.id}`, "loadbalancers", "provisioning_status");
+      } catch (error) {
+        if (!deleting || !(error instanceof OpenStackRequestError) || error.status !== 404) throw error;
+        // A missing child alone does not distinguish deletion from lost access.
+        const parent = topologySchema.safeParse(await readComponent(
+          regionId, "loadbalancer", `loadbalancers/${request.loadBalancerId}`, collection,
+        ));
+        if (!parent.success || !matches(parent.data, request.loadBalancerId)) return notVerified();
+        const children = parent.data[collection];
+        if (!children) return notVerified();
+        return checkedDeletion(children.some((child) => child.id === request.id) ? "pending" : "succeeded");
+      }
+      const component = componentSchema.safeParse(payload);
       if (!component.success || !belongsToLoadBalancer(component.data, request.id)) return notVerified();
       status = component.data.provisioning_status;
+    }
+
+    if (deleting) {
+      return checkedDeletion(status === "DELETED" ? "succeeded" : status === "ERROR" ? "failed" : "pending");
     }
 
     const data = status === "ACTIVE" ? "succeeded"
@@ -167,7 +196,7 @@ export async function getOctaviaComponentCreateStatus(
     const status = error instanceof OpenStackRequestError ? error.status : undefined;
     return mutationFailure({
       code: status === 403 ? "permission-denied" : "service-unavailable",
-      message: `Could not verify ${resource} provisioning status.`,
+      message: `Could not verify ${resource} ${deleting ? "deletion" : "provisioning"} status.`,
       retryable: error instanceof OpenStackConnectionError || status === 404 ||
         status === 408 || status === 429 || (status !== undefined && status >= 500),
     }, active);

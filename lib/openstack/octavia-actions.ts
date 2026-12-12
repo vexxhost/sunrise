@@ -1523,7 +1523,7 @@ export async function mutateLoadBalancerListenerAction(
       delete: "Listener deletion requested.",
     }[value.action],
     transform: (payload) => {
-      if (value.action === "delete") return null;
+      if (value.action === "delete") return { id: value.id.toLowerCase() };
       const response = z
         .object({
           listener: z.object({
@@ -1997,7 +1997,7 @@ export async function mutateLoadBalancerPoolAction(
     ],
     successMessage: operation[value.action].message,
     transform: (payload) => {
-      if (value.action === "delete") return null;
+      if (value.action === "delete") return { id: value.id.toLowerCase() };
       const response = z
         .object({
           pool: z.object({

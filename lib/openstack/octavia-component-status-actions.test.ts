@@ -12,7 +12,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
 
-import { getOctaviaComponentCreateStatus } from "./octavia-component-create-status-actions";
+import { getOctaviaComponentStatus } from "./octavia-component-status-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
@@ -21,6 +21,77 @@ const otherId = "99d00d5c-59d1-4efa-bb61-3941f75d260b";
 const poolId = "22222222-2222-4222-8222-222222222222";
 const listenerId = "33333333-3333-4333-8333-333333333333";
 const policyId = "44444444-4444-4444-8444-444444444444";
+
+describe.each([
+  ["octavia-listener-delete", "listener", "listeners"],
+  ["octavia-pool-delete", "pool", "pools"],
+] as const)("%s readback", (kind, resource, collection) => {
+  const component = { id, project_id: scope.projectId, loadbalancers: [{ id: loadBalancerId }] };
+  const parent = { id: loadBalancerId, project_id: scope.projectId, [collection]: [{ id: otherId }] };
+  const missing = new OpenStackRequestError(404, "Not found");
+  const status = () => getOctaviaComponentStatus(scope, { kind, id, loadBalancerId });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+    mock.enabled.mockReturnValue(true);
+  });
+
+  it.each([
+    ["PENDING_DELETE", "pending"],
+    ["ACTIVE", "pending"],
+    ["ERROR", "failed"],
+    ["DELETED", "succeeded"],
+  ])("reports verified %s as %s", async (provisioning_status, expected) => {
+    mock.read.mockResolvedValue({ [resource]: { ...component, provisioning_status } });
+    await expect(status()).resolves.toMatchObject({ ok: true, data: expected, scope });
+    expect(mock.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not accept an unrelated child marked DELETED", async () => {
+    mock.read.mockResolvedValue({
+      [resource]: { ...component, loadbalancers: [{ id: otherId }], provisioning_status: "DELETED" },
+    });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(mock.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("corroborates a missing child with the scoped parent's matching collection", async () => {
+    mock.read.mockRejectedValueOnce(missing).mockResolvedValueOnce({ loadbalancer: parent });
+    await expect(status()).resolves.toMatchObject({ ok: true, data: "succeeded", scope });
+    expect(mock.read).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      path: `/v2/lbaas/loadbalancers/${loadBalancerId}?fields=id&fields=project_id&fields=${collection}`,
+    }));
+  });
+
+  it("keeps polling if the verified parent still references the child", async () => {
+    mock.read.mockRejectedValueOnce(missing).mockResolvedValueOnce({
+      loadbalancer: { ...parent, [collection]: [{ id }] },
+    });
+    await expect(status()).resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it.each([
+    { id: otherId },
+    { project_id: "another-project" },
+    { [collection]: undefined },
+    { [collection]: [{}] },
+  ])("does not confirm deletion from invalid parent evidence (%j)", async (changes) => {
+    mock.read.mockRejectedValueOnce(missing).mockResolvedValueOnce({ loadbalancer: { ...parent, ...changes } });
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "not-found", retryable: false } });
+  });
+
+  it("does not confuse a missing parent with a verified child removal", async () => {
+    mock.read.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { retryable: true } });
+  });
+
+  it("does not fall back to the parent after a forbidden child read", async () => {
+    mock.read.mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"));
+    await expect(status()).resolves.toMatchObject({ ok: false, error: { code: "permission-denied", retryable: false } });
+    expect(mock.read).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe.each([
   ["octavia-listener-create", "listener"],
@@ -34,7 +105,7 @@ describe.each([
     operating_status: "OFFLINE",
     tls_container_ref: "private-tls-reference",
   };
-  const status = () => getOctaviaComponentCreateStatus(scope, { kind, id: id.toUpperCase(), loadBalancerId });
+  const status = () => getOctaviaComponentStatus(scope, { kind, id: id.toUpperCase(), loadBalancerId });
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -92,9 +163,9 @@ describe.each([
   });
 
   it("does not read Octavia after invalid input, changed scope, or disabled service", async () => {
-    await expect(getOctaviaComponentCreateStatus(scope, { kind: "unsupported", id, loadBalancerId }))
+    await expect(getOctaviaComponentStatus(scope, { kind: "unsupported", id, loadBalancerId }))
       .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
-    await expect(getOctaviaComponentCreateStatus(scope, { kind, id, loadBalancerId: "invalid" }))
+    await expect(getOctaviaComponentStatus(scope, { kind, id, loadBalancerId: "invalid" }))
       .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
     expect(mock.guard).not.toHaveBeenCalled();
     mock.guard.mockResolvedValueOnce({
@@ -129,7 +200,7 @@ describe.each([
     operating_status: "ERROR",
     address: "private-backend-value",
   };
-  const status = () => getOctaviaComponentCreateStatus(scope, { kind, id, loadBalancerId, poolId });
+  const status = () => getOctaviaComponentStatus(scope, { kind, id, loadBalancerId, poolId });
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -176,7 +247,7 @@ describe.each([
   });
 
   it("rejects a missing pool reference before reading Octavia", async () => {
-    await expect(getOctaviaComponentCreateStatus(scope, { kind, id, loadBalancerId }))
+    await expect(getOctaviaComponentStatus(scope, { kind, id, loadBalancerId }))
       .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
     expect(mock.guard).not.toHaveBeenCalled();
     expect(mock.read).not.toHaveBeenCalled();
@@ -210,7 +281,7 @@ describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("
     mock.read.mockResolvedValueOnce({ listener })
       .mockResolvedValueOnce({ l7policy: { ...policy, provisioning_status, admin_state_up: false } });
     if (isRule) mock.read.mockResolvedValueOnce({ rule: { ...rule, provisioning_status } });
-    const result = await getOctaviaComponentCreateStatus(scope, target);
+    const result = await getOctaviaComponentStatus(scope, target);
     expect(result).toMatchObject({ ok: true, data: expected, scope });
     expect(JSON.stringify(result)).not.toMatch(/Private-Header|private-value/);
     expect(mock.read.mock.calls.map(([request]) => request.path)).toEqual([
@@ -222,7 +293,7 @@ describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("
 
   it("does not read a child from an unverified listener", async () => {
     mock.read.mockResolvedValueOnce({ listener: { ...listener, loadbalancers: [{ id: otherId }] } });
-    await expect(getOctaviaComponentCreateStatus(scope, target)).resolves.toMatchObject({
+    await expect(getOctaviaComponentStatus(scope, target)).resolves.toMatchObject({
       ok: false, error: { code: "not-found", retryable: false },
     });
     expect(mock.read).toHaveBeenCalledTimes(1);
@@ -235,7 +306,7 @@ describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("
   ])("stops at a mismatched policy (%j)", async (changes) => {
     mock.read.mockResolvedValueOnce({ listener })
       .mockResolvedValueOnce({ l7policy: { ...policy, ...changes, provisioning_status: "ACTIVE" } });
-    await expect(getOctaviaComponentCreateStatus(scope, target)).resolves.toMatchObject({
+    await expect(getOctaviaComponentStatus(scope, target)).resolves.toMatchObject({
       ok: false, error: { code: "not-found", retryable: false },
     });
     expect(mock.read).toHaveBeenCalledTimes(2);
@@ -243,7 +314,7 @@ describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("
 
   it("does not take a 404 for failure", async () => {
     mock.read.mockResolvedValueOnce({ listener }).mockRejectedValueOnce(new OpenStackRequestError(404, "not found"));
-    await expect(getOctaviaComponentCreateStatus(scope, target)).resolves.toMatchObject({
+    await expect(getOctaviaComponentStatus(scope, target)).resolves.toMatchObject({
       ok: false, error: { retryable: true },
     });
   });
@@ -253,7 +324,7 @@ describe.each(["octavia-l7-policy-create", "octavia-l7-rule-create"] as const)("
       "does not settle a mismatched rule (%j)", async (changes) => {
         mock.read.mockResolvedValueOnce({ listener }).mockResolvedValueOnce({ l7policy: policy })
           .mockResolvedValueOnce({ rule: { ...rule, ...changes, provisioning_status: "ACTIVE" } });
-        await expect(getOctaviaComponentCreateStatus(scope, target)).resolves.toMatchObject({
+        await expect(getOctaviaComponentStatus(scope, target)).resolves.toMatchObject({
           ok: false, error: { code: "not-found", retryable: false },
         });
       },
