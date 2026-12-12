@@ -357,19 +357,46 @@ describe("Nova deletion notifications", () => {
     mock.read.mockRejectedValueOnce(new OpenStackRequestError(404, "Server not found"))
       .mockResolvedValueOnce({ instanceAction: deletionDetail });
 
-    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({ ok: true, data: "succeeded" });
+    await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({
+      ok: true, data: { state: "succeeded", permanentlyDeleted: true },
+    });
     expect(mock.read).toHaveBeenNthCalledWith(2, expect.objectContaining({
       path: `/servers/${id}/os-instance-actions/${requestId}`, apiVersion: "compute 2.79",
     }));
   });
 
-  it("supports verified soft deletion without claiming permanent removal", async () => {
-    mock.read.mockResolvedValueOnce({ server: { ...server, status: "SOFT_DELETED" } })
-      .mockResolvedValueOnce({ instanceAction: { ...deletionDetail, events: [finish("compute_soft_delete_instance")] } });
+  it("reports permanent deletion only for the confirmed batch target", async () => {
+    const otherRequest = `req-${otherId}`;
+    mock.read.mockImplementation(async ({ path }) => {
+      if (path === `/servers/${id}`)
+        return { server: { ...server, status: "DELETED" } };
+      if (path === `/servers/${otherId}`)
+        throw new OpenStackRequestError(404, "Server not found");
+      if (path === `/servers/${id}/os-instance-actions/${requestId}`)
+        return { instanceAction: deletionDetail };
+      return { instanceAction: {
+        ...deletionDetail, instance_uuid: otherId, request_id: otherRequest,
+        events: [finish("compute_soft_delete_instance")],
+      } };
+    });
 
-    await expect(getNovaLifecycleBatchStatus(scope, { action: "delete", targets: [{ id, requestId }] }))
-      .resolves.toMatchObject({ ok: true, data: [{ id, requestId, outcome: "succeeded" }] });
+    const result = await getNovaLifecycleBatchStatus(scope, {
+      action: "delete", targets: [{ id, requestId }, { id: otherId, requestId: otherRequest }],
+    });
+    expect(result.ok && result.data).toEqual([
+      { id, requestId, outcome: "succeeded", permanentlyDeleted: true },
+      { id: otherId, requestId: otherRequest, outcome: "succeeded" },
+    ]);
   });
+
+  it.each(["compute_soft_delete_instance", "compute_terminate_instance"])(
+    "keeps a visible soft-deleted server recoverable after %s", async (event) => {
+      mock.read.mockResolvedValueOnce({ server: { ...server, status: "SOFT_DELETED" } })
+        .mockResolvedValueOnce({ instanceAction: { ...deletionDetail, events: [finish(event)] } });
+
+      await expect(getNovaLifecycleStatus(scope, deletion)).resolves.toMatchObject({ ok: true, data: "succeeded" });
+    },
+  );
 
   it.each([
     { events: [] },

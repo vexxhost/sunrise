@@ -451,7 +451,8 @@ export function OperationsProvider({
         void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
         void queryClient.invalidateQueries({ queryKey: detailKey });
       }
-      if (isInstanceLifecycleKind(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
+      const state = typeof outcome === "string" ? outcome : outcome.state;
+      if (isInstanceLifecycleKind(message.kind) && (state === "succeeded" || state === "failed")) {
         const { regionId, projectId } = message.scope;
         const keys = [["servers"], ["server", message.resourceId], ["server-actions", message.resourceId]];
         if (message.kind === "instance-rebuild" && message.bootVolumeId)

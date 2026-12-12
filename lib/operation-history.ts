@@ -77,8 +77,11 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
   message.extend({
-    kind: z.enum(novaLifecycleAction.options.map((action) => `instance-${action}` as const)),
+    kind: z.enum(novaLifecycleAction.exclude(["delete"]).options.map((action) => `instance-${action}` as const)),
     requestId: novaRequestId,
+  }),
+  message.extend({
+    kind: z.literal("instance-delete"), requestId: novaRequestId, permanentlyDeleted: z.literal(true).optional(),
   }),
   message.extend({
     kind: z.literal("instance-rebuild"), requestId: novaRequestId, imageId: uuid, bootVolumeId: uuid.optional(),
@@ -145,6 +148,12 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
       continue;
     if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
       continue;
+    if (entry.permanentlyDeleted && entry.state !== "succeeded") continue;
+    if (entry.kind === "instance-lifecycle-batch") {
+      const { action, targets } = entry;
+      if (targets.some(({ outcome, permanentlyDeleted }) =>
+        permanentlyDeleted && (action !== "delete" || outcome !== "succeeded"))) continue;
+    }
 
     if (entry.state === "pending") {
       if (!isObservedOperation(entry) || entry.dismissed || entry.unread || entry.completedAt !== undefined || entry.failure)

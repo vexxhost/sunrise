@@ -233,6 +233,28 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual([]);
   });
 
+  it.each(["single", "batch"] as const)("restores Nova %s termination evidence and retains the stale-link marker", (kind) => {
+    const { store, saveRaw } = fixture();
+    const request = { scope, name: "QA instance", resourceId: vmId };
+    const acceptedAt = now - 60;
+    const target = { id: vmId, requestId: `req-${vmId}` };
+    const receipt = kind === "single"
+      ? createOperationMessage({ ...request, kind: "instance-delete", requestId: target.requestId }, acceptedAt, 2)
+      : createOperationMessage({
+        ...request, kind: "instance-lifecycle-batch", action: "delete",
+        targets: [target, { id: otherId, requestId: `req-${otherId}` }],
+      }, acceptedAt, 2);
+    const [observed] = kind === "single"
+      ? settleOperationMessage([receipt], receipt.key, { state: "succeeded", permanentlyDeleted: true }, now)
+      : updateOperationBatch([receipt], receipt.key, [{ ...target, outcome: "succeeded", permanentlyDeleted: true }], now);
+    const [ready] = settleOperationMessage([launch()], launch().key, "succeeded", now);
+    saveRaw([observed, ready]);
+    const restored = store().getSnapshot();
+    expect(restored).toEqual([observed, { ...ready, deletedResources: ["instance"] }]);
+    saveRaw([restored[1]]);
+    expect(store().getSnapshot()).toEqual([restored[1]]);
+  });
+
   it("reconciles existing stored deletions and retains the marker after the deletion entry ages out of history", () => {
     const { store, saveRaw } = fixture();
     const request = { scope, name: "QA volume", resourceId: vmId };

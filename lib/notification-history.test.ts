@@ -150,4 +150,51 @@ describe("notification history view", () => {
       href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", deletedResource: { label: "Snapshot removed" },
     });
   });
+
+  it("preserves the instance receipt and follows the exact permanent deletion after a soft or failed attempt", () => {
+    const [instance] = settleOperationMessage([launch], launch.key, "succeeded", 3_000);
+    const [hard, soft] = ["req-hard-delete", "req-soft-delete"].map((requestId) => createOperationMessage({
+      kind: "instance-delete", scope, resourceId: launch.resourceId, name: launch.name, requestId,
+    }, 4_000, requestId));
+    for (const outcome of ["succeeded", "failed", "unverified"] as const) {
+      const observed = settleOperationMessage([soft, instance], soft.key, outcome, 5_000);
+      expect(notificationHistoryRows(observed)[1].details).toMatchObject({ href: "/compute/instances/vm-a/overview" });
+    }
+
+    const observed = settleOperationMessage([soft, instance], soft.key, "succeeded", 5_000);
+    const [deleted, old, recoverable] = settleOperationMessage(
+      [hard, observed[1], observed[0]], hard.key, { state: "succeeded", permanentlyDeleted: true }, 6_000,
+    );
+    const { message, details } = notificationHistoryRows([old, recoverable, deleted])[0];
+    expect(message).toMatchObject({ name: launch.name, state: "succeeded", completedAt: 3_000 });
+    expect(details).toMatchObject({
+      title: "Instance ready", deletedResource: { label: "Resource deleted" }, actionLabel: "View deletion",
+    });
+    expect(new URL(details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(hard.key);
+    expect(notificationHistoryRows([old, recoverable, { ...deleted, dismissed: true }])[0].details).toMatchObject({
+      href: "/compute/instances", actionLabel: "View instances",
+    });
+  });
+
+  it("links only permanently deleted targets to the exact bulk receipt, including during tracking", () => {
+    const [first, second] = [launch, createOperationMessage({ ...launch, resourceId: "vm-b" }, 1_000, 1)]
+      .map((item) => settleOperationMessage([item], item.key, "succeeded", 2_000)[0]);
+    const targets = [{ id: first.resourceId, requestId: "req-a" }, { id: second.resourceId, requestId: "req-b" }];
+    const batch = createOperationMessage({
+      kind: "instance-lifecycle-batch", action: "delete", resourceId: "batch-a", scope, name: "Bulk delete instances", targets,
+    }, 3_000, 1);
+    const initial = [batch, first, second];
+    expect(updateOperationBatch(initial, batch.key, [
+      { ...targets[0], requestId: "req-other", outcome: "succeeded", permanentlyDeleted: true },
+    ], 4_000)).toBe(initial);
+    const partial = updateOperationBatch(initial, batch.key, [
+      { ...targets[0], outcome: "succeeded", permanentlyDeleted: true },
+    ], 4_000);
+    const finished = updateOperationBatch(partial, batch.key, [{ ...targets[1], outcome: "succeeded" }], 5_000);
+    for (const history of [partial, finished]) {
+      const [, deleted, recoverable] = notificationHistoryRows(history);
+      expect(new URL(deleted.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
+      expect(recoverable.details.href).toBe("/compute/instances/vm-b/overview");
+    }
+  });
 });
