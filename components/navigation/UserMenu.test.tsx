@@ -29,14 +29,10 @@ vi.mock("@/components/cloud/CloudContext", () => ({
 vi.mock("@/components/operations/OperationsProvider", () => ({
   useOperations: () => ({ clearHistory: vi.fn() }),
 }));
-vi.mock("@/components/ui/navigation-menu", () => ({
-  NavigationMenuItem: ({ children, ...props }: ComponentProps<"div">) => (
-    <div {...props}>{children}</div>
-  ),
-  NavigationMenuTrigger: ({ children, ...props }: ComponentProps<"button">) => (
-    <button {...props}>{children}</button>
-  ),
-  NavigationMenuContent: ({ children, ...props }: ComponentProps<"div">) => (
+vi.mock("@/components/ui/popover", () => ({
+  Popover: ({ children }: ComponentProps<"div">) => children,
+  PopoverTrigger: ({ children }: ComponentProps<"button">) => children,
+  PopoverContent: ({ children, ...props }: ComponentProps<"div">) => (
     <div {...props}>{children}</div>
   ),
 }));
@@ -89,5 +85,11 @@ describe("UserMenu", () => {
     } finally {
       mocks.context.services = originalServices;
     }
+  });
+
+  it("always offers Feedback before the plain sign-out link", () => {
+    const html = renderToStaticMarkup(<UserMenu />);
+    expect(html).toMatch(/href="\/identity".*href="https:\/\/github\.com\/vexxhost\/sunrise\/issues\/new".*href="\/auth\/logout"/);
+    expect(html).toContain('target="_blank" rel="noopener noreferrer"');
   });
 });

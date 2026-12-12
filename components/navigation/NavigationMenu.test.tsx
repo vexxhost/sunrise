@@ -39,10 +39,10 @@ describe("NavigationMenu", () => {
     expect(html).toContain("Message center");
   });
 
-  it("reserves full feedback text for wide desktop layouts", () => {
+  it("groups context first, then appearance and notifications, with account last", () => {
     const html = renderToStaticMarkup(<NavigationMenu />);
-
-    expect(html).toContain("hidden list-none min-[1600px]:block");
+    expect(html).toMatch(/Cloud context.*Theme.*Message center.*User/);
+    expect(html).not.toContain("github.com/vexxhost/sunrise/issues/new");
     expect(html).toContain("max-[383px]:hidden");
   });
 });

@@ -1,18 +1,15 @@
 'use client';
 
 import { useMemo, useTransition } from 'react';
-import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
+  DropdownMenuRadioGroup,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useIsHydrated } from '@/hooks/useIsHydrated';
+import { HeaderControl, HeaderDropdown, HeaderDropdownLabel, HeaderMenuOption } from './HeaderMenu';
 
 const themeOptions = [
   {
@@ -67,49 +64,35 @@ export function ThemeToggle() {
   };
 
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button
-          variant="outline"
-          size="icon"
-          className="hover:bg-muted"
-          aria-label={triggerLabel}
-          title={triggerLabel}
-        >
-          <StatusIcon className="h-3.5 w-3.5" />
-        </Button>
+        <HeaderControl aria-label={triggerLabel} title={triggerLabel}>
+          <StatusIcon className="size-4" aria-hidden="true" />
+        </HeaderControl>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">
-          Appearance
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {themeOptions.map((option) => {
-          const OptionIcon = option.icon;
-          const isSelected = activeTheme === option.value;
-
-          return (
-            <DropdownMenuItem
-              key={option.value}
-              onClick={() => selectTheme(option.value)}
-              className="justify-between"
-            >
-              <span className="flex items-center gap-2">
-                <OptionIcon className="h-3.5 w-3.5" />
-                {option.label}
-              </span>
-              <span className="ml-auto flex items-center gap-2">
-                {option.value === 'system' && isHydrated ? (
-                  <span className="text-xs text-muted-foreground">
-                    {systemLabel}
-                  </span>
-                ) : null}
-                {isSelected ? <Check className="h-3.5 w-3.5 text-foreground" /> : null}
-              </span>
-            </DropdownMenuItem>
-          );
-        })}
-      </DropdownMenuContent>
+      <HeaderDropdown aria-label="Appearance">
+        <HeaderDropdownLabel>Appearance</HeaderDropdownLabel>
+        <DropdownMenuRadioGroup
+          className="pt-1"
+          value={activeTheme}
+          onValueChange={(value) => {
+            const option = themeOptions.find((option) => option.value === value);
+            if (option && value !== activeTheme) selectTheme(option.value);
+          }}
+        >
+          {themeOptions.map(({ value, label, icon: OptionIcon }) => (
+            <HeaderMenuOption key={value} value={value} textValue={label}>
+              <OptionIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{label}</span>
+              {value === 'system' && isHydrated ? (
+                <span className="text-xs text-muted-foreground">
+                  {systemLabel}
+                </span>
+              ) : null}
+            </HeaderMenuOption>
+          ))}
+        </DropdownMenuRadioGroup>
+      </HeaderDropdown>
     </DropdownMenu>
   );
 }

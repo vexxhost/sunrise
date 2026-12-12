@@ -1,21 +1,11 @@
-import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MapPin } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/components/ui/navigation-menu", () => ({
-  NavigationMenuTrigger: ({ children, ...props }: ComponentProps<"button">) => (
-    <button {...props}>{children}</button>
-  ),
-  NavigationMenuContent: ({ children, ...props }: ComponentProps<"div">) => (
-    <div {...props}>{children}</div>
-  ),
-}));
-
 import { Selector } from "@/components/navigation/Selector";
 
 describe("Selector", () => {
-  it("end-aligns its menu without exposing an icon-only label visually", () => {
+  it("exposes the active selection through an icon-only menu trigger", () => {
     const items = [
       { id: "region-one", name: "RegionOne" },
       { id: "region-two", name: "RegionTwo" },
@@ -26,9 +16,8 @@ describe("Selector", () => {
         selectedItem={items[0]}
         label="Region"
         icon={MapPin}
-        displayKey="name"
+        itemLabel={(item) => item.name}
         onSelect={vi.fn(async () => undefined)}
-        iconOnly
       />,
     );
 
@@ -36,8 +25,9 @@ describe("Selector", () => {
       /<button[^>]*aria-label="Region: RegionOne"[^>]*>(.*?)<\/button>/,
     );
 
+    expect(trigger).not.toBeNull();
     expect(trigger?.[1]).not.toContain("RegionOne");
-    expect(html).toContain('title="RegionOne"');
-    expect(html).toContain('class="right-0 left-auto"');
+    expect(html).toContain('title="Region: RegionOne"');
+    expect(html).toContain('aria-haspopup="menu"');
   });
 });
