@@ -17,14 +17,12 @@ vi.mock("@/lib/openstack/barbican-server", () => ({
 
 import {
   deleteContainerAction,
-  deleteOrderAction,
   deleteSecretAction,
 } from "@/lib/openstack/barbican-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const secretId = "11111111-1111-4111-8111-111111111111";
 const containerId = "22222222-2222-4222-8222-222222222222";
-const orderId = "33333333-3333-4333-8333-333333333333";
 
 describe("Barbican mutation actions", () => {
   beforeEach(() => {
@@ -42,7 +40,6 @@ describe("Barbican mutation actions", () => {
   it.each([
     [deleteSecretAction, secretId, "secrets", "secret"],
     [deleteContainerAction, containerId, "containers", "secret-container"],
-    [deleteOrderAction, orderId, "orders", "secret-order"],
   ] as const)(
     "removes a deleted %s from saved resources",
     async (action, id, collection, kind) => {

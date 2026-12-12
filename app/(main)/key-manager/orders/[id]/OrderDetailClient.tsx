@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { ScrollText, Trash2 } from "lucide-react";
 
 import { JsonEditor } from "@/components/JsonEditor";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
+import {
+  deleteOrder,
+  useRecordOrderRemoval,
+} from "@/components/KeyManager/useRecordOrderRemoval";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -14,16 +17,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  orderQueryOptions,
-  ordersQueryOptions,
-} from "@/hooks/queries/useBarbican";
-import { removeBarbicanPageItem } from "@/lib/openstack/barbican-cache";
-import { deleteOrderAction } from "@/lib/openstack/barbican-actions";
+import { orderQueryOptions } from "@/hooks/queries/useBarbican";
 import { barbicanIdFromRef } from "@/lib/openstack/barbican-schema";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
-import type { BarbicanOrder, BarbicanPage } from "@/types/openstack";
 
 export function OrderDetailClient({
   orderId,
@@ -34,8 +31,7 @@ export function OrderDetailClient({
   projectId: string;
   regionId: string;
 }) {
-  const router = useRouter();
-  const queryClient = useQueryClient();
+  const recordRemoval = useRecordOrderRemoval();
   const query = useSuspenseQuery({
     ...orderQueryOptions(regionId, projectId, orderId),
     refetchInterval: ({ state }) =>
@@ -52,21 +48,18 @@ export function OrderDetailClient({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
-    if (confirmation !== name) return;
+    if (pending || confirmation !== name) return;
     setPending(true);
     setError(null);
-    const result = await deleteOrderAction(scope, order.id);
-    setPending(false);
+    const result = await deleteOrder(scope, order.id);
     if (!result.ok) {
       setError(result.error.message);
+      setPending(false);
       return;
     }
-    queryClient.setQueryData<BarbicanPage<BarbicanOrder>>(
-      ordersQueryOptions(regionId, projectId).queryKey,
-      (page) => removeBarbicanPageItem(page, order.id),
-    );
-    router.replace("/key-manager/orders");
-    router.refresh();
+    recordRemoval(result, name);
+    // Load the list from Barbican instead of restoring prefetched order rows.
+    window.location.replace("/key-manager/orders");
   };
   const secretId = order.secret_ref
     ? barbicanIdFromRef(order.secret_ref, "secret")

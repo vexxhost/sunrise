@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { notificationHistoryRows } from "./notification-history";
+import { notificationEntryHref, notificationHistoryRows } from "./notification-history";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "./operation-history";
 import {
   addOperationMessage,
@@ -46,6 +46,28 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
+    const { store } = fixture();
+    const target = { scope, name: "QA key", resourceId: otherId };
+    const creation = createOperationMessage({ ...target, kind: "barbican-order-create", orderType: "key" }, now - 60_000, 1);
+    const [ready] = settleOperationMessage([creation], creation.key, "succeeded", now - 30_000);
+    const removal = createOperationMessage({ ...target, kind: "barbican-order-delete", requestId: "req-barbican-delete" }, now, 2);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => addOperationMessage([ready], removal));
+    disconnect();
+
+    const restored = store();
+    const disconnectRestored = restored.connect();
+    expect(notificationHistoryRows(restored.getSnapshot())[1].details.href).toBe(notificationEntryHref(removal.key));
+    expect(restored.isRestoredOutcome(removal.key)).toBe(true);
+    restored.update((messages) => dismissOperationMessages(messages, operationScopeKey(scope), removal.key));
+    disconnectRestored();
+    expect(notificationHistoryRows(store().getSnapshot())[1].details).toMatchObject({
+      href: "/key-manager/orders", actionLabel: "View orders", deletedResource: { label: "Order removed" },
+    });
+  });
+
   it.each(["recycle", "restore"] as const)("resumes a pending share %s and restores the completed result silently", (action) => {
     const { store } = fixture();
     const message = createOperationMessage({

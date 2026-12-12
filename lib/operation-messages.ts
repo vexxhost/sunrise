@@ -165,7 +165,8 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
 }
 
 type AcknowledgedOperationKind =
-  "s3-bucket-create" | "s3-bucket-delete" | "s3-upload" | "glance-image-upload" | "glance-image-delete" | "dns-recordset-delete";
+  "s3-bucket-create" | "s3-bucket-delete" | "s3-upload" | "glance-image-upload" | "glance-image-delete" |
+  "dns-recordset-delete" | "barbican-order-delete";
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
@@ -215,6 +216,7 @@ export type OperationRequest = {
   | { kind: "magnum-cluster-create"; timeoutMinutes: number }
   | { kind: "magnum-node-group-create"; clusterId: string }
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
+  | { kind: "barbican-order-delete" }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
@@ -282,7 +284,8 @@ export function isObservedOperation(
     request.kind !== "s3-upload" &&
     request.kind !== "glance-image-upload" &&
     request.kind !== "glance-image-delete" &&
-    request.kind !== "dns-recordset-delete"
+    request.kind !== "dns-recordset-delete" &&
+    request.kind !== "barbican-order-delete"
   );
 }
 
@@ -340,7 +343,7 @@ export function messagesForScope(
 }
 
 export const deletionResourceKinds = [
-  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset",
+  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset", "barbican-order",
   "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor", "octavia-l7-policy", "octavia-l7-rule",
 ] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
@@ -353,7 +356,7 @@ type OctaviaRoutingDeletionTarget = { id: string; loadBalancerId: string; listen
 type OctaviaChildDeletionTarget =
   | { kind: "octavia-listener" | "octavia-pool"; id: string; loadBalancerId: string }
   | OctaviaBackendDeletionTarget | OctaviaRoutingDeletionTarget;
-type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone" | "barbican-order"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
   | ({ kind: "dns-recordset"; id: string } & Pick<RecordsetRemovalReceipt, "zoneId" | "zoneAccess">)
   | OctaviaChildDeletionTarget;
@@ -417,6 +420,7 @@ const deletionDestinations = {
     detailKind: "load-balancer", href: "/networking/load-balancers", actionLabel: "View load balancers", label: "Load balancer removed",
   },
   "dns-zone": { detailKind: "dns-zone", href: "/dns/zones", actionLabel: "View zones", label: "Zone removed" },
+  "barbican-order": { detailKind: "secret-order", href: "/key-manager/orders", actionLabel: "View orders", label: "Order removed" },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -436,6 +440,8 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "instance", id: message.instanceId }, { kind: "image", id }];
     case "glance-image-upload":
       return [{ kind: "image", id }];
+    case "barbican-order-create":
+      return [{ kind: "barbican-order", id }];
     case "load-balancer-create":
       return [{ kind: "load-balancer", id }];
     case "dns-zone-create":
@@ -576,6 +582,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
       return state === "succeeded" ? [deletionKey(scope, { kind: "dns-zone", id })] : [];
     case "dns-recordset-delete":
       return state === "succeeded" ? [deletionKey(scope, dnsRecordsetTarget(message))] : [];
+    case "barbican-order-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "barbican-order", id })] : [];
     case "glance-image-delete":
       return state === "succeeded" ? message.imageIds.map((id) => deletionKey(scope, { kind: "image", id })) : [];
     case "instance-delete":
@@ -643,11 +651,12 @@ export function addOperationMessage(
         : entry);
     return limitCompletedMessages([message, ...history]);
   }
-  if (message.kind === "dns-recordset-delete" && message.state === "succeeded") {
-    const removed = deletionKey(message.scope, dnsRecordsetTarget(message));
+  if ((message.kind === "dns-recordset-delete" || message.kind === "barbican-order-delete") && message.state === "succeeded") {
+    const [removed] = confirmedDeletionKeys(message);
+    const pendingKind = message.kind === "dns-recordset-delete" ? "dns-recordset-change" : "barbican-order-create";
     const history = messages.map((entry): OperationMessage =>
-      entry.kind === "dns-recordset-change" && entry.state === "pending" &&
-        deletionKey(entry.scope, dnsRecordsetTarget(entry)) === removed
+      entry.kind === pendingKind && entry.state === "pending" &&
+        potentialDeletionLinks(entry).some((target) => deletionKey(entry.scope, target) === removed)
         ? { ...entry, state: "unverified", completedAt: message.acceptedAt, unread: false }
         : entry);
     return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
@@ -935,6 +944,10 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : resourceDetailHref("volume", resourceId),
       actionLabel: state === "failed" ? "View activity" : "View volume",
     };
+  }
+  if (kind === "barbican-order-delete") {
+    const { href, actionLabel } = deletionDestinations["barbican-order"];
+    return { title: "Key order deleted", serviceName: notificationServiceNames["key-manager"], href, actionLabel };
   }
   if (kind === "barbican-order-create") {
     const resource = message.orderType === "key" ? "Symmetric key" : "Asymmetric key pair";
