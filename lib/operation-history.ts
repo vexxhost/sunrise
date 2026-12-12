@@ -9,7 +9,7 @@ import {
   reconcileVolumeDeletionHistory,
   type OperationMessage,
 } from "@/lib/operation-messages";
-import { volumeDeleteBatchTargets } from "@/lib/openstack/cinder-volume-delete-receipts";
+import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
 import { recordsetProvisioningTarget } from "@/lib/openstack/designate-recordset-receipts";
 import {
   novaLaunchBatchSize,
@@ -71,6 +71,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
+  message.extend({ kind: z.literal("volume-snapshot-delete-batch"), targets: volumeSnapshotDeleteBatchTargets }),
   message.extend({ kind: z.literal("instance-snapshot-create"), instanceId: uuid, bootVolumeId: uuid.nullable() }),
   message.extend({ kind: z.literal("instance-resize"), requestId: novaRequestId, flavorId: z.string().min(1).max(255) }),
   message.extend({

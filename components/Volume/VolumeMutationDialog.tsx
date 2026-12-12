@@ -4,8 +4,6 @@ import { useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,15 +32,9 @@ import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
 } from "@/hooks/queries/useQuotas";
-import { normalizeMutationProjectId } from "@/lib/mutations";
-import {
-  MAX_CINDER_VOLUME_DELETE_BATCH_SIZE, volumeDeleteBatchTargets, volumeDeleteReceipt,
-  type VolumeDeleteBatchTarget,
-} from "@/lib/openstack/cinder-volume-delete-receipts";
 import {
   attachVolumeAction,
   createSnapshotAction,
-  deleteVolumeAction,
   detachVolumeAction,
   updateVolumeAction,
 } from "@/lib/openstack/cinder-actions";
@@ -51,6 +43,7 @@ import {
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
 import type { Server, Volume } from "@/types/openstack";
+import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 export type VolumeMutationKind =
   "attach" | "delete" | "detach" | "edit" | "snapshot";
@@ -88,7 +81,6 @@ export function VolumeMutationDialog({
   volumes,
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
-  const { registerOperation } = useOperations();
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
@@ -119,7 +111,6 @@ export function VolumeMutationDialog({
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [submittedDeletes, setSubmittedDeletes] = useState<string[]>([]);
   const [isPending, startTransition] = useTransition();
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
@@ -168,93 +159,20 @@ export function VolumeMutationDialog({
           queryKey: [regionId, projectId, "project-quotas", "storage"],
         });
       }
-      if (action === "delete") void onDeleteSuccess?.();
     });
   };
 
   if (action === "delete") {
-    const remaining = volumes.filter(({ id }) => !submittedDeletes.includes(id));
-    const limitExceeded = remaining.length > MAX_CINDER_VOLUME_DELETE_BATCH_SIZE;
     return (
-      <MutationConfirmationDialog
-        open
-        onOpenChange={(open) => !open && close()}
-        title="Delete volumes?"
-        description="This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."
-        confirmLabel="Delete volumes"
-        pendingLabel="Deleting"
-        pending={isPending}
-        confirmDisabled={limitExceeded || !remaining.length}
-        error={limitExceeded ? `Select up to ${MAX_CINDER_VOLUME_DELETE_BATCH_SIZE} volumes per deletion.` : error}
-        variant="destructive"
-        onConfirm={() =>
-          run(async () => {
-            const results = await Promise.allSettled(
-              remaining.map((selected) =>
-                deleteVolumeAction(
-                  { projectId: projectId!, regionId: regionId! },
-                  selected.id,
-                ),
-              ),
-            );
-            const failures: string[] = [];
-            const accepted: string[] = [];
-            const receipts: VolumeDeleteBatchTarget[] = [];
-            for (const [index, result] of results.entries()) {
-              const { id, name } = remaining[index];
-              const label = name || id;
-              if (result.status === "rejected") {
-                failures.push(`${label}: Could not confirm the request. Check the volume status before retrying.`);
-                continue;
-              }
-              const response = result.value;
-              if (!response.ok) {
-                failures.push(volumes.length === 1 ? response.error.message : `${label}: ${response.error.message}`);
-                continue;
-              }
-              accepted.push(id);
-              const scope = response.scope;
-              if (!scope.regionId || scope.regionId !== regionId ||
-                normalizeMutationProjectId(scope.projectId) !== normalizeMutationProjectId(projectId)) continue;
-              if (volumes.length === 1) {
-                registerOperation({
-                  kind: "volume-delete", resourceId: id, name: label,
-                  scope: { projectId: scope.projectId, regionId: scope.regionId }, requestId: response.requestId,
-                });
-              } else {
-                const requestId = volumeDeleteReceipt.shape.requestId.safeParse(response.requestId).data;
-                const receipt = volumeDeleteReceipt.safeParse({ id, requestId });
-                if (receipt.success) receipts.push(receipt.data);
-              }
-            }
-            if (volumes.length > 1) {
-              const targets = volumeDeleteBatchTargets.safeParse(receipts);
-              if (targets.success) registerOperation({
-                kind: "volume-delete-batch", resourceId: crypto.randomUUID(),
-                name: receipts.length < remaining.length ? `${receipts.length} of ${remaining.length} requests tracked` : "Bulk volume deletion",
-                scope: { projectId: projectId!, regionId: regionId! }, targets: targets.data,
-              });
-            }
-            if (!failures.length) return { ok: true };
-            if (accepted.length) {
-              setSubmittedDeletes((current) => [...current, ...accepted]);
-              void onComplete();
-            }
-            const prefix = accepted.length ? `${accepted.length} of ${remaining.length} requests accepted. ` : "";
-            const message = prefix + failures.slice(0, 3).join(" ") +
-              (failures.length > 3 ? ` ${failures.length - 3} other requests were not accepted.` : "");
-            return { ok: false, error: { message } };
-          })
-        }
-      >
-        <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-          {remaining.map((selected) => (
-            <div key={selected.id} className="truncate py-1">
-              {selected.name || selected.id}
-            </div>
-          ))}
-        </div>
-      </MutationConfirmationDialog>
+      <CinderDeleteDialog
+        kind="volume"
+        resources={volumes}
+        projectId={projectId}
+        regionId={regionId}
+        onOpenChange={onOpenChange}
+        onComplete={onComplete}
+        onDeleteSuccess={onDeleteSuccess}
+      />
     );
   }
 

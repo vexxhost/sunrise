@@ -71,7 +71,7 @@ import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-ac
 import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
 import { getOctaviaComponentCreateStatus } from "@/lib/openstack/octavia-component-create-status-actions";
 import { getOctaviaLoadBalancerCreateStatus } from "@/lib/openstack/octavia-load-balancer-create-status-actions";
-import { getStorageSnapshotStatus } from "@/lib/openstack/storage-snapshot-status-actions";
+import { getCinderSnapshotDeleteBatchStatus, getStorageSnapshotStatus } from "@/lib/openstack/storage-snapshot-status-actions";
 import { getResizeStatus } from "@/lib/openstack/resize-status-actions";
 import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-status-actions";
 
@@ -280,9 +280,16 @@ function BatchOperationObserver({
   const { interval, deadline } = operationReadbackTiming(message);
   const { data, dataUpdatedAt } = useQuery({
     queryKey: ["operation-status", key],
-    queryFn: (): Promise<MutationResult<BatchOperationObservation[]>> => message.kind === "instance-lifecycle-batch"
-      ? getNovaLifecycleBatchStatus(scope, { action: message.action, targets: message.targets.filter(({ outcome }) => !outcome) })
-      : getCinderVolumeDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome)),
+    queryFn: (): Promise<MutationResult<BatchOperationObservation[]>> => {
+      switch (message.kind) {
+        case "instance-lifecycle-batch":
+          return getNovaLifecycleBatchStatus(scope, { action: message.action, targets: message.targets.filter(({ outcome }) => !outcome) });
+        case "volume-delete-batch":
+          return getCinderVolumeDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome));
+        case "volume-snapshot-delete-batch":
+          return getCinderSnapshotDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome));
+      }
+    },
     staleTime: 0,
     retry: false,
     refetchInterval: ({ state }) => state.data?.ok === false && !state.data.error.retryable ? false : interval,
@@ -474,12 +481,14 @@ export function OperationsProvider({
       previous.targets.some((target) => !target.outcome && target.id === id && target.requestId === requestId),
     );
     if (!resolved.length) return;
-    if (message.kind === "volume-delete-batch") {
-      void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "volumes"] });
-      for (const { id } of resolved) void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "volume", id] });
+    if (message.kind !== "instance-lifecycle-batch") {
+      const snapshot = message.kind === "volume-snapshot-delete-batch";
+      const list = snapshot ? snapshotsQueryOptions(regionId, projectId).queryKey : [regionId, projectId, "volumes"];
+      void queryClient.invalidateQueries({ queryKey: list });
+      for (const { id } of resolved) void queryClient.invalidateQueries({ queryKey: [regionId, projectId, snapshot ? "snapshot" : "volume", id] });
       if (resolved.some(({ outcome }) => outcome === "succeeded")) {
         void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "storage"] });
-        void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        if (!snapshot) void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
       }
     } else {
       void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "servers"] });
