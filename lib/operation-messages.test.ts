@@ -144,11 +144,11 @@ describe("operation message history", () => {
     }
     const [deleted, pending, ...untouched] = settleOperationMessage([deletion, volume, ...otherEntries], deletion.key, "succeeded", 30);
     expect(untouched).toEqual(otherEntries);
-    expect(pending).toEqual({ ...volume, volumeDeleted: true });
-    expect(deleted).not.toHaveProperty("volumeDeleted");
+    expect(pending).toEqual({ ...volume, deletedResources: ["volume"] });
+    expect(deleted).not.toHaveProperty("deletedResources");
     const [lateReady] = settleOperationMessage([pending], pending.key, "succeeded", 40);
     expect(operationMessageDetails(lateReady)).toMatchObject({
-      title: "Volume ready", resourceDeleted: true, href: "/compute/volumes",
+      title: "Volume ready", deletedResource: { label: "Resource deleted" }, href: "/compute/volumes",
     });
     expect(addOperationMessage([deleted], volume)[0]).toEqual(pending);
   });
@@ -163,10 +163,52 @@ describe("operation message history", () => {
     const [available] = settleOperationMessage(history, snapshot.key, "succeeded", 300);
     const [unknown] = settleOperationMessage(history, snapshot.key, "unverified", 300);
     expect(operationMessageDetails(failure)).toMatchObject({ href: "/compute/instances/instance-a/action-log" });
-    expect(operationMessageDetails(failure)).not.toHaveProperty("resourceDeleted");
+    expect(operationMessageDetails(failure)).not.toHaveProperty("deletedResource");
     expect(operationMessageDetails(available)).toMatchObject({ href: "/compute/snapshots/snapshot-a" });
-    expect(operationMessageDetails(available)).not.toHaveProperty("resourceDeleted");
-    expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes", resourceDeleted: true });
+    expect(operationMessageDetails(available)).not.toHaveProperty("deletedResource");
+    expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes", deletedResource: { label: "Resource deleted" } });
+  });
+
+  it("invalidates a snapshot detail only after confirmation for its exact kind, source, and scope", () => {
+    const snapshot = {
+      kind: "volume-snapshot-create" as const, scope: baseScope, resourceId: "snapshot-a", sourceId: "volume-a", name: "Snapshot",
+    };
+    const create = createOperationMessage(snapshot, 10, 1);
+    const [ready] = settleOperationMessage([create], create.key, "succeeded", 15);
+    const checkDeletion = (overrides = {}) => createOperationMessage({ ...snapshot, kind: "volume-snapshot-delete", ...overrides }, 20, 2);
+    const deletion = checkDeletion();
+    expect(operationMessageDetails(ready)).toMatchObject({ href: "/compute/snapshots/snapshot-a" });
+    for (const outcome of ["failed", "unverified"] as const) {
+      expect(settleOperationMessage([deletion, ready], deletion.key, outcome, 30)[1]).toBe(ready);
+    }
+    for (const other of [
+      checkDeletion({ kind: "share-snapshot-delete" }),
+      checkDeletion({ scope: { ...baseScope, projectId: "project-b" } }),
+      checkDeletion({ scope: { ...baseScope, regionId: "RegionTwo" } }),
+      checkDeletion({ sourceId: "another-volume" }),
+      checkDeletion({ resourceId: "another-snapshot" }),
+    ]) {
+      expect(settleOperationMessage([other, ready], other.key, "succeeded", 30)[1]).toBe(ready);
+    }
+    const [, old] = settleOperationMessage([deletion, ready], deletion.key, "succeeded", 30);
+    expect(old).toEqual({ ...ready, deletedResources: ["volume-snapshot"] });
+    expect(operationMessageDetails(old)).toMatchObject({
+      title: "Volume snapshot ready", deletedResource: { label: "Resource deleted" }, href: "/compute/snapshots",
+    });
+  });
+
+  it("keeps independent deletion markers when snapshot creation links to the source instead", () => {
+    const request = { scope: baseScope, resourceId: "snapshot-a", sourceId: "volume-a", name: "Snapshot" };
+    const create = createOperationMessage({ ...request, kind: "volume-snapshot-create" }, 10, 1);
+    const snapshotDelete = createOperationMessage({ ...request, kind: "volume-snapshot-delete" }, 20, 2);
+    const volumeDelete = createOperationMessage({ ...request, resourceId: request.sourceId, kind: "volume-delete" }, 25, 3);
+    const afterSnapshot = settleOperationMessage([create, snapshotDelete, volumeDelete], snapshotDelete.key, "succeeded", 30);
+    const [unknown] = settleOperationMessage(afterSnapshot, create.key, "unverified", 35);
+    expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes/volume-a" });
+    expect(operationMessageDetails(unknown)).not.toHaveProperty("deletedResource");
+    const [, both] = settleOperationMessage([unknown, volumeDelete], volumeDelete.key, "succeeded", 40);
+    expect(both.deletedResources).toEqual(["volume-snapshot", "volume"]);
+    expect(operationMessageDetails(both)).toMatchObject({ href: "/compute/volumes", deletedResource: { label: "Resource deleted" } });
   });
 
   it("invalidates only successfully deleted volumes during a partially checked batch", () => {
@@ -177,7 +219,7 @@ describe("operation message history", () => {
       targets: [{ id: first.resourceId }, { id: second.resourceId, requestId: "req-b" }],
     }, 20, 1);
     const pending = updateOperationBatch([batch, first, second], batch.key, [{ id: first.resourceId, outcome: "succeeded" }], 30);
-    expect(pending[1]).toMatchObject({ volumeDeleted: true });
+    expect(pending[1]).toMatchObject({ deletedResources: ["volume"] });
     expect(pending[2]).toBe(second);
     expect(operationMessageDetails(pending[0])).toMatchObject({ title: "Deleting 2 volumes", reason: "1 of 2 checked" });
     expect(updateOperationBatch(pending, batch.key, [{ id: second.resourceId, outcome: "succeeded" }], 40)).toBe(pending);

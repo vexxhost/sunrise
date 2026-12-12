@@ -80,7 +80,7 @@ function NotificationDetails({
             {details.title}
           </h2>
           {message.dismissed ? <Badge variant="outline">Dismissed</Badge> : null}
-          {details.resourceDeleted ? <Badge variant="outline">Resource deleted</Badge> : null}
+          {details.deletedResource ? <Badge variant="outline">{details.deletedResource.label}</Badge> : null}
         </div>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{message.name}</p>
         {details.reason ? <p className="text-sm [overflow-wrap:anywhere]">{details.reason}</p> : null}
@@ -266,7 +266,7 @@ function ScopedHistory() {
                       <span>{details.serviceName}</span>
                       <NotificationTime timestamp={message.completedAt ?? message.acceptedAt} dateOnly />
                       {message.dismissed ? <Badge variant="outline">Dismissed</Badge> : null}
-                      {details.resourceDeleted ? <Badge variant="outline">Resource deleted</Badge> : null}
+                      {details.deletedResource ? <Badge variant="outline">{details.deletedResource.label}</Badge> : null}
                     </span>
                   </button>
                   {message.state !== "pending" && !message.dismissed ? (

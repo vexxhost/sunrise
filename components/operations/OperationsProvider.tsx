@@ -511,8 +511,8 @@ export function OperationsProvider({
     const visible = new Set<string>();
     for (const message of messages) {
       if (message.dismissed || message.state === "pending") continue;
-      const { resourceDeleted, serviceName } = operationMessageDetails(message);
-      if (resourceDeleted || isNotificationMuted(allToastsMuted, muteRules, serviceName, message.state)) continue;
+      const { deletedResource, serviceName } = operationMessageDetails(message);
+      if (deletedResource || isNotificationMuted(allToastsMuted, muteRules, serviceName, message.state)) continue;
       visible.add(message.key);
     }
     for (const id of ids) {

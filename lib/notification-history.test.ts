@@ -87,7 +87,7 @@ describe("notification history view", () => {
     const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
     const rows = notificationHistoryRows([old, deleted]);
     expect(rows[0].message).toMatchObject({ name: ready.name, state: "succeeded", completedAt: 4_000 });
-    expect(rows[0].details).toMatchObject({ title: "Volume ready", resourceDeleted: true, actionLabel: "View deletion" });
+    expect(rows[0].details).toMatchObject({ title: "Volume ready", deletedResource: { label: "Resource deleted" }, actionLabel: "View deletion" });
     const url = new URL(rows[0].details.href, "https://sunrise.test");
     expect(url.pathname).toBe("/notifications");
     expect(url.searchParams.get(notificationEntryParam)).toBe(deleted.key);
@@ -100,7 +100,7 @@ describe("notification history view", () => {
     const [other] = settleOperationMessage([wrongScope], wrongScope.key, "succeeded", 7_000);
     for (const history of [[old, { ...deleted, dismissed: true }], [old, other], [old]]) {
       expect(notificationHistoryRows(history)[0].details).toMatchObject({
-        resourceDeleted: true, href: "/compute/volumes", actionLabel: "View volumes",
+        deletedResource: { label: "Resource deleted" }, href: "/compute/volumes", actionLabel: "View volumes",
       });
     }
   });
@@ -112,7 +112,42 @@ describe("notification history view", () => {
     }, 6_000, 1);
     const history = updateOperationBatch([batch, ready], batch.key, [{ id: ready.resourceId, outcome: "succeeded" }], 7_000);
     const [, old] = notificationHistoryRows(history);
-    expect(old.details).toMatchObject({ title: "Volume ready", resourceDeleted: true, actionLabel: "View deletion" });
+    expect(old.details).toMatchObject({ title: "Volume ready", deletedResource: { label: "Resource deleted" }, actionLabel: "View deletion" });
     expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
+  });
+
+  it("links only a confirmed snapshot from a mixed batch to the exact deletion notification", () => {
+    const sourceId = "volume-a";
+    const [first, second] = ["snapshot-a", "snapshot-b"].map((resourceId) => {
+      const create = createOperationMessage({ kind: "volume-snapshot-create", scope, resourceId, sourceId, name: "Snapshot" }, 1_000, 1);
+      return settleOperationMessage([create], create.key, "succeeded", 2_000)[0];
+    });
+    const batch = createOperationMessage({ kind: "volume-snapshot-delete-batch", scope, resourceId: "batch", name: "Bulk snapshot deletion",
+      targets: [{ id: first.resourceId, sourceId }, { id: second.resourceId, sourceId }],
+    }, 3_000, 2);
+    const partial = updateOperationBatch([batch, first, second], batch.key, [{ id: first.resourceId, outcome: "succeeded" }], 4_000);
+    const rows = notificationHistoryRows(partial);
+    const action = rows.find(({ message }) => message.key === first.key)?.details;
+    expect(action).toMatchObject({ deletedResource: { label: "Resource deleted" }, actionLabel: "View deletion" });
+    expect(new URL(action!.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
+    expect(rows.find(({ message }) => message.key === second.key)?.details).toMatchObject({ href: "/compute/snapshots/snapshot-b" });
+    const finished = updateOperationBatch(partial, batch.key, [{ id: second.resourceId, outcome: "failed" }], 5_000);
+    expect(notificationHistoryRows(finished).find(({ message }) => message.key === first.key)?.details).toEqual(action);
+  });
+
+  it("describes Manila snapshot removal without implying physical deletion", () => {
+    const request = { scope, resourceId: "snapshot-a", sourceId: "share-a", name: "Share snapshot" };
+    const create = createOperationMessage({ ...request, kind: "share-snapshot-create" }, 1_000, 1);
+    const deletion = createOperationMessage({ ...request, kind: "share-snapshot-delete" }, 3_000, 2);
+    const [ready] = settleOperationMessage([create], create.key, "succeeded", 2_000);
+    const [removed, old] = settleOperationMessage([deletion, ready], deletion.key, "succeeded", 4_000);
+    const rows = notificationHistoryRows([old, removed]);
+    expect(rows[0].details).toMatchObject({
+      title: "Share snapshot ready", deletedResource: { label: "Snapshot removed" }, actionLabel: "View deletion",
+    });
+    expect(keys(filterNotificationHistory([rows[0]], { ...defaults, query: "snapshot removed" }))).toEqual([ready.key]);
+    expect(notificationHistoryRows([old, { ...removed, dismissed: true }])[0].details).toMatchObject({
+      href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", deletedResource: { label: "Snapshot removed" },
+    });
   });
 });

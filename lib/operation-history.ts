@@ -1,12 +1,13 @@
 import { z } from "zod";
 import {
+  deletionResourceKinds,
   isObservedOperation,
   isBatchOperation,
   operationBatchState,
   operationKey,
   operationReadbackTiming,
   reconcileOperationBatch,
-  reconcileVolumeDeletionHistory,
+  reconcileDeletionHistory,
   type OperationMessage,
 } from "@/lib/operation-messages";
 import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
@@ -41,6 +42,7 @@ const message = z.object({
   state: z.enum(["pending", "succeeded", "failed", "unverified", "review-required"]),
   unread: z.boolean(),
   dismissed: z.boolean().optional(),
+  deletedResources: z.array(z.enum(deletionResourceKinds)).max(deletionResourceKinds.length).optional(),
   volumeDeleted: z.literal(true).optional(),
   failure: z.object({
     state: z.literal("failed"),
@@ -135,7 +137,10 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
     if (pending === MAX_PENDING && completed === MAX_COMPLETED) break;
     const parsed = storedMessage.safeParse(raw);
     if (!parsed.success) continue;
-    let entry: OperationMessage = parsed.data;
+    const { volumeDeleted, ...stored } = parsed.data;
+    let entry: OperationMessage = volumeDeleted
+      ? { ...stored, deletedResources: [...new Set(["volume" as const, ...(stored.deletedResources ?? [])])] }
+      : stored;
     if (seen.has(entry.key) || !matchesOperationKey(entry) || entry.acceptedAt > now + MAX_CLOCK_SKEW_MS)
       continue;
     if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
@@ -174,7 +179,7 @@ function restore(raw: string | null, sessionKey: string, now: number) {
   if (!raw || raw.length > MAX_STORAGE_LENGTH) return [];
   const parsed = envelope.safeParse(JSON.parse(raw));
   if (!parsed.success || parsed.data.sessionKey !== sessionKey) return [];
-  return reconcileVolumeDeletionHistory(eligibleEntries(parsed.data.entries, now, true));
+  return reconcileDeletionHistory(eligibleEntries(parsed.data.entries, now, true));
 }
 
 type HistoryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
