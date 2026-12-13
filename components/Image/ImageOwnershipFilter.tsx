@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Building2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -13,11 +13,10 @@ import {
 export function ImageOwnershipFilter({ active }: { active: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const [pending, startTransition] = useTransition();
 
   function toggle() {
-    const params = new URLSearchParams(searchParams.toString());
+    const params = new URLSearchParams(window.location.search);
     params.delete("create");
     if (active) params.delete(GLANCE_IMAGE_OWNERSHIP_PARAM);
     else params.set(GLANCE_IMAGE_OWNERSHIP_PARAM, GLANCE_IMAGE_OWNERSHIP_PROJECT);

@@ -80,12 +80,24 @@ describe("Glance tag filters", () => {
     expect(glanceTagFilterQueryKey(filter)).toEqual(["env:test", "team/api"]);
   });
 
-  it("removes transient create state from copied filtered URLs", () => {
-    expect(
+  it("copies tag, ownership, and field filters without transient create state", () => {
+    const fieldFilter = JSON.stringify(["name", "contains", "linux"]);
+    const query = new URLSearchParams({
+      tag: "env:test",
+      ownership: "project",
+      fieldFilter,
+      create: "image",
+    });
+    const shared = new URL(
       glanceTagFilterShareUrl(
-        "https://sunrise.example/compute/images?tag=env%3Atest&create=image",
+        `https://sunrise.example/compute/images?${query}`,
       ),
-    ).toBe("https://sunrise.example/compute/images?tag=env%3Atest");
+    );
+
+    expect(shared.searchParams.getAll("tag")).toEqual(["env:test"]);
+    expect(shared.searchParams.get("ownership")).toBe("project");
+    expect(shared.searchParams.get("fieldFilter")).toBe(fieldFilter);
+    expect(shared.searchParams.has("create")).toBe(false);
   });
 
   it("requires every selected tag to be present on an image", () => {

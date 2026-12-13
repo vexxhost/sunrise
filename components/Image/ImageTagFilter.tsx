@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Plus, Tags, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,6 @@ export function ImageTagFilterControl({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const [open, setOpen] = useState(false);
   const [tags, setTags] = useState(filter?.tags ?? []);
   const [tagInput, setTagInput] = useState("");
@@ -39,7 +38,7 @@ export function ImageTagFilterControl({
   const [pending, startTransition] = useTransition();
 
   const navigate = (nextFilter?: GlanceTagFilter) => {
-    const next = withGlanceTagFilter(searchParams.toString(), nextFilter);
+    const next = withGlanceTagFilter(window.location.search, nextFilter);
     const query = next.toString();
     startTransition(() => {
       router.replace(query ? `${pathname}?${query}` : pathname, {
