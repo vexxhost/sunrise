@@ -6,6 +6,7 @@ import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
+import { portTableName } from "@/components/Network/NetworkTableCells";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -133,11 +134,7 @@ export function PortDetailClient({
       : port.data.device_owner || "Unattached";
   const owned =
     port.data.project_id === projectId || port.data.tenant_id === projectId;
-  const portDisplayName =
-    port.data.name ||
-    port.data.fixed_ips[0]?.ip_address ||
-    port.data.mac_address ||
-    port.data.id;
+  const portDisplayName = portTableName(port.data);
   const { reported: resourceRequestReported, request: placementRequest } =
     inspectNeutronPortResourceRequest(port.data);
 
@@ -149,10 +146,12 @@ export function PortDetailClient({
         name={portDisplayName}
       />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <EthernetPort className="size-5 text-muted-foreground" />
-            <h2 className="text-xl font-semibold">{portDisplayName}</h2>
+        <div className="min-w-0">
+          <div className="flex items-start gap-2">
+            <EthernetPort className="mt-1 size-5 shrink-0 text-muted-foreground" />
+            <h2 className="min-w-0 text-xl font-semibold wrap-anywhere">
+              {portDisplayName}
+            </h2>
           </div>
           <p className="mt-1 font-mono text-xs text-muted-foreground">
             {port.data.id}
@@ -464,7 +463,9 @@ export function PortDetailClient({
                   key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
                   className="px-3 py-2.5"
                 >
-                  <p className="font-mono text-sm">{fixedIp.ip_address}</p>
+                  <p className="font-mono text-sm wrap-anywhere">
+                    {fixedIp.ip_address}
+                  </p>
                   <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
                     {fixedIp.subnet_id}
                   </p>

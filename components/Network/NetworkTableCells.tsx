@@ -1,10 +1,22 @@
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { Badge } from "@/components/ui/badge";
+import type { Port } from "@/types/openstack";
 
 type NetworkIdentity = { id: string; name: string };
 
 export function networkTableName(network: NetworkIdentity) {
   return network.name.trim() || network.id;
+}
+
+export function portTableName(
+  port: Pick<Port, "id" | "name" | "fixed_ips" | "mac_address">,
+) {
+  return (
+    port.name.trim() ||
+    port.fixed_ips[0]?.ip_address ||
+    port.mac_address ||
+    port.id
+  );
 }
 
 export const COMPACT_NETWORK_LAYOUT: CompactTableLayout<NetworkIdentity> = {

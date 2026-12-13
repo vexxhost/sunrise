@@ -27,6 +27,7 @@ import {
   COMPACT_NETWORK_LAYOUT,
   NetworkTableStatus,
   networkTableName,
+  portTableName,
 } from "@/components/Network/NetworkTableCells";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -495,6 +496,12 @@ export function RoutersTableClient({
   );
 }
 
+const compactPortLayout: CompactTableLayout<Port> = {
+  ...COMPACT_NETWORK_LAYOUT,
+  getRowLabel: portTableName,
+  fullWidthDetails: ["network", "fixed_ips", "dns_name", "dns_domain", "tags"],
+};
+
 export function PortsTableClient({
   allowedAddressPairsSupport,
   dnsDomainPortsSupport,
@@ -560,12 +567,13 @@ export function PortsTableClient({
   const columns = useMemo<ColumnDef<Port>[]>(
     () => [
       {
-        accessorKey: "name",
+        id: "name",
+        accessorFn: portTableName,
         header: "Name",
         cell: ({ row }) => (
           <ResourceNameCell
             href={resourceDetailHref("port", row.original.id)}
-            value={row.original.name.trim() || row.original.id}
+            value={portTableName(row.original)}
           />
         ),
         meta: { fieldType: "string", visible: true },
@@ -578,15 +586,13 @@ export function PortsTableClient({
       {
         id: "network",
         accessorFn: (port) =>
-          networkById.get(port.network_id)?.name ?? port.network_id,
+          networkById.get(port.network_id)?.name?.trim() || port.network_id,
         header: "Network",
-        cell: ({ row }) => (
-          <ResourceLink
-            href={`/networking/networks/${encodeURIComponent(row.original.network_id)}`}
-          >
-            {networkById.get(row.original.network_id)?.name ||
-              row.original.network_id}
-          </ResourceLink>
+        cell: ({ row, getValue }) => (
+          <ResourceNameCell
+            href={resourceDetailHref("network", row.original.network_id)}
+            value={String(getValue())}
+          />
         ),
         meta: { fieldType: "string", visible: true },
       },
@@ -596,29 +602,30 @@ export function PortsTableClient({
           port.fixed_ips.map((fixedIp) => fixedIp.ip_address).join(" "),
         header: "Fixed IPs",
         cell: ({ row }) =>
-          row.original.fixed_ips.map((fixedIp) => (
-            <div
-              key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
-              className="text-xs"
-            >
-              {fixedIp.ip_address}
-            </div>
-          )),
+          row.original.fixed_ips.length ? (
+            row.original.fixed_ips.map((fixedIp) => (
+              <div
+                key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
+                className="text-xs"
+              >
+                {fixedIp.ip_address}
+              </div>
+            ))
+          ) : (
+            <span className="text-muted-foreground">None</span>
+          ),
         meta: { fieldType: "string", visible: true },
       },
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => (
-          <StateBadge
-            active={row.original.status === "ACTIVE"}
-            label={row.original.status}
-          />
-        ),
+        cell: ({ row }) => <NetworkTableStatus status={row.original.status} />,
         meta: { fieldType: "string", visible: true },
       },
       {
-        accessorKey: "device_owner",
+        id: "device_owner",
+        accessorFn: (port) =>
+          port.device_owner || (port.device_id ? "Not reported" : "Unattached"),
         header: "Device owner",
         meta: { fieldType: "string", visible: true },
       },
@@ -790,11 +797,13 @@ export function PortsTableClient({
           />
         }
         columns={columns}
+        compactLayout={compactPortLayout}
         data={ports.data}
         emptyIcon={EthernetPort}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
+        getRowId={(port) => port.id}
         isRefetching={ports.isRefetching || networks.isRefetching}
         refetch={() => {
           void Promise.all([ports.refetch(), networks.refetch()]);
