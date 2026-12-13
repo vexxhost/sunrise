@@ -1,0 +1,162 @@
+import { randomUUID } from "node:crypto";
+import type { Locator } from "@playwright/test";
+import { expect, test } from "./fixtures";
+
+test.use({ cloudReturnTo: "/networking/routers" });
+
+test.beforeEach(async ({ page }) => {
+  const project = process.env.SUNRISE_E2E_CLOUD_NETWORK_PROJECT;
+  if (!project) return;
+  const trigger = page.getByRole("button", { name: /^Project: / });
+  if ((await trigger.getAttribute("aria-label")) === `Project: ${project}`)
+    return;
+  await trigger.click();
+  await page.getByRole("menuitemradio", { name: project, exact: true }).click();
+  await expect(trigger).toHaveAttribute("aria-label", `Project: ${project}`);
+});
+
+async function expectCompactFit(table: Locator) {
+  await expect(table).toHaveAttribute("data-layout", "compact");
+  await expect
+    .poll(() =>
+      table.evaluate((element) => {
+        const scroller = element.parentElement!;
+        return Math.max(
+          scroller.scrollWidth - scroller.clientWidth,
+          document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+        );
+      }),
+    )
+    .toBe(0);
+}
+
+test("compact Routers keeps gateway information and router detail links", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const table = page.getByRole("table", { name: "routers", exact: true });
+  const rows = table.getByRole("row").filter({
+    has: page.getByRole("button", { name: /^Details for / }),
+  });
+  const empty = table.getByText("No routers found.", { exact: true });
+  await expect(rows.first().or(empty)).toBeVisible();
+  test.skip(await empty.isVisible(), "Requires a project with a router");
+  const status = table.getByRole("columnheader", {
+    name: "Status",
+    exact: true,
+  });
+  await status.getByRole("button").press("Enter");
+  await expect(status).toHaveAttribute("aria-sort", "ascending");
+  const row = rows.first();
+  await expect(row.getByRole("cell").nth(1)).toHaveText(/\S/);
+  const link = row.getByRole("link");
+  const href = (await link.getAttribute("href"))!;
+  const label = (await link.textContent())!;
+  expect(href).toMatch(/^\/networking\/routers\/[^/]+$/);
+  const toggle = row.getByRole("button", {
+    name: `Details for ${label}`,
+    exact: true,
+  });
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  await expect(
+    details.getByRole("link", { name: label, exact: true }).first(),
+  ).toHaveAttribute("href", href);
+  await expect(
+    details.getByRole("button", { name: "Copy ID", exact: true }),
+  ).toBeVisible();
+  const gateway = details
+    .getByText("External gateway", { exact: true })
+    .locator("..")
+    .locator("dd");
+  const gatewayLink = gateway.getByRole("link");
+  if (await gatewayLink.count()) {
+    await expect(gatewayLink).toHaveAttribute(
+      "href",
+      /^\/networking\/networks\/[^/]+$/,
+    );
+  } else {
+    await expect(gateway).toHaveText("Not connected");
+  }
+  await expect(
+    details.getByText("SNAT", { exact: true }).locator("..").locator("dd"),
+  ).toHaveText(/^(Enabled|Disabled)$/);
+  for (const width of [320, 390, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(status).toHaveAttribute("aria-sort", "ascending");
+  await expect(
+    table.getByRole("columnheader", { name: "External gateway", exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 900 });
+  await toggle.press("Space");
+  await expect(toggle).toBeFocused();
+  await expect(details).toBeHidden();
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`${href}$`));
+  const title = page.getByRole("heading", { name: label, exact: true });
+  await expect
+    .poll(() =>
+      title.evaluate((element) =>
+        Math.max(
+          0,
+          element.getBoundingClientRect().right -
+            document.documentElement.clientWidth,
+        ),
+      ),
+    )
+    .toBe(0);
+  await expect(
+    page.getByRole("heading", { name: "Subnet interfaces", exact: true }),
+  ).toBeVisible();
+});
+
+test("compact Routers keeps empty and filtered states in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const table = page.getByRole("table", { name: "routers", exact: true });
+  await expectCompactFit(table);
+  await page.getByRole("combobox", { name: "Filter", exact: true }).click();
+  await page.getByRole("option", { name: "Name", exact: true }).click();
+  await page.getByRole("option", { name: "Equals", exact: true }).click();
+  await page.getByPlaceholder("Type value...").fill(randomUUID());
+  await page.getByRole("option", { name: /^Use "/ }).click();
+  const empty = table.getByText("No loaded rows match the filters.", {
+    exact: true,
+  });
+  await expect(empty).toBeVisible();
+  await expectCompactFit(table);
+  await page
+    .getByRole("button", { name: "Clear filters", exact: true })
+    .click();
+  await expect(empty).toBeHidden();
+});
+
+test("compact Routers retains Neutron tag filtering", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const table = page.getByRole("table", { name: "routers", exact: true });
+  await expectCompactFit(table);
+  const filter = page.getByRole("button", { name: "Tag filter", exact: true });
+  test.skip(
+    !(await filter.isVisible()),
+    "Neutron tag filtering is unavailable",
+  );
+  await filter.click();
+  await page
+    .getByRole("textbox", { name: "Tag", exact: true })
+    .fill(`qa:${randomUUID()}`);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Tag filter, 1 active", exact: true }),
+  ).toBeVisible();
+  await expect(
+    table.getByText("No routers found.", { exact: true }),
+  ).toBeVisible();
+  await expectCompactFit(table);
+});

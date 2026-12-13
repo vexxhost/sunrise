@@ -125,9 +125,9 @@ export function RouterDetailClient({
       new Map(externalNetworks.data.map((network) => [network.id, network])),
     [externalNetworks.data],
   );
-  const gatewayNetwork = externalNetworks.data.find(
-    (network) => network.id === primaryGateway?.network_id,
-  );
+  const gatewayNetwork = primaryGateway
+    ? externalNetworkById.get(primaryGateway.network_id)
+    : undefined;
   const routes = router.data.routes ?? [];
   const owned =
     router.data.project_id === projectId || router.data.tenant_id === projectId;
@@ -140,10 +140,10 @@ export function RouterDetailClient({
         name={router.data.name || router.data.id}
       />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <RouterIcon className="size-5 text-muted-foreground" />
-            <h2 className="text-xl font-semibold">
+        <div className="min-w-0">
+          <div className="flex items-start gap-2">
+            <RouterIcon className="mt-1 size-5 shrink-0 text-muted-foreground" />
+            <h2 className="min-w-0 text-xl font-semibold wrap-anywhere">
               {router.data.name || router.data.id}
             </h2>
           </div>
@@ -188,10 +188,15 @@ export function RouterDetailClient({
             <div className="mt-2 flex flex-wrap items-center gap-2 text-sm font-medium">
               {gatewayNetwork ? (
                 <ResourceLink
+                  className="min-w-0 wrap-anywhere"
                   href={`/networking/networks/${encodeURIComponent(gatewayNetwork.id)}`}
                 >
-                  {gatewayNetwork.name || gatewayNetwork.id}
+                  {gatewayNetwork.name?.trim() || gatewayNetwork.id}
                 </ResourceLink>
+              ) : primaryGateway ? (
+                <span className="min-w-0 font-mono text-xs wrap-anywhere">
+                  {primaryGateway.network_id}
+                </span>
               ) : (
                 "Not connected"
               )}
@@ -288,7 +293,7 @@ export function RouterDetailClient({
           <div className="overflow-hidden rounded-md border">
             {gateways.map((gateway, index) => {
               const network = externalNetworkById.get(gateway.network_id);
-              const networkLabel = network?.name || gateway.network_id;
+              const networkLabel = network?.name?.trim() || gateway.network_id;
               const families = [...new Set(gateway.external_fixed_ips
                 .map(({ ip_address }) => detectIpVersion(ip_address))
                 .filter((version) => version !== 0))].sort();
@@ -305,6 +310,7 @@ export function RouterDetailClient({
                     <div className="flex flex-wrap items-center gap-2">
                       {network ? (
                         <ResourceLink
+                          className="min-w-0 wrap-anywhere"
                           href={`/networking/networks/${encodeURIComponent(network.id)}`}
                         >
                           {networkLabel}
