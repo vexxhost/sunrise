@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   useMutation,
   useQueries,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ import {
   InstanceLifecycleDialog,
   type InstanceMutationKind,
 } from "@/components/Instance/InstanceLifecycleDialog";
-import type { Server } from "@/types/openstack";
+import type { Flavor, Image, Server, Volume } from "@/types/openstack";
 import {
   Archive,
   ArchiveRestore,
@@ -82,6 +83,9 @@ import {
 } from "@/lib/openstack/nova-server-pages";
 
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
+const EMPTY_FLAVORS: Flavor[] = [];
+const EMPTY_IMAGES: Image[] = [];
+const EMPTY_VOLUMES: Volume[] = [];
 const LIFECYCLE_ACTIONS = [
   { action: "start", label: "Start", icon: Play },
   { action: "stop", label: "Stop", icon: CircleStop },
@@ -361,20 +365,14 @@ export function InstancesClient({
     ],
   );
 
-  // Fetch volumes
-  const { data: volumesData } = useSuspenseQuery(
-    volumesQueryOptions(regionId, projectId),
-  );
-
-  // Fetch images
-  const { data: imagesData } = useSuspenseQuery(
-    imagesQueryOptions(regionId, projectId),
-  );
-
-  // Fetch flavors
-  const { data: flavorsData } = useSuspenseQuery(
-    flavorsQueryOptions(regionId, projectId),
-  );
+  const volumes = useQuery(volumesQueryOptions(regionId, projectId));
+  const images = useQuery(imagesQueryOptions(regionId, projectId));
+  const flavors = useQuery(flavorsQueryOptions(regionId, projectId));
+  const volumesData = volumes.data ?? EMPTY_VOLUMES;
+  const imagesData = images.data ?? EMPTY_IMAGES;
+  const flavorsData = flavors.data ?? EMPTY_FLAVORS;
+  const volumeMetadataPending = !!regionId && volumes.isPending;
+  const flavorMetadataPending = !!regionId && flavors.isPending;
 
   const imageIdsByServer = useMemo(() => {
     const volumesById = new Map(
@@ -392,13 +390,16 @@ export function InstancesClient({
     [imagesData],
   );
   const imageLookupTargets = useMemo(
-    () =>
-      getServerImageLookupTargets(
+    () => {
+      // Avoid fanning out detail requests while the catalog can still supply them.
+      if (images.isPending) return [];
+      return getServerImageLookupTargets(
         imageIdsByServer,
         imagesById,
         new Set(visiblePageServers.map(({ id }) => id)),
-      ),
-    [imageIdsByServer, imagesById, visiblePageServers],
+      );
+    },
+    [imageIdsByServer, imagesById, images.isPending, visiblePageServers],
   );
   const { detailsById, isRefetching: isRefetchingImageDetails } = useQueries({
     queries: imageLookupTargets.map(({ imageId, visible }) => ({
@@ -428,6 +429,9 @@ export function InstancesClient({
   const refreshInstances = () =>
     Promise.all([
       refetchServers(),
+      volumes.refetch({ cancelRefetch: false }),
+      images.refetch({ cancelRefetch: false }),
+      flavors.refetch({ cancelRefetch: false }),
       queryClient.refetchQueries({
         queryKey: [regionId, projectId, "image"],
         type: "active",
@@ -508,7 +512,9 @@ export function InstancesClient({
               >
                 {!imageId
                   ? hasVolumes
-                    ? "Unknown"
+                    ? volumeMetadataPending
+                      ? "Loading image..."
+                      : "Unknown"
                     : "-"
                   : imageUnavailable
                     ? "Image unavailable"
@@ -579,9 +585,9 @@ export function InstancesClient({
             >
               {flavor.name}
             </ResourceLink>
-          ) : (
-            flavor.name
-          );
+          ) : flavorMetadataPending && flavor.name === "Unavailable" ? (
+            <span className="text-muted-foreground">Loading flavor...</span>
+          ) : flavor.name;
         },
         meta: {
           fieldType: "string",
@@ -702,7 +708,7 @@ export function InstancesClient({
         },
       },
     ],
-    [flavorsData],
+    [flavorMetadataPending, flavorsData, volumeMetadataPending],
   );
 
   return (
@@ -747,7 +753,13 @@ export function InstancesClient({
         }
         data={servers}
         getRowId={(server) => server.id}
-        isRefetching={isRefetchingServers || isRefetchingImageDetails}
+        isRefetching={
+          isRefetchingServers ||
+          isRefetchingImageDetails ||
+          volumes.isRefetching ||
+          images.isRefetching ||
+          flavors.isRefetching
+        }
         refetch={refreshInstances}
         paginationResetKey={generation}
         columns={columns}
