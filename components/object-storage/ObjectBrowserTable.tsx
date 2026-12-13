@@ -1,0 +1,166 @@
+"use client";
+
+import { useMemo } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { Download, FileText, Folder, Trash2 } from "lucide-react";
+import bytes from "bytes";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { Button, buttonVariants } from "@/components/ui/button";
+import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
+import { directObjectPath } from "@/lib/s3/direct-route";
+
+const COMPACT_OBJECT_LAYOUT: CompactTableLayout<BrowserObjectRow> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "size", label: "Size", widthClassName: "w-20" },
+  getRowLabel: (row) => (row.kind === "folder" ? `${row.name}/` : row.name),
+};
+
+type Props = {
+  bucket: string;
+  rows: BrowserObjectRow[];
+  isRefetching: boolean;
+  refetch: () => void;
+  rowActions: DataTableRowAction<BrowserObjectRow>[];
+  onRemove: (rows: BrowserObjectRow[]) => void;
+} & (
+  | {
+      mode: "direct";
+      onDownload: (rows: BrowserObjectRow[]) => void;
+      downloadBusy: boolean;
+    }
+  | { mode: "proxy"; onDownload?: never; downloadBusy?: never }
+);
+
+export function ObjectBrowserTable({
+  bucket,
+  mode,
+  rows,
+  refetch,
+  isRefetching,
+  rowActions,
+  onRemove,
+  onDownload,
+  downloadBusy,
+}: Props) {
+  const columns = useMemo<ColumnDef<BrowserObjectRow>[]>(() => {
+    const root = `/object-storage/buckets/${encodeURIComponent(bucket)}`;
+    return [
+      {
+        accessorKey: "name",
+        header: "Name",
+        enableHiding: false,
+        cell: ({ row: { original: item } }) => {
+          const folder = item.kind === "folder";
+          const Icon = folder ? Folder : FileText;
+          const href = folder
+            ? `?${new URLSearchParams({ prefix: item.fullPath })}`
+            : mode === "direct"
+              ? directObjectPath(bucket, item.fullPath)
+              : `${root}/object/${encodeURIComponent(item.fullPath)}`;
+          return (
+            <ResourceNameCell
+              href={href}
+              icon={<Icon aria-hidden className="mt-0.5 size-4 shrink-0" />}
+              value={folder ? `${item.name}/` : item.name}
+            />
+          );
+        },
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        accessorKey: "size",
+        header: "Size",
+        cell: ({ row: { original: item } }) =>
+          item.kind === "object" && item.size !== null
+            ? bytes(item.size, { unitSeparator: " " })
+            : "-",
+        meta: { fieldType: "number", visible: true },
+      },
+      {
+        accessorKey: "lastModified",
+        header: "Last Modified",
+        cell: ({ row: { original: item } }) =>
+          item.kind === "object" ? (item.lastModified ?? "-") : "-",
+        meta: { fieldType: "date", visible: true },
+      },
+      {
+        accessorKey: "storageClass",
+        header: "Storage Class",
+        cell: ({ row: { original: item } }) =>
+          item.kind === "object" ? (item.storageClass ?? "-") : "-",
+        meta: { fieldType: "string", visible: false },
+      },
+      {
+        accessorKey: "etag",
+        header: "ETag",
+        cell: ({ row: { original: item } }) =>
+          item.kind === "object" ? (item.etag ?? "-") : "-",
+        meta: { fieldType: "string", visible: false, monospace: true },
+      },
+      {
+        id: "objectActions",
+        header: "Actions",
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row: { original: item } }) => (
+          <div className="flex flex-wrap items-center gap-1">
+            {item.kind === "object" &&
+              (onDownload ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  title="Download"
+                  aria-label="Download"
+                  disabled={downloadBusy}
+                  onClick={() => onDownload([item])}
+                >
+                  <Download className="size-4" />
+                </Button>
+              ) : (
+                <a
+                  className={buttonVariants({
+                    size: "icon-sm",
+                    variant: "ghost",
+                  })}
+                  href={`${root}/download?key=${encodeURIComponent(item.fullPath)}`}
+                  title="Download"
+                  aria-label="Download"
+                >
+                  <Download className="size-4" />
+                </a>
+              ))}
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              title="Remove"
+              aria-label="Remove"
+              onClick={() => onRemove([item])}
+              tone="danger"
+            >
+              <Trash2 className="size-4" />
+            </Button>
+          </div>
+        ),
+        meta: { fieldType: "string", visible: true },
+      },
+    ];
+  }, [bucket, mode, downloadBusy, onDownload, onRemove]);
+
+  return (
+    <DataTable
+      compactLayout={COMPACT_OBJECT_LAYOUT}
+      columns={columns}
+      data={rows}
+      refetch={refetch}
+      isRefetching={isRefetching}
+      resourceName="object"
+      emptyIcon={Folder}
+      getRowId={(row) => `${row.kind}:${row.fullPath}`}
+      rowActions={rowActions}
+    />
+  );
+}

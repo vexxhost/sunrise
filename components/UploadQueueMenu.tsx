@@ -47,7 +47,10 @@ export function UploadQueueMenu({
           <ChevronDown className="h-4 w-4" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 p-0">
+      <PopoverContent
+        align="start"
+        className="w-80 max-w-[var(--radix-popover-content-available-width)] p-0"
+      >
         <div className="flex items-center justify-between border-b px-3 py-2">
           <div className="text-sm font-medium">Upload queue</div>
           <Button

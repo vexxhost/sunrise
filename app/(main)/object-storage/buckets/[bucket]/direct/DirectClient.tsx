@@ -5,26 +5,22 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { useQuery } from "@tanstack/react-query";
-import type { ColumnDef } from "@tanstack/react-table";
 import {
   AlertTriangle,
   Calculator,
-  ChevronRight,
   Download,
-  FileText,
   Folder,
-  Home,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import bytes from "bytes";
-import { DataTable } from "@/components/DataTable";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
+import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
+import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   ObjectMetadataDetails,
   type ObjectMetadataDetailsData,
@@ -45,7 +41,6 @@ import { Input } from "@/components/ui/input";
 import { makeBrowserS3Client } from "@/lib/s3/browser-client";
 import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
-import { directObjectPath } from "@/lib/s3/direct-route";
 import {
   browserUploadKey,
   calculateBrowserSelectionSize,
@@ -327,14 +322,6 @@ export function DirectClient({
     () => listQuery.data?.rows ?? [],
     [listQuery.data?.rows],
   );
-  const segments = useMemo(
-    () =>
-      prefix
-        .replace(/\/$/, "")
-        .split("/")
-        .filter((segment) => segment.length > 0),
-    [prefix],
-  );
   const inspectSegments = useMemo(
     () => inspectKey.split("/").filter((segment) => segment.length > 0),
     [inspectKey],
@@ -367,7 +354,7 @@ export function DirectClient({
     };
   }, [bucket, headQuery.data, inspectKey]);
 
-  const clearMessages = () => {
+  const clearMessages = useCallback(() => {
     setUploadMessage(null);
     setUploadError(null);
     setFolderMessage(null);
@@ -376,7 +363,7 @@ export function DirectClient({
     setRemoveError(null);
     setDownloadMessage(null);
     setDownloadError(null);
-  };
+  }, []);
 
   const handleFilesSelected = (input: HTMLInputElement) => {
     const selectedFiles = input.files ? Array.from(input.files) : [];
@@ -533,12 +520,12 @@ export function DirectClient({
     }
   };
 
-  const openRemoveDialog = (targets: BrowserObjectRow[]) => {
+  const openRemoveDialog = useCallback((targets: BrowserObjectRow[]) => {
     if (targets.length === 0) return;
     clearMessages();
     setRemoveTargets(targets);
     setRemoveOpen(true);
-  };
+  }, [clearMessages]);
 
   const confirmRemove = async () => {
     if (!s3 || removeTargets.length === 0 || removing) return;
@@ -632,114 +619,6 @@ export function DirectClient({
     }
   };
 
-  const columns: ColumnDef<BrowserObjectRow>[] = [
-    {
-      accessorKey: "name",
-      header: "Name",
-      enableHiding: false,
-      cell: ({ row }) => {
-        const item = row.original;
-        if (item.kind === "folder") {
-          const params = new URLSearchParams();
-          params.set("prefix", item.fullPath);
-          return (
-            <ResourceLink
-              href={`?${params.toString()}`}
-              className="flex items-center gap-2"
-            >
-              <Folder className="h-4 w-4" />
-              <span>{item.name}/</span>
-            </ResourceLink>
-          );
-        }
-        return (
-          <ResourceLink
-            href={directObjectPath(bucket, item.fullPath)}
-            className="flex items-center gap-2"
-          >
-            <FileText className="h-4 w-4" />
-            <span>{item.name}</span>
-          </ResourceLink>
-        );
-      },
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "size",
-      header: "Size",
-      cell: ({ row }) => {
-        const item = row.original;
-        return item.kind === "object" && item.size !== null
-          ? bytes(item.size, { unitSeparator: " " })
-          : "-";
-      },
-      meta: { fieldType: "number", visible: true },
-    },
-    {
-      accessorKey: "lastModified",
-      header: "Last Modified",
-      cell: ({ row }) =>
-        row.original.kind === "object"
-          ? (row.original.lastModified ?? "-")
-          : "-",
-      meta: { fieldType: "date", visible: true },
-    },
-    {
-      accessorKey: "storageClass",
-      header: "Storage Class",
-      cell: ({ row }) =>
-        row.original.kind === "object"
-          ? (row.original.storageClass ?? "-")
-          : "-",
-      meta: { fieldType: "string", visible: false },
-    },
-    {
-      accessorKey: "etag",
-      header: "ETag",
-      cell: ({ row }) =>
-        row.original.kind === "object" ? (row.original.etag ?? "-") : "-",
-      meta: { fieldType: "string", visible: false, monospace: true },
-    },
-    {
-      id: "objectActions",
-      header: "Actions",
-      enableSorting: false,
-      enableHiding: false,
-      cell: ({ row }) => {
-        const item = row.original;
-        return (
-          <div className="flex items-center gap-1">
-            {item.kind === "object" && (
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                title="Download"
-                disabled={downloadBusy}
-                onClick={() => void downloadRows([item])}
-              >
-                <Download className="h-4 w-4" />
-                <span className="sr-only">Download</span>
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              title="Remove"
-              onClick={() => openRemoveDialog([item])}
-              tone="danger"
-            >
-              <Trash2 className="h-4 w-4" />
-              <span className="sr-only">Remove</span>
-            </Button>
-          </div>
-        );
-      },
-      meta: { fieldType: "string", visible: true },
-    },
-  ];
-
   if (credsError) {
     return (
       <div className="rounded-md border border-status-danger-border bg-status-danger-soft p-3 text-sm">
@@ -759,45 +638,23 @@ export function DirectClient({
       <div className="font-medium">Direct browser mode</div>
       <div className="text-muted-foreground">
         S3 operations on this page go from your browser straight to{" "}
-        <code>{endpoint || "the S3 endpoint"}</code>. RGW must allow this
-        Sunrise origin through either its global CORS policy or a compatible
-        CORS configuration on this bucket.
+        <code className="wrap-anywhere">{endpoint || "the S3 endpoint"}</code>.
+        RGW must allow this Sunrise origin through either its global CORS
+        policy or a compatible CORS configuration on this bucket.
       </div>
     </div>
   );
 
   if (inspectKey) {
-    const parentSegments = inspectSegments.slice(0, -1);
     return (
       <div className="space-y-4">
         {directNotice}
-        <div className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
-          <Link
-            href={`/object-storage/buckets/${encodeURIComponent(bucket)}/direct`}
-            className="flex items-center gap-1 hover:text-foreground"
-          >
-            <Home className="h-3.5 w-3.5" />
-            <span>{bucket}</span>
-          </Link>
-          {parentSegments.map((segment, index) => {
-            const upToHere = `${parentSegments.slice(0, index + 1).join("/")}/`;
-            return (
-              <span key={upToHere} className="flex items-center gap-1">
-                <ChevronRight className="h-3.5 w-3.5" />
-                <Link
-                  href={`/object-storage/buckets/${encodeURIComponent(
-                    bucket,
-                  )}/direct?prefix=${encodeURIComponent(upToHere)}`}
-                  className="hover:text-foreground"
-                >
-                  {segment}
-                </Link>
-              </span>
-            );
-          })}
-          <ChevronRight className="h-3.5 w-3.5" />
-          <span className="text-foreground">{inspectedFileName}</span>
-        </div>
+        <ObjectPathBreadcrumbs
+          bucket={bucket}
+          mode="direct"
+          prefix={inspectKey.slice(0, inspectKey.lastIndexOf("/") + 1)}
+          objectName={inspectedFileName}
+        />
         <div>
           <h2 className="mb-1 break-all text-xl font-semibold">
             {inspectedFileName}
@@ -837,31 +694,7 @@ export function DirectClient({
     <div className="space-y-3">
       {directNotice}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
-          <Link
-            href={`/object-storage/buckets/${encodeURIComponent(bucket)}/direct`}
-            className="flex items-center gap-1 hover:text-foreground"
-          >
-            <Home className="h-3.5 w-3.5" />
-            <span>{bucket}</span>
-          </Link>
-          {segments.map((segment, index) => {
-            const upToHere = `${segments.slice(0, index + 1).join("/")}/`;
-            return (
-              <span key={upToHere} className="flex items-center gap-1">
-                <ChevronRight className="h-3.5 w-3.5" />
-                <Link
-                  href={`/object-storage/buckets/${encodeURIComponent(
-                    bucket,
-                  )}/direct?prefix=${encodeURIComponent(upToHere)}`}
-                  className="hover:text-foreground"
-                >
-                  {segment}
-                </Link>
-              </span>
-            );
-          })}
-        </div>
+        <ObjectPathBreadcrumbs bucket={bucket} mode="direct" prefix={prefix} />
         {showServerBrowserMode && (
           <Link
             href={`/object-storage/buckets/${encodeURIComponent(bucket)}${
@@ -945,32 +778,31 @@ export function DirectClient({
           </Button>
         ) : null}
 
-        <div className="h-6 w-px bg-border" />
-
-        <Input
-          value={folderName}
-          onChange={(event) => setFolderName(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              void handleCreateFolder();
-            }
-          }}
-          placeholder="Folder name"
-          className="w-48"
-        />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!folderName.trim() || folderBusy}
-          onClick={() => void handleCreateFolder()}
-        >
-          <Folder className="h-4 w-4" />
-          Create
-        </Button>
-
-        <div className="h-6 w-px bg-border" />
+        <div className="flex min-w-0 max-w-full items-center gap-2">
+          <Input
+            value={folderName}
+            onChange={(event) => setFolderName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleCreateFolder();
+              }
+            }}
+            placeholder="Folder name"
+            aria-label="Folder name"
+            className="w-48 min-w-0"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!folderName.trim() || folderBusy}
+            onClick={() => void handleCreateFolder()}
+          >
+            <Folder className="h-4 w-4" />
+            Create
+          </Button>
+        </div>
 
         <BucketSettingsDialog
           bucket={bucket}
@@ -1021,7 +853,9 @@ export function DirectClient({
         <div className="rounded-md border p-3 text-sm">
           {sizeResult && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">{sizeResult.label}</span>
+              <span className="min-w-0 wrap-anywhere font-medium">
+                {sizeResult.label}
+              </span>
               <Badge variant="secondary">
                 {bytes(sizeResult.totalBytes, { unitSeparator: " " })}
               </Badge>
@@ -1043,14 +877,15 @@ export function DirectClient({
       {listQuery.isLoading && (
         <div className="text-sm text-muted-foreground">Loading objects</div>
       )}
-      <DataTable
-        columns={columns}
-        data={rows}
+      <ObjectBrowserTable
+        bucket={bucket}
+        mode="direct"
+        rows={rows}
         refetch={listQuery.refetch}
         isRefetching={listQuery.isRefetching}
-        resourceName="object"
-        emptyIcon={Folder}
-        getRowId={(row) => `${row.kind}:${row.fullPath}`}
+        onRemove={openRemoveDialog}
+        onDownload={downloadRows}
+        downloadBusy={downloadBusy}
         rowActions={[
           {
             label: downloadBusy ? "Preparing downloads" : "Download selected",
@@ -1080,7 +915,7 @@ export function DirectClient({
           }`}
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
+          <div className="min-w-0 wrap-anywhere">
             <div className="font-medium">
               {isBrowserAccessDenied(listQuery.error)
                 ? "Access denied"
