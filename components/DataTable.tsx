@@ -294,7 +294,7 @@ export function DataTable<TData, TValue>({
       <div
         className={cn(
           "rounded-md border",
-          compactLayout && "@container/data-table",
+          (compactLayout || pageRows.length === 0) && "@container/data-table",
         )}
       >
         {compactLayout && (

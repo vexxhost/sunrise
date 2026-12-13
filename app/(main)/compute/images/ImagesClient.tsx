@@ -8,6 +8,8 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
+import { useVisibleTableRowIds } from "@/hooks/useVisibleTableRowIds";
 import { FadedText } from "@/components/FadedText";
 import { ImageIcon, ListPlus, Pencil, Trash2 } from "lucide-react";
 import {
@@ -376,6 +378,7 @@ export function ImagesClient({
 }: ImagesClientProps) {
   const queryClient = useQueryClient();
   const columns = useMemo(() => imageColumns(projectId), [projectId]);
+  const filterState = useTableUrlFilters(columns);
   const catalogFilters = useMemo(
     () => ({ tagFilter, ownedByProject }),
     [tagFilter, ownedByProject],
@@ -423,15 +426,17 @@ export function ImagesClient({
   const isCurrentLoad =
     loadMore.variables?.generation === generation &&
     loadMore.variables.marker === nextMarker;
-  const [visiblePageImages, setVisiblePageImages] = useState<Image[]>([]);
+  const [visiblePageIds, handlePageRowsChange] = useVisibleTableRowIds();
   const [pendingAction, setPendingAction] = useState<ImageMutationKind | null>(
     null,
   );
   const [actionTargets, setActionTargets] = useState<Image[]>([]);
-  const activeVisibleImages = useMemo(
-    () => visiblePageImages.filter(isImageTransitioning),
-    [visiblePageImages],
-  );
+  const activeVisibleImages = useMemo(() => {
+    const visible = new Set(visiblePageIds);
+    return images.filter(
+      (image) => visible.has(image.id) && isImageTransitioning(image),
+    );
+  }, [images, visiblePageIds]);
   const activeVisibleImageUpdates = useQueries({
     queries: activeVisibleImages.map((image) => ({
       ...imageQueryOptions(regionId, projectId, image.id),
@@ -441,10 +446,6 @@ export function ImagesClient({
     })),
     combine: collectTransitionUpdates<Image>,
   });
-
-  const handlePageRowsChange = useCallback((images: Image[]) => {
-    setVisiblePageImages(images);
-  }, []);
 
   const openAction = useCallback(
     (action: ImageMutationKind, images: Image[]) => {
@@ -526,6 +527,7 @@ export function ImagesClient({
   return (
     <>
       <DataTable
+        filterState={filterState}
         additionalFilters={
           <>
             <ImageTagFilterControl

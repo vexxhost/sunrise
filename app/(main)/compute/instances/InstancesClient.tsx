@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
 import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
+import { useVisibleTableRowIds } from "@/hooks/useVisibleTableRowIds";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import {
   InstanceLifecycleDialog,
@@ -234,7 +235,7 @@ export function InstancesClient({
   const isCurrentLoad =
     loadMore.variables?.generation === generation &&
     loadMore.variables.cursor === nextCursor;
-  const [visiblePageIds, setVisiblePageIds] = useState<string[]>([]);
+  const [visiblePageIds, handlePageRowsChange] = useVisibleTableRowIds();
   const [pendingAction, setPendingAction] =
     useState<InstanceMutationKind | null>(null);
   const [actionTargets, setActionTargets] = useState<Server[]>([]);
@@ -298,17 +299,6 @@ export function InstancesClient({
     serverPollingFailed,
     tagFilter,
   ]);
-
-  const handlePageRowsChange = useCallback((rows: ServerTableRow[]) => {
-    const ids = rows.map(({ id }) => id);
-    // The table can recreate its row model on navigation without changing membership.
-    setVisiblePageIds((current) =>
-      current.length === ids.length &&
-      current.every((id, index) => id === ids[index])
-        ? current
-        : ids,
-    );
-  }, []);
 
   const openAction = useCallback(
     (action: InstanceMutationKind, instances: Server[]) => {
