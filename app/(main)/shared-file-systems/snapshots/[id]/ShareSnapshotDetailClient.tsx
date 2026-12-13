@@ -7,22 +7,19 @@ import { Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   ShareSnapshotMutationDialog,
   type ShareSnapshotMutationKind,
 } from "@/components/SharedFileSystem/ShareSnapshotMutationDialog";
-import { Badge } from "@/components/ui/badge";
+import { ShareSnapshotSourceLink } from "@/components/SharedFileSystem/ShareSnapshotSourceLink";
+import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { Button } from "@/components/ui/button";
 import { shareSnapshotQueryOptions } from "@/hooks/queries/useManila";
 import {
   canDeleteShareSnapshot,
   canEditShareSnapshot,
-  formatManilaStatus,
   isShareSnapshotTransitioning,
-  shareStatusVariant,
 } from "@/lib/openstack/manila-lifecycle";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 
@@ -120,15 +117,10 @@ export function ShareSnapshotDetailClient({
             {emptyToDash(snapshot.description)}
           </DetailField>
           <DetailField label="Status">
-            {isShareSnapshotTransitioning(snapshot) ? (
-              <ProgressStatusBadge
-                label={formatManilaStatus(snapshot.status)}
-              />
-            ) : (
-              <Badge variant={shareStatusVariant(snapshot.status)}>
-                {formatManilaStatus(snapshot.status)}
-              </Badge>
-            )}
+            <ShareStatusBadge
+              status={snapshot.status}
+              inProgress={isShareSnapshotTransitioning(snapshot)}
+            />
           </DetailField>
           <DetailField label="Progress">
             {emptyToDash(snapshot.progress)}
@@ -147,14 +139,10 @@ export function ShareSnapshotDetailClient({
 
         <DetailSection title="Source Share">
           <DetailField label="Share">
-            <ResourceLink
-              href={`/shared-file-systems/shares/${encodeURIComponent(snapshot.share_id)}`}
-            >
-              {snapshot.share_name || snapshot.share_id}
-            </ResourceLink>
+            <ShareSnapshotSourceLink shareId={snapshot.share_id} shareName={snapshot.share_name} />
           </DetailField>
           <DetailField label="Share ID" className="font-mono text-xs">
-            {snapshot.share_id}
+            {emptyToDash(snapshot.share_id)}
           </DetailField>
           <DetailField label="Source size">
             {snapshot.share_size ?? snapshot.size} GiB

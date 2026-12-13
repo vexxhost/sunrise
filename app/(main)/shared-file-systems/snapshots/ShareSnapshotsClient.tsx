@@ -6,33 +6,39 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Camera, Pencil, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
   ShareSnapshotMutationDialog,
   type ShareSnapshotMutationKind,
 } from "@/components/SharedFileSystem/ShareSnapshotMutationDialog";
-import { Badge } from "@/components/ui/badge";
+import { ShareSnapshotSourceLink } from "@/components/SharedFileSystem/ShareSnapshotSourceLink";
+import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { shareSnapshotsQueryOptions } from "@/hooks/queries/useManila";
 import {
   canDeleteShareSnapshot,
   canEditShareSnapshot,
-  formatManilaStatus,
   isShareSnapshotTransitioning,
-  shareStatusVariant,
 } from "@/lib/openstack/manila-lifecycle";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaShareSnapshot } from "@/types/openstack";
+
+const COMPACT_SHARE_SNAPSHOT_LAYOUT: CompactTableLayout<ManilaShareSnapshot> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: (snapshot) => snapshot.name || "Unnamed snapshot",
+  fullWidthDetails: ["share_id"],
+};
 
 const columns: ColumnDef<ManilaShareSnapshot>[] = [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <ResourceLink
-        href={`/shared-file-systems/snapshots/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed snapshot"}
-      </ResourceLink>
+      <ResourceNameCell
+        href={resourceDetailHref("share-snapshot", row.original.id)}
+        value={row.original.name || "Unnamed snapshot"}
+      />
     ),
     meta: { fieldType: "string", visible: true },
   },
@@ -46,17 +52,20 @@ const columns: ColumnDef<ManilaShareSnapshot>[] = [
     },
   },
   {
-    accessorKey: "share_id",
+    id: "share_id",
+    accessorFn: (snapshot) => snapshot.share_name || snapshot.share_id,
     header: "Source Share",
     cell: ({ row }) => (
-      <ResourceLink
-        href={`/shared-file-systems/shares/${encodeURIComponent(row.original.share_id)}`}
-        className="font-mono text-xs"
-      >
-        {row.original.share_name || row.original.share_id}
-      </ResourceLink>
+      <ShareSnapshotSourceLink
+        shareId={row.original.share_id}
+        shareName={row.original.share_name}
+      />
     ),
-    meta: { fieldType: "string", visible: true },
+    meta: {
+      fieldType: "string",
+      visible: true,
+      filterValue: (snapshot) => [snapshot.share_name, snapshot.share_id],
+    },
   },
   {
     accessorKey: "size",
@@ -67,14 +76,12 @@ const columns: ColumnDef<ManilaShareSnapshot>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) =>
-      isShareSnapshotTransitioning(row.original) ? (
-        <ProgressStatusBadge label={formatManilaStatus(row.original.status)} />
-      ) : (
-        <Badge variant={shareStatusVariant(row.original.status)}>
-          {formatManilaStatus(row.original.status)}
-        </Badge>
-      ),
+    cell: ({ row }) => (
+      <ShareStatusBadge
+        status={row.original.status}
+        inProgress={isShareSnapshotTransitioning(row.original)}
+      />
+    ),
     meta: { fieldType: "string", visible: true },
   },
   {
@@ -155,6 +162,7 @@ export function ShareSnapshotsClient({
   return (
     <>
       <DataTable
+        compactLayout={COMPACT_SHARE_SNAPSHOT_LAYOUT}
         columns={columns}
         data={data}
         emptyIcon={Camera}
