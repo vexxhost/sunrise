@@ -4,7 +4,14 @@ import { unstable_rethrow } from "next/navigation";
 export async function hydrateQueries(
   queryClient: QueryClient,
   queries: Array<any>,
+  deferredQueries: Array<any> = [],
 ) {
+  // The route query client dehydrates pending promises so non-suspense
+  // consumers can render immediately and reuse these reads as they settle.
+  for (const query of deferredQueries) {
+    void queryClient.prefetchQuery(query);
+  }
+
   await Promise.all(
     queries.map(async (query) => {
       try {

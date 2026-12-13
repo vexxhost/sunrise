@@ -57,6 +57,8 @@ export default async function Page({
           session.projectId,
           tagFilter,
         ),
+      ]}
+      deferredQueries={[
         volumesQueryOptions(session.regionId, session.projectId),
         imagesQueryOptions(session.regionId, session.projectId),
         flavorsQueryOptions(session.regionId, session.projectId),

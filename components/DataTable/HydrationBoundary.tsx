@@ -10,6 +10,7 @@ interface DataTableHydrationBoundaryProps {
   resourceName: string;
   actions?: ReactNode;
   queries: Array<any>;
+  deferredQueries?: Array<any>;
   children: ReactNode;
   rowActions?: DataTableRowAction<any>[];
 }
@@ -18,11 +19,12 @@ export async function DataTableHydrationBoundary({
   resourceName,
   actions,
   queries,
+  deferredQueries,
   children,
   rowActions = [],
 }: DataTableHydrationBoundaryProps) {
   const queryClient = makeQueryClient();
-  await hydrateQueries(queryClient, queries);
+  await hydrateQueries(queryClient, queries, deferredQueries);
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
 
   return (

@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { hydrate, QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { dehydrateQueryClient, hydrateQueries } from "@/lib/query-hydration";
+import { makeQueryClient } from "@/lib/query-client";
 
 describe("query hydration", () => {
   beforeEach(() => {
@@ -75,5 +76,34 @@ describe("query hydration", () => {
         .map((query) => query.queryHash)
         .sort(),
     );
+  });
+
+  it("hydrates critical data and reuses an in-flight optional query", async () => {
+    const server = makeQueryClient();
+    const client = makeQueryClient();
+    const imageCatalog = Promise.withResolvers<string[]>();
+    const imageKey = ["region", "project", "images"];
+    const refetchImages = vi.fn().mockResolvedValue(["duplicate"]);
+
+    await hydrateQueries(
+      server,
+      [{ queryKey: ["servers"], queryFn: async () => ["instance"] }],
+      [{ queryKey: imageKey, queryFn: () => imageCatalog.promise }],
+    );
+
+    const { cacheIdentity, state } = dehydrateQueryClient(server);
+    expect(cacheIdentity).toContain(JSON.stringify(imageKey));
+    hydrate(client, state);
+    expect(client.getQueryData(["servers"])).toEqual(["instance"]);
+    expect(client.getQueryState(imageKey)?.status).toBe("pending");
+    const images = client.fetchQuery({
+      queryKey: imageKey,
+      queryFn: refetchImages,
+    });
+    imageCatalog.resolve(["boot image"]);
+
+    await expect(images).resolves.toEqual(["boot image"]);
+    expect(refetchImages).not.toHaveBeenCalled();
+    expect(client.getQueryData(imageKey)).toEqual(["boot image"]);
   });
 });
