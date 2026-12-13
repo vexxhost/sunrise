@@ -73,7 +73,7 @@ export function ShareSnapshotMutationDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {action === "edit" ? <Pencil className="size-5" /> : null}
@@ -120,7 +120,7 @@ export function ShareSnapshotMutationDialog({
           <div className="space-y-4">
             <div className="flex gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
-              <span>
+              <span className="min-w-0 wrap-anywhere">
                 This operation cannot be undone. Type{" "}
                 <strong>{confirmationName}</strong> to confirm.
               </span>
