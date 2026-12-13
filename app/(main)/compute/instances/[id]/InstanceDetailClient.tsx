@@ -11,6 +11,7 @@ import { ActionLog } from "@/components/Instance/ActionLog";
 import { Console } from "@/components/Instance/Console";
 import { ConsoleLog } from "@/components/Instance/ConsoleLog";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
+import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { InstanceDetailActions } from "@/components/Instance/InstanceDetailActions";
 import { InstanceFloatingIps } from "@/components/Instance/InstanceFloatingIps";
 import {
@@ -53,6 +54,8 @@ interface InstanceDetailClientProps {
 }
 
 const tabContentClass = "mt-4";
+const tabTriggerClass =
+  "min-w-0 flex-auto px-1 text-center whitespace-normal wrap-anywhere sm:flex-1";
 
 export function InstanceDetailClient({
   serverId,
@@ -132,13 +135,16 @@ export function InstanceDetailClient({
         id={String(server.id)}
         name={server.name || "Unnamed instance"}
       />
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-2">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-2xl font-semibold wrap-anywhere">
+            {server.name || "Unnamed instance"}
+          </h1>
+          <ResourceDetailId id={server.id} label="Copy instance ID" />
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-2xl font-semibold">{server.name}</h1>
             {transitioning || pendingTarget ? (
               <ProgressStatusBadge
-                className="text-sm"
+                className="max-w-full whitespace-normal text-left"
                 label={
                   (!transitioning ? pendingTarget?.label : undefined) ??
                   formatServerActivity(server.status, taskState)
@@ -146,7 +152,10 @@ export function InstanceDetailClient({
                 title={`Nova status: ${statusLabel}`}
               />
             ) : (
-              <Badge variant={serverStatusBadgeVariant(server.status)}>
+              <Badge
+                className="max-w-full whitespace-normal text-left"
+                variant={serverStatusBadgeVariant(server.status)}
+              >
                 {statusLabel}
               </Badge>
             )}
@@ -165,52 +174,44 @@ export function InstanceDetailClient({
               <Badge variant="outline">{server.progress}%</Badge>
             ) : null}
           </div>
-          <p className="truncate font-mono text-sm text-muted-foreground">
-            {server.id}
-          </p>
+          {server.description ? (
+            <p className="text-sm text-muted-foreground wrap-anywhere">
+              {server.description}
+            </p>
+          ) : null}
         </div>
-        <InstanceDetailActions
-          server={server}
-          projectId={projectId}
-          regionId={regionId}
-          lifecycleReadbackPending={Boolean(pendingTarget)}
-          onLifecycleActionAccepted={trackAcceptedAction}
-        />
+        <div className="min-w-0 xl:max-w-[55%] xl:shrink-0">
+          <InstanceDetailActions
+            server={server}
+            projectId={projectId}
+            regionId={regionId}
+            lifecycleReadbackPending={Boolean(pendingTarget)}
+            onLifecycleActionAccepted={trackAcceptedAction}
+          />
+        </div>
       </div>
       <Tabs
         value={selectedTab}
         onValueChange={handleTabChange}
         className="w-full"
       >
-        <TabsList className="flex w-full justify-start overflow-x-auto overflow-y-hidden">
-          <TabsTrigger
-            className="min-w-28 flex-1 whitespace-nowrap"
-            value="overview"
-          >
+        <TabsList
+          aria-label="Instance details"
+          className="flex h-auto w-full flex-wrap gap-1 sm:flex-nowrap"
+        >
+          <TabsTrigger className={tabTriggerClass} value="overview">
             Overview
           </TabsTrigger>
-          <TabsTrigger
-            className="min-w-28 flex-1 whitespace-nowrap"
-            value="interfaces"
-          >
+          <TabsTrigger className={tabTriggerClass} value="interfaces">
             Networking
           </TabsTrigger>
-          <TabsTrigger
-            className="min-w-28 flex-1 whitespace-nowrap"
-            value="console"
-          >
+          <TabsTrigger className={tabTriggerClass} value="console">
             Console
           </TabsTrigger>
-          <TabsTrigger
-            className="min-w-28 flex-1 whitespace-nowrap"
-            value="log"
-          >
+          <TabsTrigger className={tabTriggerClass} value="log">
             System log
           </TabsTrigger>
-          <TabsTrigger
-            className="min-w-28 flex-1 whitespace-nowrap"
-            value="action-log"
-          >
+          <TabsTrigger className={tabTriggerClass} value="action-log">
             Activity
           </TabsTrigger>
         </TabsList>

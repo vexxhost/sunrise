@@ -1,29 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
-import { formatDistanceToNow, parseISO } from "date-fns";
 import bytes from "bytes";
 import type { ReactNode } from "react";
-import {
-  Cpu,
-  HardDrive,
-  MapPin,
-  Network,
-  type LucideIcon,
-} from "lucide-react";
 
 import SecurityGroupListByNames from "@/components/Instance/GroupList";
 import { InstanceFault } from "@/components/Instance/InstanceFault";
-import { InstanceInfo } from "@/components/Instance/InstanceInfo";
+import {
+  InstanceDiagnostics,
+  InstanceInfo,
+} from "@/components/Instance/InstanceInfo";
 import { ServerIPAddresses } from "@/components/Instance/IpAddressList";
 import VolumeInfo from "@/components/Instance/VolumeInfo";
-import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
+import {
+  formatUtcTimestamp,
+  normalizeOpenStackTimestamp,
+} from "@/lib/openstack/time";
 import type { AddressItem, Server } from "@/types/openstack";
 import type { ResolvedServerFlavor } from "@/lib/openstack/server-flavor";
 import { ResourceLink } from "@/components/resources/ResourceLink";
+import {
+  ResourceDetailFact,
+  ResourceDetailSummary,
+} from "@/components/resources/ResourceDetailSections";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { imageQueryOptions } from "@/hooks/queries/useImages";
 import { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
-import { cn } from "@/lib/utils";
 
 interface InstanceOverviewProps {
   projectId?: string;
@@ -33,55 +34,12 @@ interface InstanceOverviewProps {
   attachmentPolicySupport: OpenStackFeatureSupport;
 }
 
-interface SummaryItemProps {
-  icon: LucideIcon;
-  label: string;
-  value: ReactNode;
-  detail: ReactNode;
-}
-
-function SummaryItem({ icon: Icon, label, value, detail }: SummaryItemProps) {
-  return (
-    <div className="min-w-0 bg-background p-4">
-      <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-        <Icon className="size-4" />
-        {label}
-      </div>
-      <div className="mt-2 truncate text-base font-semibold">{value}</div>
-      <p
-        className={cn(
-          "mt-1 text-xs text-muted-foreground",
-          typeof detail === "string" ? "truncate" : "[overflow-wrap:anywhere]",
-        )}
-        title={typeof detail === "string" ? detail : undefined}
-      >
-        {detail}
-      </p>
-    </div>
-  );
-}
-
-function flattenAddresses(server: Server): AddressItem[] {
-  return Object.values(server.addresses).flat();
-}
-
-function primaryAddress(server: Server) {
-  const addresses = flattenAddresses(server);
+function primaryAddress(addresses: AddressItem[]) {
   return (
     addresses.find((address) => address["OS-EXT-IPS:type"] === "floating") ??
     addresses.find((address) => address.version === 4) ??
     addresses[0]
   );
-}
-
-function instanceAge(server: Server) {
-  try {
-    return formatDistanceToNow(
-      parseISO(normalizeOpenStackTimestamp(server.created)),
-    );
-  } catch {
-    return "Unknown age";
-  }
 }
 
 export function InstanceOverview({
@@ -91,8 +49,8 @@ export function InstanceOverview({
   flavor: resolvedFlavor,
   attachmentPolicySupport,
 }: InstanceOverviewProps) {
-  const addresses = flattenAddresses(server);
-  const address = primaryAddress(server);
+  const addresses = Object.values(server.addresses).flat();
+  const address = primaryAddress(addresses);
   const storage = useInstanceVolumeReads(server, regionId, projectId);
   const volumeCount = storage.volumeReads.length;
   const flavor = server.flavor;
@@ -159,58 +117,60 @@ export function InstanceOverview({
     <div className="space-y-6">
       <InstanceFault server={server} />
 
-      <section aria-labelledby="instance-summary-title">
-        <h2 id="instance-summary-title" className="sr-only">
-          Instance at a glance
-        </h2>
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border bg-border xl:grid-cols-4">
-          <SummaryItem
-            icon={Cpu}
-            label="Compute"
-            value={
-              resolvedFlavor.id ? (
-                <ResourceLink
-                  href={`/compute/instance-flavors/${encodeURIComponent(resolvedFlavor.id)}`}
-                >
-                  {resolvedFlavor.name}
-                </ResourceLink>
-              ) : (
-                resolvedFlavor.name
-              )
+      <ResourceDetailSummary>
+        <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <ResourceDetailFact
+            label="Flavor"
+            detail={
+              flavor
+                ? `${flavor.vcpus} vCPU · ${bytes(flavor.ram * 1024 * 1024, { unitSeparator: " " })} RAM`
+                : undefined
             }
-            detail={`${flavor.vcpus} vCPU · ${bytes(flavor.ram * 1024 * 1024, { unitSeparator: " " })} RAM`}
-          />
-          <SummaryItem
-            icon={Network}
+          >
+            {resolvedFlavor.id ? (
+              <ResourceLink
+                href={`/compute/instance-flavors/${encodeURIComponent(resolvedFlavor.id)}`}
+              >
+                {resolvedFlavor.name}
+              </ResourceLink>
+            ) : (
+              resolvedFlavor.name
+            )}
+          </ResourceDetailFact>
+          <ResourceDetailFact
             label="Primary address"
-            value={address?.addr || "No address"}
-            detail={`${addresses.length} ${addresses.length === 1 ? "address" : "addresses"} attached`}
-          />
-          <SummaryItem
-            icon={HardDrive}
-            label="Boot source"
-            value={bootSource}
-            detail={bootDetail}
-          />
-          <SummaryItem
-            icon={MapPin}
-            label="Placement"
-            value={server["OS-EXT-AZ:availability_zone"] || "Not reported"}
-            detail={`Created ${instanceAge(server)} ago`}
-          />
-        </div>
-      </section>
+            detail={
+              address
+                ? `${addresses.length} ${addresses.length === 1 ? "address" : "addresses"}`
+                : undefined
+            }
+          >
+            {address ? (
+              <span className="font-mono text-xs">{address.addr}</span>
+            ) : (
+              "No address"
+            )}
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Boot source" detail={bootDetail}>
+            {bootSource}
+          </ResourceDetailFact>
+          <ResourceDetailFact
+            label="Availability zone"
+            detail={
+              server.created ? (
+                <time dateTime={normalizeOpenStackTimestamp(server.created)}>
+                  Created {formatUtcTimestamp(server.created)}
+                </time>
+              ) : undefined
+            }
+          >
+            {server["OS-EXT-AZ:availability_zone"] || "Not reported"}
+          </ResourceDetailFact>
+        </dl>
+      </ResourceDetailSummary>
 
       <div className="grid gap-6 xl:grid-cols-2">
-        <div className="space-y-6">
-          <InstanceInfo
-            server={server}
-            regionId={regionId}
-            projectId={projectId}
-          />
-          <ServerIPAddresses server={server} />
-        </div>
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <VolumeInfo
             server={server}
             regionId={regionId}
@@ -219,6 +179,14 @@ export function InstanceOverview({
             bootImage={bootImage}
             storage={storage}
           />
+          <InstanceInfo
+            server={server}
+            regionId={regionId}
+            projectId={projectId}
+          />
+        </div>
+        <div className="min-w-0 space-y-6">
+          <ServerIPAddresses server={server} />
           <SecurityGroupListByNames
             server={server}
             regionId={regionId}
@@ -226,6 +194,7 @@ export function InstanceOverview({
           />
         </div>
       </div>
+      <InstanceDiagnostics server={server} />
     </div>
   );
 }

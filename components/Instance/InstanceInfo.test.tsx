@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { InstanceInfo } from "@/components/Instance/InstanceInfo";
+import {
+  InstanceDiagnostics,
+  InstanceInfo,
+} from "@/components/Instance/InstanceInfo";
 import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import {
@@ -40,6 +43,27 @@ function server(overrides: Partial<Server> = {}) {
 }
 
 describe("instance information", () => {
+  it("shows metadata and copyable project ID only in the collapsed diagnostics", () => {
+    const instance = server({
+      metadata: { deployment: "blue", optional: "" },
+      "OS-EXT-STS:task_state": "spawning",
+    });
+    expect(
+      renderToStaticMarkup(<InstanceInfo server={instance} />),
+    ).not.toContain("deployment");
+
+    const markup = renderToStaticMarkup(
+      <InstanceDiagnostics server={instance} />,
+    );
+    expect(markup).toMatch(/<details class="group border-y"><summary/);
+    expect(markup).toContain('aria-label="Copy project ID"');
+    expect(markup).toContain("Spawning");
+    expect(markup).toContain(">deployment<");
+    expect(markup).toContain(">blue<");
+    expect(markup).toContain(">optional<");
+    expect(markup).toContain("Empty value");
+  });
+
   it.each([
     ["east", "east"],
     [null, "Not pinned"],
