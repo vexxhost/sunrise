@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { DataTableHeader } from "@/components/DataTable/Header";
 import {
   AllocateFloatingIpAction,
@@ -1053,6 +1054,15 @@ export function FloatingIpsTableClient({
   );
 }
 
+const securityGroupName = (group: SecurityGroup) => group.name.trim() || group.id;
+
+const compactSecurityGroupLayout: CompactTableLayout<SecurityGroup> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "rules", label: "Rules", widthClassName: "w-20" },
+  getRowLabel: securityGroupName,
+  fullWidthDetails: ["description", "tags"],
+};
+
 export function SecurityGroupsTableClient({
   projectId,
   regionId,
@@ -1076,7 +1086,7 @@ export function SecurityGroupsTableClient({
         cell: ({ row }) => (
           <ResourceNameCell
             href={resourceDetailHref("security-group", row.original.id)}
-            value={row.original.name.trim() || row.original.id}
+            value={securityGroupName(row.original)}
           />
         ),
         meta: { fieldType: "string", visible: true },
@@ -1151,11 +1161,13 @@ export function SecurityGroupsTableClient({
           />
         }
         columns={columns}
+        compactLayout={compactSecurityGroupLayout}
         data={groups.data}
         emptyIcon={ShieldCheck}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
+        getRowId={(group) => group.id}
         isRefetching={groups.isRefetching}
         refetch={() => {
           void groups.refetch();
