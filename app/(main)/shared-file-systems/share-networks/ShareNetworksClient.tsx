@@ -6,24 +6,35 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Pencil, Share2, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { ShareNetworkDeleteDialog } from "@/components/SharedFileSystem/ShareNetworkLifecycleDialogs";
 import { ShareNetworkMutationDialog } from "@/components/SharedFileSystem/ShareNetworkMutationDialog";
 import { shareNetworksQueryOptions } from "@/hooks/queries/useManila";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaShareNetwork } from "@/types/openstack";
 
 type ShareNetworkAction = "edit" | "delete";
+
+const networkName = (network: ManilaShareNetwork) =>
+  network.name || "Unnamed share network";
+
+const compactLayout: CompactTableLayout<ManilaShareNetwork> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "subnets", label: "Subnets", widthClassName: "w-24" },
+  getRowLabel: networkName,
+  fullWidthDetails: ["description"],
+};
 
 const columns: ColumnDef<ManilaShareNetwork>[] = [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <ResourceLink
-        href={`/shared-file-systems/share-networks/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed share network"}
-      </ResourceLink>
+      <ResourceNameCell
+        href={resourceDetailHref("share-network", row.original.id)}
+        value={networkName(row.original)}
+      />
     ),
     meta: { fieldType: "string", visible: true },
   },
@@ -115,6 +126,7 @@ export function ShareNetworksClient({
     <>
       <DataTable
         columns={columns}
+        compactLayout={compactLayout}
         data={data}
         emptyIcon={Share2}
         getRowId={(network) => network.id}

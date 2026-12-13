@@ -6,13 +6,15 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Pencil, ShieldCheck, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
   SecurityServiceMutationDialog,
   type SecurityServiceMutationKind,
 } from "@/components/SharedFileSystem/SecurityServiceMutationDialog";
 import { Badge } from "@/components/ui/badge";
 import { securityServicesQueryOptions } from "@/hooks/queries/useManila";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaSecurityService } from "@/types/openstack";
 
 function typeLabel(type: ManilaSecurityService["type"]) {
@@ -23,17 +25,26 @@ function typeLabel(type: ManilaSecurityService["type"]) {
       : "LDAP";
 }
 
+const serviceName = (service: ManilaSecurityService) =>
+  service.name || "Unnamed security service";
+
+const compactLayout: CompactTableLayout<ManilaSecurityService> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: serviceName,
+  fullWidthDetails: ["server"],
+};
+
 const columns: ColumnDef<ManilaSecurityService>[] = [
   {
     accessorKey: "name",
     header: "Name",
     enableHiding: false,
     cell: ({ row }) => (
-      <ResourceLink
-        href={`/shared-file-systems/security-services/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed security service"}
-      </ResourceLink>
+      <ResourceNameCell
+        href={resourceDetailHref("security-service", row.original.id)}
+        value={serviceName(row.original)}
+      />
     ),
     meta: { fieldType: "string", visible: true },
   },
@@ -52,7 +63,11 @@ const columns: ColumnDef<ManilaSecurityService>[] = [
     accessorKey: "type",
     header: "Type",
     cell: ({ row }) => typeLabel(row.original.type),
-    meta: { fieldType: "string", visible: true },
+    meta: {
+      fieldType: "string",
+      visible: true,
+      filterValue: (service) => [typeLabel(service.type), service.type],
+    },
   },
   {
     accessorKey: "status",
@@ -60,6 +75,7 @@ const columns: ColumnDef<ManilaSecurityService>[] = [
     cell: ({ row }) => (
       <Badge
         variant={row.original.status === "active" ? "secondary" : "outline"}
+        className="max-w-full whitespace-normal text-left wrap-anywhere"
       >
         {row.original.status || "Unknown"}
       </Badge>
@@ -139,6 +155,7 @@ export function SecurityServicesClient({
     <>
       <DataTable
         columns={columns}
+        compactLayout={compactLayout}
         data={data}
         emptyIcon={ShieldCheck}
         getRowId={(service) => service.id}

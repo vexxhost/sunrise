@@ -521,7 +521,10 @@ export function ShareNetworkDeleteDialog({
       variant="destructive"
     >
       <div className="space-y-2">
-        <Label htmlFor="delete-share-network-confirmation">
+        <Label
+          className="wrap-anywhere"
+          htmlFor="delete-share-network-confirmation"
+        >
           Type <span className="font-mono">{confirmationName}</span> to confirm
         </Label>
         <Input
