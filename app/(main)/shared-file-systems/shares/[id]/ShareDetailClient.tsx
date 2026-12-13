@@ -12,7 +12,7 @@ import { Archive, Plus, Scaling, ShieldMinus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
@@ -56,7 +56,6 @@ import {
   isShareAccessRulesSyncing,
   isShareAccessRuleTransitioning,
   isShareTransitioning,
-  shareStatusVariant,
 } from "@/lib/openstack/manila-lifecycle";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { normalizeMutationProjectId } from "@/lib/mutations";
@@ -314,13 +313,7 @@ export function ShareDetailClient({
             {emptyToDash(share.description)}
           </DetailField>
           <DetailField label="Status">
-            {isShareTransitioning(share) ? (
-              <ProgressStatusBadge label={formatManilaStatus(share.status)} />
-            ) : (
-              <Badge variant={shareStatusVariant(share.status)}>
-                {formatManilaStatus(share.status)}
-              </Badge>
-            )}
+            <ShareStatusBadge status={share.status} inProgress={isShareTransitioning(share)} />
           </DetailField>
           <DetailField label="Progress">
             {emptyToDash(share.progress)}
