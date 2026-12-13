@@ -1,5 +1,7 @@
 import "server-only";
 
+import { z } from "zod";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import { magnumDetailApiVersion } from "@/lib/openstack/capabilities-server";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { getSession } from "@/lib/session";
@@ -194,6 +196,53 @@ export async function getCluster(
 
   if (!cluster) throw new Error(`Cluster ${uuid} not found`);
   return cluster;
+}
+
+const deletionDetail = z.object({
+  uuid: z.uuid().toLowerCase(),
+  project_id: z.string().min(1),
+  status: z.string().nullish(),
+});
+const clusterInventoryPage = z.object({
+  clusters: z.array(z.object({ uuid: z.uuid().toLowerCase() })),
+  next: z.string().min(1).nullish(),
+});
+
+export async function getOwnedClusterDeletionDetail(
+  id: string,
+  regionId: string,
+  projectId: string,
+) {
+  const parsed = deletionDetail.safeParse(await getCluster(id, regionId));
+  if (!parsed.success || parsed.data.uuid !== id ||
+      normalizeMutationProjectId(parsed.data.project_id) !== normalizeMutationProjectId(projectId)) {
+    return null;
+  }
+  return parsed.data;
+}
+
+export async function confirmClusterAbsent(id: string, regionId: string) {
+  const apiVersion = await magnumDetailApiVersion(regionId);
+  const markers = new Set<string>();
+  const query = new URLSearchParams({ limit: "100", sort_key: "id", sort_dir: "asc" });
+  for (let page = 0; page < 100; page++) {
+    const result = await magnumGet<unknown>(
+      `/clusters?${query}`,
+      regionId,
+      "throw",
+      undefined,
+      apiVersion,
+    );
+    const parsed = clusterInventoryPage.safeParse(result);
+    if (!parsed.success || parsed.data.clusters.some(({ uuid }) => uuid === id)) return false;
+    if (!parsed.data.next) return true;
+    // Rebuild the cursor against the catalog endpoint. Never follow a service-provided URL.
+    const marker = parsed.data.clusters.at(-1)?.uuid;
+    if (!marker || markers.has(marker)) return false;
+    markers.add(marker);
+    query.set("marker", marker);
+  }
+  return false;
 }
 
 export async function listClusterNodeGroups(

@@ -1,11 +1,11 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Activity } from "lucide-react";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Badge } from "@/components/ui/badge";
 import { DataTable } from "@/components/DataTable";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -182,9 +182,10 @@ function clusterColumns(
 }
 
 export function ClustersClient({ regionId, projectId }: ClustersClientProps) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const deletingClusterId = searchParams.get("deleting");
+  const { messages } = useOperations();
+  const pendingDeletion = messages.some(
+    (message) => message.kind === "magnum-cluster-delete" && message.state === "pending",
+  );
   const {
     data: clusters,
     isRefetching,
@@ -193,10 +194,6 @@ export function ClustersClient({ regionId, projectId }: ClustersClientProps) {
     ...clustersQueryOptions(regionId, projectId),
     refetchInterval: ({ state }) => {
       const current = Array.isArray(state.data) ? state.data : [];
-      const pendingDeletion = Boolean(
-        deletingClusterId &&
-        current.some((cluster) => cluster.uuid === deletingClusterId),
-      );
       return pendingDeletion ||
         current.some((cluster) => cluster.status.endsWith("_IN_PROGRESS"))
         ? 5_000
@@ -213,35 +210,12 @@ export function ClustersClient({ regionId, projectId }: ClustersClientProps) {
     return new Map(templates.map((template) => [template.uuid, template]));
   }, [templates]);
 
-  useEffect(() => {
-    if (
-      deletingClusterId &&
-      !clusters.some((cluster) => cluster.uuid === deletingClusterId)
-    ) {
-      router.replace("/kubernetes/clusters", { scroll: false });
-    }
-  }, [clusters, deletingClusterId, router]);
-
-  const clustersWithPendingDeletion = useMemo(
-    () =>
-      clusters.map((cluster) =>
-        cluster.uuid === deletingClusterId
-          ? {
-              ...cluster,
-              status: "DELETE_IN_PROGRESS",
-              status_reason: "Magnum accepted the cluster deletion request.",
-            }
-          : cluster,
-      ),
-    [clusters, deletingClusterId],
-  );
-
   const kubernetesClusters = useMemo(
     () =>
-      clustersWithPendingDeletion.filter((cluster) =>
+      clusters.filter((cluster) =>
         isKubernetesCluster(cluster, templatesById),
       ),
-    [clustersWithPendingDeletion, templatesById],
+    [clusters, templatesById],
   );
 
   const columns = useMemo(() => clusterColumns(templatesById), [templatesById]);

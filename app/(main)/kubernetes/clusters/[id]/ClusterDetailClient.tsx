@@ -929,11 +929,7 @@ export function ClusterDetailClient({
           <ClusterLifecycleActions
             cluster={clusterWithTemplate}
             nodeGroups={nodeGroups}
-            onDeleted={() =>
-              router.replace(
-                `/kubernetes/clusters?deleting=${encodeURIComponent(cluster.uuid)}`,
-              )
-            }
+            onDeleted={() => router.replace("/kubernetes/clusters")}
             onMutationAccepted={async () => {
               await Promise.all([refetchCluster(), refetchNodeGroups()]);
             }}
