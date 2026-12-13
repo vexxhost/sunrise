@@ -41,11 +41,11 @@ import {
 } from "@/components/ui/select";
 import { getClusterCertificateAction } from "@/lib/openstack/magnum";
 import {
-  resizeClusterAction,
   signClusterCertificateAction,
   updateClusterNodeGroupAction,
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
+import { useMagnumNodeGroupResize } from "./useMagnumNodeGroupResize";
 import type { MutationResult } from "@/lib/mutations";
 import type { MagnumClusterDeleteReceipt } from "@/lib/openstack/magnum-delete.server";
 import {
@@ -117,6 +117,7 @@ export function ClusterLifecycleActions({
 }: ClusterLifecycleActionsProps) {
   const queryClient = useQueryClient();
   const { messages, registerOperation } = useOperations();
+  const resizeNodeGroup = useMagnumNodeGroupResize();
   const [dialog, setDialog] = useState<ClusterDialog>(null);
   const [error, setError] = useState<string | null>(null);
   const [nodeGroupName, setNodeGroupName] = useState(
@@ -134,7 +135,9 @@ export function ClusterLifecycleActions({
   const selectedNodeGroup = nodeGroups.find(
     (nodeGroup) => nodeGroup.name === nodeGroupName,
   );
-  const autoScalingEnabled = labelEnabled(cluster.labels?.auto_scaling_enabled);
+  const autoScalingEnabled = labelEnabled(
+    cluster.labels?.auto_scaling_enabled ?? cluster.cluster_template?.labels?.auto_scaling_enabled,
+  );
   const selectedUsesAutoscaler =
     autoScalingEnabled && selectedNodeGroup?.role !== "master";
   const upgradeTemplates = useMemo(() => {
@@ -161,6 +164,11 @@ export function ClusterLifecycleActions({
   const upgradePending = messages.some((message) =>
     message.kind === "magnum-cluster-upgrade" && message.state === "pending" &&
     message.resourceId === cluster.uuid.toLowerCase(),
+  );
+  const selectedGroupPending = messages.some((message) =>
+    (message.kind === "magnum-node-group-resize" || message.kind === "magnum-node-group-delete") &&
+    message.clusterId === cluster.uuid.toLowerCase() && message.state === "pending" &&
+    message.resourceId === selectedNodeGroup?.uuid.toLowerCase(),
   );
   const scopeReady = Boolean(projectId && regionId);
   const ready = scopeReady && !transitioning;
@@ -202,7 +210,7 @@ export function ClusterLifecycleActions({
   };
 
   const scale = () => {
-    if (!projectId || !regionId || !selectedNodeGroup) return;
+    if (!projectId || !regionId || !selectedNodeGroup || isPending || selectedGroupPending) return;
     startTransition(async () => {
       setError(null);
       const result = selectedUsesAutoscaler
@@ -215,14 +223,7 @@ export function ClusterLifecycleActions({
               maxNodeCount: Number(maxNodeCount),
             },
           )
-        : await resizeClusterAction({ projectId, regionId }, cluster.uuid, {
-            autoScalingEnabled,
-            nodeGroup: selectedNodeGroup.name,
-            nodeCount: Number(nodeCount),
-            role: selectedNodeGroup.role,
-            minNodeCount: selectedNodeGroup.min_node_count,
-            maxNodeCount: selectedNodeGroup.max_node_count,
-          });
+        : await resizeNodeGroup({ projectId, regionId }, cluster.uuid, selectedNodeGroup, Number(nodeCount));
       if (!result.ok) {
         setError(result.error.message);
         return;
@@ -570,13 +571,14 @@ export function ClusterLifecycleActions({
               Cancel
             </Button>
             <Button
+              loading={isPending}
               disabled={
-                isPending ||
+                selectedGroupPending ||
                 (selectedUsesAutoscaler
                   ? !minNodeCount ||
                     !maxNodeCount ||
                     Number(minNodeCount) > Number(maxNodeCount)
-                  : !nodeCount)
+                  : !nodeCount || Number(nodeCount) === selectedNodeGroup?.node_count)
               }
               onClick={scale}
               type="button"

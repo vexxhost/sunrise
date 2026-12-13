@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   getClusterNodeGroupAction: vi.fn(),
   guardMutationContext: vi.fn(),
   getOwnedClusterStatus: vi.fn(),
-  getOwnedNodeGroupDeletionDetail: vi.fn(),
+  getOwnedNodeGroupStatus: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -20,7 +20,7 @@ vi.mock("@/lib/mutation-context", () => ({
 }));
 vi.mock("@/lib/openstack/magnum-server", () => ({
   getOwnedClusterStatus: mocks.getOwnedClusterStatus,
-  getOwnedNodeGroupDeletionDetail: mocks.getOwnedNodeGroupDeletionDetail,
+  getOwnedNodeGroupStatus: mocks.getOwnedNodeGroupStatus,
 }));
 vi.mock("@/lib/deployment-config", () => ({
   getServicePolicy: () => ({ disabledServices: [], disabledServicesByRegion: {} }),
@@ -459,75 +459,82 @@ describe("Magnum cluster lifecycle mutations", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
-  it("resizes the selected worker node group within its bounds", async () => {
-    await resizeClusterAction(scope, "cluster-a", {
-      autoScalingEnabled: false,
-      nodeGroup: "workers-a",
-      nodeCount: 4,
-      role: "worker",
-      minNodeCount: 1,
-      maxNodeCount: 6,
+  describe("manual node-group resize", () => {
+    const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
+    const nodeGroupId = "3e1cbb0f-6aea-4a7d-a09b-bcdf74ee8b7b";
+    const cluster = { autoScalingEnabled: false, status: "UPDATE_COMPLETE" };
+    const group = { role: "worker", nodeCount: 2, minNodeCount: 0, maxNodeCount: 6, status: "UPDATE_COMPLETE" };
+
+    beforeEach(() => {
+      mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+      mocks.getOwnedClusterStatus.mockResolvedValue(cluster);
+      mocks.getOwnedNodeGroupStatus.mockResolvedValue(group);
     });
 
-    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: "/clusters/cluster-a/actions/resize",
-        body: { node_count: 4, nodegroup: "workers-a" },
-      }),
-    );
-  });
-
-  it("shrinks a worker node group to zero when its minimum allows it", async () => {
-    await resizeClusterAction(scope, "cluster-a", {
-      autoScalingEnabled: false,
-      nodeGroup: "workers-a",
-      nodeCount: 0,
-      role: "worker",
-      minNodeCount: 0,
-      maxNodeCount: 6,
+    it.each([4, 0])("uses the verified worker UUID and records HTTP 202 for a target of %i nodes", async (nodeCount) => {
+      await resizeClusterAction(scope, clusterId.toUpperCase(), { nodeGroupId: nodeGroupId.toUpperCase(), nodeCount });
+      expect(mocks.getOwnedClusterStatus).toHaveBeenCalledExactlyOnceWith(clusterId, scope.regionId, scope.projectId);
+      expect(mocks.getOwnedNodeGroupStatus).toHaveBeenCalledExactlyOnceWith(
+        clusterId, nodeGroupId, scope.regionId, scope.projectId,
+      );
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        path: `/clusters/${clusterId}/actions/resize`,
+        body: { node_count: nodeCount, nodegroup: nodeGroupId },
+      }));
+      const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+      expect(transform({ uuid: clusterId }, 202)).toEqual({
+        clusterId, nodeGroupId, previousNodeCount: group.nodeCount, nodeCount, canVerifyFailure: true,
+      });
+      expect(() => transform({ uuid: nodeGroupId }, 202)).toThrow("did not acknowledge");
+      expect(() => transform({ uuid: clusterId }, 200)).toThrow("did not acknowledge");
     });
 
-    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: "/clusters/cluster-a/actions/resize",
-        body: { node_count: 0, nodegroup: "workers-a" },
-      }),
-    );
-  });
-
-  it("rejects an even control-plane resize", async () => {
-    const result = await resizeClusterAction(scope, "cluster-a", {
-      autoScalingEnabled: false,
-      nodeGroup: "master",
-      nodeCount: 2,
-      role: "master",
+    it("allows an odd control-plane resize even if workers use autoscaling", async () => {
+      mocks.getOwnedClusterStatus.mockResolvedValueOnce({ ...cluster, autoScalingEnabled: true });
+      mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce({ ...group, role: "master", nodeCount: 1 });
+      await resizeClusterAction(scope, clusterId, { nodeGroupId, nodeCount: 3 });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        body: { node_count: 3, nodegroup: nodeGroupId },
+      }));
     });
 
-    expect(result).toMatchObject({
-      ok: false,
-      error: { code: "validation-failed" },
-    });
-    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
-  });
-
-  it("rejects direct worker resize when cluster autoscaling is enabled", async () => {
-    const result = await resizeClusterAction(scope, "cluster-a", {
-      autoScalingEnabled: true,
-      nodeGroup: "workers-a",
-      nodeCount: 4,
-      role: "worker",
-      minNodeCount: 1,
-      maxNodeCount: 6,
+    it.each([
+      [{ role: "master" }, 2, "odd number"],
+      [{ minNodeCount: 1 }, 0, "minimum of 1"],
+      [{ maxNodeCount: 3 }, 4, "maximum of 3"],
+      [{}, 2, "different from the current"],
+    ])("validates the requested count against fresh role, bounds and capacity (%j)", async (changes, nodeCount, message) => {
+      mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce({ ...group, ...changes });
+      await expect(resizeClusterAction(scope, clusterId, { nodeGroupId, nodeCount })).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: expect.stringContaining(message) },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     });
 
-    expect(result).toMatchObject({
-      ok: false,
-      error: {
-        code: "validation-failed",
-        message: expect.stringContaining("Cluster Autoscaler controls"),
-      },
+    it("does not submit a worker resize if Magnum reports autoscaling", async () => {
+      mocks.getOwnedClusterStatus.mockResolvedValueOnce({ ...cluster, autoScalingEnabled: true });
+      await expect(resizeClusterAction(scope, clusterId, { nodeGroupId, nodeCount: 4 })).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: expect.stringContaining("Cluster Autoscaler controls") },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     });
-    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+
+    it("does not inspect or resize children of a foreign or deleting cluster", async () => {
+      mocks.getOwnedClusterStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...cluster, status: "DELETE_IN_PROGRESS" });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(resizeClusterAction(scope, clusterId, { nodeGroupId, nodeCount: 4 }))
+          .resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+      }
+      expect(mocks.getOwnedNodeGroupStatus).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("will not attribute an old failure to a newly accepted retry", async () => {
+      mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce({ ...group, status: "UPDATE_FAILED" });
+      await resizeClusterAction(scope, clusterId, { nodeGroupId, nodeCount: 4 });
+      const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+      expect(transform({ uuid: clusterId }, 202)).toMatchObject({ canVerifyFailure: false });
+    });
   });
 
   it("upgrades the whole cluster without a node-group selector", async () => {
@@ -828,14 +835,14 @@ describe("Magnum node-group deletion submission", () => {
     vi.clearAllMocks();
     mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
     mocks.getOwnedClusterStatus.mockResolvedValue({ status: "CREATE_COMPLETE" });
-    mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValue({
+    mocks.getOwnedNodeGroupStatus.mockResolvedValue({
       is_default: false, role: "worker", status: "CREATE_COMPLETE",
     });
   });
 
   it.each([{ is_default: true }, { is_default: undefined }, { is_default: false, role: "master" }])(
     "does not delete a protected or unverified group (%j)", async (group) => {
-      mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce(group);
+      mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce(group);
       await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({
         ok: false, error: { code: "validation-failed" },
       });
@@ -846,12 +853,12 @@ describe("Magnum node-group deletion submission", () => {
   it.each([null, { status: "DELETE_IN_PROGRESS" }])("does not read children of an unverified parent (%j)", async (parent) => {
     mocks.getOwnedClusterStatus.mockResolvedValueOnce(parent);
     await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({ ok: false });
-    expect(mocks.getOwnedNodeGroupDeletionDetail).not.toHaveBeenCalled();
+    expect(mocks.getOwnedNodeGroupStatus).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("does not mutate when detail does not match the selected group", async () => {
-    mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce(null);
+    mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce(null);
     await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({
       ok: false, error: { code: "not-found" },
     });
@@ -860,14 +867,14 @@ describe("Magnum node-group deletion submission", () => {
 
   it.each([["CREATE_COMPLETE", true], ["DELETE_FAILED", false]])(
     "requires the exact 204 acceptance and sets the failure guard from %s", async (status, canVerifyFailure) => {
-      mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce({
+      mocks.getOwnedNodeGroupStatus.mockResolvedValueOnce({
         is_default: false, role: "worker", status,
       });
       await deleteClusterNodeGroupAction(scope, clusterId.toUpperCase(), nodeGroupId.toUpperCase());
       expect(mocks.getOwnedClusterStatus).toHaveBeenCalledExactlyOnceWith(
         clusterId, scope.regionId, scope.projectId,
       );
-      expect(mocks.getOwnedNodeGroupDeletionDetail).toHaveBeenCalledExactlyOnceWith(
+      expect(mocks.getOwnedNodeGroupStatus).toHaveBeenCalledExactlyOnceWith(
         clusterId, nodeGroupId, scope.regionId, scope.projectId,
       );
       expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

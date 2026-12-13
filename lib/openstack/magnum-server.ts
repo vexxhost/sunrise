@@ -203,12 +203,13 @@ const lifecycleDetail = z.object({
   project_id: z.string().min(1),
   status: z.string().trim().toUpperCase().nullish(),
 });
-const nodeGroupDeletionDetail = lifecycleDetail.extend({
+const nodeGroupLifecycleDetail = lifecycleDetail.extend({
   cluster_id: z.uuid().toLowerCase().nullish(),
   project_id: z.string().min(1).nullish(),
   is_default: z.boolean().optional(),
   role: z.string().trim().toLowerCase().nullish(),
 });
+const nodeCount = z.int().nonnegative();
 const inventoryItems = z.array(z.object({ uuid: z.uuid().toLowerCase() }));
 const inventoryCursor = z.object({ next: z.string().min(1).nullish() });
 const inventoryPages = {
@@ -229,9 +230,15 @@ export async function getOwnedClusterStatus(
       normalizeMutationProjectId(parsed.data.project_id) !== normalizeMutationProjectId(projectId)) {
     return null;
   }
+  const scaling = z.union([z.string(), z.boolean(), z.number()]).safeParse(
+    cluster.labels?.auto_scaling_enabled ?? cluster.cluster_template?.labels?.auto_scaling_enabled,
+  ).data;
   return {
     ...parsed.data,
     templateId: z.uuid().toLowerCase().safeParse(cluster.cluster_template_id).data,
+    autoScalingEnabled: ["1", "true", "yes", "on", "t", "y"].includes(
+      String(scaling ?? "").trim().toLowerCase(),
+    ),
   };
 }
 
@@ -269,10 +276,11 @@ export function confirmNodeGroupAbsent(clusterId: string, id: string, regionId: 
   return confirmMagnumResourceAbsent(`/clusters/${clusterId}/nodegroups`, "nodegroups", id, regionId);
 }
 
-export async function getOwnedNodeGroupDeletionDetail(
+export async function getOwnedNodeGroupStatus(
   clusterId: string, nodeGroupId: string, regionId: string, projectId: string,
 ) {
-  const parsed = nodeGroupDeletionDetail.safeParse(await getClusterNodeGroup(clusterId, nodeGroupId, regionId));
+  const group = await getClusterNodeGroup(clusterId, nodeGroupId, regionId);
+  const parsed = nodeGroupLifecycleDetail.safeParse(group);
   if (!parsed.success || parsed.data.uuid !== nodeGroupId ||
       (parsed.data.cluster_id != null && parsed.data.cluster_id !== clusterId) ||
       (parsed.data.project_id != null &&
@@ -280,7 +288,12 @@ export async function getOwnedNodeGroupDeletionDetail(
     return null;
   }
   // The lookup itself is already scoped to a verified parent when older Magnum omits its fields.
-  return parsed.data;
+  return {
+    ...parsed.data,
+    nodeCount: nodeCount.safeParse(group.node_count).data,
+    minNodeCount: nodeCount.safeParse(group.min_node_count).data,
+    maxNodeCount: nodeCount.safeParse(group.max_node_count).data,
+  };
 }
 
 export async function listClusterNodeGroups(

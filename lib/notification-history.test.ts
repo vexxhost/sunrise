@@ -274,6 +274,30 @@ describe("notification history view", () => {
     expect(new URL(upgrade.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
   });
 
+  it("isolates pending resizes by parent and retargets completed links after confirmed removal", () => {
+    const target = { scope, name: "QA worker", resourceId: "worker-a", clusterId: "cluster-a" };
+    const resize = { ...target, kind: "magnum-node-group-resize", previousNodeCount: 2, canVerifyFailure: true } as const;
+    const first = createOperationMessage({ ...resize, nodeCount: 3 }, 1_000, 1);
+    const otherParent = createOperationMessage({ ...resize, clusterId: "cluster-b", nodeCount: 3 }, 1_000, 1);
+    const second = createOperationMessage({ ...resize, nodeCount: 4 }, 2_000, 2);
+    const history = addOperationMessage([first, otherParent], second);
+    expect(history[1]).toMatchObject({ state: "unverified", unread: false });
+    expect(history[2]).toBe(otherParent);
+    const settled = settleOperationMessage(history, second.key, "succeeded", 3_000);
+    expect(notificationHistoryRows(settled)[0].details).toMatchObject({
+      title: "Node group resized", href: "/kubernetes/clusters/cluster-a/node-groups/worker-a",
+    });
+
+    const deletion = createOperationMessage({ ...target, kind: "magnum-node-group-delete", canVerifyFailure: true }, 4_000, 3);
+    const deleted = settleOperationMessage([deletion, ...settled], deletion.key, "succeeded", 5_000);
+    const [receipt, old] = notificationHistoryRows(deleted);
+    expect(old.message).toMatchObject({ state: "succeeded", completedAt: 3_000 });
+    expect(old.details.deletedResource?.label).toBe("Node group removed");
+    expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(receipt.message.key);
+    expect(notificationHistoryRows(deleted.slice(1))[0].details.href).toBe("/kubernetes/clusters/cluster-a/node-groups");
+    expect(deleted.at(-1)).toBe(otherParent);
+  });
+
   it("falls back to the volume list when the deletion is dismissed or unavailable", () => {
     const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
     const wrongScope = createOperationMessage({ ...deletion, scope: { ...scope, regionId: "RegionTwo" } }, 6_000, 4);

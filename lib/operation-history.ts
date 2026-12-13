@@ -14,6 +14,7 @@ import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/li
 import { recordsetProvisioningTarget, recordsetZoneTarget } from "@/lib/openstack/designate-recordset-receipts";
 import { designateZoneDeletionName } from "@/lib/openstack/designate-zone-input";
 import { glanceDeletedImageIds } from "@/lib/openstack/glance-image-deletion";
+import { magnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import { magnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import {
   novaLaunchBatchSize,
@@ -107,6 +108,8 @@ const storedMessage = z.discriminatedUnion("kind", [
   }),
   message.extend({ kind: z.literal("magnum-cluster-upgrade"), ...magnumUpgradeTarget.shape })
     .refine(({ previousTemplateId, targetTemplateId }) => previousTemplateId !== targetTemplateId),
+  message.extend({ kind: z.literal("magnum-node-group-resize"), ...magnumResizeTarget.shape })
+    .refine(({ previousNodeCount, nodeCount }) => previousNodeCount !== nodeCount),
   message.extend({ kind: z.literal("barbican-order-create"), orderType: z.enum(["key", "asymmetric"]) }),
   message.extend({ kind: z.literal("barbican-order-delete"), state: z.literal("succeeded") }),
   message.extend({ kind: z.literal("volume-attachment-change"), requestId: novaRequestId, action: interfaceAction, serverId: uuid }),
