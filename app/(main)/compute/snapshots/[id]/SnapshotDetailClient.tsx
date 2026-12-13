@@ -8,16 +8,14 @@ import { Plus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
-import { Badge } from "@/components/ui/badge";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolumeLink";
+import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
 import {
   canDeleteSnapshot,
   isSnapshotTransitioning,
 } from "@/lib/openstack/storage-lifecycle";
-import { formatSnapshotStatus } from "@/lib/openstack/storage-status";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 
 interface SnapshotDetailClientProps {
   apiVersion: string;
@@ -104,25 +102,14 @@ export function SnapshotDetailClient({
           <DetailField label="ID" className="font-mono text-xs">{snapshot.id}</DetailField>
           <DetailField label="Description">{snapshot.description || "-"}</DetailField>
           <DetailField label="Status">
-            {isSnapshotTransitioning(snapshot) ? (
-              <ProgressStatusBadge label={formatSnapshotStatus(snapshot.status)} />
-            ) : (
-              <Badge variant={snapshot.status === "error" ? "destructive" : "secondary"}>
-                {formatSnapshotStatus(snapshot.status)}
-              </Badge>
-            )}
+            <SnapshotStatusBadge snapshot={snapshot} />
           </DetailField>
           <DetailField label="Progress">
             {snapshot["os-extended-snapshot-attributes:progress"] || "-"}
           </DetailField>
-          <DetailField label="Size">{snapshot.size} GB</DetailField>
-          <DetailField label="Volume">
-            <ResourceLink
-              href={`/compute/volumes/${encodeURIComponent(snapshot.volume_id)}`}
-              className="font-mono text-xs"
-            >
-              {snapshot.volume_id}
-            </ResourceLink>
+          <DetailField label="Size">{snapshot.size} GiB</DetailField>
+          <DetailField label="Source volume">
+            <SnapshotSourceVolumeLink volumeId={snapshot.volume_id} />
           </DetailField>
           <DetailField label="Created">{snapshot.created_at}</DetailField>
           <DetailField label="Updated">{snapshot.updated_at || "-"}</DetailField>

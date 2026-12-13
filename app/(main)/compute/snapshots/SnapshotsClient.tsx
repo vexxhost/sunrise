@@ -7,37 +7,44 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { Camera, Trash2 } from "lucide-react";
 import {
   snapshotQueryOptions,
   snapshotsQueryOptions,
 } from "@/hooks/queries/useVolumes";
-import { Badge } from "@/components/ui/badge";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
-import { Snapshot } from "@/types/openstack";
-import { ColumnDef } from "@tanstack/react-table";
+import type { Snapshot } from "@/types/openstack";
+import type { ColumnDef } from "@tanstack/react-table";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
+import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolumeLink";
+import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
 import {
   canDeleteSnapshot,
   isSnapshotTransitioning,
   mergeSnapshotUpdates,
 } from "@/lib/openstack/storage-lifecycle";
-import { formatSnapshotStatus } from "@/lib/openstack/storage-status";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
+
+const COMPACT_SNAPSHOT_LAYOUT: CompactTableLayout<Snapshot> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: (snapshot) => snapshot.name || "Unnamed snapshot",
+  fullWidthDetails: ["volume_id", "description"],
+};
 
 const columns: ColumnDef<Snapshot>[] = [
   {
     accessorKey: "name",
     header: "Name",
-    cell: ({ row }: { row: { original: Snapshot } }) => (
-      <ResourceLink
-        href={`/compute/snapshots/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed snapshot"}
-      </ResourceLink>
+    cell: ({ row }) => (
+      <ResourceNameCell
+        href={resourceDetailHref("instance-snapshot", row.original.id)}
+        value={row.original.name || "Unnamed snapshot"}
+      />
     ),
     meta: {
       fieldType: "string",
@@ -54,37 +61,21 @@ const columns: ColumnDef<Snapshot>[] = [
     },
   },
   {
-    accessorKey: "description",
-    header: "Description",
-    cell: ({ row }: { row: { original: Snapshot } }) =>
-      row.original.description || "-",
-    meta: {
-      fieldType: "string",
-      visible: true,
-    },
-  },
-  {
     accessorKey: "volume_id",
-    header: "Volume",
+    header: "Source volume",
     meta: {
       monospace: true,
       fieldType: "string",
       visible: true,
     },
-    cell: ({ row }: { row: { original: Snapshot } }) => (
-      <ResourceLink
-        href={`/compute/volumes/${encodeURIComponent(row.original.volume_id)}`}
-        className="font-mono text-xs"
-      >
-        {row.original.volume_id}
-      </ResourceLink>
+    cell: ({ row }) => (
+      <SnapshotSourceVolumeLink volumeId={row.original.volume_id} />
     ),
   },
   {
     accessorKey: "size",
     header: "Size",
-    cell: ({ row }: { row: { original: Snapshot } }) =>
-      row.original.size + " GB",
+    cell: ({ row }) => `${row.original.size} GiB`,
     meta: {
       fieldType: "number",
       visible: true,
@@ -93,34 +84,7 @@ const columns: ColumnDef<Snapshot>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }: { row: { original: Snapshot } }) => {
-      const status = formatSnapshotStatus(row.original.status);
-      const transitioning = isSnapshotTransitioning(row.original);
-      let variant: "default" | "secondary" | "destructive" | "outline";
-
-      // Determine the badge variant based on the status value
-      switch (status) {
-        case "Available":
-          variant = "secondary";
-          break;
-        case "Creating":
-          variant = "default";
-          break;
-        case "Deleting":
-        case "Error":
-          variant = "destructive";
-          break;
-        default:
-          variant = "outline";
-          break;
-      }
-
-      return transitioning ? (
-        <ProgressStatusBadge label={status} />
-      ) : (
-        <Badge variant={variant}>{status}</Badge>
-      );
-    },
+    cell: ({ row }) => <SnapshotStatusBadge snapshot={row.original} />,
     meta: {
       fieldType: "string",
       visible: true,
@@ -132,6 +96,15 @@ const columns: ColumnDef<Snapshot>[] = [
     meta: {
       fieldType: "date",
       dateDisplay: "age",
+      visible: true,
+    },
+  },
+  {
+    accessorKey: "description",
+    header: "Description",
+    cell: ({ row }) => row.original.description || "-",
+    meta: {
+      fieldType: "string",
       visible: true,
     },
   },
@@ -200,6 +173,7 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
   return (
     <>
       <DataTable
+        compactLayout={COMPACT_SNAPSHOT_LAYOUT}
         data={data}
         isRefetching={isRefetching}
         refetch={refetch}
