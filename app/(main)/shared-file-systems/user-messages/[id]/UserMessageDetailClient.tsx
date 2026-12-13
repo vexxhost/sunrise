@@ -7,18 +7,14 @@ import { Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { UserMessageDeleteDialog } from "@/components/SharedFileSystem/UserMessageDeleteDialog";
+import { UserMessageLevelBadge } from "@/components/SharedFileSystem/UserMessageLevelBadge";
 import {
   formatUserMessageResourceType,
   UserMessageResourceLink,
 } from "@/components/SharedFileSystem/UserMessageResourceLink";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { userMessageQueryOptions } from "@/hooks/queries/useManila";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-
-function messageLevelVariant(level: string) {
-  return level.toUpperCase() === "ERROR" ? "destructive" : "secondary";
-}
 
 export function UserMessageDetailClient({
   messageId,
@@ -52,11 +48,9 @@ export function UserMessageDetailClient({
     <div className="max-w-screen-xl space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold">User message</h1>
-            <Badge variant={messageLevelVariant(message.message_level)}>
-              {message.message_level || "Unknown"}
-            </Badge>
+            <UserMessageLevelBadge level={message.message_level} />
           </div>
           <p className="truncate font-mono text-sm text-muted-foreground">
             {message.id}
@@ -81,9 +75,7 @@ export function UserMessageDetailClient({
             {message.user_message}
           </DetailField>
           <DetailField label="Message level">
-            <Badge variant={messageLevelVariant(message.message_level)}>
-              {message.message_level || "Unknown"}
-            </Badge>
+            <UserMessageLevelBadge level={message.message_level} />
           </DetailField>
           <DetailField label="Action ID" className="font-mono text-xs">
             {message.action_id || "-"}

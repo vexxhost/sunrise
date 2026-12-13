@@ -96,10 +96,12 @@ export function UserMessageDeleteDialog({
       <div className="max-h-52 space-y-2 overflow-y-auto rounded-md border bg-muted/20 px-3 py-2">
         {remainingMessages.map((message) => (
           <div key={message.id} className="space-y-1 py-1">
-            <p className="font-mono text-xs text-muted-foreground">
+            <p className="font-mono text-xs wrap-anywhere text-muted-foreground">
               {message.id}
             </p>
-            <p className="line-clamp-2 text-sm">{message.user_message}</p>
+            <p className="line-clamp-2 text-sm wrap-anywhere">
+              {message.user_message}
+            </p>
           </div>
         ))}
       </div>

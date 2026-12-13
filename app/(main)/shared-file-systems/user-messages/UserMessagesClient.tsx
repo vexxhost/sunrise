@@ -6,18 +6,24 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { MessageSquareWarning, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   formatUserMessageResourceType,
   UserMessageResourceLink,
 } from "@/components/SharedFileSystem/UserMessageResourceLink";
 import { UserMessageDeleteDialog } from "@/components/SharedFileSystem/UserMessageDeleteDialog";
-import { Badge } from "@/components/ui/badge";
+import { UserMessageLevelBadge } from "@/components/SharedFileSystem/UserMessageLevelBadge";
 import { userMessagesQueryOptions } from "@/hooks/queries/useManila";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaUserMessage } from "@/types/openstack";
 
-function messageLevelVariant(level: string) {
-  return level.toUpperCase() === "ERROR" ? "destructive" : "secondary";
-}
+const compactLayout: CompactTableLayout<ManilaUserMessage> = {
+  primary: { id: "user_message", label: "Message", includeInDetails: true },
+  secondary: { id: "message_level", label: "Level", widthClassName: "w-20" },
+  getRowLabel: (message) => message.id,
+  fullWidthDetails: ["resource_id", "request_id"],
+};
 
 const columns: ColumnDef<ManilaUserMessage>[] = [
   {
@@ -35,9 +41,7 @@ const columns: ColumnDef<ManilaUserMessage>[] = [
     accessorKey: "message_level",
     header: "Level",
     cell: ({ row }) => (
-      <Badge variant={messageLevelVariant(row.original.message_level)}>
-        {row.original.message_level || "Unknown"}
-      </Badge>
+      <UserMessageLevelBadge level={row.original.message_level} />
     ),
     meta: { fieldType: "string", visible: true },
   },
@@ -57,14 +61,21 @@ const columns: ColumnDef<ManilaUserMessage>[] = [
   {
     accessorKey: "user_message",
     header: "User Message",
-    cell: ({ row }) => (
-      <p
-        className="max-w-2xl line-clamp-2 whitespace-normal break-words"
-        title={row.original.user_message}
-      >
-        {row.original.user_message}
-      </p>
-    ),
+    cell: ({ row }) => {
+      const text = row.original.user_message?.trim() || "No message text";
+      return (
+        <ResourceLink
+          href={resourceDetailHref("user-message", row.original.id)}
+          prefetch={false}
+          className="block w-fit min-w-0 max-w-2xl font-normal"
+          title={text}
+        >
+          <span className="block whitespace-pre-wrap wrap-anywhere not-in-data-[layout=compact]:line-clamp-2 in-data-[compact-preview=true]:line-clamp-3">
+            {text}
+          </span>
+        </ResourceLink>
+      );
+    },
     meta: { fieldType: "string", visible: true },
   },
   {
@@ -149,6 +160,7 @@ export function UserMessagesClient({
     <>
       <DataTable
         columns={columns}
+        compactLayout={compactLayout}
         data={data}
         emptyIcon={MessageSquareWarning}
         getRowId={(message) => message.id}
