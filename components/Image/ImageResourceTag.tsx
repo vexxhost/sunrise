@@ -81,7 +81,12 @@ export function ImageResourceTagList({
   return (
     <div className="flex max-w-64 flex-wrap gap-1">
       {visibleTags.map((tag) => (
-        <ImageResourceTag key={tag} className="max-w-48" tag={tag} truncate />
+        <ImageResourceTag
+          key={tag}
+          className="max-w-48 in-data-[layout=compact]:max-w-full"
+          tag={tag}
+          truncate
+        />
       ))}
       {additionalCount ? (
         <Popover>

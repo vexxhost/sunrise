@@ -27,8 +27,8 @@ export const COMPACT_TABLE_ONLY = "@min-[44rem]/data-table:hidden";
 export const FULL_TABLE_ONLY = "@max-[44rem]/data-table:hidden";
 
 export type CompactTableLayout<TData> = {
-  primary: { id: string; label: string };
-  secondary: { id: string; label: string };
+  primary: { id: string; label: string; includeInDetails?: boolean };
+  secondary: { id: string; label: string; widthClassName?: string };
   getRowLabel: (row: TData) => string;
 };
 
@@ -51,11 +51,15 @@ function CompactRow<TData>({
   const secondary = allCells.find(
     (cell) => cell.column.id === layout.secondary.id,
   );
-  const details = row
+  const secondaryDetails = row
     .getVisibleCells()
     .filter(
       (cell) => cell !== selection && cell !== primary && cell !== secondary,
     );
+  const details =
+    layout.primary.includeInDetails && primary
+      ? [primary, ...secondaryDetails]
+      : secondaryDetails;
   const selected = row.getIsSelected() ? "selected" : undefined;
   const detailLabel = `Details for ${layout.getRowLabel(row.original)}`;
 
@@ -67,7 +71,12 @@ function CompactRow<TData>({
             {selection && <DataTableCellValue cell={selection} />}
           </TableCell>
         )}
-        <TableCell className="px-1.5 whitespace-normal wrap-anywhere">
+        <TableCell
+          className="px-1.5 whitespace-normal wrap-anywhere"
+          data-compact-preview={
+            layout.primary.includeInDetails ? "true" : undefined
+          }
+        >
           {primary && <DataTableCellValue cell={primary} />}
         </TableCell>
         <TableCell className="px-1.5 whitespace-normal wrap-anywhere">
@@ -106,7 +115,13 @@ function CompactRow<TData>({
                 {details.map((cell) => {
                   const { header, meta } = cell.column.columnDef;
                   return (
-                    <div className="min-w-0" key={cell.id}>
+                    <div
+                      className={cn(
+                        "min-w-0",
+                        cell === primary && "col-span-full",
+                      )}
+                      key={cell.id}
+                    >
                       <dt className="text-xs font-medium text-muted-foreground">
                         {meta?.label ??
                           (typeof header === "string"
@@ -173,7 +188,10 @@ export function CompactTable<TData>({
                   key={id}
                   scope="col"
                   aria-sort={column && columnAriaSort(column)}
-                  className={cn("px-0", index === 1 && "w-28")}
+                  className={cn(
+                    "px-0",
+                    index === 1 && (layout.secondary.widthClassName ?? "w-28"),
+                  )}
                 >
                   {column?.getCanSort() ? (
                     <ColumnSortButton column={column} className="px-1.5">

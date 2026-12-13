@@ -46,7 +46,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ColumnDef } from "@tanstack/react-table";
-import { OsIcon } from "@/components/icons/OsIcon";
+import { ImageNameLabel } from "@/components/Image/ImageNameLabel";
 import { imageOperatingSystemMetadata } from "@/lib/openstack/image-metadata";
 import {
   formatServerActivity,
@@ -55,7 +55,6 @@ import {
   formatServerTaskState,
   serverStatusBadgeVariant,
 } from "@/lib/openstack/server-state";
-import { cn } from "@/lib/utils";
 import {
   canDeleteServer,
   canRunServerLifecycleAction,
@@ -151,40 +150,6 @@ const COMPACT_INSTANCE_LAYOUT: CompactTableLayout<ServerTableRow> = {
   secondary: { id: "status", label: "Status" },
   getRowLabel: (server) => server.name || "Unnamed instance",
 };
-
-function FadedTableText({
-  value,
-  className,
-}: {
-  value: string;
-  className?: string;
-}) {
-  const displayValue = value || "-";
-  const spacerValue = displayValue.slice(0, 16);
-
-  return (
-    <span
-      className={cn(
-        "group/faded relative block w-full min-w-0 flex-shrink-0",
-        className,
-      )}
-    >
-      <span
-        className={cn(
-          "absolute left-0 top-0 z-10 block w-full overflow-hidden whitespace-nowrap",
-          "[mask-image:linear-gradient(to_right,black_calc(100%_-_3rem),transparent)] [-webkit-mask-image:linear-gradient(to_right,black_calc(100%_-_3rem),transparent)]",
-          "group-hover/faded:left-[-9px] group-hover/faded:top-[-5px] group-hover/faded:z-50 group-hover/faded:w-auto group-hover/faded:max-w-[min(80vw,48rem)]",
-          "group-hover/faded:overflow-visible group-hover/faded:rounded-md group-hover/faded:border group-hover/faded:border-border group-hover/faded:bg-popover",
-          "group-hover/faded:px-2 group-hover/faded:py-1 group-hover/faded:text-popover-foreground group-hover/faded:underline",
-          "group-hover/faded:[mask-image:none] group-hover/faded:[-webkit-mask-image:none]",
-        )}
-      >
-        {displayValue}
-      </span>
-      <span className="invisible block whitespace-nowrap">{spacerValue}</span>
-    </span>
-  );
-}
 
 export function InstancesClient({
   initialPendingDeletionIds = [],
@@ -521,30 +486,13 @@ export function InstancesClient({
             );
           }
           const content = (
-            <div
-              className="flex w-64 max-w-64 min-w-0 flex-col gap-0.5 in-data-[layout=compact]:max-w-full"
-              title={`${imageName}\n${row.original.imageOsLabel}`}
-            >
-              <FadedTableText
-                value={imageName}
-                className="in-data-[layout=compact]:hidden"
-              />
-              <span className="hidden wrap-anywhere in-data-[layout=compact]:block">
-                {imageName}
-              </span>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                <OsIcon
-                  className="size-3.5"
-                  decorative
-                  slug={row.original.imageOsSlug}
-                />
-                {row.original.imageOsText ? (
-                  <span className="block min-w-0 truncate">
-                    {row.original.imageOsText}
-                  </span>
-                ) : null}
-              </span>
-            </div>
+            <ImageNameLabel
+              className="w-64"
+              name={imageName}
+              osLabel={row.original.imageOsLabel}
+              osSlug={row.original.imageOsSlug}
+              osText={row.original.imageOsText}
+            />
           );
 
           return imageId ? (
