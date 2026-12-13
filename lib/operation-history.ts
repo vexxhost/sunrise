@@ -116,6 +116,10 @@ const storedMessage = z.discriminatedUnion("kind", [
     ...magnumBoundsTarget.shape,
     state: z.enum(["pending", "succeeded", "unverified"]),
   }).refine(({ minNodeCount, maxNodeCount }) => minNodeCount <= maxNodeCount),
+  message.extend({
+    kind: z.enum(["magnum-template-create", "magnum-template-update", "magnum-template-delete"]),
+    state: z.literal("succeeded"),
+  }),
   message.extend({ kind: z.literal("barbican-order-create"), orderType: z.enum(["key", "asymmetric"]) }),
   message.extend({ kind: z.literal("barbican-order-delete"), state: z.literal("succeeded") }),
   message.extend({ kind: z.literal("volume-attachment-change"), requestId: novaRequestId, action: interfaceAction, serverId: uuid }),

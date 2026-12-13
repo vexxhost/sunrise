@@ -18,11 +18,12 @@ import { updateMagnumNodeGroupBounds } from "@/lib/openstack/magnum-node-group-b
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import { guardMagnumMutationContext } from "@/lib/openstack/magnum-mutation-context";
 import { magnumResizeCount, type MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
-import { getOwnedClusterStatus, getOwnedNodeGroupStatus } from "@/lib/openstack/magnum-server";
+import { getClusterTemplate, getOwnedClusterStatus, getOwnedNodeGroupStatus } from "@/lib/openstack/magnum-server";
 import { magnumClusterId, type MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import {
   mutationErrorForStatus,
   mutationFailure,
+  normalizeMutationProjectId,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -160,6 +161,13 @@ const templateMutationSchema = z
   });
 
 const resourceIdSchema = z.string().trim().min(1).max(255);
+const templateId = z.uuid().toLowerCase();
+const templateResponse = z.object({
+  uuid: templateId,
+  name: templateMutationSchema.shape.name,
+  project_id: z.string().min(1).nullish(),
+});
+type TemplateReceipt = Pick<z.infer<typeof templateResponse>, "uuid" | "name">;
 const certificateRequestSchema = z
   .string()
   .trim()
@@ -330,30 +338,43 @@ function validationFailure(scope: MutationScope, message: string) {
 
 function parseTemplatePayload(
   payload: unknown,
-  input: MagnumClusterTemplateMutationInput,
-) {
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Magnum did not return a cluster template");
+  projectId: string,
+  expectedId?: string,
+): TemplateReceipt {
+  const { uuid, name, project_id: owner } = z.union([
+    templateResponse,
+    z.object({ template: templateResponse }).transform(({ template }) => template),
+    z.object({ clustertemplate: templateResponse }).transform(({ clustertemplate }) => clustertemplate),
+  ]).parse(payload);
+  if ((expectedId && uuid !== expectedId) ||
+      (owner != null && normalizeMutationProjectId(owner) !== normalizeMutationProjectId(projectId))) {
+    throw new Error("Magnum did not return the expected cluster template");
   }
+  return { uuid, name };
+}
 
-  const wrapped = payload as {
-    template?: MagnumClusterTemplate;
-    clustertemplate?: MagnumClusterTemplate;
-    uuid?: string;
-  };
-  const template =
-    wrapped.template ??
-    wrapped.clustertemplate ??
-    (wrapped.uuid ? (payload as MagnumClusterTemplate) : undefined);
-
-  if (!template?.uuid) {
-    throw new Error("Magnum did not return a cluster template ID");
+async function guardOwnedTemplate(scope: MutationScope, id: string) {
+  const guarded = await guardMagnumMutationContext(scope);
+  if (!guarded.ok) return guarded;
+  const active = guarded.context.scope;
+  try {
+    const template = await getClusterTemplate(id, active.regionId);
+    if (templateId.safeParse(template.uuid).data === id &&
+        normalizeMutationProjectId(template.project_id) === normalizeMutationProjectId(active.projectId)) {
+      return { ok: true, scope: active, template } as const;
+    }
+    return { ok: false, result: mutationFailure({
+      code: "permission-denied", message: "This cluster template is not owned by the active project.", retryable: false,
+    }, active) } as const;
+  } catch (error) {
+    unstable_rethrow(error);
+    return { ok: false, result: mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "verify this cluster template")
+        : { code: "service-error", message: "Could not verify this cluster template. Refresh before continuing.", retryable: true },
+      active,
+    ) } as const;
   }
-
-  return {
-    ...buildClusterTemplateRequest(input),
-    ...template,
-  } as MagnumClusterTemplate;
 }
 
 function parseTemplateInput(
@@ -376,11 +397,11 @@ function parseTemplateInput(
 export async function createClusterTemplateAction(
   scope: MutationScope,
   input: MagnumClusterTemplateInput,
-): Promise<MutationResult<MagnumClusterTemplate>> {
+): Promise<MutationResult<TemplateReceipt>> {
   const parsed = parseTemplateInput(scope, input);
   if (!parsed.ok) return parsed.result;
 
-  return executeOpenStackMutation<MagnumClusterTemplate>({
+  return executeOpenStackMutation({
     actionLabel: "create a Kubernetes cluster template",
     scope,
     ...MAGNUM_SERVICE,
@@ -390,7 +411,10 @@ export async function createClusterTemplateAction(
     body: buildClusterTemplateRequest(parsed.value),
     invalidates: ["/", "/kubernetes", "/kubernetes/templates"],
     successMessage: `Cluster template ${parsed.value.name} created.`,
-    transform: (payload) => parseTemplatePayload(payload, parsed.value),
+    transform: (payload, status) => {
+      if (status !== 201) throw new Error("Magnum did not confirm template creation");
+      return parseTemplatePayload(payload, scope.projectId);
+    },
   });
 }
 
@@ -399,9 +423,9 @@ export async function updateClusterTemplateAction(
   id: string,
   input: MagnumClusterTemplateInput,
   current: MagnumClusterTemplate,
-): Promise<MutationResult<MagnumClusterTemplate>> {
-  const parsedId = resourceIdSchema.safeParse(id);
-  if (!parsedId.success) {
+): Promise<MutationResult<TemplateReceipt>> {
+  const parsedId = templateId.safeParse(id);
+  if (!parsedId.success || templateId.safeParse(current?.uuid).data !== parsedId.data) {
     return validationFailure(scope, "Select a valid cluster template.");
   }
   const parsed = parseTemplateInput(scope, input);
@@ -414,10 +438,13 @@ export async function updateClusterTemplateAction(
   }
 
   const patch = buildClusterTemplatePatch(parsed.value, current);
+  if (!patch.length) return validationFailure(scope, "No template settings changed.");
+  const owned = await guardOwnedTemplate(scope, parsedId.data);
+  if (!owned.ok) return owned.result;
 
-  return executeOpenStackMutation<MagnumClusterTemplate>({
+  return executeOpenStackMutation({
     actionLabel: "edit this Kubernetes cluster template",
-    scope,
+    scope: owned.scope,
     ...MAGNUM_SERVICE,
     path: `/clustertemplates/${encodeURIComponent(parsedId.data)}`,
     method: "PATCH",
@@ -429,28 +456,40 @@ export async function updateClusterTemplateAction(
       `/kubernetes/templates/${parsedId.data}`,
     ],
     successMessage: "Cluster template updated.",
-    transform: (payload) => parseTemplatePayload(payload, parsed.value),
+    transform: (payload, status) => {
+      if (status !== 200) throw new Error("Magnum did not confirm the template update");
+      return parseTemplatePayload(payload, owned.scope.projectId, parsedId.data);
+    },
   });
 }
 
 export async function deleteClusterTemplateAction(
   scope: MutationScope,
   id: string,
-): Promise<MutationResult<null>> {
-  const parsedId = resourceIdSchema.safeParse(id);
+): Promise<MutationResult<TemplateReceipt>> {
+  const parsedId = templateId.safeParse(id);
   if (!parsedId.success) {
     return validationFailure(scope, "Select a valid cluster template.");
   }
 
+  const owned = await guardOwnedTemplate(scope, parsedId.data);
+  if (!owned.ok) return owned.result;
+  const name = templateResponse.shape.name.safeParse(owned.template.name);
+  if (!name.success) return validationFailure(owned.scope, "Could not verify the cluster template name.");
+
   return executeOpenStackMutation({
     actionLabel: "delete this Kubernetes cluster template",
-    scope,
+    scope: owned.scope,
     ...MAGNUM_SERVICE,
     path: `/clustertemplates/${encodeURIComponent(parsedId.data)}`,
     method: "DELETE",
     apiVersion: MAGNUM_API_VERSION,
-    invalidates: ["/kubernetes", "/kubernetes/templates"],
+    invalidates: ["/kubernetes", "/kubernetes/templates", `/kubernetes/templates/${parsedId.data}`],
     successMessage: "Cluster template deleted.",
+    transform: (_, status) => {
+      if (status !== 204) throw new Error("Magnum did not confirm template deletion");
+      return { uuid: parsedId.data, name: name.data };
+    },
   });
 }
 

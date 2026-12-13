@@ -46,6 +46,23 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("restores completed Magnum template receipts and does not restore fabricated pending entries", () => {
+    const { saveRaw, store } = fixture();
+    const target = { scope, name: "QA template", resourceId: otherId, requestId: "req-magnum-template" };
+    const created = createOperationMessage({ ...target, kind: "magnum-template-create" }, now - 2_000, 1);
+    const updated = createOperationMessage({ ...target, kind: "magnum-template-update" }, now - 1_000, 2);
+    const deleted = createOperationMessage({ ...target, kind: "magnum-template-delete" }, now, 3);
+    saveRaw([
+      deleted, { ...updated, labels: { ignored: "example" } }, created,
+      { ...updated, key: operationKey(updated, 4), state: "pending", completedAt: undefined, unread: false },
+    ]);
+    const history = store().getSnapshot();
+    expect(history).toHaveLength(3);
+    expect(history[0]).toMatchObject({ key: deleted.key, completedAt: now, requestId: target.requestId });
+    expect(history[1]).toMatchObject({ key: updated.key, deletedResources: ["magnum-template"] });
+    expect(history[1]).not.toHaveProperty("labels");
+    expect(history[2]).toMatchObject({ key: created.key, deletedResources: ["magnum-template"] });
+  });
   it("restores a pending cluster deletion with its original timeout and failure guard", () => {
     const { store } = fixture();
     const deletion = createOperationMessage({

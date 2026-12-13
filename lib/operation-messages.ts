@@ -167,9 +167,10 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
   return Object.hasOwn(instanceLifecycleOperations, kind);
 }
 
+type MagnumTemplateOperationKind = "magnum-template-create" | "magnum-template-update" | "magnum-template-delete";
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-bucket-delete" | "s3-upload" | "glance-image-upload" | "glance-image-delete" |
-  "dns-recordset-delete" | "barbican-order-delete";
+  "dns-recordset-delete" | "barbican-order-delete" | MagnumTemplateOperationKind;
 type MagnumNodeGroupChangeKind =
   "magnum-node-group-delete" | "magnum-node-group-resize" | "magnum-node-group-bounds";
 
@@ -235,6 +236,7 @@ export type OperationRequest = {
   | ({ kind: "magnum-node-group-bounds" } & MagnumBoundsTarget)
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
   | { kind: "barbican-order-delete" }
+  | { kind: MagnumTemplateOperationKind }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
@@ -309,7 +311,10 @@ export function isObservedOperation(
     request.kind !== "glance-image-upload" &&
     request.kind !== "glance-image-delete" &&
     request.kind !== "dns-recordset-delete" &&
-    request.kind !== "barbican-order-delete"
+    request.kind !== "barbican-order-delete" &&
+    request.kind !== "magnum-template-create" &&
+    request.kind !== "magnum-template-update" &&
+    request.kind !== "magnum-template-delete"
   );
 }
 
@@ -371,7 +376,7 @@ export function messagesForScope(
 
 export const deletionResourceKinds = [
   "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset", "barbican-order",
-  "magnum-cluster", "magnum-node-group",
+  "magnum-cluster", "magnum-node-group", "magnum-template",
   "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor", "octavia-l7-policy", "octavia-l7-rule",
 ] as const;
 type DeletionResourceKind = typeof deletionResourceKinds[number];
@@ -385,7 +390,7 @@ type OctaviaChildDeletionTarget =
   | { kind: "octavia-listener" | "octavia-pool"; id: string; loadBalancerId: string }
   | OctaviaBackendDeletionTarget | OctaviaRoutingDeletionTarget;
 type MagnumNodeGroupDeletionTarget = { kind: "magnum-node-group"; id: string; clusterId: string };
-type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone" | "barbican-order" | "magnum-cluster"; id: string }
+type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone" | "barbican-order" | "magnum-cluster" | "magnum-template"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
   | ({ kind: "dns-recordset"; id: string } & Pick<RecordsetRemovalReceipt, "zoneId" | "zoneAccess">)
   | OctaviaChildDeletionTarget
@@ -466,6 +471,9 @@ const deletionDestinations = {
   "dns-zone": { detailKind: "dns-zone", href: "/dns/zones", actionLabel: "View zones", label: "Zone removed" },
   "barbican-order": { detailKind: "secret-order", href: "/key-manager/orders", actionLabel: "View orders", label: "Order removed" },
   "magnum-cluster": { detailKind: "cluster", href: "/kubernetes/clusters", actionLabel: "View clusters", label: "Cluster removed" },
+  "magnum-template": {
+    detailKind: "cluster-template", href: "/kubernetes/templates", actionLabel: "View templates", label: "Template removed",
+  },
 } as const;
 
 function instanceBatchActivityTarget(message: Extract<OperationMessage, { kind: "instance-lifecycle-batch" }>) {
@@ -490,6 +498,9 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     case "magnum-cluster-create":
     case "magnum-cluster-upgrade":
       return [{ kind: "magnum-cluster", id }];
+    case "magnum-template-create":
+    case "magnum-template-update":
+      return [{ kind: "magnum-template", id }];
     case "magnum-node-group-create":
     case "magnum-node-group-resize":
     case "magnum-node-group-bounds":
@@ -646,6 +657,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
       return state === "succeeded" ? [deletionKey(scope, { kind: "barbican-order", id })] : [];
     case "magnum-cluster-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "magnum-cluster", id })] : [];
+    case "magnum-template-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "magnum-template", id })] : [];
     case "magnum-node-group-delete":
       return state === "succeeded" ? [deletionKey(scope, magnumNodeGroupTarget(message))] : [];
     case "glance-image-delete":
@@ -1044,6 +1057,16 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames["key-manager"],
       href: verified ? resourceDetailHref("secret-order", resourceId) : "/key-manager/orders",
       actionLabel: verified ? "View order" : "View orders",
+    };
+  }
+  if (kind === "magnum-template-create" || kind === "magnum-template-update" || kind === "magnum-template-delete") {
+    const { href, actionLabel, detailKind } = deletionDestinations["magnum-template"];
+    const deleted = kind === "magnum-template-delete";
+    return {
+      title: deleted ? "Cluster template deleted" : kind === "magnum-template-create" ? "Cluster template created" : "Cluster template updated",
+      serviceName: notificationServiceNames["container-infra"],
+      href: deleted ? href : resourceDetailHref(detailKind, resourceId),
+      actionLabel: deleted ? actionLabel : "View template",
     };
   }
   if (kind === "magnum-node-group-create") {

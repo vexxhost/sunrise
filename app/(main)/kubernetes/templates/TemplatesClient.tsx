@@ -6,6 +6,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Cloud, Network, Settings, Trash2 } from "lucide-react";
 import { ClusterTemplateMutationSheet } from "@/components/Kubernetes/ClusterTemplateMutationSheet";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,6 +96,7 @@ function FadedTableText({
 }
 
 export function TemplatesClient({ regionId, projectId }: TemplatesClientProps) {
+  const { registerOperation } = useOperations();
   const { data, isRefetching, refetch } = useSuspenseQuery(
     clusterTemplatesQueryOptions(regionId, projectId),
   );
@@ -123,6 +125,13 @@ export function TemplatesClient({ regionId, projectId }: TemplatesClientProps) {
         setDeleteError(result.error.message);
         return;
       }
+      registerOperation({
+        kind: "magnum-template-delete",
+        resourceId: result.data.uuid,
+        name: result.data.name,
+        requestId: result.requestId,
+        scope: { projectId: result.scope.projectId, regionId: result.scope.regionId ?? regionId },
+      });
       setDeletingTemplate(null);
       await refetch();
     });

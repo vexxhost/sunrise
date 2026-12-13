@@ -14,6 +14,7 @@ import {
   NetworkPickerSelectItem,
 } from "@/components/Network/NetworkPickerLabel";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -147,7 +148,7 @@ type FormState = {
 };
 
 interface ClusterTemplateMutationSheetProps {
-  onComplete?: (template: MagnumClusterTemplate) => Promise<void> | void;
+  onComplete?: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   projectId?: string;
@@ -357,6 +358,7 @@ export function ClusterTemplateMutationSheet({
   template,
 }: ClusterTemplateMutationSheetProps) {
   const editing = Boolean(template);
+  const { registerOperation } = useOperations();
   const queryClient = useQueryClient();
   const images = useQuery({
     ...imagesQueryOptions(regionId, projectId),
@@ -602,11 +604,18 @@ export function ClusterTemplateMutationSheet({
         return;
       }
 
+      registerOperation({
+        kind: template ? "magnum-template-update" : "magnum-template-create",
+        resourceId: result.data.uuid,
+        name: result.data.name,
+        requestId: result.requestId,
+        scope: { projectId: result.scope.projectId, regionId: result.scope.regionId ?? regionId },
+      });
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "magnum"],
       });
       close();
-      await onComplete?.(result.data);
+      await onComplete?.();
     });
   };
 
