@@ -330,6 +330,11 @@ export function NetworksTableClient({
   );
 }
 
+const compactRouterLayout: CompactTableLayout<Router> = {
+  ...COMPACT_NETWORK_LAYOUT,
+  fullWidthDetails: ["gateway", "description", "tags"],
+};
+
 export function RoutersTableClient({
   availabilityZoneSupport,
   canManageAdminOnlyRouterSettings,
@@ -366,7 +371,7 @@ export function RoutersTableClient({
         cell: ({ row }) => (
           <ResourceNameCell
             href={resourceDetailHref("router", row.original.id)}
-            value={row.original.name.trim() || row.original.id}
+            value={networkTableName(row.original)}
           />
         ),
         meta: { fieldType: "string", visible: true },
@@ -379,12 +384,7 @@ export function RoutersTableClient({
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => (
-          <StateBadge
-            active={row.original.status === "ACTIVE"}
-            label={row.original.status}
-          />
-        ),
+        cell: ({ row }) => <NetworkTableStatus status={row.original.status} />,
         meta: { fieldType: "string", visible: true },
       },
       {
@@ -393,7 +393,7 @@ export function RoutersTableClient({
           const gateways = routerExternalGateways(router);
           const primary = gateways[0];
           return primary
-            ? `${externalById.get(primary.network_id)?.name ?? primary.network_id} ${gateways.length}`
+            ? `${externalById.get(primary.network_id)?.name?.trim() || primary.network_id} ${gateways.length}`
             : "";
         },
         header: "External gateway",
@@ -405,13 +405,18 @@ export function RoutersTableClient({
           const gatewayNetwork = externalById.get(primary.network_id);
           return (
             <span className="flex flex-wrap items-center gap-2">
-              <ResourceLink
-                href={`/networking/networks/${encodeURIComponent(primary.network_id)}`}
-              >
-                {gatewayNetwork?.name || primary.network_id}
-              </ResourceLink>
+              <ResourceNameCell
+                href={resourceDetailHref("network", primary.network_id)}
+                value={gatewayNetwork?.name?.trim() || primary.network_id}
+              />
               {gateways.length > 1 ? (
-                <Badge variant="outline">+{gateways.length - 1}</Badge>
+                <Badge variant="outline">
+                  <span aria-hidden="true">+{gateways.length - 1}</span>
+                  <span className="sr-only">
+                    {gateways.length - 1} additional{" "}
+                    {gateways.length === 2 ? "gateway" : "gateways"}
+                  </span>
+                </Badge>
               ) : null}
             </span>
           );
@@ -473,11 +478,13 @@ export function RoutersTableClient({
           />
         }
         columns={columns}
+        compactLayout={compactRouterLayout}
         data={routers.data}
         emptyIcon={RouterIcon}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
+        getRowId={(router) => router.id}
         isRefetching={routers.isRefetching || externalNetworks.isRefetching}
         refetch={() => {
           void Promise.all([routers.refetch(), externalNetworks.refetch()]);
