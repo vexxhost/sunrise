@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,15 +39,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { clusterQueryOptions } from "@/hooks/queries/useMagnum";
 import { getClusterCertificateAction } from "@/lib/openstack/magnum";
 import {
-  deleteClusterAction,
   resizeClusterAction,
   signClusterCertificateAction,
   updateClusterNodeGroupAction,
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
+import type { MutationResult } from "@/lib/mutations";
+import type { MagnumClusterDeleteReceipt } from "@/lib/openstack/magnum-cluster-delete.server";
 import {
   buildKubeconfig,
   generateKubeconfigCredentials,
@@ -115,6 +116,7 @@ export function ClusterLifecycleActions({
   templates,
 }: ClusterLifecycleActionsProps) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const [dialog, setDialog] = useState<ClusterDialog>(null);
   const [error, setError] = useState<string | null>(null);
   const [nodeGroupName, setNodeGroupName] = useState(
@@ -255,43 +257,39 @@ export function ClusterLifecycleActions({
     }
     startTransition(async () => {
       setError(null);
-      const result = await deleteClusterAction(
-        { projectId, regionId },
-        cluster.uuid,
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
+      const couldNotConfirm =
+        "Could not confirm the deletion request. Refresh Clusters before retrying.";
+      try {
+        const response = await fetch(`/api/kubernetes/clusters/${encodeURIComponent(cluster.uuid)}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+          redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, regionId }),
+        });
+        const result = (await response.json()) as MutationResult<MagnumClusterDeleteReceipt>;
+        if (!result.ok) {
+          setError(result.error?.message ?? couldNotConfirm);
+          return;
+        }
+        if (response.status !== 202 || result.data?.clusterId !== cluster.uuid.toLowerCase() ||
+            typeof result.data.canVerifyFailure !== "boolean" || !result.scope?.regionId) {
+          setError(couldNotConfirm);
+          return;
+        }
+        registerOperation({
+          kind: "magnum-cluster-delete",
+          resourceId: result.data.clusterId,
+          name: cluster.name,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          requestId: result.requestId,
+          canVerifyFailure: result.data.canVerifyFailure,
+        });
+        setDialog(null);
+        onDeleted();
+      } catch {
+        setError(couldNotConfirm);
       }
-      queryClient.setQueriesData<MagnumCluster[]>(
-        {
-          queryKey: [regionId, projectId, "magnum", "clusters"],
-        },
-        (current) =>
-          current?.map((candidate) =>
-            candidate.uuid === cluster.uuid
-              ? {
-                  ...candidate,
-                  status: "DELETE_IN_PROGRESS",
-                  status_reason:
-                    "Magnum accepted the cluster deletion request.",
-                }
-              : candidate,
-          ),
-      );
-      queryClient.setQueryData<MagnumCluster>(
-        clusterQueryOptions(regionId, projectId, cluster.uuid).queryKey,
-        (current) =>
-          current
-            ? {
-                ...current,
-                status: "DELETE_IN_PROGRESS",
-                status_reason: "Magnum accepted the cluster deletion request.",
-              }
-            : current,
-      );
-      setDialog(null);
-      onDeleted();
     });
   };
 

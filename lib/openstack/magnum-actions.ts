@@ -654,26 +654,6 @@ export async function upgradeClusterAction(
   });
 }
 
-export async function deleteClusterAction(
-  scope: MutationScope,
-  id: string,
-): Promise<MutationResult<null>> {
-  const parsedId = resourceIdSchema.safeParse(id);
-  if (!parsedId.success)
-    return validationFailure(scope, "Select a valid cluster.");
-  return executeOpenStackMutation({
-    actionLabel: "delete this Kubernetes cluster",
-    scope,
-    ...MAGNUM_SERVICE,
-    path: `/clusters/${encodeURIComponent(parsedId.data)}`,
-    method: "DELETE",
-    removedResource: { kind: "cluster", id: parsedId.data },
-    apiVersion: MAGNUM_API_VERSION,
-    invalidates: ["/", "/kubernetes", "/kubernetes/clusters"],
-    successMessage: "Cluster deletion started.",
-  });
-}
-
 export async function signClusterCertificateAction(
   scope: MutationScope,
   clusterId: string,

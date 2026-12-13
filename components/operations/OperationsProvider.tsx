@@ -71,6 +71,7 @@ import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-
 import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycle-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
+import { getMagnumClusterDeleteStatus } from "@/lib/openstack/magnum-cluster-delete-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
@@ -216,6 +217,10 @@ function OperationObserver({
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId });
         case "magnum-node-group-create":
           return getMagnumCreateStatus(scope, { kind: message.kind, id: resourceId, clusterId: message.clusterId });
+        case "magnum-cluster-delete":
+          return getMagnumClusterDeleteStatus(scope, {
+            clusterId: resourceId, canVerifyFailure: message.canVerifyFailure,
+          });
         case "barbican-order-create":
           return getBarbicanOrderStatus(scope, { id: resourceId, type: message.orderType });
         case "volume-attachment-change":
@@ -407,6 +412,17 @@ export function OperationsProvider({
         const prefix = [regionId, projectId, "magnum"];
         void queryClient.invalidateQueries({ queryKey: [...prefix, "clusters"] });
         void queryClient.invalidateQueries({ queryKey: [...prefix, "cluster", clusterId] });
+      }
+      if (message.kind === "magnum-cluster-delete") {
+        const { regionId, projectId } = message.scope;
+        const prefix = [regionId, projectId, "magnum"];
+        void queryClient.invalidateQueries({ queryKey: [...prefix, "clusters"] });
+        if (outcome === "failed") {
+          void queryClient.invalidateQueries({ queryKey: [...prefix, "cluster", message.resourceId], exact: true });
+        }
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        }
       }
       if (message.kind === "barbican-order-create" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

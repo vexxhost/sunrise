@@ -46,6 +46,23 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("restores a pending cluster deletion with its original timeout and failure guard", () => {
+    const { store } = fixture();
+    const deletion = createOperationMessage({
+      kind: "magnum-cluster-delete", scope, resourceId: otherId, name: "QA cluster",
+      requestId: "req-magnum-delete", canVerifyFailure: false,
+    }, now - 60_000, 1);
+    const first = store();
+    const disconnect = first.connect();
+    first.update(() => [deletion]);
+    disconnect();
+    expect(store().getSnapshot()).toEqual([deletion]);
+    expect(operationReadbackTiming(deletion)).toEqual({ interval: 20_000, deadline: 3_600_000 });
+    expect(store(sessionKey, now + 3_600_000).getSnapshot()[0]).toMatchObject({
+      state: "unverified",
+    });
+  });
+
   it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
     const { store } = fixture();
     const target = { scope, name: "QA key", resourceId: otherId };
