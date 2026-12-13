@@ -814,6 +814,27 @@ export function PortsTableClient({
   );
 }
 
+const floatingIpLabel = (ip: FloatingIp) =>
+  ip.floating_ip_address.trim() || ip.id;
+
+const compactFloatingIpLayout: CompactTableLayout<FloatingIp> = {
+  primary: {
+    id: "floating_ip_address",
+    label: "Floating IP",
+    includeInDetails: true,
+  },
+  secondary: { id: "status", label: "Status", widthClassName: "w-28" },
+  getRowLabel: floatingIpLabel,
+  fullWidthDetails: [
+    "port_id",
+    "description",
+    "dns-records",
+    "dns_name",
+    "dns_domain",
+    "tags",
+  ],
+};
+
 export function FloatingIpsTableClient({
   designateAvailable,
   dnsIntegrationSupport,
@@ -867,7 +888,7 @@ export function FloatingIpsTableClient({
         cell: ({ row }) => (
           <ResourceNameCell
             href={resourceDetailHref("floating-ip", row.original.id)}
-            value={row.original.floating_ip_address.trim() || row.original.id}
+            value={floatingIpLabel(row.original)}
           />
         ),
         meta: { fieldType: "string", visible: true },
@@ -885,27 +906,38 @@ export function FloatingIpsTableClient({
         accessorKey: "status",
         header: "Status",
         cell: ({ row }) => (
-          <StateBadge
-            active={row.original.status === "ACTIVE"}
-            label={row.original.status}
-          />
+          <div className="flex flex-col items-start gap-1">
+            <NetworkTableStatus status={row.original.status} />
+            <span className="hidden text-xs text-muted-foreground in-data-[layout=compact]:block">
+              {row.original.port_id ? "Associated" : "Not associated"}
+            </span>
+          </div>
         ),
         meta: { fieldType: "string", visible: true },
       },
       {
         accessorKey: "fixed_ip_address",
         header: "Fixed IP",
-        cell: ({ row }) =>
-          row.original.fixed_ip_address && row.original.port_id ? (
+        cell: ({ row }) => {
+          const { fixed_ip_address: address, port_id: portId } = row.original;
+          if (!address)
+            return (
+              <span className="text-muted-foreground">
+                {portId ? "Not reported" : "Not associated"}
+              </span>
+            );
+          return portId ? (
             <ResourceLink
-              href={resourceDetailHref("port", row.original.port_id)}
+              href={resourceDetailHref("port", portId)}
               className="font-mono"
+              prefetch={false}
             >
-              {row.original.fixed_ip_address}
+              {address}
             </ResourceLink>
           ) : (
-            <span className="text-muted-foreground">Not associated</span>
-          ),
+            <span className="font-mono">{address}</span>
+          );
+        },
         meta: { fieldType: "string", visible: true, monospace: true },
       },
       {
@@ -916,6 +948,7 @@ export function FloatingIpsTableClient({
             <ResourceLink
               href={resourceDetailHref("port", row.original.port_id)}
               className="font-mono"
+              prefetch={false}
             >
               {row.original.port_id}
             </ResourceLink>
@@ -1051,11 +1084,13 @@ export function FloatingIpsTableClient({
           />
         }
         columns={columns}
+        compactLayout={compactFloatingIpLayout}
         data={floatingIps.data}
         emptyIcon={Globe2}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
+        getRowId={(floatingIp) => floatingIp.id}
         isRefetching={floatingIps.isRefetching || dns.isRefetching}
         onPageRowsChange={
           designateAvailable ? setVisibleFloatingIps : undefined

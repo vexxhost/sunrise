@@ -117,7 +117,11 @@ export function FloatingIpDetailClient({
           ["Allocation DNS domain", dnsDomain || "None"],
         ] as Array<[string, ReactNode]>)
       : []),
-    ["Fixed IP", floatingIp.data.fixed_ip_address || "Not associated"],
+    [
+      "Fixed IP",
+      floatingIp.data.fixed_ip_address ||
+        (floatingIp.data.port_id ? "Not reported" : "Not associated"),
+    ],
     [
       "Port",
       associatedPort ? (
