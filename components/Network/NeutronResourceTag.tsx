@@ -129,7 +129,7 @@ export function NeutronResourceTagList({
       {visibleTags.map((tag) => (
         <NeutronResourceTag
           key={tag}
-          className="max-w-48"
+          className="max-w-48 in-data-[layout=compact]:max-w-full"
           resourceType={resourceType}
           support={support}
           tag={tag}

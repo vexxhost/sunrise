@@ -17,7 +17,7 @@ export function ResourceNameCell({
   const className = "block w-fit min-w-0 max-w-64";
   const name = (
     <span
-      className="block truncate in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere"
+      className="block truncate in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere in-data-[compact-preview=true]:line-clamp-3"
       title={value}
     >
       {value}

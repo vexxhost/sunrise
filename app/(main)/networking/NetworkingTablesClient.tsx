@@ -22,6 +22,11 @@ import {
   CreateSecurityGroupAction,
 } from "@/components/Network/NetworkingCreateActions";
 import { NetworkViewNav } from "@/components/Network/NetworkViewNav";
+import {
+  COMPACT_NETWORK_LAYOUT,
+  NetworkTableStatus,
+  networkTableName,
+} from "@/components/Network/NetworkTableCells";
 import { Badge } from "@/components/ui/badge";
 import {
   externalNetworksQueryOptions,
@@ -157,7 +162,7 @@ export function NetworksTableClient({
         cell: ({ row }) => (
           <ResourceNameCell
             href={resourceDetailHref("network", row.original.id)}
-            value={row.original.name.trim() || row.original.id}
+            value={networkTableName(row.original)}
           />
         ),
         meta: { fieldType: "string", visible: true },
@@ -180,6 +185,11 @@ export function NetworksTableClient({
                 return (
                   <div key={id} className="text-xs">
                     {subnet?.name || subnet?.cidr || id}
+                    {subnet?.name && subnet.cidr ? (
+                      <span className="hidden font-mono text-muted-foreground in-data-[layout=compact]:block">
+                        {subnet.cidr}
+                      </span>
+                    ) : null}
                   </div>
                 );
               })
@@ -193,12 +203,7 @@ export function NetworksTableClient({
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => (
-          <StateBadge
-            active={row.original.status === "ACTIVE"}
-            label={row.original.status}
-          />
-        ),
+        cell: ({ row }) => <NetworkTableStatus status={row.original.status} />,
         meta: { fieldType: "string", visible: true },
       },
       {
@@ -300,6 +305,7 @@ export function NetworksTableClient({
       />
       <NetworkViewNav current="owned" />
       <DataTable
+        compactLayout={COMPACT_NETWORK_LAYOUT}
         additionalFilters={
           <NeutronTagFilterControl
             filter={tagFilter}
