@@ -14,7 +14,7 @@ import {
   confirmClusterAbsent,
   confirmNodeGroupAbsent,
   getOwnedClusterStatus,
-  getOwnedNodeGroupDeletionDetail,
+  getOwnedNodeGroupStatus,
 } from "./magnum-server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 
@@ -60,7 +60,7 @@ async function checkMagnumDeleteStatus(
     const cluster = await readCluster();
     if (nodeGroupId) {
       if (!survivingParent(cluster)) return checked("unverified");
-      const group = await getOwnedNodeGroupDeletionDetail(clusterId, nodeGroupId, regionId, active.projectId)
+      const group = await getOwnedNodeGroupStatus(clusterId, nodeGroupId, regionId, active.projectId)
         .catch(allowMissing);
       if (group === null) return checked("unverified");
       if (group !== undefined) {

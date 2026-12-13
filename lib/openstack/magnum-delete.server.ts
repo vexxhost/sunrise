@@ -10,7 +10,7 @@ import {
 } from "@/lib/mutations";
 import { MAGNUM_BASELINE_API_VERSION } from "./magnum-microversions";
 import { guardMagnumMutationContext } from "./magnum-mutation-context";
-import { getOwnedClusterStatus, getOwnedNodeGroupDeletionDetail } from "./magnum-server";
+import { getOwnedClusterStatus, getOwnedNodeGroupStatus } from "./magnum-server";
 import { executeOpenStackMutation } from "./mutations";
 import { OpenStackRequestError } from "./request";
 
@@ -99,7 +99,7 @@ export async function deleteMagnumNodeGroup(
         code: "conflict", message: "Review the cluster status before deleting a node group.", retryable: true,
       }, active);
     }
-    nodeGroup = await getOwnedNodeGroupDeletionDetail(parent, id, regionId, active.projectId);
+    nodeGroup = await getOwnedNodeGroupStatus(parent, id, regionId, active.projectId);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {

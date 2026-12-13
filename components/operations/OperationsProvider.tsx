@@ -72,6 +72,7 @@ import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycl
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
 import { getMagnumUpgradeStatus } from "@/lib/openstack/magnum-upgrade-status-actions";
+import { getMagnumResizeStatus } from "@/lib/openstack/magnum-resize-status-actions";
 import {
   getMagnumClusterDeleteStatus,
   getMagnumNodeGroupDeleteStatus,
@@ -234,6 +235,12 @@ function OperationObserver({
         case "magnum-node-group-delete":
           return getMagnumNodeGroupDeleteStatus(scope, {
             clusterId: message.clusterId, nodeGroupId: resourceId,
+            canVerifyFailure: message.canVerifyFailure,
+          });
+        case "magnum-node-group-resize":
+          return getMagnumResizeStatus(scope, {
+            clusterId: message.clusterId, nodeGroupId: resourceId,
+            previousNodeCount: message.previousNodeCount, nodeCount: message.nodeCount,
             canVerifyFailure: message.canVerifyFailure,
           });
         case "barbican-order-create":
@@ -439,11 +446,11 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
       }
-      if (message.kind === "magnum-node-group-delete") {
+      if (message.kind === "magnum-node-group-delete" || message.kind === "magnum-node-group-resize") {
         const { regionId, projectId } = message.scope;
         const parent = [regionId, projectId, "magnum", "cluster", message.clusterId];
         void queryClient.invalidateQueries({ queryKey: [...parent, "nodegroups"], exact: true });
-        if (outcome === "failed") {
+        if (outcome === "failed" || (outcome === "succeeded" && message.kind === "magnum-node-group-resize")) {
           void queryClient.invalidateQueries({
             queryKey: [...parent, "nodegroup", message.resourceId], exact: true,
           });

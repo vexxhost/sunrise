@@ -19,7 +19,8 @@ import { getClusterNodeGroupAction } from "@/lib/openstack/magnum";
 import { deleteMagnumNodeGroup } from "@/lib/openstack/magnum-delete.server";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import { guardMagnumMutationContext } from "@/lib/openstack/magnum-mutation-context";
-import { getOwnedClusterStatus } from "@/lib/openstack/magnum-server";
+import { magnumResizeCount, type MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
+import { getOwnedClusterStatus, getOwnedNodeGroupStatus } from "@/lib/openstack/magnum-server";
 import { magnumClusterId, type MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import {
   mutationErrorForStatus,
@@ -34,7 +35,6 @@ import type {
   MagnumClusterTemplateMutationInput,
   MagnumClusterMutationInput,
   MagnumClusterNodeGroup,
-  MagnumClusterResizeInput,
   MagnumClusterUpgradeInput,
   MagnumCertificate,
   MagnumNodeGroupMutationInput,
@@ -276,49 +276,10 @@ const clusterMutationSchema = z
     }
   });
 
-const clusterResizeSchema = z
-  .object({
-    autoScalingEnabled: z.boolean(),
-    nodeGroup: nodeGroupNameSchema,
-    nodeCount: z.coerce.number().int().min(0).max(10_000),
-    role: z.string().optional(),
-    minNodeCount: z.coerce.number().int().min(0).optional(),
-    maxNodeCount: z.coerce.number().int().min(0).nullable().optional(),
-  })
-  .superRefine((value, context) => {
-    if (
-      value.role === "master" &&
-      (value.nodeCount < 1 || value.nodeCount % 2 === 0)
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["nodeCount"],
-        message: "Control-plane size must be an odd number of at least one.",
-      });
-    }
-    if (
-      value.role !== "master" &&
-      value.minNodeCount !== undefined &&
-      value.nodeCount < value.minNodeCount
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["nodeCount"],
-        message: `Node count cannot be lower than the minimum of ${value.minNodeCount}.`,
-      });
-    }
-    if (
-      value.role !== "master" &&
-      value.maxNodeCount &&
-      value.nodeCount > value.maxNodeCount
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["nodeCount"],
-        message: `Node count cannot exceed the maximum of ${value.maxNodeCount}.`,
-      });
-    }
-  });
+const clusterResizeSchema = z.object({
+  nodeGroupId: magnumClusterId,
+  nodeCount: magnumResizeCount,
+});
 
 const clusterUpgradeSchema = z.object({
   clusterTemplateId: magnumClusterId,
@@ -589,8 +550,8 @@ export async function resizeClusterAction(
   scope: MutationScope,
   id: string,
   input: MagnumClusterResizeActionInput,
-): Promise<MutationResult<{ uuid: string }>> {
-  const parsedId = resourceIdSchema.safeParse(id);
+): Promise<MutationResult<MagnumResizeTarget & { nodeGroupId: string }>> {
+  const parsedId = magnumClusterId.safeParse(id);
   const parsed = clusterResizeSchema.safeParse(input);
   if (!parsedId.success)
     return validationFailure(scope, "Select a valid cluster.");
@@ -600,29 +561,83 @@ export async function resizeClusterAction(
       parsed.error.issues[0]?.message ?? "Review the requested capacity.",
     );
   }
-  if (parsed.data.autoScalingEnabled && parsed.data.role !== "master") {
-    return validationFailure(
-      scope,
-      "Cluster Autoscaler controls desired worker capacity. Update this node group's minimum and maximum instead.",
-    );
+  const { nodeGroupId, nodeCount } = parsed.data;
+  const clusterId = parsedId.data;
+  const guarded = await guardMagnumMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  let cluster;
+  let group;
+  try {
+    cluster = await getOwnedClusterStatus(clusterId, regionId, active.projectId);
+    if (cluster && !cluster.status?.startsWith("DELETE_")) {
+      group = await getOwnedNodeGroupStatus(clusterId, nodeGroupId, regionId, active.projectId);
+    }
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      return mutationFailure(mutationErrorForStatus(error.status, "verify this node group"), active);
+    }
+    return mutationFailure({
+      code: "service-error", message: "Could not verify the current node group. Refresh and try again.", retryable: true,
+    }, active);
   }
-  const value = parsed.data as MagnumClusterResizeInput;
+  if (!cluster || !group || group.nodeCount === undefined) {
+    return mutationFailure({
+      code: "not-found", message: "Could not verify this node group and its current capacity in the active project.", retryable: false,
+    }, active);
+  }
+  if (group.status?.startsWith("DELETE_") || group.status?.endsWith("_IN_PROGRESS")) {
+    return mutationFailure({
+      code: "conflict", message: "Wait for the current node-group operation to finish before resizing.", retryable: true,
+    }, active);
+  }
+  if (group.role === "master") {
+    if (nodeCount < 1 || nodeCount % 2 === 0) {
+      return validationFailure(active, "Control-plane size must be an odd number of at least one.");
+    }
+  } else {
+    if (cluster.autoScalingEnabled) {
+      return validationFailure(
+        active,
+        "Cluster Autoscaler controls desired worker capacity. Update this node group's minimum and maximum instead.",
+      );
+    }
+    if (nodeCount < (group.minNodeCount ?? 0)) {
+      return validationFailure(active, `Node count cannot be lower than the minimum of ${group.minNodeCount}.`);
+    }
+    if (group.maxNodeCount && nodeCount > group.maxNodeCount) {
+      return validationFailure(active, `Node count cannot exceed the maximum of ${group.maxNodeCount}.`);
+    }
+  }
+  const previousNodeCount = group.nodeCount;
+  if (nodeCount === previousNodeCount) {
+    return validationFailure(active, "Choose a node count different from the current capacity.");
+  }
+  const canVerifyFailure = Boolean(group.status && group.status !== "UPDATE_FAILED");
   return executeOpenStackMutation({
     actionLabel: "resize this Kubernetes cluster",
-    scope,
+    scope: active,
     ...MAGNUM_SERVICE,
     path: `/clusters/${encodeURIComponent(parsedId.data)}/actions/resize`,
     method: "POST",
     apiVersion: MAGNUM_API_VERSION,
-    body: buildClusterResizeRequest(value),
+    body: buildClusterResizeRequest({ nodeGroup: nodeGroupId, nodeCount }),
     invalidates: [
       "/",
       "/kubernetes",
       "/kubernetes/clusters",
       `/kubernetes/clusters/${parsedId.data}`,
     ],
-    successMessage: `Node group ${value.nodeGroup} resize started.`,
-    transform: (payload) => parseAcceptedResource(payload, "cluster"),
+    successMessage: "Node group resize started.",
+    transform: (payload, status) => {
+      const { uuid } = parseAcceptedResource(payload, "cluster");
+      if (status !== 202 || magnumClusterId.safeParse(uuid).data !== clusterId) {
+        throw new Error("Magnum did not acknowledge the resize for this cluster");
+      }
+      return { clusterId, nodeGroupId, previousNodeCount, nodeCount, canVerifyFailure };
+    },
   });
 }
 

@@ -14,12 +14,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  resizeClusterAction,
-  updateClusterNodeGroupAction,
-} from "@/lib/openstack/magnum-actions";
+import { updateClusterNodeGroupAction } from "@/lib/openstack/magnum-actions";
 import { clusterNodeGroupsQueryOptions } from "@/hooks/queries/useMagnum";
 import type { MagnumCluster, MagnumClusterNodeGroup } from "@/types/openstack";
+import { useMagnumNodeGroupResize } from "./useMagnumNodeGroupResize";
 
 interface NodeGroupResizeDialogProps {
   autoScalingEnabled: boolean;
@@ -56,6 +54,7 @@ export function NodeGroupResizeDialog({
   regionId,
 }: NodeGroupResizeDialogProps) {
   const queryClient = useQueryClient();
+  const resizeNodeGroup = useMagnumNodeGroupResize();
   const currentMaximum = autoscalerMaximum(nodeGroup);
   const [nodeCount, setNodeCount] = useState(String(nodeGroup.node_count));
   const [minNodeCount, setMinNodeCount] = useState(
@@ -67,7 +66,7 @@ export function NodeGroupResizeDialog({
   const usesAutoscaler = autoScalingEnabled && nodeGroup.role !== "master";
 
   const scale = () => {
-    if (!projectId || !regionId) return;
+    if (!projectId || !regionId || isPending) return;
     startTransition(async () => {
       setError(null);
       const scope = { projectId, regionId };
@@ -78,37 +77,30 @@ export function NodeGroupResizeDialog({
             minNodeCount: requestedMinimum,
             maxNodeCount: requestedMaximum,
           })
-        : await resizeClusterAction(scope, cluster.uuid, {
-            autoScalingEnabled,
-            nodeGroup: nodeGroup.name,
-            nodeCount: Number(nodeCount),
-            role: nodeGroup.role,
-            minNodeCount: nodeGroup.min_node_count,
-            maxNodeCount: nodeGroup.max_node_count,
-          });
+        : await resizeNodeGroup(scope, cluster.uuid, nodeGroup, Number(nodeCount));
       if (!result.ok) {
         setError(result.error.message);
         return;
       }
-      queryClient.setQueryData<MagnumClusterNodeGroup[]>(
-        clusterNodeGroupsQueryOptions(regionId, projectId, cluster.uuid)
-          .queryKey,
-        (current) =>
-          current?.map((candidate) =>
-            candidate.uuid === nodeGroup.uuid
-              ? {
-                  ...candidate,
-                  status: "UPDATE_IN_PROGRESS",
-                  ...(usesAutoscaler
-                    ? {
-                        min_node_count: requestedMinimum,
-                        max_node_count: requestedMaximum,
-                      }
-                    : { node_count: Number(nodeCount) }),
-                }
-              : candidate,
-          ),
-      );
+      const { queryKey } = clusterNodeGroupsQueryOptions(regionId, projectId, cluster.uuid);
+      if (usesAutoscaler) {
+        queryClient.setQueryData<MagnumClusterNodeGroup[]>(
+          queryKey,
+          (current) =>
+            current?.map((candidate) =>
+              candidate.uuid === nodeGroup.uuid
+                ? {
+                    ...candidate,
+                    status: "UPDATE_IN_PROGRESS",
+                    min_node_count: requestedMinimum,
+                    max_node_count: requestedMaximum,
+                  }
+                : candidate,
+            ),
+        );
+      } else {
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      }
       onOpenChange(false);
     });
   };
@@ -198,8 +190,8 @@ export function NodeGroupResizeDialog({
             Cancel
           </Button>
           <Button
+            loading={isPending}
             disabled={
-              isPending ||
               (usesAutoscaler
                 ? !minNodeCount ||
                   !maxNodeCount ||

@@ -87,6 +87,18 @@ describe("tab-scoped operation history", () => {
     expect(store(sessionKey, now + 3_600_000).getSnapshot()[0]).toMatchObject({ state: "unverified" });
   });
 
+  it("restores a pending scale-to-zero with the exact parent and previous capacity", () => {
+    const { store, saveRaw } = fixture();
+    const receipt = createOperationMessage({
+      kind: "magnum-node-group-resize", scope, clusterId: vmId,
+      resourceId: otherId, name: "QA worker", requestId: "req-magnum-resize",
+      previousNodeCount: 2, nodeCount: 0, canVerifyFailure: false,
+    }, now - 60_000, 1);
+    saveRaw([{ ...receipt, previousNodeCount: 0 }, { ...receipt, clusterId: otherId }, receipt]);
+    expect(store().getSnapshot()).toEqual([receipt]);
+    expect(operationReadbackTiming(receipt)).toEqual({ interval: 20_000, deadline: 3_600_000 });
+  });
+
   it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
     const { store } = fixture();
     const target = { scope, name: "QA key", resourceId: otherId };

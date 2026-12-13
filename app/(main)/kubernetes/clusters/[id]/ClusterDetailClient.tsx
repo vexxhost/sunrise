@@ -389,8 +389,8 @@ function NodeGroupsTable({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, startDeleteTransition] = useTransition();
   const { messages, registerOperation } = useOperations();
-  const pendingRemovals = useMemo(() => new Set(messages.flatMap((message) =>
-    message.kind === "magnum-node-group-delete" && message.state === "pending" &&
+  const pendingNodeGroupChanges = useMemo(() => new Set(messages.flatMap((message) =>
+    (message.kind === "magnum-node-group-delete" || message.kind === "magnum-node-group-resize") && message.state === "pending" &&
       message.clusterId === cluster.uuid.toLowerCase() ? [message.resourceId] : [],
   )), [messages, cluster.uuid]);
 
@@ -580,14 +580,14 @@ function NodeGroupsTable({
   const rowActions = useMemo(
     () => {
       const busy = (row?: NodeGroupRow) => Boolean(row &&
-        (isTransitioning(row.status) || pendingRemovals.has(row.uuid.toLowerCase())));
+        (isTransitioning(row.status) || pendingNodeGroupChanges.has(row.uuid.toLowerCase())));
       return [
         {
           label: "Scale",
           icon: Scaling,
           onClick: (selected: NodeGroupRow[]) => setResizing(selected[0] ?? null),
           isDisabled: (selected: NodeGroupRow[]) =>
-            selected.length !== 1 || busy(selected[0]),
+            selected.length !== 1 || !selected[0]?.detailHref || busy(selected[0]),
         },
         {
           label: "Edit settings",
@@ -615,12 +615,12 @@ function NodeGroupsTable({
         },
       ];
     },
-    [pendingRemovals],
+    [pendingNodeGroupChanges],
   );
 
   const deleteNodeGroup = () => {
     if (!deleting || !projectId || !regionId || isDeleting ||
-        pendingRemovals.has(deleting.uuid.toLowerCase())) return;
+        pendingNodeGroupChanges.has(deleting.uuid.toLowerCase())) return;
     if (deleteConfirmation !== deleting.name) {
       setDeleteError(`Enter ${deleting.name} to confirm deletion.`);
       return;
