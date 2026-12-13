@@ -44,7 +44,7 @@ export default async function Page({
       resourceName="instance"
       actions={
         <InstanceActions
-          key={`${session.regionId}:${session.projectId}:${createRequested ? (bootSnapshot ?? "create") : "idle"}`}
+          key={`${session.regionId}:${session.projectId}`}
           regionId={session.regionId}
           projectId={session.projectId}
           initiallyOpen={createRequested}

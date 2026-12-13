@@ -41,6 +41,7 @@ import {
   WizardDialogHeader,
   WizardReviewStatus,
   WizardDialogTitle,
+  WizardDialogTrigger,
   WizardReviewRow,
 } from "@/components/ui/wizard-dialog";
 import { Input } from "@/components/ui/input";
@@ -224,6 +225,12 @@ function projectSecurityGroups(
   );
 }
 
+function initialLaunchForm(snapshotId?: string): LaunchFormState {
+  return snapshotId
+    ? { ...INITIAL_FORM, bootSource: "volume-snapshot", snapshotRef: snapshotId }
+    : INITIAL_FORM;
+}
+
 export function InstanceActions({
   initiallyOpen = false,
   initialSnapshotId,
@@ -234,18 +241,15 @@ export function InstanceActions({
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const tabBodyRef = useRef<HTMLDivElement>(null);
-  const [isOpen, setIsOpen] = useState(initiallyOpen);
+  const launchIntent = initiallyOpen ? initialSnapshotId ?? "instance" : null;
+  const [intent, setIntent] = useState({ key: launchIntent, dismissed: false });
+  const [manuallyOpen, setManuallyOpen] = useState(false);
+  const openFromIntent = launchIntent !== null && !intent.dismissed;
+  const isOpen = manuallyOpen || openFromIntent;
   const [activeTab, setActiveTab] = useState("details");
-  const [form, setForm] = useState<LaunchFormState>(() =>
-    initialSnapshotId
-      ? {
-          ...INITIAL_FORM,
-          bootSource: "volume-snapshot",
-          snapshotRef: initialSnapshotId,
-        }
-      : INITIAL_FORM,
-  );
+  const [form, setForm] = useState(() => initialLaunchForm(initialSnapshotId));
   const [nextMetadataId, setNextMetadataId] = useState(1);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [flavors, setFlavors] = useState<Flavor[]>([]);
@@ -259,6 +263,23 @@ export function InstanceActions({
   >([]);
   const [optionsLoading, setOptionsLoading] = useState(initiallyOpen);
   const [isPending, startTransition] = useTransition();
+
+  function resetWizard(snapshotId?: string) {
+    setForm(initialLaunchForm(snapshotId));
+    setActiveTab("details");
+    setNextMetadataId(1);
+    setErrorMessage(null);
+    setOptionsLoading(true);
+  }
+
+  // Keep the focus target mounted when the URL intent is cleared or replaced.
+  if (intent.key !== launchIntent) {
+    setIntent({ key: launchIntent, dismissed: false });
+    if (launchIntent !== null) {
+      setManuallyOpen(false);
+      resetWizard(initialSnapshotId);
+    }
+  }
   const usesSnapshot = form.bootSource === "volume-snapshot";
   const usesExistingPorts = form.networkMode === "ports";
   const hostnameSupportQuery = useQuery({
@@ -717,29 +738,25 @@ export function InstanceActions({
     }
   }, [loadNetworkOptions, projectId, queryClient, regionId]);
 
-  const handleOpenChange = useCallback(
-    (open: boolean) => {
-      if (!open) {
-        setErrorMessage(null);
-        setActiveTab("details");
-        setIsOpen(false);
-        clearCreateActionIntent();
-        return;
-      }
-
-      setIsOpen(open);
-      setForm(INITIAL_FORM);
-      setActiveTab("details");
-      setNextMetadataId(1);
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
       setErrorMessage(null);
-      setOptionsLoading(true);
-      void loadOptions();
-    },
-    [clearCreateActionIntent, loadOptions],
-  );
+      setActiveTab("details");
+      setManuallyOpen(false);
+      if (launchIntent !== null && !intent.dismissed) {
+        setIntent({ key: launchIntent, dismissed: true });
+        clearCreateActionIntent();
+      }
+      return;
+    }
+
+    setManuallyOpen(true);
+    resetWizard();
+    void loadOptions();
+  };
 
   useEffect(() => {
-    if (!initiallyOpen) return;
+    if (!openFromIntent) return;
 
     let cancelled = false;
     void (async () => {
@@ -750,7 +767,7 @@ export function InstanceActions({
     return () => {
       cancelled = true;
     };
-  }, [initiallyOpen, loadOptions]);
+  }, [launchIntent, openFromIntent, loadOptions]);
 
   const toggleString = (values: string[], value: string) =>
     values.includes(value)
@@ -1000,22 +1017,28 @@ export function InstanceActions({
 
   return (
     <>
-      <Button
-        disabled={!projectId || !regionId}
-        onClick={() => handleOpenChange(true)}
-        title={
-          projectId && regionId
-            ? "Launch an instance"
-            : "Select a project and region first"
-        }
-        size="lg"
-      >
-        <Plus className="size-4" />
-        Launch instance
-      </Button>
-
       <WizardDialog open={isOpen} onOpenChange={handleOpenChange}>
-        <WizardDialogContent>
+        <WizardDialogTrigger asChild>
+          <Button
+            disabled={!projectId || !regionId}
+            title={
+              projectId && regionId
+                ? "Launch an instance"
+                : "Select a project and region first"
+            }
+            size="lg"
+          >
+            <Plus className="size-4" />
+            Launch instance
+          </Button>
+        </WizardDialogTrigger>
+        <WizardDialogContent
+          onOpenAutoFocus={(event) => {
+            if (nameInputRef.current?.disabled !== false) return;
+            event.preventDefault();
+            nameInputRef.current.focus({ preventScroll: true });
+          }}
+        >
           <WizardDialogForm className="flex min-h-0 flex-1 flex-col">
             <WizardDialogHeader>
               <WizardDialogTitle className="flex items-center gap-2">
@@ -1060,7 +1083,7 @@ export function InstanceActions({
                         <Label htmlFor="launch-name">Name</Label>
                         <Input
                           id="launch-name"
-                          autoFocus
+                          ref={nameInputRef}
                           maxLength={255}
                           value={form.name}
                           onChange={(event) =>
