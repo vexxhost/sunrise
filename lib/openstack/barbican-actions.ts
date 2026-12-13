@@ -24,6 +24,7 @@ import {
   listSecretConsumers,
 } from "@/lib/openstack/barbican-server";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
+import { parseInput, validationFailure } from "@/lib/mutation-input";
 import {
   mutationFailure,
   type MutationResult,
@@ -40,30 +41,6 @@ const resourceIdSchema = z
   );
 const containerResponseSchema = z.object({ container_ref: z.string() });
 const orderResponseSchema = z.object({ order_ref: z.string() });
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
-function parseInput<T>(
-  schema: z.ZodType<T>,
-  value: unknown,
-  scope: MutationScope,
-) {
-  const parsed = schema.safeParse(value);
-  return parsed.success
-    ? ({ ok: true, value: parsed.data } as const)
-    : ({
-        ok: false,
-        result: validationFailure(
-          scope,
-          parsed.error.issues[0]?.message ?? "Review the values and try again.",
-        ),
-      } as const);
-}
 
 function resourcePath(collection: string, id: string, suffix = "") {
   return `/v1/${collection}/${barbicanResourceId(id, `${collection} ID`)}${suffix}`;

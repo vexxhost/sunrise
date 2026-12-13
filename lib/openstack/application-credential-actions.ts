@@ -9,27 +9,13 @@ import { getApplicationCredentialAction } from "@/lib/openstack/application-cred
 import { identityApiUrl } from "@/lib/openstack/identity-api";
 import { getUserInfo } from "@/lib/openstack/keystone-actions";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
-import {
-  mutationFailure,
-  type MutationResult,
-  type MutationScope,
-} from "@/lib/mutations";
+import { validationFailure } from "@/lib/mutation-input";
+import type { MutationResult, MutationScope } from "@/lib/mutations";
 import { normalizeProjectId } from "@/lib/session";
 import type { CreatedApplicationCredential } from "@/types/openstack";
 
 const SERVICE_TYPE = "identity";
 const SERVICE_NAME = "keystone";
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    {
-      code: "validation-failed",
-      message,
-      retryable: false,
-    },
-    scope,
-  );
-}
 
 async function currentUserId(scope: MutationScope) {
   const identity = await getUserInfo();

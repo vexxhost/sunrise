@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
+import { validationFailure } from "@/lib/mutation-input";
 import {
   mutationFailure,
   normalizeMutationProjectId,
@@ -58,13 +59,6 @@ function projectOwnsResource(resource: RouterOwner, projectId: string) {
   return (
     Boolean(owner) &&
     normalizeMutationProjectId(owner) === normalizeMutationProjectId(projectId)
-  );
-}
-
-function validationFailure(message: string, scope: MutationScope) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
   );
 }
 
@@ -266,11 +260,11 @@ async function prepareMutation(
     return {
       ok: false as const,
       result: validationFailure(
+        scope,
         parsedHelperId !== null && !parsedHelperId.success
           ? "Select a valid conntrack helper."
           : (parsedInput.error?.issues[0]?.message ??
               "Review the conntrack helper values and try again."),
-        scope,
       ),
     };
   }
@@ -409,7 +403,7 @@ export async function deleteRouterConntrackHelperAction(
   const parsedRouterId = resourceId.safeParse(routerId);
   const parsedHelperId = resourceId.safeParse(conntrackHelperId);
   if (!parsedRouterId.success || !parsedHelperId.success) {
-    return validationFailure("Select a valid conntrack helper.", activeScope);
+    return validationFailure(activeScope, "Select a valid conntrack helper.");
   }
 
   const capabilities = await discoverNetworkCapabilities(activeScope.regionId!);

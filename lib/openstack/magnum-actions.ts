@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
+import { validationFailure } from "@/lib/mutation-input";
 import { KUBERNETES_VERSION_PATTERN } from "@/lib/openstack/magnum-domain";
 import {
   buildClusterTemplatePatch,
@@ -328,13 +329,6 @@ export type MagnumClusterUpgradeActionInput = z.input<
   typeof clusterUpgradeSchema
 >;
 export type MagnumNodeGroupInput = z.input<typeof nodeGroupMutationSchema>;
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
 
 function parseTemplatePayload(
   payload: unknown,
