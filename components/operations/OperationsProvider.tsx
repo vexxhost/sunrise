@@ -58,6 +58,7 @@ import {
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "@/lib/openstack/cinder-volume-status-actions";
+import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
 import {
   getDesignateRecordsetStatusAction,
@@ -206,6 +207,8 @@ function OperationObserver({
           });
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
+        case "volume-extend":
+          return getCinderVolumeExtendStatus(scope, { id: resourceId, size: message.size, previousSize: message.previousSize });
         case "share-recycle-change":
           return getManilaShareRecycleStatus(scope, { id: resourceId, action: message.action });
         case "share-access-change":
@@ -491,6 +494,12 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
         if (outcome === "succeeded")
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+      }
+      if (message.kind === "volume-extend") {
+        const { regionId, projectId } = message.scope;
+        const keys = [["volumes"], ["volume", message.resourceId], ["project-quotas", "storage"]];
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
       if (message.kind === "instance-interface-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

@@ -89,7 +89,7 @@ const columns: ColumnDef<Volume>[] = [
   {
     accessorKey: "size",
     header: "Size",
-    cell: ({ row }: { row: { original: Volume } }) => row.original.size + " GB",
+    cell: ({ row }: { row: { original: Volume } }) => row.original.size + " GiB",
     meta: {
       fieldType: "number",
       visible: true,

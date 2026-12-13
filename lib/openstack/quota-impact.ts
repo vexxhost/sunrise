@@ -164,6 +164,19 @@ export function cinderSnapshotQuotaImpacts(
   return quotaRequestImpacts(metrics, requests);
 }
 
+export function cinderVolumeExtendQuotaImpacts(
+  metrics: QuotaMetric[], previousSize: number, size: number, volumeTypeName?: string,
+) {
+  if (!Number.isInteger(size) || size <= previousSize) return [];
+  const added = size - previousSize;
+  const requests: QuotaRequest[] = [
+    { metricId: "gigabytes", requested: added },
+    { metricId: "per_volume_gigabytes", requested: size, kind: "per-resource" },
+  ];
+  if (volumeTypeName) requests.push({ metricId: `gigabytes_${volumeTypeName}`, requested: added });
+  return quotaRequestImpacts(metrics, requests);
+}
+
 export function quotaImpactIssues(impacts: QuotaImpact[]) {
   return impacts
     .filter(({ exceeds, requested }) => exceeds && requested > 0)

@@ -46,6 +46,19 @@ function fixture() {
 }
 
 describe("tab-scoped operation history", () => {
+  it("restores a pending Cinder extension with its old and requested sizes", () => {
+    const { saveRaw, store } = fixture();
+    const pending = createOperationMessage({
+      kind: "volume-extend", scope, resourceId: otherId, name: "QA volume", requestId: "req-volume-extend",
+      previousSize: 1, size: 2,
+    }, now - 60_000, 1);
+    saveRaw([
+      pending,
+      { ...pending, key: operationKey(pending, 2), size: 1 },
+      { ...pending, key: operationKey(pending, 3), size: 0 },
+    ]);
+    expect(store().getSnapshot()).toEqual([pending]);
+  });
   it("restores completed Magnum template receipts and does not restore fabricated pending entries", () => {
     const { saveRaw, store } = fixture();
     const target = { scope, name: "QA template", resourceId: otherId, requestId: "req-magnum-template" };

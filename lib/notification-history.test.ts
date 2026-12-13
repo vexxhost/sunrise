@@ -38,6 +38,22 @@ function keys(rows: NotificationHistoryRow[]) {
 }
 
 describe("notification history view", () => {
+  it("tracks repeat extensions separately and sends older volume links to the confirmed deletion", () => {
+    const request = { kind: "volume-extend", scope, resourceId: volume.resourceId, name: volume.name, previousSize: 1, size: 2 } as const;
+    const first = createOperationMessage({ ...request, requestId: "req-extend-a" }, 2_000, 1);
+    const retry = createOperationMessage({ ...request, requestId: "req-extend-b" }, 3_000, 2);
+    const history = addOperationMessage([first], retry);
+    expect(history[1]).toMatchObject({ state: "unverified", unread: false });
+    const extended = settleOperationMessage(history, retry.key, "succeeded", 4_000);
+    expect(notificationHistoryRows(extended)[0].details).toMatchObject({
+      title: "Volume extended", reason: "Capacity: 2 GiB", href: "/compute/volumes/volume-a",
+    });
+    const removed = settleOperationMessage([deletion, ...extended], deletion.key, "succeeded", 7_000);
+    const old = notificationHistoryRows(removed)[1];
+    expect(old.message).toMatchObject({ state: "succeeded", completedAt: 4_000 });
+    expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+    expect(notificationHistoryRows(removed.slice(1))[0].details.href).toBe("/compute/volumes");
+  });
   it("uses the existing messages, exact links and display-safe outcome reason", () => {
     const [item] = notificationHistoryRows([failed]);
     expect(item.message).toBe(failed);

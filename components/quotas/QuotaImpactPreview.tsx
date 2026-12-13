@@ -90,7 +90,7 @@ export function QuotaImpactPreview({
                       impact.exceeds && "text-status-danger",
                     )}
                   >
-                    +{quantity(impact.requested, unit)}
+                    {impact.kind === "consumable" ? "+" : ""}{quantity(impact.requested, unit)}
                   </span>
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-3 text-xs text-muted-foreground">

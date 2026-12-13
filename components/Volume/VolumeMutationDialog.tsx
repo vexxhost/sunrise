@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useId, useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -40,13 +41,17 @@ import {
 } from "@/lib/openstack/cinder-actions";
 import {
   cinderSnapshotQuotaImpacts,
+  cinderVolumeExtendQuotaImpacts,
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
+import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
+import { cinderVolumeSize, MAX_CINDER_VOLUME_SIZE_GIB } from "@/lib/openstack/cinder-volume-extend-receipt";
+import { canExtendVolume } from "@/lib/openstack/storage-lifecycle";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 export type VolumeMutationKind =
-  "attach" | "delete" | "detach" | "edit" | "snapshot";
+  "attach" | "delete" | "detach" | "edit" | "extend" | "snapshot";
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
@@ -81,6 +86,7 @@ export function VolumeMutationDialog({
   volumes,
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
+  const { registerOperation } = useOperations();
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
@@ -110,18 +116,21 @@ export function VolumeMutationDialog({
   );
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
+  const [size, setSize] = useState("");
+  const sizeId = useId();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
-    enabled: action === "snapshot" && Boolean(regionId && projectId),
+    enabled: (action === "snapshot" || action === "extend") && Boolean(regionId && projectId),
   });
   const quotaMetrics =
     quota.data?.status === "available" ? quota.data.metrics : [];
-  const quotaImpacts = cinderSnapshotQuotaImpacts(
-    quotaMetrics,
-    volume?.volume_type,
-  );
+  const newSize = cinderVolumeSize.safeParse(Number(size)).data;
+  const extensionValid = volume && canExtendVolume(volume) && newSize !== undefined && newSize > volume.size;
+  const quotaImpacts = action === "extend"
+    ? cinderVolumeExtendQuotaImpacts(quotaMetrics, volume?.size ?? 0, newSize ?? 0, volume?.volume_type)
+    : cinderSnapshotQuotaImpacts(quotaMetrics, volume?.volume_type);
   const quotaIssues = quotaImpactIssues(quotaImpacts);
   const quotaUnavailableMessage = quotaQueryUnavailableMessage(
     quota,
@@ -154,7 +163,7 @@ export function VolumeMutationDialog({
       }
       close();
       void onComplete();
-      if (action === "snapshot") {
+      if (action === "snapshot" || action === "extend") {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "project-quotas", "storage"],
         });
@@ -180,12 +189,14 @@ export function VolumeMutationDialog({
     attach: "Attach volume",
     detach: "Detach volume",
     edit: "Edit volume",
+    extend: "Extend volume",
     snapshot: "Create snapshot",
   }[action];
   const submitLabel = {
     attach: "Attach",
     detach: "Detach",
     edit: "Save changes",
+    extend: "Extend volume",
     snapshot: "Create snapshot",
   }[action];
 
@@ -195,6 +206,20 @@ export function VolumeMutationDialog({
 
     if (action === "edit") {
       run(() => updateVolumeAction(scope, volume.id, { name, description }));
+    } else if (action === "extend") {
+      if (!extensionValid || quotaIssues.length > 0) return;
+      run(async () => {
+        const result = await extendCinderVolume(scope, { id: volume.id, previousSize: volume.size, size: newSize });
+        if (result.ok) {
+          const { id, name, previousSize, size } = result.data;
+          registerOperation({
+            kind: "volume-extend", resourceId: id, name, previousSize, size,
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId ?? scope.regionId },
+            requestId: result.requestId,
+          });
+        }
+        return result;
+      });
     } else if (action === "snapshot") {
       run(async () => {
         const result = await createSnapshotAction(scope, {
@@ -230,7 +255,7 @@ export function VolumeMutationDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <form className="space-y-5" onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -240,6 +265,7 @@ export function VolumeMutationDialog({
               {action === "detach" &&
                 "Disconnect the selected attachment cleanly through Nova."}
               {action === "edit" && "Change the display name and description."}
+              {action === "extend" && "Increase the capacity of this detached volume. This cannot be undone by shrinking the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
             </DialogDescription>
@@ -281,6 +307,34 @@ export function VolumeMutationDialog({
               unavailableMessage={quotaUnavailableMessage}
               description="Snapshot count quotas are projected. Cinder validates storage quota because operators can configure snapshots not to consume gigabyte quota."
             />
+          ) : null}
+
+          {action === "extend" ? (
+            <>
+              <p className="text-sm text-muted-foreground">Current size: {volume.size} GiB</p>
+              <div className="space-y-1.5">
+                <Label htmlFor={sizeId}>New size (GiB)</Label>
+                <Input
+                  id={sizeId}
+                  type="number"
+                  inputMode="numeric"
+                  min={volume.size + 1}
+                  max={MAX_CINDER_VOLUME_SIZE_GIB}
+                  step={1}
+                  value={size}
+                  onChange={(event) => setSize(event.target.value)}
+                  disabled={isPending}
+                  required
+                  autoFocus
+                />
+              </div>
+              <QuotaImpactPreview
+                impacts={quotaImpacts}
+                loading={quota.isLoading}
+                unavailableMessage={quotaUnavailableMessage}
+                description="Only the increase counts toward storage quota. The full size must fit the per-volume limit."
+              />
+            </>
           ) : null}
 
           {action === "attach" && (
@@ -361,7 +415,7 @@ export function VolumeMutationDialog({
           )}
 
           {error ? <MutationAlert>{error}</MutationAlert> : null}
-          {action === "snapshot" && quotaIssues.length ? (
+          {(action === "snapshot" || action === "extend") && quotaIssues.length ? (
             <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
           ) : null}
 
@@ -377,11 +431,13 @@ export function VolumeMutationDialog({
             <Button
               type="submit"
               variant={action === "detach" ? "destructive" : "default"}
+              loading={isPending}
               disabled={
                 isPending ||
                 ((action === "edit" || action === "snapshot") &&
                   !name.trim()) ||
                 (action === "snapshot" && quotaIssues.length > 0) ||
+                (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||
                 (action === "attach" && !serverId) ||
                 (action === "detach" && !attachmentServerId)
               }
