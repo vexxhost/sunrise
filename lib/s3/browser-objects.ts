@@ -38,6 +38,7 @@ import {
   type S3UploadProgress,
 } from "@/lib/s3/upload-batch";
 import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
+import { S3_OBJECT_PAGE_SIZE } from "@/lib/s3/object-pagination";
 
 export type BrowserObjectRow =
   | { kind: "folder"; name: string; fullPath: string }
@@ -166,14 +167,18 @@ export async function listBrowserObjects(
   client: S3Client,
   bucket: string,
   prefix: string,
+  continuationToken?: string,
+  signal?: AbortSignal,
 ) {
   const response = await client.send(
     new ListObjectsV2Command({
       Bucket: bucket,
       Prefix: prefix || undefined,
       Delimiter: "/",
-      MaxKeys: 1000,
+      ContinuationToken: continuationToken,
+      MaxKeys: S3_OBJECT_PAGE_SIZE,
     }),
+    signal ? { abortSignal: signal } : undefined,
   );
 
   const rows: BrowserObjectRow[] = [
@@ -199,7 +204,11 @@ export async function listBrowserObjects(
       })),
   ];
 
-  return { rows, isTruncated: !!response.IsTruncated };
+  return {
+    rows,
+    isTruncated: !!response.IsTruncated,
+    nextContinuationToken: response.NextContinuationToken ?? null,
+  };
 }
 
 export async function findBrowserUploadConflicts(

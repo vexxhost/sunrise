@@ -58,6 +58,34 @@ describe("DataTable server pagination", () => {
     expect(markup).toContain('aria-label="Go to next page"');
   });
 
+  it("filters and sorts only the supplied server page when explicitly enabled", () => {
+    const markup = renderToStaticMarkup(
+      <DataTable
+        columns={columns}
+        data={rows}
+        emptyIcon={FileText}
+        resourceName="document"
+        serverPageNavigation={<span>Server navigation</span>}
+        processServerPageLocally
+        filterState={{
+          filters: [
+            createTableFilter(
+              { id: "name", label: "Name", type: "string" },
+              "equals",
+              "document-11",
+            )!,
+          ],
+          onChange: () => {},
+        }}
+      />,
+    );
+    expect(markup).toContain('aria-label="Filter page"');
+    expect(markup).toContain("Server navigation");
+    expect(markup).toContain("Clear filters");
+    expect(markup).toContain(">document-11<");
+    expect(markup).not.toContain(">document-1<");
+  });
+
   it("matches the accessor and column filter value rather than the raw object", () => {
     const data = [
       { label: "enabled item", state: "true" },

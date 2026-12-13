@@ -72,6 +72,7 @@ import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
 import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
 import { s3WebUploadLimitError } from "@/lib/s3/web-upload-limits";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
+import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { resourceRecoveryPath } from "@/lib/resource-recovery";
 
 interface DirectClientProps {
@@ -223,9 +224,10 @@ export function DirectClient({
     [checkpointScope],
   );
   const directObjectsKey = useMemo(
-    () => ["s3-direct", activeProjectId, "objects", bucket, prefix] as const,
-    [activeProjectId, bucket, prefix],
+    () => ["s3-direct", activeProjectId, "objects", activeRegionId, bucket, prefix] as const,
+    [activeProjectId, activeRegionId, bucket, prefix],
   );
+  const pages = useS3ObjectPages(JSON.stringify(directObjectsKey));
 
   useEffect(() => {
     let cancelled = false;
@@ -285,10 +287,11 @@ export function DirectClient({
   }, [activeProjectId]);
 
   const listQuery = useQuery({
-    queryKey: directObjectsKey,
+    queryKey: [...directObjectsKey, pages.continuationToken ?? null],
     enabled: !!s3 && !inspectKey,
     retry: false,
-    queryFn: () => listBrowserObjects(s3!, bucket, prefix),
+    queryFn: ({ signal }) =>
+      listBrowserObjects(s3!, bucket, prefix, pages.continuationToken, signal),
   });
 
   const headQuery = useQuery({
@@ -316,7 +319,11 @@ export function DirectClient({
       ),
     );
   }, [bucket, headQuery.error, inspectKey, listQuery.error, router]);
-  const refreshObjects = useMutationRefresh(directObjectsKey);
+  const refreshObjectPages = useMutationRefresh(directObjectsKey);
+  const refreshObjects = async () => {
+    pages.reset();
+    await refreshObjectPages();
+  };
 
   const rows = useMemo(
     () => listQuery.data?.rows ?? [],
@@ -874,15 +881,16 @@ export function DirectClient({
         </div>
       )}
 
-      {listQuery.isLoading && (
-        <div className="text-sm text-muted-foreground">Loading objects</div>
-      )}
       <ObjectBrowserTable
         bucket={bucket}
         mode="direct"
         rows={rows}
         refetch={listQuery.refetch}
+        isLoading={listQuery.isLoading}
+        isError={listQuery.isError}
         isRefetching={listQuery.isRefetching}
+        pages={pages}
+        pageData={listQuery.data}
         onRemove={openRemoveDialog}
         onDownload={downloadRows}
         downloadBusy={downloadBusy}
@@ -934,12 +942,6 @@ export function DirectClient({
             )}
           </div>
         </div>
-      )}
-
-      {listQuery.data?.isTruncated && (
-        <p className="text-sm text-muted-foreground">
-          Listing truncated at 1000 entries. Pagination not yet implemented.
-        </p>
       )}
 
       <Dialog

@@ -294,7 +294,36 @@ describe("listBrowserObjects", () => {
         },
       ],
       isTruncated: false,
+      nextContinuationToken: null,
     });
+  });
+
+  it("passes the exact continuation token and returns the next token, even with no visible rows", async () => {
+    const signal = new AbortController().signal;
+    const send = vi.fn(async () => ({
+      IsTruncated: true,
+      NextContinuationToken: "until/+ next",
+      Contents: [{ Key: "images/" }],
+    }));
+    await expect(
+      listBrowserObjects({ send } as unknown as S3Client, "test-bucket", "images/", "opaque/+ token", signal),
+    ).resolves.toEqual({
+      rows: [],
+      isTruncated: true,
+      nextContinuationToken: "until/+ next",
+    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          Bucket: "test-bucket",
+          Prefix: "images/",
+          Delimiter: "/",
+          ContinuationToken: "opaque/+ token",
+          MaxKeys: 50,
+        },
+      }),
+      { abortSignal: signal },
+    );
   });
 });
 

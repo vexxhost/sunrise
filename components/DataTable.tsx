@@ -8,6 +8,8 @@ import {
   useReactTable,
   RowData,
   type Row,
+  type RowSelectionState,
+  type Updater,
 } from "@tanstack/react-table";
 import {
   Table,
@@ -79,11 +81,14 @@ interface DataTableBaseProps<TData, TValue> {
   data: TData[];
   additionalFilters?: React.ReactNode;
   serverPageNavigation?: React.ReactNode;
+  processServerPageLocally?: boolean;
+  selectionScope?: string;
   forceVisibleColumnIds?: string[];
   isRefetching?: boolean;
   refetch?: () => void;
   resourceName: string;
   emptyIcon: React.ComponentType<{ className?: string }>;
+  emptyMessage?: string;
   onPageRowsChange?: (rows: TData[]) => void;
   compactLayout?: CompactTableLayout<TData>;
   filterState?: {
@@ -112,11 +117,14 @@ export function DataTable<TData, TValue>({
   data,
   additionalFilters,
   serverPageNavigation,
+  processServerPageLocally = false,
+  selectionScope,
   forceVisibleColumnIds = NO_FORCED_VISIBLE_COLUMNS,
   isRefetching = false,
   refetch,
   resourceName,
   emptyIcon,
+  emptyMessage: emptyMessageOverride,
   rowActions = [],
   onPageRowsChange,
   paginationResetKey,
@@ -129,9 +137,16 @@ export function DataTable<TData, TValue>({
   const [localFilters, setLocalFilters] = React.useState<TableFilter[]>([]);
   const filters = filterState?.filters ?? localFilters;
   const setFilters = filterState?.onChange ?? setLocalFilters;
-  // A server page is already filtered and sorted.
   const serverPages = serverPageNavigation !== undefined;
+  const localControls = !serverPages || processServerPageLocally;
   const preserveClientPage = !serverPages && paginationResetKey !== undefined;
+  const [selected, setSelected] = React.useState<{
+    scope: string | undefined;
+    rows: RowSelectionState;
+  }>({ scope: selectionScope, rows: {} });
+  if (selected.scope !== selectionScope) {
+    setSelected({ scope: selectionScope, rows: {} });
+  }
   const filterFields = React.useMemo(
     () => tableFilterFields(columns),
     [columns],
@@ -192,8 +207,18 @@ export function DataTable<TData, TValue>({
     autoResetPageIndex: preserveClientPage ? false : undefined,
     getCoreRowModel: getCoreRowModel(),
     manualPagination: serverPages,
-    manualFiltering: serverPages,
-    enableSorting: !serverPages,
+    manualFiltering: !localControls,
+    enableSorting: localControls,
+    ...(selectionScope !== undefined && {
+      onRowSelectionChange: (update: Updater<RowSelectionState>) => {
+        setSelected((current) => ({
+          scope: selectionScope,
+          rows: typeof update === "function"
+            ? update(current.scope === selectionScope ? current.rows : {})
+            : update,
+        }));
+      },
+    }),
     getPaginationRowModel: getPaginationRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     // The global predicate already checks all active fields. Let TanStack run it once per row.
@@ -213,7 +238,8 @@ export function DataTable<TData, TValue>({
     state: {
       columnVisibility,
       columnOrder,
-      globalFilter: !serverPages && filters.length ? filters : undefined,
+      globalFilter: localControls && filters.length ? filters : undefined,
+      ...(selectionScope !== undefined && { rowSelection: selected.rows }),
     },
   });
 
@@ -268,11 +294,13 @@ export function DataTable<TData, TValue>({
   }, [onPageRowsChange, pageRowOriginals]);
 
   const emptyMessage =
-    !serverPages && filters.length
-      ? "No loaded rows match the filters."
+    emptyMessageOverride ?? (localControls && filters.length
+      ? serverPages
+        ? "No rows on this page match the filters."
+        : "No loaded rows match the filters."
       : resourceName
         ? `No ${pluralize(resourceName)} found.`
-        : "No results.";
+        : "No results.");
 
   return (
     <>
@@ -280,6 +308,7 @@ export function DataTable<TData, TValue>({
         table={table}
         additionalFilters={additionalFilters}
         serverPageNavigation={serverPageNavigation}
+        filterLabel={serverPages && localControls ? "Filter page" : undefined}
         forceVisibleColumnIds={forceVisibleColumnIds}
         resourceName={resourceName}
         rowActions={rowActions}

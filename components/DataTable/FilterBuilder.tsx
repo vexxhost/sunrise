@@ -36,12 +36,14 @@ export function FilterBuilder({
   getValues,
   onFiltersChange,
   triggerRef,
+  label = "Filter",
 }: {
   fields: TableFilterField[];
   filters: TableFilter[];
   getValues: (field: TableFilterField) => string[];
   onFiltersChange: (filters: TableFilter[]) => void;
   triggerRef: Ref<HTMLButtonElement>;
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<BuilderStep>({ kind: "field" });
@@ -98,12 +100,12 @@ export function FilterBuilder({
           ref={triggerRef}
           variant="outline"
           role="combobox"
-          aria-label="Filter"
+          aria-label={label}
           aria-expanded={open}
           size="lg"
         >
           <FilterIcon />
-          Filter
+          {label}
         </Button>
       </PopoverTrigger>
       <PopoverContent

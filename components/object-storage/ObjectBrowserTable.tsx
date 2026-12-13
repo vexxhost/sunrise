@@ -2,14 +2,24 @@
 
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Download, FileText, Folder, Trash2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Folder,
+  Trash2,
+} from "lucide-react";
 import bytes from "bytes";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button, buttonVariants } from "@/components/ui/button";
+import type { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
 import { directObjectPath } from "@/lib/s3/direct-route";
+import type { S3ObjectPageCursor } from "@/lib/s3/object-pagination";
 
 const COMPACT_OBJECT_LAYOUT: CompactTableLayout<BrowserObjectRow> = {
   primary: { id: "name", label: "Name", includeInDetails: true },
@@ -21,6 +31,10 @@ type Props = {
   bucket: string;
   rows: BrowserObjectRow[];
   isRefetching: boolean;
+  isLoading: boolean;
+  isError: boolean;
+  pages: ReturnType<typeof useS3ObjectPages>;
+  pageData?: S3ObjectPageCursor;
   refetch: () => void;
   rowActions: DataTableRowAction<BrowserObjectRow>[];
   onRemove: (rows: BrowserObjectRow[]) => void;
@@ -39,6 +53,10 @@ export function ObjectBrowserTable({
   rows,
   refetch,
   isRefetching,
+  isLoading,
+  isError,
+  pages,
+  pageData,
   rowActions,
   onRemove,
   onDownload,
@@ -150,17 +168,68 @@ export function ObjectBrowserTable({
     ];
   }, [bucket, mode, downloadBusy, onDownload, onRemove]);
 
+  const next = pages.nextToken(pageData);
   return (
-    <DataTable
-      compactLayout={COMPACT_OBJECT_LAYOUT}
-      columns={columns}
-      data={rows}
-      refetch={refetch}
-      isRefetching={isRefetching}
-      resourceName="object"
-      emptyIcon={Folder}
-      getRowId={(row) => `${row.kind}:${row.fullPath}`}
-      rowActions={rowActions}
-    />
+    <div className="space-y-2">
+      <DataTable
+        compactLayout={COMPACT_OBJECT_LAYOUT}
+        columns={columns}
+        data={isError ? [] : rows}
+        refetch={refetch}
+        isRefetching={isRefetching}
+        resourceName="object"
+        emptyIcon={Folder}
+        emptyMessage={
+          isLoading
+            ? "Loading objects"
+            : isError
+              ? "Objects could not be listed."
+              : undefined
+        }
+        getRowId={(row) => `${row.kind}:${row.fullPath}`}
+        rowActions={rowActions}
+        selectionScope={pages.selectionScope}
+        processServerPageLocally
+        serverPageNavigation={
+          <nav aria-label="Object pages" className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label="Previous object page"
+              disabled={pages.pageNumber === 1}
+              onClick={pages.previous}
+            >
+              <ChevronLeft />
+              <span className="hidden sm:inline">Previous</span>
+            </Button>
+            <span
+              className="min-w-8 whitespace-nowrap text-center text-sm tabular-nums"
+              aria-live="polite"
+            >
+              <span className="sr-only">Page </span>
+              {pages.pageNumber}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-label="Next object page"
+              disabled={!next || isLoading || isError}
+              onClick={() => {
+                if (next) pages.next(next);
+              }}
+            >
+              <span className="hidden sm:inline">Next</span>
+              <ChevronRight />
+            </Button>
+          </nav>
+        }
+      />
+      {pageData?.isTruncated && !next && !isError && (
+        <MutationAlert variant="warning">
+          Object Storage did not return a usable continuation token. The listing
+          may be incomplete.
+        </MutationAlert>
+      )}
+    </div>
   );
 }
