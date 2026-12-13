@@ -99,6 +99,19 @@ describe("tab-scoped operation history", () => {
     expect(operationReadbackTiming(receipt)).toEqual({ interval: 20_000, deadline: 3_600_000 });
   });
 
+  it("restores a pending limits update only for the exact group, parent and valid range", () => {
+    const { store, saveRaw } = fixture();
+    const message = createOperationMessage({
+      kind: "magnum-node-group-bounds", scope, clusterId: vmId,
+      resourceId: otherId, name: "QA worker", requestId: "req-magnum-bounds",
+      minNodeCount: 0, maxNodeCount: 5,
+    }, now - 60_000, 1);
+    saveRaw([{ ...message, minNodeCount: 6 }, { ...message, clusterId: otherId }, message]);
+    expect(store().getSnapshot()).toEqual([message]);
+    expect(operationReadbackTiming(message)).toEqual({ interval: 5_000, deadline: 120_000 });
+    expect(store(sessionKey, now + 120_000).getSnapshot()[0]).toMatchObject({ state: "unverified" });
+  });
+
   it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
     const { store } = fixture();
     const target = { scope, name: "QA key", resourceId: otherId };

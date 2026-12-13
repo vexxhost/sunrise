@@ -135,7 +135,7 @@ export type NodeGroupAutoscalerTransition =
   | { type: "resize"; nodeCount: number };
 
 export function planNodeGroupAutoscalerTransition(
-  nodeGroup: MagnumClusterNodeGroup,
+  nodeGroup: Pick<MagnumClusterNodeGroup, "node_count" | "min_node_count" | "max_node_count">,
   input: MagnumNodeGroupUpdateInput,
 ): NodeGroupAutoscalerTransition[] {
   const currentMinimum = nodeGroup.min_node_count ?? 0;
@@ -198,24 +198,24 @@ function patchValue(
   next: unknown,
 ) {
   if (JSON.stringify(current) === JSON.stringify(next)) return;
-  patch.push({ op: "replace", path, value: next });
+  patch.push({ op: current == null ? "add" : "replace", path, value: next });
 }
 
 export function buildNodeGroupPatch(
   input: MagnumNodeGroupUpdateInput,
-  current: MagnumClusterNodeGroup,
+  current: Pick<MagnumClusterNodeGroup, "min_node_count" | "max_node_count">,
 ) {
   const patch: JsonPatchOperation[] = [];
   patchValue(
     patch,
     "/min_node_count",
-    current.min_node_count ?? 0,
+    current.min_node_count,
     input.minNodeCount,
   );
   patchValue(
     patch,
     "/max_node_count",
-    current.max_node_count ?? (current.min_node_count ?? 0) + 1,
+    current.max_node_count,
     input.maxNodeCount,
   );
   return patch;

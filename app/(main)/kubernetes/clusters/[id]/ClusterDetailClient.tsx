@@ -72,6 +72,7 @@ import {
   magnumClusterInfrastructureId,
 } from "@/lib/openstack/magnum-domain";
 import { deleteClusterNodeGroupAction } from "@/lib/openstack/magnum-actions";
+import { isMagnumNodeGroupChangeKind } from "@/lib/operation-messages";
 import type {
   Flavor,
   Image,
@@ -390,7 +391,7 @@ function NodeGroupsTable({
   const [isDeleting, startDeleteTransition] = useTransition();
   const { messages, registerOperation } = useOperations();
   const pendingNodeGroupChanges = useMemo(() => new Set(messages.flatMap((message) =>
-    (message.kind === "magnum-node-group-delete" || message.kind === "magnum-node-group-resize") && message.state === "pending" &&
+    isMagnumNodeGroupChangeKind(message.kind) && "clusterId" in message && message.state === "pending" &&
       message.clusterId === cluster.uuid.toLowerCase() ? [message.resourceId] : [],
   )), [messages, cluster.uuid]);
 
@@ -595,6 +596,7 @@ function NodeGroupsTable({
           onClick: (selected: NodeGroupRow[]) => setEditing(selected[0] ?? null),
           isDisabled: (selected: NodeGroupRow[]) =>
             selected.length !== 1 ||
+            !selected[0]?.detailHref ||
             selected[0]?.role === "master" ||
             busy(selected[0]),
         },

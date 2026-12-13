@@ -42,10 +42,11 @@ import {
 import { getClusterCertificateAction } from "@/lib/openstack/magnum";
 import {
   signClusterCertificateAction,
-  updateClusterNodeGroupAction,
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
 import { useMagnumNodeGroupResize } from "./useMagnumNodeGroupResize";
+import { useMagnumNodeGroupBounds } from "./useMagnumNodeGroupBounds";
+import { isMagnumNodeGroupChangeKind } from "@/lib/operation-messages";
 import type { MutationResult } from "@/lib/mutations";
 import type { MagnumClusterDeleteReceipt } from "@/lib/openstack/magnum-delete.server";
 import {
@@ -118,6 +119,7 @@ export function ClusterLifecycleActions({
   const queryClient = useQueryClient();
   const { messages, registerOperation } = useOperations();
   const resizeNodeGroup = useMagnumNodeGroupResize();
+  const saveNodeGroupBounds = useMagnumNodeGroupBounds();
   const [dialog, setDialog] = useState<ClusterDialog>(null);
   const [error, setError] = useState<string | null>(null);
   const [nodeGroupName, setNodeGroupName] = useState(
@@ -166,7 +168,7 @@ export function ClusterLifecycleActions({
     message.resourceId === cluster.uuid.toLowerCase(),
   );
   const selectedGroupPending = messages.some((message) =>
-    (message.kind === "magnum-node-group-resize" || message.kind === "magnum-node-group-delete") &&
+    isMagnumNodeGroupChangeKind(message.kind) && "clusterId" in message &&
     message.clusterId === cluster.uuid.toLowerCase() && message.state === "pending" &&
     message.resourceId === selectedNodeGroup?.uuid.toLowerCase(),
   );
@@ -214,7 +216,7 @@ export function ClusterLifecycleActions({
     startTransition(async () => {
       setError(null);
       const result = selectedUsesAutoscaler
-        ? await updateClusterNodeGroupAction(
+        ? await saveNodeGroupBounds(
             { projectId, regionId },
             cluster.uuid,
             selectedNodeGroup,

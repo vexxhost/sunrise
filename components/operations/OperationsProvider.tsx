@@ -71,6 +71,7 @@ import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-
 import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycle-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
+import { getMagnumBoundsStatus } from "@/lib/openstack/magnum-bounds-status-actions";
 import { getMagnumUpgradeStatus } from "@/lib/openstack/magnum-upgrade-status-actions";
 import { getMagnumResizeStatus } from "@/lib/openstack/magnum-resize-status-actions";
 import {
@@ -242,6 +243,11 @@ function OperationObserver({
             clusterId: message.clusterId, nodeGroupId: resourceId,
             previousNodeCount: message.previousNodeCount, nodeCount: message.nodeCount,
             canVerifyFailure: message.canVerifyFailure,
+          });
+        case "magnum-node-group-bounds":
+          return getMagnumBoundsStatus(scope, {
+            clusterId: message.clusterId, nodeGroupId: resourceId,
+            minNodeCount: message.minNodeCount, maxNodeCount: message.maxNodeCount,
           });
         case "barbican-order-create":
           return getBarbicanOrderStatus(scope, { id: resourceId, type: message.orderType });
@@ -446,11 +452,12 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
       }
-      if (message.kind === "magnum-node-group-delete" || message.kind === "magnum-node-group-resize") {
+      if (message.kind === "magnum-node-group-delete" || message.kind === "magnum-node-group-resize" ||
+          message.kind === "magnum-node-group-bounds") {
         const { regionId, projectId } = message.scope;
         const parent = [regionId, projectId, "magnum", "cluster", message.clusterId];
         void queryClient.invalidateQueries({ queryKey: [...parent, "nodegroups"], exact: true });
-        if (outcome === "failed" || (outcome === "succeeded" && message.kind === "magnum-node-group-resize")) {
+        if (outcome === "failed" || (outcome === "succeeded" && message.kind !== "magnum-node-group-delete")) {
           void queryClient.invalidateQueries({
             queryKey: [...parent, "nodegroup", message.resourceId], exact: true,
           });
