@@ -2,8 +2,11 @@
 
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { useRef } from "react";
 import { RefreshCw, Filter as FilterIcon, ChevronDown } from "lucide-react";
-import { FilterBuilder, Filter } from "@/components/FilterBuilder";
+import { FilterBuilder } from "./FilterBuilder";
+import { ActiveTableFilters } from "./ActiveFilters";
+import type { TableFilter, TableFilterField } from "@/lib/data-table-filters";
 import { DataTablePagination } from "./Pagination";
 import { DataTableDialog } from "@/components/DataTableDialog";
 import { Table } from "@tanstack/react-table";
@@ -19,7 +22,6 @@ import { useIsHydrated } from "@/hooks/useIsHydrated";
 
 interface DataTableToolbarProps<TData> {
   table?: Table<TData>;
-  data?: TData[];
   additionalFilters?: React.ReactNode;
   serverPageNavigation?: React.ReactNode;
   forceVisibleColumnIds?: string[];
@@ -27,12 +29,14 @@ interface DataTableToolbarProps<TData> {
   rowActions?: DataTableRowAction<TData>[];
   isRefetching?: boolean;
   refetch?: () => void;
-  onFiltersChange?: (filters: Filter[]) => void;
+  filterFields?: TableFilterField[];
+  filters?: TableFilter[];
+  getFilterValues?: (field: TableFilterField) => string[];
+  onFiltersChange?: (filters: TableFilter[]) => void;
 }
 
 export function DataTableToolbar<TData>({
   table,
-  data = [],
   additionalFilters,
   serverPageNavigation,
   forceVisibleColumnIds = [],
@@ -40,107 +44,129 @@ export function DataTableToolbar<TData>({
   rowActions = [],
   isRefetching = false,
   refetch,
+  filterFields = [],
+  filters = [],
+  getFilterValues,
   onFiltersChange,
 }: DataTableToolbarProps<TData>) {
   const hasTable = !!table;
   const isHydrated = useIsHydrated();
   const showRefetching = isHydrated && isRefetching;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const filterControls =
+    hasTable &&
+    serverPageNavigation === undefined &&
+    filterFields.length > 0 &&
+    getFilterValues &&
+    onFiltersChange
+      ? { getFilterValues, onFiltersChange }
+      : null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-      <div className="flex flex-wrap items-center gap-2">
-        {serverPageNavigation !== undefined ? null : hasTable &&
-          onFiltersChange ? (
-          <FilterBuilder
-            columns={table.getAllColumns()}
-            onFiltersChange={onFiltersChange}
-            data={data}
-          />
-        ) : (
-          <Button variant="outline" disabled size="lg">
-            <FilterIcon className="mr-1 h-3 w-3" />
-            Filter
-          </Button>
-        )}
-        {additionalFilters}
-      </div>
-
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {serverPageNavigation !== undefined
-          ? serverPageNavigation
-          : hasTable && <DataTablePagination table={table} />}
-
-        {rowActions.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="lg"
-                disabled={
-                  !hasTable ||
-                  (hasTable &&
-                    table.getFilteredSelectedRowModel().rows.length === 0)
-                }
-              >
-                Actions
-                <ChevronDown className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {rowActions.map((action, index) => {
-                const Icon = action.icon;
-                const selectedRows = hasTable
-                  ? table
-                      .getFilteredSelectedRowModel()
-                      .rows.map((row) => row.original)
-                  : [];
-                return (
-                  <DropdownMenuItem
-                    key={index}
-                    variant={
-                      action.variant === "destructive"
-                        ? "destructive"
-                        : "default"
-                    }
-                    disabled={action.isDisabled?.(selectedRows) ?? false}
-                    onClick={() => {
-                      if (hasTable) {
-                        action.onClick(selectedRows);
-                      }
-                    }}
-                    className="gap-2 cursor-pointer"
-                  >
-                    {Icon && <Icon className="h-4 w-4" />}
-                    {action.label}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-
-        <ButtonGroup>
-          <Button
-            variant="outline"
-            size="lg"
-            onClick={refetch}
-            disabled={!hasTable}
-            loading={showRefetching}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Refresh
-          </Button>
-          {table ? (
-            <DataTableDialog
-              table={table}
-              resourceName={resourceName}
-              forceVisibleColumnIds={forceVisibleColumnIds}
+    <div className="min-w-0 space-y-2 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {filterControls ? (
+            <FilterBuilder
+              fields={filterFields}
+              filters={filters}
+              getValues={filterControls.getFilterValues}
+              onFiltersChange={filterControls.onFiltersChange}
+              triggerRef={triggerRef}
             />
-          ) : (
-            <DataTableDialogButton disabled={true} />
+          ) : !hasTable && serverPageNavigation === undefined ? (
+            <Button variant="outline" disabled size="lg">
+              <FilterIcon className="mr-1 h-3 w-3" />
+              Filter
+            </Button>
+          ) : null}
+          {additionalFilters}
+        </div>
+
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {serverPageNavigation !== undefined
+            ? serverPageNavigation
+            : hasTable && <DataTablePagination table={table} />}
+
+          {rowActions.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="lg"
+                  disabled={
+                    !hasTable ||
+                    (hasTable &&
+                      table.getFilteredSelectedRowModel().rows.length === 0)
+                  }
+                >
+                  Actions
+                  <ChevronDown className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {rowActions.map((action, index) => {
+                  const Icon = action.icon;
+                  const selectedRows = hasTable
+                    ? table
+                        .getFilteredSelectedRowModel()
+                        .rows.map((row) => row.original)
+                    : [];
+                  return (
+                    <DropdownMenuItem
+                      key={index}
+                      variant={
+                        action.variant === "destructive"
+                          ? "destructive"
+                          : "default"
+                      }
+                      disabled={action.isDisabled?.(selectedRows) ?? false}
+                      onClick={() => {
+                        if (hasTable) {
+                          action.onClick(selectedRows);
+                        }
+                      }}
+                      className="gap-2 cursor-pointer"
+                    >
+                      {Icon && <Icon className="h-4 w-4" />}
+                      {action.label}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
-        </ButtonGroup>
+
+          <ButtonGroup>
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={refetch}
+              disabled={!hasTable}
+              loading={showRefetching}
+            >
+              <RefreshCw className="h-4 w-4" />
+              Refresh
+            </Button>
+            {table ? (
+              <DataTableDialog
+                table={table}
+                resourceName={resourceName}
+                forceVisibleColumnIds={forceVisibleColumnIds}
+              />
+            ) : (
+              <DataTableDialogButton disabled={true} />
+            )}
+          </ButtonGroup>
+        </div>
       </div>
+      {filterControls && (
+        <ActiveTableFilters
+          filters={filters}
+          onChange={filterControls.onFiltersChange}
+          focusTrigger={() => triggerRef.current?.focus()}
+        />
+      )}
     </div>
   );
 }

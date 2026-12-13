@@ -33,7 +33,8 @@ test("the desktop sidebar resizes Instances immediately without losing its filte
   expect(expandedLeft).toBeGreaterThan(0);
   expect(await panelRight()).toBe(expandedLeft);
 
-  await page.getByRole("combobox", { name: "Filter", exact: true }).click();
+  const filter = page.getByRole("combobox", { name: "Filter", exact: true });
+  await filter.click();
   await page
     .getByRole("option", { name: "Instance Name", exact: true })
     .click();
@@ -41,6 +42,7 @@ test("the desktop sidebar resizes Instances immediately without losing its filte
   await page.getByPlaceholder("Type value...").fill(randomUUID());
   await page.getByRole("option", { name: /^Use "/ }).click();
   await expect(clearFilter).toBeVisible();
+  await expect(filter).toBeFocused();
 
   await instanceLink.press("Control+b");
   await expect(toggle).toBeFocused();
@@ -55,7 +57,7 @@ test("the desktop sidebar resizes Instances immediately without losing its filte
   ).toBeVisible();
   await expect(clearFilter).toBeVisible();
   await expect(
-    table.getByText("No instances found.", { exact: true }),
+    table.getByText("No loaded rows match the filters.", { exact: true }),
   ).toBeVisible();
 
   await toggle.click();

@@ -114,7 +114,7 @@ function CompactRow<TData>({
                             : cell.column.id)}
                       </dt>
                       <dd className="mt-1 min-w-0 wrap-anywhere">
-                          <DataTableCellValue cell={cell} wrapId />
+                        <DataTableCellValue cell={cell} wrapId />
                       </dd>
                     </div>
                   );
@@ -134,12 +134,14 @@ export function CompactTable<TData>({
   rows,
   resourceName,
   emptyIcon,
+  emptyMessage,
 }: {
   table: TableModel<TData>;
   layout: CompactTableLayout<TData>;
   rows: Row<TData>[];
   resourceName: string;
   emptyIcon: ComponentType<{ className?: string }>;
+  emptyMessage: string;
 }) {
   "use no memo";
 
@@ -201,7 +203,7 @@ export function CompactTable<TData>({
           ) : (
             <TableEmpty
               columns={selectable ? 4 : 3}
-              message={`No ${pluralize(resourceName)} found.`}
+              message={emptyMessage}
               icon={emptyIcon}
             />
           )}
