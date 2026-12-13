@@ -71,6 +71,7 @@ import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-
 import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycle-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
+import { getMagnumUpgradeStatus } from "@/lib/openstack/magnum-upgrade-status-actions";
 import {
   getMagnumClusterDeleteStatus,
   getMagnumNodeGroupDeleteStatus,
@@ -223,6 +224,12 @@ function OperationObserver({
         case "magnum-cluster-delete":
           return getMagnumClusterDeleteStatus(scope, {
             clusterId: resourceId, canVerifyFailure: message.canVerifyFailure,
+          });
+        case "magnum-cluster-upgrade":
+          return getMagnumUpgradeStatus(scope, {
+            clusterId: resourceId,
+            previousTemplateId: message.previousTemplateId,
+            targetTemplateId: message.targetTemplateId,
           });
         case "magnum-node-group-delete":
           return getMagnumNodeGroupDeleteStatus(scope, {
@@ -413,10 +420,10 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
         }
       }
-      if ((message.kind === "magnum-cluster-create" || message.kind === "magnum-node-group-create") &&
+      if ((message.kind === "magnum-cluster-create" || message.kind === "magnum-node-group-create" || message.kind === "magnum-cluster-upgrade") &&
           (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
-        const clusterId = message.kind === "magnum-cluster-create" ? message.resourceId : message.clusterId;
+        const clusterId = message.kind === "magnum-node-group-create" ? message.clusterId : message.resourceId;
         const prefix = [regionId, projectId, "magnum"];
         void queryClient.invalidateQueries({ queryKey: [...prefix, "clusters"] });
         void queryClient.invalidateQueries({ queryKey: [...prefix, "cluster", clusterId] });

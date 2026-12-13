@@ -2,17 +2,15 @@ import "server-only";
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
-import { getServicePolicy } from "@/lib/deployment-config";
-import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationErrorForStatus,
   mutationFailure,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
-import { isServiceEnabled } from "@/lib/service-policy";
 import { MAGNUM_BASELINE_API_VERSION } from "./magnum-microversions";
-import { getOwnedClusterDeletionDetail, getOwnedNodeGroupDeletionDetail } from "./magnum-server";
+import { guardMagnumMutationContext } from "./magnum-mutation-context";
+import { getOwnedClusterStatus, getOwnedNodeGroupDeletionDetail } from "./magnum-server";
 import { executeOpenStackMutation } from "./mutations";
 import { OpenStackRequestError } from "./request";
 
@@ -22,21 +20,6 @@ export type MagnumClusterDeleteReceipt = {
 };
 export type MagnumNodeGroupDeleteReceipt = MagnumClusterDeleteReceipt & { nodeGroupId: string };
 const uuid = z.uuid().toLowerCase();
-
-export async function guardMagnumDeletionContext(scope: MutationScope) {
-  const guarded = await guardMutationContext(scope);
-  if (!guarded.ok) return guarded;
-  const active = guarded.context.scope;
-  if (!isServiceEnabled(getServicePolicy(), "container-infra", active.regionId)) {
-    return {
-      ok: false,
-      result: mutationFailure({
-        code: "service-unavailable", message: "Kubernetes is unavailable in this region.", retryable: false,
-      }, active),
-    } as const;
-  }
-  return guarded;
-}
 
 export async function deleteMagnumCluster(
   scope: MutationScope,
@@ -49,12 +32,12 @@ export async function deleteMagnumCluster(
     }, scope);
   }
   const clusterId = parsedId.data;
-  const guarded = await guardMagnumDeletionContext(scope);
+  const guarded = await guardMagnumMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = guarded.context.scope;
   let cluster;
   try {
-    cluster = await getOwnedClusterDeletionDetail(clusterId, active.regionId!, active.projectId);
+    cluster = await getOwnedClusterStatus(clusterId, active.regionId!, active.projectId);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {
@@ -98,14 +81,14 @@ export async function deleteMagnumNodeGroup(
     }, scope);
   }
   const [parent, id] = parsed.data;
-  const guarded = await guardMagnumDeletionContext(scope);
+  const guarded = await guardMagnumMutationContext(scope);
   if (!guarded.ok) return guarded.result;
 
   const active = guarded.context.scope;
   const regionId = active.regionId!;
   let nodeGroup;
   try {
-    const cluster = await getOwnedClusterDeletionDetail(parent, regionId, active.projectId);
+    const cluster = await getOwnedClusterStatus(parent, regionId, active.projectId);
     if (!cluster) {
       return mutationFailure({
         code: "not-found", message: "This cluster is not available in the active project.", retryable: false,

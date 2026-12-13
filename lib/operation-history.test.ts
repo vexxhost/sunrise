@@ -74,6 +74,19 @@ describe("tab-scoped operation history", () => {
     expect(operationReadbackTiming(receipt)).toEqual({ interval: 20_000, deadline: 3_600_000 });
   });
 
+  it("restores distinct source and target templates for a pending cluster upgrade", () => {
+    const { store, saveRaw } = fixture();
+    const receipt = createOperationMessage({
+      kind: "magnum-cluster-upgrade", scope, resourceId: vmId, name: "QA upgrade",
+      previousTemplateId: otherId, targetTemplateId: "98c8442b-daf3-4f04-80ef-f1983cbca515",
+      requestId: "req-magnum-upgrade",
+    }, now - 60_000, 1);
+    saveRaw([{ ...receipt, targetTemplateId: otherId }, receipt]);
+    expect(store().getSnapshot()).toEqual([receipt]);
+    expect(operationReadbackTiming(receipt)).toEqual({ interval: 20_000, deadline: 3_600_000 });
+    expect(store(sessionKey, now + 3_600_000).getSnapshot()[0]).toMatchObject({ state: "unverified" });
+  });
+
   it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
     const { store } = fixture();
     const target = { scope, name: "QA key", resourceId: otherId };
