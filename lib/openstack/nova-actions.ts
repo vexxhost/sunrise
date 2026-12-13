@@ -6,6 +6,7 @@ import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import { getSession } from "@/lib/session";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
+import { parseInput, validationFailure } from "@/lib/mutation-input";
 import { isServiceEnabled } from "@/lib/service-policy";
 import {
   mutationErrorForStatus,
@@ -277,38 +278,6 @@ export type ResizeServerInput = z.input<typeof resizeServerSchema>;
 export type ServerSecurityGroupInput = z.input<
   typeof serverSecurityGroupSchema
 >;
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    {
-      code: "validation-failed",
-      message,
-      retryable: false,
-    },
-    scope,
-  );
-}
-
-function parseInput<T>(
-  schema: z.ZodType<T>,
-  value: unknown,
-  scope: MutationScope,
-):
-  | { ok: true; value: T }
-  | { ok: false; result: ReturnType<typeof validationFailure> } {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      result: validationFailure(
-        scope,
-        parsed.error.issues[0]?.message ?? "Review the values and try again.",
-      ),
-    };
-  }
-
-  return { ok: true, value: parsed.data };
-}
-
 function encodeUserData(value?: string | null) {
   return value ? Buffer.from(value, "utf8").toString("base64") : value;
 }

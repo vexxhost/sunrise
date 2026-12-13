@@ -1,5 +1,7 @@
 "use server";
 
+import { validationFailure } from "@/lib/mutation-input";
+
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
@@ -92,13 +94,6 @@ function isOwned(group: NovaServerGroup, scope: MutationScope) {
   );
 }
 
-function invalidInput(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
 function readFailure(scope: MutationScope, error: unknown, action: string) {
   return mutationFailure(
     error instanceof OpenStackRequestError
@@ -165,7 +160,7 @@ export async function listNovaServerGroups(scope: MutationScope) {
 export async function getNovaServerGroup(scope: MutationScope, id: unknown) {
   const validated = idSchema.safeParse(id);
   if (!validated.success)
-    return invalidInput(scope, "Invalid server group ID.");
+    return validationFailure(scope, "Invalid server group ID.");
   const guarded = await guardServerGroups(scope);
   if (!guarded.ok) return guarded.result;
   const active = guarded.context.scope;
@@ -201,7 +196,7 @@ export async function createNovaServerGroup(
 ) {
   const validated = createSchema.safeParse(input);
   if (!validated.success) {
-    return invalidInput(
+    return validationFailure(
       scope,
       validated.error.issues[0]?.message ?? "Invalid server group.",
     );
@@ -242,7 +237,7 @@ export async function deleteNovaServerGroup(
 ) {
   const validated = deleteSchema.safeParse(input);
   if (!validated.success)
-    return invalidInput(
+    return validationFailure(
       scope,
       "Enter the server group name to confirm deletion.",
     );
@@ -250,7 +245,7 @@ export async function deleteNovaServerGroup(
   if (!group.ok) return group;
   const active = group.scope ?? scope;
   if (group.data.name !== validated.data.confirmation) {
-    return invalidInput(
+    return validationFailure(
       active,
       "Enter the exact server group name to confirm deletion.",
     );

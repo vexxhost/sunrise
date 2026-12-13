@@ -1,5 +1,7 @@
 "use server";
 
+import { validationFailure } from "@/lib/mutation-input";
+
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
@@ -45,10 +47,6 @@ function launchFailureReason(server: LaunchServer): OperationFailure["reason"] {
   return fault.success && /^No valid host was found(?:[.\s:]|$)/i.test(fault.data.message.trim())
     ? "nova-no-valid-host"
     : undefined;
-}
-
-function invalidTarget(scope: MutationScope, message: string) {
-  return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
 }
 
 async function observeNovaLaunch(
@@ -115,7 +113,7 @@ export async function getNovaLaunchStatus(
   id: unknown,
 ): Promise<MutationResult<OperationReadback>> {
   const requestedId = instanceId.safeParse(id);
-  if (!requestedId.success) return invalidTarget(scope, "Invalid instance ID.");
+  if (!requestedId.success) return validationFailure(scope, "Invalid instance ID.");
   return observeNovaLaunch(scope, `/servers/${requestedId.data}`, (payload, owner) => {
     const { server } = oneServer.parse(payload);
     if (server.id !== requestedId.data || normalizeMutationProjectId(server.tenant_id) !== owner) {
@@ -134,7 +132,7 @@ export async function getNovaLaunchBatchStatus(
 ): Promise<MutationResult<OperationReadback>> {
   const receipt = novaLaunchReservationId.safeParse(reservation);
   const expected = novaLaunchBatchSize.safeParse(count);
-  if (!receipt.success || !expected.success) return invalidTarget(scope, "Invalid launch reservation.");
+  if (!receipt.success || !expected.success) return validationFailure(scope, "Invalid launch reservation.");
   const query = new URLSearchParams({
     reservation_id: receipt.data,
     limit: String(expected.data + 1),

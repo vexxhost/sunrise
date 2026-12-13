@@ -2,6 +2,7 @@
 
 import { isIP } from "node:net";
 import { z } from "zod";
+import { validationFailure } from "@/lib/mutation-input";
 
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
@@ -69,13 +70,6 @@ function projectOwnsResource(
   return (
     Boolean(owner) &&
     normalizeMutationProjectId(owner) === normalizeMutationProjectId(projectId)
-  );
-}
-
-function validationFailure(message: string, scope: MutationScope) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
   );
 }
 
@@ -235,8 +229,8 @@ async function validateParent(
     return {
       ok: false,
       result: validationFailure(
-        "Disassociate this floating IP before adding or changing port forwarding rules.",
         scope,
+        "Disassociate this floating IP before adding or changing port forwarding rules.",
       ),
     };
   }
@@ -278,8 +272,8 @@ async function validateTarget(
     return {
       ok: false,
       result: validationFailure(
-        "Select a fixed IPv4 address assigned to the internal port.",
         scope,
+        "Select a fixed IPv4 address assigned to the internal port.",
       ),
     };
   }
@@ -297,8 +291,8 @@ async function validateTarget(
     return {
       ok: false,
       result: validationFailure(
-        "Select a port on an internal network for the forwarding target.",
         scope,
+        "Select a port on an internal network for the forwarding target.",
       ),
     };
   }
@@ -368,11 +362,11 @@ async function prepareMutation(
     return {
       ok: false as const,
       result: validationFailure(
+        scope,
         parsedRuleId !== null && !parsedRuleId.success
           ? "Select a valid port forwarding rule."
           : (parsedInput.error?.issues[0]?.message ??
               "Review the forwarding rule values and try again."),
-        scope,
       ),
     };
   }
@@ -406,7 +400,7 @@ async function prepareMutation(
   if (!mapping.ok) {
     return {
       ok: false as const,
-      result: validationFailure(mapping.error, scope),
+      result: validationFailure(scope, mapping.error),
     };
   }
   const rangeSupport = extensionSupport(
@@ -586,8 +580,8 @@ export async function deleteFloatingIpPortForwardingAction(
   const parsedRuleId = resourceId.safeParse(portForwardingId);
   if (!parsedFloatingIpId.success || !parsedRuleId.success) {
     return validationFailure(
-      "Select a valid port forwarding rule.",
       activeScope,
+      "Select a valid port forwarding rule.",
     );
   }
   const capabilities = await discoverNetworkCapabilities(activeScope.regionId!);

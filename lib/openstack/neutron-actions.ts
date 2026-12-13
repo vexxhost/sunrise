@@ -5,6 +5,7 @@ import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
+import { parseInput as parse, validationFailure } from "@/lib/mutation-input";
 import {
   mutationErrorForStatus,
   mutationFailure,
@@ -702,26 +703,6 @@ export type ChangeAddressGroupAddressesInput = z.input<
   typeof addressGroupAddressesSchema
 >;
 type SecurityGroupRuleValue = z.output<typeof securityGroupRuleCreateSchema>;
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
-function parse<T>(schema: z.ZodType<T>, input: unknown, scope: MutationScope) {
-  const parsed = schema.safeParse(input);
-  return parsed.success
-    ? ({ ok: true, value: parsed.data } as const)
-    : ({
-        ok: false,
-        result: validationFailure(
-          scope,
-          parsed.error.issues[0]?.message ?? "Review the values and try again.",
-        ),
-      } as const);
-}
 
 function parseId(scope: MutationScope, id: string) {
   return parse(resourceId, id, scope);

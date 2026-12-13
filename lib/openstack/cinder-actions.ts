@@ -9,6 +9,7 @@ import {
   NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
 } from "@/lib/openstack/capabilities-server";
 import { guardMutationContext } from "@/lib/mutation-context";
+import { parseInput, validationFailure } from "@/lib/mutation-input";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import {
@@ -78,30 +79,6 @@ export type DetachVolumeInput = z.input<typeof volumeDetachSchema>;
 export type UpdateVolumeAttachmentInput = z.input<
   typeof volumeAttachmentUpdateSchema
 >;
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
-function parseInput<T>(
-  schema: z.ZodType<T>,
-  value: unknown,
-  scope: MutationScope,
-) {
-  const parsed = schema.safeParse(value);
-  return parsed.success
-    ? ({ ok: true, value: parsed.data } as const)
-    : ({
-        ok: false,
-        result: validationFailure(
-          scope,
-          parsed.error.issues[0]?.message ?? "Review the values and try again.",
-        ),
-      } as const);
-}
 
 function parseResourceId(scope: MutationScope, id: string) {
   return parseInput(resourceIdSchema, id, scope);

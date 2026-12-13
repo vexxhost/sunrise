@@ -1,5 +1,7 @@
 "use server";
 
+import { validationFailure } from "@/lib/mutation-input";
+
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
@@ -31,10 +33,6 @@ const inputSchema = z.strictObject({
 
 type DefaultCheck = { isDefault: boolean; blocker: { ownedPool: { id: string; name: string | null } | null } | null };
 
-function validation(scope: NetworkSharingScope, message: string) {
-  return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
-}
-
 async function guardDefaultChange(expected: NetworkSharingScope, poolId: string) {
   const guarded = await guardSubnetPoolWrite(expected, actionLabel, "admin");
   if (!guarded.ok) return guarded;
@@ -44,7 +42,7 @@ async function guardDefaultChange(expected: NetworkSharingScope, poolId: string)
     code: "service-unavailable", message: extension.message, retryable: extension.status === "unknown",
   }, scope) };
   const id = subnetPoolIdSchema.safeParse(poolId);
-  if (!id.success) return { ok: false as const, result: validation(scope, "Select a valid subnet pool.") };
+  if (!id.success) return { ok: false as const, result: validationFailure(scope, "Select a valid subnet pool.") };
   return { ok: true as const, scope, capabilities, id: id.data };
 }
 
@@ -97,7 +95,7 @@ export async function changeSubnetPoolDefault(expected: NetworkSharingScope, poo
   if (!guarded.ok) return guarded.result;
   const { scope, capabilities, id } = guarded;
   const parsed = inputSchema.safeParse(input);
-  if (!parsed.success) return validation(scope, "Enter the pool name to confirm the default change.");
+  if (!parsed.success) return validationFailure(scope, "Enter the pool name to confirm the default change.");
   const { isDefault, revision, confirmation } = parsed.data;
   const conflict = (error = mutationErrorForStatus(412, actionLabel)) => mutationFailure({
     ...error, message: "This subnet pool changed. Refresh before changing its default status.",
@@ -105,9 +103,9 @@ export async function changeSubnetPoolDefault(expected: NetworkSharingScope, poo
   try {
     const pool = await readOwnedPool(scope, id);
     if (pool.is_default === isDefault || (revision !== undefined && revision !== pool.revision_number)) return conflict();
-    if (confirmation !== (pool.name || pool.id)) return validation(scope, "Enter the current pool name or, if unnamed, its ID to confirm the change.");
+    if (confirmation !== (pool.name || pool.id)) return validationFailure(scope, "Enter the current pool name or, if unnamed, its ID to confirm the change.");
     const check = await readDefaultCheck(scope, pool);
-    if (check.blocker) return validation(scope, `An IPv${pool.ip_version} default pool already exists. Clear it before setting a different pool as default.`);
+    if (check.blocker) return validationFailure(scope, `An IPv${pool.ip_version} default pool already exists. Clear it before setting a different pool as default.`);
 
     const useRevision = revision !== undefined && extensionSupport(capabilities, NEUTRON_REVISION_IF_MATCH_EXTENSION, "Revision checks").status === "supported";
     const result = await executeOpenStackMutation({

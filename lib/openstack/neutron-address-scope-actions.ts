@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
+import { validationFailure } from "@/lib/mutation-input";
 import { mutationErrorForStatus, mutationFailure, type MutationResult } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
@@ -117,10 +118,6 @@ async function guardWrite(expected: NetworkSharingScope, actionLabel: string) {
     code: "service-unavailable", message: support.message, retryable: support.status === "unknown",
   }, scope) };
   return { ok: true as const, scope };
-}
-
-function validationFailure(scope: NetworkSharingScope, message: string) {
-  return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
 }
 
 async function ownedAddressScope(scope: NetworkSharingScope, id: string) {

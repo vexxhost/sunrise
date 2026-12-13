@@ -1,5 +1,7 @@
 "use server";
 
+import { validationFailure } from "@/lib/mutation-input";
+
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -26,10 +28,6 @@ import {
 import { guardSubnetPoolWrite, readSubnetPool, subnetPoolIdSchema as idSchema, subnetPoolResponse as response, subnetPoolService as service } from "./neutron-subnet-pool-request";
 import { OpenStackPayloadError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
-
-function validationFailure(scope: NetworkSharingScope, message: string) {
-  return mutationFailure({ code: "validation-failed", message, retryable: false }, scope);
-}
 
 function subnetPoolQuotaMatches(actual: number | null | undefined, requested: number | undefined) {
   return requested === undefined || actual === requested || (requested === 0 && actual === null);

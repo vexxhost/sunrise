@@ -1,5 +1,7 @@
 "use server";
 
+import { validationFailure } from "@/lib/mutation-input";
+
 import { z } from "zod";
 import { unstable_rethrow } from "next/navigation";
 
@@ -108,13 +110,6 @@ function conflict(
   return mutationFailure({ code: "conflict", message, retryable: true }, scope);
 }
 
-function unavailable(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
 const operations = {
   "create-policy": [
     "POST",
@@ -168,7 +163,7 @@ export async function mutateOctaviaL7Action(
   const listenerRef = idSchema.safeParse(listenerId);
   const parsed = mutationSchema.safeParse(input);
   if (!parent.success || !listenerRef.success || !parsed.success) {
-    return unavailable(scope, "Review the routing settings and try again.");
+    return validationFailure(scope, "Review the routing settings and try again.");
   }
   const guarded = await guardMutationContext(scope);
   if (!guarded.ok) return guarded.result;
@@ -195,7 +190,7 @@ export async function mutateOctaviaL7Action(
       );
     }
     if (!isOctaviaAmphoraProvider(lb.provider)) {
-      return unavailable(
+      return validationFailure(
         active,
         "L7 routing is not available for this load balancer provider.",
       );
@@ -208,7 +203,7 @@ export async function mutateOctaviaL7Action(
       projectId,
     );
     if (!isL7HttpListener(listener)) {
-      return unavailable(
+      return validationFailure(
         active,
         "L7 routing is only available on HTTP listeners.",
       );
@@ -241,7 +236,7 @@ export async function mutateOctaviaL7Action(
       const current = readL7PoolPolicy(policy);
       const ruleIds = l7PolicyRuleIds(policy);
       if (!current || !ruleIds || typeof policy.admin_state_up !== "boolean") {
-        return unavailable(
+        return validationFailure(
           active,
           "This pool routing policy or its rule list could not be verified.",
         );
@@ -281,7 +276,7 @@ export async function mutateOctaviaL7Action(
         value.action === "add-rule" &&
         ruleIds.length >= L7_POLICY_MAX_RULES
       ) {
-        return unavailable(
+        return validationFailure(
           active,
           `A routing policy can have at most ${L7_POLICY_MAX_RULES} rules.`,
         );
@@ -385,7 +380,7 @@ export async function mutateOctaviaL7Action(
           break;
         case "edit-rule":
           if (value.settings.type !== value.sourceRule.settings.type)
-            return unavailable(
+            return validationFailure(
               active,
               "Remove and re-add the rule to change what it matches.",
             );

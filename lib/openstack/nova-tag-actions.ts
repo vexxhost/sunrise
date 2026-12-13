@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
+import { validationFailure } from "@/lib/mutation-input";
 import {
   mutationErrorForStatus,
   mutationFailure,
@@ -48,13 +49,6 @@ type NovaServerTagState = {
 
 function normalizeProjectId(value: string) {
   return value.replaceAll("-", "").toLowerCase();
-}
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
 }
 
 function parseServerTagState(

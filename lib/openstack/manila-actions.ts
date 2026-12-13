@@ -1,5 +1,7 @@
 "use server";
 
+import { parseInput, validationFailure } from "@/lib/mutation-input";
+
 import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -161,30 +163,6 @@ export type CreateSecurityServiceInput = z.input<
 export type UpdateSecurityServiceInput = z.input<
   typeof updateSecurityServiceSchema
 >;
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
-
-function parseInput<T>(
-  schema: z.ZodType<T>,
-  value: unknown,
-  scope: MutationScope,
-) {
-  const parsed = schema.safeParse(value);
-  return parsed.success
-    ? ({ ok: true, value: parsed.data } as const)
-    : ({
-        ok: false,
-        result: validationFailure(
-          scope,
-          parsed.error.issues[0]?.message ?? "Review the values and try again.",
-        ),
-      } as const);
-}
 
 async function activeMutationScope(scope: MutationScope) {
   return guardMutationContext(scope);

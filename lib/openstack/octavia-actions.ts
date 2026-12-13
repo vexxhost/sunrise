@@ -2,6 +2,7 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
+import { validationFailure } from "@/lib/mutation-input";
 import { getSecret, listSecrets } from "@/lib/openstack/barbican-server";
 
 import {
@@ -367,13 +368,6 @@ const memberMutationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("delete"), id: uuidSchema }),
 ]);
 export type OctaviaMemberMutation = z.input<typeof memberMutationSchema>;
-
-function validationFailure(scope: MutationScope, message: string) {
-  return mutationFailure(
-    { code: "validation-failed", message, retryable: false },
-    scope,
-  );
-}
 
 async function resolveOctaviaTlsSecret(
   scope: MutationScope,
