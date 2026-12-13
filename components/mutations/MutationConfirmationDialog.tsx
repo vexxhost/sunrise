@@ -19,6 +19,9 @@ type MutationConfirmationDialogProps = {
   cancelLabel?: string;
   description: React.ReactNode;
   error?: React.ReactNode;
+  onCloseAutoFocus?: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
   onConfirm: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -35,6 +38,7 @@ export function MutationConfirmationDialog({
   cancelLabel = "Cancel",
   description,
   error,
+  onCloseAutoFocus,
   onConfirm,
   onOpenChange,
   open,
@@ -52,7 +56,10 @@ export function MutationConfirmationDialog({
         if (!pending) onOpenChange(nextOpen);
       }}
     >
-      <DialogContent showCloseButton={!pending}>
+      <DialogContent
+        showCloseButton={!pending}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

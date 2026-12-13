@@ -1,11 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
 import { ArrowRight, Database, Plus, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -32,6 +33,12 @@ import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 type BucketsData = {
   buckets: Bucket[];
   accessDenied: boolean;
+};
+
+const COMPACT_BUCKET_LAYOUT: CompactTableLayout<Bucket> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "creationDate", label: "Age", widthClassName: "w-24" },
+  getRowLabel: (bucket) => bucket.name,
 };
 
 export function BucketsClient({
@@ -64,6 +71,8 @@ export function BucketsClient({
   const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const openBucketInput = useRef<HTMLInputElement>(null);
   const scope = { projectId: activeProjectId, regionId: activeRegionId };
   const createValidation = createName ? validateBucketName(createName) : null;
 
@@ -76,7 +85,7 @@ export function BucketsClient({
     }
   };
 
-  const columns: ColumnDef<Bucket>[] = [
+  const columns = useMemo<ColumnDef<Bucket>[]>(() => [
     {
       accessorKey: "name",
       header: "Name",
@@ -104,20 +113,21 @@ export function BucketsClient({
           type="button"
           size="icon-sm"
           variant="ghost"
-          title={`Delete ${row.original.name}`}
-          onClick={() => {
+          aria-label={`Delete bucket ${row.original.name}`}
+          title={`Delete bucket ${row.original.name}`}
+          onClick={(event) => {
+            deleteTrigger.current = event.currentTarget;
             setError(null);
             setDeleteTarget(row.original);
           }}
           tone="danger"
         >
           <Trash2 className="size-4" />
-          <span className="sr-only">Delete bucket</span>
         </Button>
       ),
       meta: { fieldType: "string", visible: true },
     },
-  ];
+  ], []);
 
   const open = () => {
     const trimmed = bucketName.trim();
@@ -177,6 +187,7 @@ export function BucketsClient({
       setError(result.error.message);
       return;
     }
+    deleteTrigger.current = null;
     setDeleteTarget(null);
     if (result.data.confirmedRemoval && result.scope.regionId) {
       registerOperation({
@@ -220,9 +231,10 @@ export function BucketsClient({
         }}
         className="flex flex-wrap items-end gap-2 border-b pb-4"
       >
-        <div className="min-w-64 max-w-md flex-1 space-y-1.5">
+        <div className="min-w-0 max-w-md flex-1 basis-44 space-y-1.5">
           <Label htmlFor="open-bucket-name">Open bucket by name</Label>
           <Input
+            ref={openBucketInput}
             id="open-bucket-name"
             placeholder="my-bucket"
             value={bucketName}
@@ -252,6 +264,8 @@ export function BucketsClient({
       )}
 
       <DataTable
+        compactLayout={COMPACT_BUCKET_LAYOUT}
+        getRowId={({ name }) => name}
         columns={columns}
         data={data.buckets}
         refetch={refetch}
@@ -316,6 +330,13 @@ export function BucketsClient({
 
       <MutationConfirmationDialog
         open={deleteTarget !== null}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = deleteTrigger.current;
+          deleteTrigger.current = null;
+          if (trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
+          else openBucketInput.current?.focus();
+        }}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setDeleteTarget(null);
         }}
