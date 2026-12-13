@@ -19,6 +19,7 @@ import {
   useTransition,
 } from "react";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
@@ -66,6 +67,13 @@ import {
 
 type Scope = { regionId: string; projectId: string };
 type ZoneAction = "update" | "delete";
+
+const COMPACT_RECORDSET_LAYOUT: CompactTableLayout<DesignateRecordset> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "type", label: "Type", widthClassName: "w-20" },
+  getRowLabel: (recordset) => `${recordset.type} ${recordset.name}`,
+  fullWidthDetails: ["records"],
+};
 
 function pollPendingRows({
   state,
@@ -159,7 +167,7 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
   zoneAccess: "owned" | "shared" = "owned",
 ): ColumnDef<T>[] {
   const nameClass =
-    "block min-w-32 max-w-64 whitespace-normal [overflow-wrap:anywhere]";
+    "block min-w-32 max-w-64 whitespace-normal wrap-anywhere in-data-[layout=compact]:min-w-0 in-data-[layout=compact]:max-w-full in-data-[compact-preview=true]:line-clamp-3";
   return [
     {
       accessorKey: "name",
@@ -171,6 +179,7 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
             href={zoneRecordsetsHref(original.zone_id, original.id, zoneAccess)}
             prefetch={false}
             className={nameClass}
+            aria-label={`${original.name} ${original.type} recordset`}
           >
             {original.name}
           </ResourceLink>
@@ -193,7 +202,7 @@ function buildRecordsetColumns<T extends DesignateRecordset>(
       cell: ({ row }) =>
         row.original.records.length ? (
           <div className="flex items-start gap-1">
-            <ul className="min-w-36 max-w-md space-y-1 whitespace-pre-wrap break-words font-mono [overflow-wrap:anywhere]">
+            <ul className="min-w-36 max-w-md space-y-1 font-mono whitespace-pre-wrap wrap-anywhere in-data-[layout=compact]:min-w-0 in-data-[layout=compact]:max-w-none in-data-[layout=compact]:flex-1">
               {row.original.records.map((record, index) => (
                 <li key={index}>{record}</li>
               ))}
@@ -272,6 +281,7 @@ export function DesignateProjectRecordsetsTable({
   const [refreshing, startRefresh] = useTransition();
   return (
     <DataTable
+      compactLayout={COMPACT_RECORDSET_LAYOUT}
       columns={
         zoneAccess === "shared"
           ? sharedProjectRecordsetColumns
@@ -493,6 +503,10 @@ export function DesignateRecordsetsTable({
   const rows = focusId
     ? recordsets?.filter(({ id }) => id === focusId)
     : recordsets;
+  const compactLayout = {
+    ...COMPACT_RECORDSET_LAYOUT,
+    defaultExpandedRowId: focusId,
+  };
   const columns = useMemo<ColumnDef<DesignateRecordset>[]>(
     () =>
       primary
@@ -588,6 +602,7 @@ export function DesignateRecordsetsTable({
       ) : (
         <DataTable
           key={focusId ?? "all"}
+          compactLayout={compactLayout}
           columns={columns}
           data={rows}
           resourceName="recordset"

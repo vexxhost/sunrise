@@ -215,7 +215,7 @@ export function DesignateRecordsetActions({
     ? `${recordset.type} recordset for ${recordset.name}`
     : "";
   return (
-    <div className="flex items-center justify-end gap-1">
+    <div className="flex items-center justify-end gap-1 in-data-[layout=compact]:justify-start">
       <Dialog
         open={dialog === "editor"}
         onOpenChange={(next) => {
