@@ -125,12 +125,55 @@ test("the compact instance filters and empty state fit a narrow screen", async (
   await expect(
     page
       .getByRole("table", { name: "instances", exact: true })
-      .getByText("No instances found.", { exact: true }),
+      .getByText("No loaded rows match the filters.", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(filter).toBeFocused();
   await expect(
     page.getByRole("button", { name: /^Details for / }).first(),
   ).toBeVisible();
+});
+
+test("an instance field suggestion applies its full value and survives reload and history", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const table = page.getByRole("table", { name: "instances", exact: true });
+  const nameLink = table.getByRole("link").first();
+  const name = (await nameLink.innerText()).trim();
+  const trigger = page.getByRole("combobox", { name: "Filter", exact: true });
+  const chips = page.getByRole("group", { name: "Filters on loaded rows" });
+  await trigger.click();
+  await page
+    .getByRole("option", { name: "Instance Name", exact: true })
+    .click();
+  await page.getByRole("option", { name: "Equals", exact: true }).click();
+  await page.getByPlaceholder("Type value...").fill(name.slice(0, 1));
+  await page.getByRole("option", { name, exact: true }).click();
+  const chip = chips.getByRole("button", {
+    name: `Remove filter: Instance Name Equals "${name}"`,
+    exact: true,
+  });
+  await expect(chip).toBeVisible();
+  await expect(trigger).toBeFocused();
+  expect(new URL(page.url()).searchParams.get("fieldFilter")).toBe(
+    JSON.stringify(["name", "equals", name]),
+  );
+  await expect(
+    table.getByRole("link", { name, exact: true }).first(),
+  ).toBeVisible();
+  await page.reload();
+  await expect(chip).toBeVisible();
+  await expect(
+    table.getByRole("link", { name, exact: true }).first(),
+  ).toBeVisible();
+  await chip.press("Enter");
+  await expect(chip).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.goBack();
+  await expect(chip).toBeVisible();
+  await page.goForward();
+  await expect(chip).toHaveCount(0);
 });
 
 test("compact instance rows honor optional columns without hiding the summary", async ({

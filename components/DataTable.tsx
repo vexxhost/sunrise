@@ -7,6 +7,7 @@ import {
   getFilteredRowModel,
   useReactTable,
   RowData,
+  type Row,
 } from "@tanstack/react-table";
 import {
   Table,
@@ -22,7 +23,14 @@ import pluralize from "pluralize";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useColumnVisibility } from "@/hooks/useColumnVisibility";
 import { useColumnOrder } from "@/hooks/useColumnOrder";
-import { useGlobalFilter, createGlobalFilterFn } from "@/hooks/useGlobalFilter";
+import {
+  matchesTableFilter,
+  tableFilterFields,
+  tableFilterSuggestions,
+  type TableFilter,
+  type TableFilterField,
+  type TableFilterType,
+} from "@/lib/data-table-filters";
 import { ensureRequiredDataTableColumn } from "@/lib/data-table-columns";
 import {
   clampDataTablePageIndex,
@@ -49,7 +57,8 @@ declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
     label?: string;
     monospace?: boolean;
-    fieldType?: "string" | "number" | "boolean" | "date";
+    fieldType?: TableFilterType;
+    filterValue?: (row: TData) => unknown;
     dateDisplay?: "relative" | "age";
     visible?: boolean;
     idResourceKind?: ResourceDetailKind;
@@ -77,6 +86,10 @@ interface DataTableBaseProps<TData, TValue> {
   emptyIcon: React.ComponentType<{ className?: string }>;
   onPageRowsChange?: (rows: TData[]) => void;
   compactLayout?: CompactTableLayout<TData>;
+  filterState?: {
+    filters: TableFilter[];
+    onChange: (filters: TableFilter[]) => void;
+  };
   // Use the source rows when async cell data can change without a new list.
   paginationResetKey?: string | readonly unknown[];
 }
@@ -109,14 +122,20 @@ export function DataTable<TData, TValue>({
   paginationResetKey,
   getRowId,
   compactLayout,
+  filterState,
 }: DataTableProps<TData, TValue>) {
   "use no memo";
 
-  // Use extracted hooks
-  const { globalFilter, setGlobalFilter } = useGlobalFilter();
+  const [localFilters, setLocalFilters] = React.useState<TableFilter[]>([]);
+  const filters = filterState?.filters ?? localFilters;
+  const setFilters = filterState?.onChange ?? setLocalFilters;
   // A server page is already filtered and sorted.
   const serverPages = serverPageNavigation !== undefined;
   const preserveClientPage = !serverPages && paginationResetKey !== undefined;
+  const filterFields = React.useMemo(
+    () => tableFilterFields(columns),
+    [columns],
+  );
 
   // Build columns array conditionally including checkbox column
   const tableColumns = React.useMemo(() => {
@@ -177,9 +196,13 @@ export function DataTable<TData, TValue>({
     enableSorting: !serverPages,
     getPaginationRowModel: getPaginationRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
-    globalFilterFn: createGlobalFilterFn(columns),
+    // The global predicate already checks all active fields. Let TanStack run it once per row.
+    getColumnCanGlobalFilter: (column) => column.id === filterFields[0]?.id,
+    globalFilterFn: (row, _, active: TableFilter[]) =>
+      active.every((filter) =>
+        matchesTableFilter(readFilterValue(row, filter.field.id), filter),
+      ),
     getSortedRowModel: getSortedRowModel(),
-    onGlobalFilterChange: setGlobalFilter,
     onColumnVisibilityChange: setColumnVisibility,
     onColumnOrderChange: setColumnOrder,
     initialState: {
@@ -190,9 +213,30 @@ export function DataTable<TData, TValue>({
     state: {
       columnVisibility,
       columnOrder,
-      globalFilter,
+      globalFilter: !serverPages && filters.length ? filters : undefined,
     },
   });
+
+  function readFilterValue(row: Row<TData>, id: string): unknown {
+    const read = table.getColumn(id)?.columnDef.meta?.filterValue;
+    return read ? read(row.original) : row.getValue(id);
+  }
+
+  function getFilterValues(field: TableFilterField) {
+    if (field.type === "boolean") return ["Yes", "No"];
+    const values = new Set<string>();
+    for (const row of table.getCoreRowModel().flatRows) {
+      for (const value of tableFilterSuggestions(
+        readFilterValue(row, field.id),
+      ))
+        values.add(value);
+    }
+    return Array.from(values).sort((a, b) =>
+      field.type === "number"
+        ? Number(a) - Number(b)
+        : a.localeCompare(b, undefined, { sensitivity: "base" }),
+    );
+  }
 
   const {
     pagination: { pageIndex },
@@ -201,7 +245,7 @@ export function DataTable<TData, TValue>({
   const pageCount = preserveClientPage ? table.getPageCount() : 0;
   React.useEffect(() => {
     if (preserveClientPage) table.setPageIndex(0);
-  }, [globalFilter, paginationResetKey, preserveClientPage, sorting, table]);
+  }, [filters, paginationResetKey, preserveClientPage, sorting, table]);
 
   React.useEffect(() => {
     if (
@@ -223,11 +267,17 @@ export function DataTable<TData, TValue>({
     onPageRowsChange?.(pageRowOriginals);
   }, [onPageRowsChange, pageRowOriginals]);
 
+  const emptyMessage =
+    !serverPages && filters.length
+      ? "No loaded rows match the filters."
+      : resourceName
+        ? `No ${pluralize(resourceName)} found.`
+        : "No results.";
+
   return (
     <>
       <DataTableToolbar
         table={table}
-        data={data}
         additionalFilters={additionalFilters}
         serverPageNavigation={serverPageNavigation}
         forceVisibleColumnIds={forceVisibleColumnIds}
@@ -235,7 +285,10 @@ export function DataTable<TData, TValue>({
         rowActions={rowActions}
         isRefetching={isRefetching}
         refetch={refetch}
-        onFiltersChange={setGlobalFilter}
+        filterFields={filterFields}
+        filters={filters}
+        getFilterValues={getFilterValues}
+        onFiltersChange={setFilters}
       />
 
       <div
@@ -251,6 +304,7 @@ export function DataTable<TData, TValue>({
             rows={pageRows}
             resourceName={resourceName}
             emptyIcon={emptyIcon}
+            emptyMessage={emptyMessage}
           />
         )}
         <Table
@@ -336,11 +390,7 @@ export function DataTable<TData, TValue>({
             ) : (
               <TableEmpty
                 columns={table.getVisibleLeafColumns().length}
-                message={
-                  resourceName
-                    ? `No ${pluralize(resourceName)} found.`
-                    : "No results."
-                }
+                message={emptyMessage}
                 icon={emptyIcon}
               />
             )}

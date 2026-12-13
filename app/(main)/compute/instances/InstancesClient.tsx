@@ -9,6 +9,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import {
   InstanceLifecycleDialog,
@@ -233,7 +234,7 @@ export function InstancesClient({
   const isCurrentLoad =
     loadMore.variables?.generation === generation &&
     loadMore.variables.cursor === nextCursor;
-  const [visiblePageServers, setVisiblePageServers] = useState<Server[]>([]);
+  const [visiblePageIds, setVisiblePageIds] = useState<string[]>([]);
   const [pendingAction, setPendingAction] =
     useState<InstanceMutationKind | null>(null);
   const [actionTargets, setActionTargets] = useState<Server[]>([]);
@@ -252,15 +253,15 @@ export function InstancesClient({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`);
   }, [hasPendingServers]);
 
-  const transitioningIds = useMemo(
-    () =>
-      selectServerPollingTargets(
-        serversData,
-        visiblePageServers,
-        pendingDeletionIds,
-      ).map(({ id }) => id),
-    [pendingDeletionIds, serversData, visiblePageServers],
-  );
+  const transitioningIds = useMemo(() => {
+    const inventory = new Map(serversData.map((server) => [server.id, server]));
+    const visible = visiblePageIds.flatMap((id) => inventory.get(id) ?? []);
+    return selectServerPollingTargets(
+      serversData,
+      visible,
+      pendingDeletionIds,
+    ).map(({ id }) => id);
+  }, [pendingDeletionIds, serversData, visiblePageIds]);
   const {
     acceptedTargets,
     hasErrors: serverPollingFailed,
@@ -299,7 +300,14 @@ export function InstancesClient({
   ]);
 
   const handlePageRowsChange = useCallback((rows: ServerTableRow[]) => {
-    setVisiblePageServers(rows);
+    const ids = rows.map(({ id }) => id);
+    // The table can recreate its row model on navigation without changing membership.
+    setVisiblePageIds((current) =>
+      current.length === ids.length &&
+      current.every((id, index) => id === ids[index])
+        ? current
+        : ids,
+    );
   }, []);
 
   const openAction = useCallback(
@@ -396,10 +404,10 @@ export function InstancesClient({
       return getServerImageLookupTargets(
         imageIdsByServer,
         imagesById,
-        new Set(visiblePageServers.map(({ id }) => id)),
+        new Set(visiblePageIds),
       );
     },
-    [imageIdsByServer, imagesById, images.isPending, visiblePageServers],
+    [imageIdsByServer, imagesById, images.isPending, visiblePageIds],
   );
   const { detailsById, isRefetching: isRefetchingImageDetails } = useQueries({
     queries: imageLookupTargets.map(({ imageId, visible }) => ({
@@ -571,6 +579,10 @@ export function InstancesClient({
         cell: ({ row }) => <IpAddress addresses={row.getValue("addresses")} />,
         meta: {
           fieldType: "string",
+          filterValue: (row) =>
+            Object.values(row.addresses ?? {})
+              .flat()
+              .map(({ addr }) => addr),
           visible: true,
         },
       },
@@ -591,6 +603,7 @@ export function InstancesClient({
         },
         meta: {
           fieldType: "string",
+          filterValue: (row) => resolveServerFlavor(row, flavorsData).name,
           visible: true,
         },
       },
@@ -710,10 +723,12 @@ export function InstancesClient({
     ],
     [flavorMetadataPending, flavorsData, volumeMetadataPending],
   );
+  const filterState = useTableUrlFilters(columns);
 
   return (
     <>
       <DataTable
+        filterState={filterState}
         additionalFilters={
           <>
             <InstanceTagFilterControl
