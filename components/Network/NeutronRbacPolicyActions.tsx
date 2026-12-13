@@ -54,6 +54,7 @@ export function NeutronRbacPolicyActions({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
+  const actionTrigger = useRef<HTMLButtonElement>(null);
 
   const normalize = normalizeMutationProjectId;
   const active = normalize(scope.projectId);
@@ -150,6 +151,7 @@ export function NeutronRbacPolicyActions({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={actionTrigger}
             type="button"
             size="icon-sm"
             variant="ghost"
@@ -180,6 +182,13 @@ export function NeutronRbacPolicyActions({
       {dialog ? (
         <MutationConfirmationDialog
           open
+          onCloseAutoFocus={(event) => {
+            const trigger = actionTrigger.current;
+            if (trigger?.getClientRects().length) {
+              event.preventDefault();
+              trigger.focus({ preventScroll: true });
+            }
+          }}
           title={retarget ? "Change target project" : revokeLabel}
           confirmLabel={retarget ? "Change target" : revokeLabel}
           variant={retarget ? "default" : "destructive"}

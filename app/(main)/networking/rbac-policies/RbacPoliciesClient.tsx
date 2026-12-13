@@ -6,11 +6,12 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { RefreshCw, ShieldCheck } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { IDCell } from "@/components/DataTable/IDCell";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { NeutronRbacPolicyActions } from "@/components/Network/NeutronRbacPolicyActions";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { neutronRbacInventoryQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
@@ -41,6 +42,11 @@ const actionLabels = new Map([
   ["access_as_external", "External gateway access"],
 ]);
 
+const resourceName = (policy: NeutronRbacPolicy) =>
+  policy.resource?.name || policy.objectId;
+const resourceType = (policy: NeutronRbacPolicy) =>
+  typeLabels.get(policy.objectType) ?? policy.objectType;
+
 export function RbacPoliciesClient({
   supportedResources,
   regionId,
@@ -55,22 +61,42 @@ export function RbacPoliciesClient({
     user: { roles },
   } = useCloudContext();
   const query = useQuery(neutronRbacInventoryQueryOptions(regionId, projectId));
-  const columns = useMemo<ColumnDef<NeutronRbacPolicy>[]>(() => {
+  const projectName = useMemo(() => {
     const names = new Map(
       projects.map(({ id, name }) => [normalizeMutationProjectId(id), name]),
     );
-    const projectName = (id: string | null) =>
+    return (id: string | null) =>
       id === "*"
         ? "All projects"
         : id
           ? names.get(normalizeMutationProjectId(id)) || id
           : "Unknown";
+  }, [projects]);
+  const compactLayout: CompactTableLayout<NeutronRbacPolicy> = {
+    primary: { id: "resource", label: "Resource", includeInDetails: true },
+    secondary: {
+      id: "target",
+      label: "Target project",
+      widthClassName: "w-32",
+    },
+    getRowLabel: (policy) =>
+      `${resourceName(policy)} to ${projectName(policy.targetProjectId)}`,
+    fullWidthDetails: ["owner", "id"],
+  };
+  const columns = useMemo<ColumnDef<NeutronRbacPolicy>[]>(() => {
     function renderProject(id: string | null, kind: "owner" | "target") {
       const label = projectName(id);
       return id && label === id ? (
-        <IDCell value={id} copyLabel={`Copy ${kind} project ID`} />
+        <IDCell
+          value={id}
+          copyLabel={`Copy ${kind} project ID`}
+          wrap="compact"
+        />
       ) : (
-        <span className="block max-w-40 truncate" title={label}>
+        <span
+          className="block max-w-40 truncate in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere"
+          title={label}
+        >
           {label}
         </span>
       );
@@ -80,37 +106,47 @@ export function RbacPoliciesClient({
       {
         id: "resource",
         header: "Resource",
-        accessorFn: (row) => row.resource?.name ?? row.objectId,
+        accessorFn: resourceName,
         cell: ({ row: { original: row } }) => {
           const kind = linkKinds.get(row.objectType);
           const href =
             kind && row.resource
               ? resourceDetailHref(kind, row.objectId)
               : undefined;
-          return row.resource?.name ? (
+          return (
             <div className="flex min-w-0 max-w-44 flex-col items-start gap-0.5 sm:max-w-64">
-              {href ? (
-                <ResourceLink
-                  className="block max-w-full truncate"
-                  href={href}
-                  prefetch={false}
-                  title={row.resource.name}
-                >
-                  {row.resource.name}
-                </ResourceLink>
+              {row.resource?.name ? (
+                <>
+                  {href ? (
+                    <ResourceNameCell href={href} value={row.resource.name} />
+                  ) : (
+                    <span
+                      className="block max-w-full truncate in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere in-data-[compact-preview=true]:line-clamp-3"
+                      title={row.resource.name}
+                    >
+                      {row.resource.name}
+                    </span>
+                  )}
+                  <div className="max-w-full in-data-[compact-preview=true]:hidden">
+                    <IDCell
+                      value={row.objectId}
+                      copyLabel="Copy resource ID"
+                      wrap="compact"
+                    />
+                  </div>
+                </>
               ) : (
-                <span className="max-w-full truncate" title={row.resource.name}>
-                  {row.resource.name}
-                </span>
+                <IDCell
+                  value={row.objectId}
+                  href={href}
+                  copyLabel="Copy resource ID"
+                  wrap="compact"
+                />
               )}
-              <IDCell value={row.objectId} copyLabel="Copy resource ID" />
+              <span className="hidden text-xs text-muted-foreground in-data-[compact-preview=true]:block">
+                {resourceType(row)}
+              </span>
             </div>
-          ) : (
-            <IDCell
-              value={row.objectId}
-              href={href}
-              copyLabel="Copy resource ID"
-            />
           );
         },
         meta: text,
@@ -129,7 +165,7 @@ export function RbacPoliciesClient({
       {
         id: "resourceType",
         header: "Type",
-        accessorFn: (row) => typeLabels.get(row.objectType) ?? row.objectType,
+        accessorFn: resourceType,
         meta: text,
       },
       {
@@ -173,7 +209,7 @@ export function RbacPoliciesClient({
         },
       },
     ];
-  }, [supportedResources, projectId, projects, regionId, roles]);
+  }, [supportedResources, projectId, projectName, regionId, roles]);
 
   if (query.isPending)
     return (
@@ -209,6 +245,7 @@ export function RbacPoliciesClient({
   return (
     <DataTable
       columns={columns}
+      compactLayout={compactLayout}
       data={result.policies}
       getRowId={({ id }) => id}
       emptyIcon={ShieldCheck}
