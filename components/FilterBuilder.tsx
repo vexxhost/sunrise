@@ -235,6 +235,7 @@ export function FilterBuilder<TData>({
             <Button
               variant="outline"
               role="combobox"
+              aria-label="Filter"
               aria-expanded={open}
               className={filters.length > 0 ? "rounded-r-none h-10" : "h-10"}
             >
@@ -242,7 +243,7 @@ export function FilterBuilder<TData>({
               Filter
             </Button>
           </PopoverTrigger>
-          <PopoverContent className="w-[400px] p-0" align="start">
+          <PopoverContent className="w-[min(400px,var(--radix-popover-content-available-width))] p-0" align="start">
             <Command key={builderStep}>
               {builderStep === "field" && (
                 <>

@@ -8,6 +8,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import {
   InstanceLifecycleDialog,
   type InstanceMutationKind,
@@ -110,8 +111,8 @@ const IpAddress = ({
 }) => {
   return Object.keys(addresses ?? {}).map((key: string) => {
     return (
-      <div className="flex items-start gap-2 pb-1" key={key}>
-        <small className="shrink-0 font-bold">{key}</small>
+      <div className="flex items-start gap-2 pb-1 in-data-[layout=compact]:flex-col in-data-[layout=compact]:gap-1" key={key}>
+        <small className="shrink-0 font-bold in-data-[layout=compact]:max-w-full">{key}</small>
         <div>
           {addresses[key].map((address) => (
             <div key={address.addr}>{address.addr}</div>
@@ -137,6 +138,12 @@ type ServerTableRow = Server & {
   imageOsSlug: string;
   imageOsText?: string;
   imageName: string;
+};
+
+const COMPACT_INSTANCE_LAYOUT: CompactTableLayout<ServerTableRow> = {
+  primary: { id: "name", label: "Name" },
+  secondary: { id: "status", label: "Status" },
+  getRowLabel: (server) => server.name || "Unnamed instance",
 };
 
 function FadedTableText({
@@ -511,10 +518,16 @@ export function InstancesClient({
           }
           const content = (
             <div
-              className="flex w-64 max-w-64 min-w-0 flex-col gap-0.5"
+              className="flex w-64 max-w-64 min-w-0 flex-col gap-0.5 in-data-[layout=compact]:max-w-full"
               title={`${imageName}\n${row.original.imageOsLabel}`}
             >
-              <FadedTableText value={imageName} />
+              <FadedTableText
+                value={imageName}
+                className="in-data-[layout=compact]:hidden"
+              />
+              <span className="hidden wrap-anywhere in-data-[layout=compact]:block">
+                {imageName}
+              </span>
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 <OsIcon
                   className="size-3.5"
@@ -609,23 +622,24 @@ export function InstancesClient({
             row.original["OS-EXT-STS:power_state"],
           );
           return (
-            <div className="flex items-start gap-2">
-              <div className="grid w-fit justify-items-center gap-1">
+            <div className="flex items-start gap-2 in-data-[layout=compact]:flex-col in-data-[layout=compact]:gap-1">
+              <div className="grid w-fit justify-items-center gap-1 in-data-[layout=compact]:max-w-full">
                 {transitioning ? (
                   <ProgressStatusBadge
                     label={formatServerActivity(status, taskState)}
                     title={`Nova status: ${statusLabel}`}
+                    className="in-data-[layout=compact]:max-w-full in-data-[layout=compact]:whitespace-normal"
                   />
                 ) : (
                   <Badge
-                    className="text-xs"
+                    className="text-xs in-data-[layout=compact]:max-w-full in-data-[layout=compact]:whitespace-normal"
                     variant={serverStatusBadgeVariant(status)}
                   >
                     <span className="font-bold">{statusLabel}</span>
                   </Badge>
                 )}
                 {transitioning || powerLabel !== statusLabel ? (
-                  <p className="whitespace-nowrap text-center text-xs text-muted-foreground">
+                  <p className="whitespace-nowrap text-center text-xs text-muted-foreground in-data-[layout=compact]:whitespace-normal">
                     {transitioning && powerLabel !== statusLabel
                       ? `${statusLabel} · ${powerLabel}`
                       : powerLabel}
@@ -737,6 +751,7 @@ export function InstancesClient({
         refetch={refreshInstances}
         paginationResetKey={generation}
         columns={columns}
+        compactLayout={COMPACT_INSTANCE_LAYOUT}
         resourceName="instance"
         emptyIcon={ServerIcon}
         forceVisibleColumnIds={

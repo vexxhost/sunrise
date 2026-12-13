@@ -72,6 +72,11 @@ exist inside disposable test sessions, checks stale-resource recovery, and
 opens Object Storage when the active provider and region expose it. It never
 creates, edits, or deletes cloud resources.
 
+The compact Instances table checks need at least one existing instance. Set
+`SUNRISE_E2E_CLOUD_INSTANCE_PROJECT` to an accessible project name to select that
+project in the test session. Otherwise the checks use the active project and
+skip when it has no instances.
+
 When the selected backend exposes S3 access roles, the read-only suite also
 expects the captured profile to be an authorized QA identity. It verifies that
 Sunrise resolves the current access role and that RGW permits both bucket and

@@ -7,11 +7,16 @@ interface DataTableHeaderProps {
   actions: ReactNode;
 }
 
-export function DataTableHeader({ resourceName, actions }: DataTableHeaderProps) {
-  return <div className="flex items-center justify-between mb-4">
-    <h1 className="text-2xl font-semibold">
-      {titleCase(pluralize(resourceName))}
-    </h1>
-    {actions}
-  </div>
+export function DataTableHeader({
+  resourceName,
+  actions,
+}: DataTableHeaderProps) {
+  return (
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold">
+        {titleCase(pluralize(resourceName))}
+      </h1>
+      {actions}
+    </div>
+  );
 }

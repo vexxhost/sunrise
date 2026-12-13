@@ -268,7 +268,7 @@ export function DataTableDialog<TData>({
       <DialogTrigger asChild>
         <DataTableDialogButton />
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[680px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[680px]">
         <DialogHeader>
           <DialogTitle>Table Settings</DialogTitle>
           <DialogDescription>
@@ -277,16 +277,16 @@ export function DataTableDialog<TData>({
               : "Customize the table column order and visible columns."}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex gap-8 py-6">
+        <div className="flex flex-col gap-6 py-3 sm:flex-row sm:gap-8 sm:py-6">
           {canSetPageSize && (
-            <div className="flex-shrink-0 w-48">
+            <div className="shrink-0 sm:w-48">
               <Label className="text-base font-semibold block mb-4">
                 Page size
               </Label>
               <RadioGroup
                 value={String(table.getState().pagination.pageSize)}
                 onValueChange={(value) => table.setPageSize(Number(value))}
-                className="gap-3"
+                className="grid-cols-2 gap-3 sm:grid-cols-1"
               >
                 {DATA_TABLE_PAGE_SIZES.map((size) => (
                   <div key={size} className="flex items-center space-x-2">

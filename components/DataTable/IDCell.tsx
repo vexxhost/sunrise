@@ -7,7 +7,7 @@ import {
 } from "@/components/resources/ResourceLink";
 import { CopyButton } from "@/components/ui/copy-button";
 
-type IDCellProps = { value: string; copyLabel?: string } & (
+type IDCellProps = { value: string; copyLabel?: string; wrap?: boolean } & (
   | { href?: string; renderTrigger?: never }
   | { href?: never; renderTrigger: (trigger: ReactElement) => ReactNode }
 );
@@ -17,11 +17,13 @@ export function IDCell({
   href,
   renderTrigger,
   copyLabel = "Copy ID",
+  wrap = false,
 }: IDCellProps) {
   const triggerClassName = "min-w-0 flex-1 font-normal";
-  const text = <span className="block truncate">{value}</span>;
+  const textClassName = wrap ? "whitespace-normal wrap-anywhere" : "truncate";
+  const text = <span className={`block ${textClassName}`}>{value}</span>;
   return (
-    <div className="flex w-28 items-center gap-1 font-mono text-sm">
+    <div className={`flex ${wrap ? "w-full" : "w-28"} items-center gap-1 font-mono text-sm`}>
       {renderTrigger ? (
         renderTrigger(
           <ResourceLinkButton className={triggerClassName} title={value}>
@@ -39,7 +41,7 @@ export function IDCell({
           {text}
         </ResourceLink>
       ) : (
-        <span className="min-w-0 flex-1 truncate" title={value}>
+        <span className={`min-w-0 flex-1 ${textClassName}`} title={value}>
           {value}
         </span>
       )}
