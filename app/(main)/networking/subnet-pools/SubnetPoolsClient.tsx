@@ -5,11 +5,13 @@ import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { GitBranch } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { IDCell } from "@/components/DataTable/IDCell";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { IpamVersionCell } from "@/components/Network/IpamVersionCell";
 import { SubnetPoolCreateAction } from "@/components/Network/SubnetPoolCreateAction";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { subnetPoolsQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
@@ -17,6 +19,15 @@ import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import type { SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+
+const poolName = (pool: SubnetPoolChoice) => pool.name || "Unnamed subnet pool";
+
+const compactLayout: CompactTableLayout<SubnetPoolChoice> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "family", label: "IP version" },
+  getRowLabel: poolName,
+  fullWidthDetails: ["prefixes", "address_scope_id"],
+};
 
 export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: {
   scope: NetworkSharingScope;
@@ -31,16 +42,36 @@ export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: 
     return [
       { accessorKey: "name", header: "Name", meta: visible, cell: ({ row }) => (
         <div className="flex max-w-60 flex-wrap items-center gap-2">
-          <ResourceLink href={resourceDetailHref("subnet-pool", row.original.id)} prefetch={false} className="min-w-0 [overflow-wrap:anywhere]">
-            {row.original.name || "Unnamed subnet pool"}
-          </ResourceLink>
+          <ResourceNameCell
+            href={resourceDetailHref("subnet-pool", row.original.id)}
+            value={poolName(row.original)}
+          />
           {row.original.is_default ? <Badge variant="outline">Default pool</Badge> : null}
         </div>
       ) },
       { accessorKey: "id", header: "ID", meta: { ...visible, idResourceKind: "subnet-pool" } },
-      { id: "family", header: "IP version", accessorFn: (row) => `IPv${row.ip_version}`, meta: visible },
+      {
+        id: "family",
+        header: "IP version",
+        accessorFn: (row) => `IPv${row.ip_version}`,
+        meta: visible,
+        cell: ({ row, getValue }) => (
+          <IpamVersionCell
+            version={String(getValue())}
+            shared={!neutronResourceOwnedByProject(row.original, scope.projectId)}
+          />
+        ),
+      },
       { id: "prefixes", header: "Pool prefixes", accessorFn: (row) => row.prefixes?.join(", ") || "None", meta: visible,
-        cell: ({ getValue }) => <span className="block max-w-64 truncate font-mono text-xs" title={String(getValue())}>{String(getValue())}</span> },
+        cell: ({ getValue }) => (
+          <span
+            className="block max-w-64 truncate font-mono text-xs in-data-[layout=compact]:max-w-full in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere"
+            title={String(getValue())}
+          >
+            {String(getValue())}
+          </span>
+        ),
+      },
       { id: "prefixLengths", header: "Allocatable lengths", accessorFn: (row) => (
         `/${row.min_prefixlen} to /${row.max_prefixlen} (default /${row.default_prefixlen})`
       ), meta: visible },
@@ -50,7 +81,7 @@ export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: 
       }, meta: visible },
       { id: "access", header: "Access", accessorFn: (row) => neutronResourceOwnedByProject(row, scope.projectId) ? "Owned" : "Shared", meta: visible },
       { accessorKey: "address_scope_id", header: "Address scope", meta: { ...visible, visible: false },
-        cell: ({ row }) => row.original.address_scope_id ? <IDCell value={row.original.address_scope_id} copyLabel="Copy address scope ID" /> : "None" },
+        cell: ({ row }) => row.original.address_scope_id ? <IDCell value={row.original.address_scope_id} copyLabel="Copy address scope ID" wrap /> : "None" },
     ];
   }, [projects, scope.projectId]);
 
@@ -61,8 +92,16 @@ export function SubnetPoolsClient({ scope, canCreate, addressScopesSupported }: 
         {canCreate ? <SubnetPoolCreateAction scope={scope} addressScopesSupported={addressScopesSupported} /> : null}
       </header>
       {query.isError ? <MutationAlert>Could not load subnet pools from Neutron.</MutationAlert> : null}
-      <DataTable columns={columns} data={query.data ?? []} emptyIcon={GitBranch} isRefetching={query.isFetching}
-        refetch={() => void query.refetch()} resourceName="subnet pool" />
+      <DataTable
+        columns={columns}
+        compactLayout={compactLayout}
+        data={query.data ?? []}
+        emptyIcon={GitBranch}
+        getRowId={(pool) => pool.id}
+        isRefetching={query.isFetching}
+        refetch={() => void query.refetch()}
+        resourceName="subnet pool"
+      />
     </div>
   );
 }
