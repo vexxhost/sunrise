@@ -71,7 +71,10 @@ import { getManilaShareDeleteStatus } from "@/lib/openstack/manila-share-delete-
 import { getManilaShareRecycleStatus } from "@/lib/openstack/manila-share-recycle-status-actions";
 import { getManilaShareAccessStatus } from "@/lib/openstack/manila-share-access-status-actions";
 import { getMagnumCreateStatus } from "@/lib/openstack/magnum-create-status-actions";
-import { getMagnumClusterDeleteStatus } from "@/lib/openstack/magnum-cluster-delete-status-actions";
+import {
+  getMagnumClusterDeleteStatus,
+  getMagnumNodeGroupDeleteStatus,
+} from "@/lib/openstack/magnum-delete-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
@@ -220,6 +223,11 @@ function OperationObserver({
         case "magnum-cluster-delete":
           return getMagnumClusterDeleteStatus(scope, {
             clusterId: resourceId, canVerifyFailure: message.canVerifyFailure,
+          });
+        case "magnum-node-group-delete":
+          return getMagnumNodeGroupDeleteStatus(scope, {
+            clusterId: message.clusterId, nodeGroupId: resourceId,
+            canVerifyFailure: message.canVerifyFailure,
           });
         case "barbican-order-create":
           return getBarbicanOrderStatus(scope, { id: resourceId, type: message.orderType });
@@ -422,6 +430,20 @@ export function OperationsProvider({
         }
         if (outcome === "succeeded") {
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+        }
+      }
+      if (message.kind === "magnum-node-group-delete") {
+        const { regionId, projectId } = message.scope;
+        const parent = [regionId, projectId, "magnum", "cluster", message.clusterId];
+        void queryClient.invalidateQueries({ queryKey: [...parent, "nodegroups"], exact: true });
+        if (outcome === "failed") {
+          void queryClient.invalidateQueries({
+            queryKey: [...parent, "nodegroup", message.resourceId], exact: true,
+          });
+        }
+        if (outcome === "succeeded") {
+          void queryClient.invalidateQueries({ queryKey: parent, exact: true });
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "magnum", "clusters"] });
         }
       }
       if (message.kind === "barbican-order-create" && (outcome === "succeeded" || outcome === "failed")) {

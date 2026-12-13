@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mock = vi.hoisted(() => ({ remove: vi.fn() }));
-vi.mock("@/lib/openstack/magnum-cluster-delete.server", () => ({
+vi.mock("@/lib/openstack/magnum-delete.server", () => ({
   deleteMagnumCluster: mock.remove,
 }));
 

@@ -15,6 +15,7 @@ import {
   planNodeGroupAutoscalerTransition,
 } from "@/lib/openstack/magnum-lifecycle";
 import { getClusterNodeGroupAction } from "@/lib/openstack/magnum";
+import { deleteMagnumNodeGroup } from "@/lib/openstack/magnum-delete.server";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import {
   mutationFailure,
@@ -855,27 +856,7 @@ export async function updateClusterNodeGroupAction(
 export async function deleteClusterNodeGroupAction(
   scope: MutationScope,
   clusterId: string,
-  nodeGroup: MagnumClusterNodeGroup,
-): Promise<MutationResult<null>> {
-  if (nodeGroup.is_default) {
-    return validationFailure(scope, "Default node groups cannot be deleted.");
-  }
-  const parsedClusterId = resourceIdSchema.safeParse(clusterId);
-  const parsedNodeGroupId = resourceIdSchema.safeParse(nodeGroup.uuid);
-  if (!parsedClusterId.success || !parsedNodeGroupId.success) {
-    return validationFailure(scope, "Select a valid node group.");
-  }
-  return executeOpenStackMutation({
-    actionLabel: "delete this Kubernetes node group",
-    scope,
-    ...MAGNUM_SERVICE,
-    path: `/clusters/${encodeURIComponent(parsedClusterId.data)}/nodegroups/${encodeURIComponent(parsedNodeGroupId.data)}`,
-    method: "DELETE",
-    apiVersion: MAGNUM_API_VERSION,
-    invalidates: [
-      "/kubernetes",
-      `/kubernetes/clusters/${parsedClusterId.data}`,
-    ],
-    successMessage: `Node group ${nodeGroup.name} deletion started.`,
-  });
+  nodeGroupId: string,
+) {
+  return deleteMagnumNodeGroup(scope, clusterId, nodeGroupId);
 }

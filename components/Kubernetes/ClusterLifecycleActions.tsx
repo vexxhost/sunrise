@@ -47,7 +47,7 @@ import {
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
 import type { MutationResult } from "@/lib/mutations";
-import type { MagnumClusterDeleteReceipt } from "@/lib/openstack/magnum-cluster-delete.server";
+import type { MagnumClusterDeleteReceipt } from "@/lib/openstack/magnum-delete.server";
 import {
   buildKubeconfig,
   generateKubeconfigCredentials,

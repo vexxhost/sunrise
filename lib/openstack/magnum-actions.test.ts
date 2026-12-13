@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getClusterNodeGroupAction: vi.fn(),
   guardMutationContext: vi.fn(),
   getOwnedClusterDeletionDetail: vi.fn(),
+  getOwnedNodeGroupDeletionDetail: vi.fn(),
 }));
 
 vi.mock("@/lib/openstack/mutations", () => ({
@@ -19,6 +20,7 @@ vi.mock("@/lib/mutation-context", () => ({
 }));
 vi.mock("@/lib/openstack/magnum-server", () => ({
   getOwnedClusterDeletionDetail: mocks.getOwnedClusterDeletionDetail,
+  getOwnedNodeGroupDeletionDetail: mocks.getOwnedNodeGroupDeletionDetail,
 }));
 vi.mock("@/lib/deployment-config", () => ({
   getServicePolicy: () => ({ disabledServices: [], disabledServicesByRegion: {} }),
@@ -36,7 +38,7 @@ import {
   updateClusterTemplateAction,
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
-import { deleteMagnumCluster } from "@/lib/openstack/magnum-cluster-delete.server";
+import { deleteMagnumCluster } from "@/lib/openstack/magnum-delete.server";
 import {
   buildClusterTemplateLabels,
   buildClusterTemplateRequest,
@@ -786,27 +788,64 @@ describe("Magnum node-group lifecycle mutations", () => {
     });
   });
 
-  it("refuses to delete a default node group", async () => {
-    const result = await deleteClusterNodeGroupAction(scope, "cluster-a", {
-      ...nodeGroup,
-      is_default: true,
-    });
+});
 
-    expect(result).toMatchObject({
-      ok: false,
-      error: { message: "Default node groups cannot be deleted." },
+describe("Magnum node-group deletion submission", () => {
+  const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
+  const nodeGroupId = "3e1cbb0f-6aea-4a7d-a09b-bcdf74ee8b7b";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.getOwnedClusterDeletionDetail.mockResolvedValue({ status: "CREATE_COMPLETE" });
+    mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValue({
+      is_default: false, role: "worker", status: "CREATE_COMPLETE",
+    });
+  });
+
+  it.each([{ is_default: true }, { is_default: undefined }, { is_default: false, role: "master" }])(
+    "does not delete a protected or unverified group (%j)", async (group) => {
+      mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce(group);
+      await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([null, { status: "DELETE_IN_PROGRESS" }])("does not read children of an unverified parent (%j)", async (parent) => {
+    mocks.getOwnedClusterDeletionDetail.mockResolvedValueOnce(parent);
+    await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({ ok: false });
+    expect(mocks.getOwnedNodeGroupDeletionDetail).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not mutate when detail does not match the selected group", async () => {
+    mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce(null);
+    await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({
+      ok: false, error: { code: "not-found" },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
-  it("deletes a non-default worker node group", async () => {
-    await deleteClusterNodeGroupAction(scope, "cluster-a", nodeGroup);
-
-    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "DELETE",
-        path: "/clusters/cluster-a/nodegroups/node-group-a",
-      }),
-    );
-  });
+  it.each([["CREATE_COMPLETE", true], ["DELETE_FAILED", false]])(
+    "requires the exact 204 acceptance and sets the failure guard from %s", async (status, canVerifyFailure) => {
+      mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValueOnce({
+        is_default: false, role: "worker", status,
+      });
+      await deleteClusterNodeGroupAction(scope, clusterId.toUpperCase(), nodeGroupId.toUpperCase());
+      expect(mocks.getOwnedClusterDeletionDetail).toHaveBeenCalledExactlyOnceWith(
+        clusterId, scope.regionId, scope.projectId,
+      );
+      expect(mocks.getOwnedNodeGroupDeletionDetail).toHaveBeenCalledExactlyOnceWith(
+        clusterId, nodeGroupId, scope.regionId, scope.projectId,
+      );
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        method: "DELETE", path: `/clusters/${clusterId}/nodegroups/${nodeGroupId}`, scope,
+      }));
+      const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+      expect(transform(undefined, 204)).toEqual({ clusterId, nodeGroupId, canVerifyFailure });
+      expect(() => transform(undefined, 202)).toThrow("did not acknowledge");
+    },
+  );
 });

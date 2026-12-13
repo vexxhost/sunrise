@@ -101,6 +101,9 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("magnum-cluster-create"), timeoutMinutes: z.int().min(1).max(1_440) }),
   message.extend({ kind: z.literal("magnum-node-group-create"), clusterId: uuid }),
   message.extend({ kind: z.literal("magnum-cluster-delete"), canVerifyFailure: z.boolean() }),
+  message.extend({
+    kind: z.literal("magnum-node-group-delete"), clusterId: uuid, canVerifyFailure: z.boolean(),
+  }),
   message.extend({ kind: z.literal("barbican-order-create"), orderType: z.enum(["key", "asymmetric"]) }),
   message.extend({ kind: z.literal("barbican-order-delete"), state: z.literal("succeeded") }),
   message.extend({ kind: z.literal("volume-attachment-change"), requestId: novaRequestId, action: interfaceAction, serverId: uuid }),
@@ -149,7 +152,7 @@ const keyParts = z.union([
 ]);
 function matchesOperationKey(
   key: string,
-  entry: Pick<OperationMessage, "scope" | "kind" | "resourceId">,
+  entry: Parameters<typeof operationKey>[0],
   requireOccurrence = false,
 ) {
   try {
