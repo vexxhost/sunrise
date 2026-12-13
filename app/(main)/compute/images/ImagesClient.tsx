@@ -8,9 +8,10 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
 import { useVisibleTableRowIds } from "@/hooks/useVisibleTableRowIds";
-import { FadedText } from "@/components/FadedText";
+import { ImageNameLabel } from "@/components/Image/ImageNameLabel";
 import { ImageIcon, ListPlus, Pencil, Trash2 } from "lucide-react";
 import {
   imageCatalogQueryOptions,
@@ -22,7 +23,6 @@ import type { Image } from "@/types/openstack/glance";
 import { ColumnDef } from "@tanstack/react-table";
 import { titleCase } from "title-case";
 import bytes from "bytes";
-import { OsIcon } from "@/components/icons/OsIcon";
 import { imageOperatingSystemMetadata } from "@/lib/openstack/image-metadata";
 import {
   ImageMutationDialog,
@@ -50,6 +50,13 @@ import {
 
 const ACTIVE_IMAGE_REFETCH_INTERVAL_MS = 5000;
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
+const COMPACT_IMAGE_LAYOUT: CompactTableLayout<Image> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: (image) => image.name || "Unnamed image",
+};
+const IMAGE_COMPACT_BADGE =
+  "in-data-[layout=compact]:max-w-full in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere";
 
 function formatImageStatus(status: Image["status"]) {
   return titleCase(status.replace(/_/g, " "));
@@ -61,27 +68,19 @@ const imageColumns = (projectId?: string): ColumnDef<Image>[] => [
     header: "Name",
     cell: ({ row }: { row: { original: Image } }) => {
       const imageOs = imageOperatingSystemMetadata(row.original);
-      const osLabel = imageOs?.label ?? "VM";
-      const osSlug = imageOs?.slug ?? "vm";
-      const osText = imageOs?.known ? imageOs.version : imageOs?.label;
 
       return (
         <ResourceLink
           href={`/compute/images/${encodeURIComponent(row.original.id)}`}
           className="block w-fit max-w-full"
         >
-          <div
-            className="flex w-60 max-w-full min-w-0 flex-col gap-0.5 sm:w-[26rem]"
-            title={`${row.original.name || "-"}\n${osLabel}`}
-          >
-            <FadedText value={row.original.name || "Unnamed image"} />
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <OsIcon className="size-3.5" decorative slug={osSlug} />
-              {osText ? (
-                <span className="block min-w-0 truncate">{osText}</span>
-              ) : null}
-            </span>
-          </div>
+          <ImageNameLabel
+            className="w-60 sm:w-[26rem]"
+            name={row.original.name || "Unnamed image"}
+            osLabel={imageOs?.label ?? "VM"}
+            osSlug={imageOs?.slug ?? "vm"}
+            osText={imageOs?.known ? imageOs.version : imageOs?.label}
+          />
         </ResourceLink>
       );
     },
@@ -131,9 +130,11 @@ const imageColumns = (projectId?: string): ColumnDef<Image>[] => [
       }
 
       return active ? (
-        <ProgressStatusBadge label={status} />
+        <ProgressStatusBadge label={status} className={IMAGE_COMPACT_BADGE} />
       ) : (
-        <Badge variant={variant}>{status}</Badge>
+        <Badge variant={variant} className={IMAGE_COMPACT_BADGE}>
+          {status}
+        </Badge>
       );
     },
     meta: {
@@ -527,6 +528,7 @@ export function ImagesClient({
   return (
     <>
       <DataTable
+        compactLayout={COMPACT_IMAGE_LAYOUT}
         filterState={filterState}
         additionalFilters={
           <>
