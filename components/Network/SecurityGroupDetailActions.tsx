@@ -346,7 +346,7 @@ export function SecurityGroupDetailActions({
         variant="destructive"
         onConfirm={confirmDelete}
       >
-        <div className="rounded-md border px-3 py-2 text-sm">
+        <div className="rounded-md border px-3 py-2 text-sm wrap-anywhere">
           {group.name || group.id}
         </div>
       </MutationConfirmationDialog>

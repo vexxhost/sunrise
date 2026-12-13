@@ -7,14 +7,26 @@ import { ListTree } from "lucide-react";
 
 import { AddressGroupCreateAction } from "@/components/Network/AddressGroupCreateAction";
 import { DataTable } from "@/components/DataTable";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { Badge } from "@/components/ui/badge";
 import {
   addressGroupsQueryOptions,
   isOwnedAddressGroup,
   projectAddressGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { AddressGroup } from "@/types/openstack";
+
+const addressGroupName = (group: AddressGroup) => group.name || group.id;
+
+const compactLayout: CompactTableLayout<AddressGroup> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "addresses", label: "Addresses" },
+  getRowLabel: addressGroupName,
+  fullWidthDetails: ["description"],
+};
 
 export function AddressGroupsClient({
   initiallyOpen,
@@ -36,16 +48,27 @@ export function AddressGroupsClient({
     projectAddressGroupsQueryOptions(regionId, projectId),
   );
   const columns = useMemo<ColumnDef<AddressGroup>[]>(() => {
+    const owned = (group: AddressGroup) =>
+      isOwnedAddressGroup(group, projectId, projectGroups.data);
     const columns: ColumnDef<AddressGroup>[] = [
       {
         accessorKey: "name",
         header: "Name",
         cell: ({ row }) => (
-          <ResourceLink
-            href={`/networking/address-groups/${encodeURIComponent(row.original.id)}`}
-          >
-            {row.original.name || row.original.id}
-          </ResourceLink>
+          <div className="flex flex-col items-start gap-1">
+            <ResourceNameCell
+              href={resourceDetailHref("address-group", row.original.id)}
+              value={addressGroupName(row.original)}
+            />
+            {!owned(row.original) ? (
+              <Badge
+                variant="outline"
+                className="hidden in-data-[compact-preview=true]:inline-flex"
+              >
+                Shared
+              </Badge>
+            ) : null}
+          </div>
         ),
         meta: { fieldType: "string", visible: true },
       },
@@ -71,10 +94,7 @@ export function AddressGroupsClient({
       },
       {
         id: "access",
-        accessorFn: (group) =>
-          isOwnedAddressGroup(group, projectId, projectGroups.data)
-            ? "Owned"
-            : "Shared",
+        accessorFn: (group) => (owned(group) ? "Owned" : "Shared"),
         header: "Access",
         meta: { fieldType: "string", visible: true },
       },
@@ -106,8 +126,10 @@ export function AddressGroupsClient({
       </div>
       <DataTable
         columns={columns}
+        compactLayout={compactLayout}
         data={groups.data}
         emptyIcon={ListTree}
+        getRowId={(group) => group.id}
         isRefetching={groups.isRefetching || projectGroups.isRefetching}
         refetch={() => {
           void Promise.all([groups.refetch(), projectGroups.refetch()]);
