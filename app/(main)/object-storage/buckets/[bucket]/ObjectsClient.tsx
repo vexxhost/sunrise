@@ -33,8 +33,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { objectsQueryOptions } from "@/hooks/queries/useObjects";
+import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
+import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import {
   calculateSelectionSize,
   createFolder,
@@ -158,20 +159,28 @@ export function ObjectsClient({
     }),
     [activeProjectId, activeRegionId, browserStorageIdentityScope, bucket],
   );
-  const objectListOptions = useMemo(
-    () => objectsQueryOptions(activeProjectId, bucket, prefix),
-    [activeProjectId, bucket, prefix],
+  const objectListKey = useMemo(
+    () => objectsQueryKey(activeProjectId, activeRegionId, bucket, prefix),
+    [activeProjectId, activeRegionId, bucket, prefix],
   );
+  const pages = useS3ObjectPages(JSON.stringify(objectListKey));
 
   const {
-    data = initialData,
+    data,
+    error: listError,
     refetch,
+    isLoading,
     isRefetching,
   } = useQuery({
-    ...objectListOptions,
-    initialData: prefix === initialPrefix ? initialData : undefined,
+    ...objectsQueryOptions(objectListKey, pages.continuationToken),
+    initialData:
+      pages.pageNumber === 1 && prefix === initialPrefix ? initialData : undefined,
   });
-  const refreshObjects = useMutationRefresh(objectListOptions.queryKey);
+  const refreshObjectPages = useMutationRefresh(objectListKey);
+  const refreshObjects = async () => {
+    pages.reset();
+    await refreshObjectPages();
+  };
 
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -232,12 +241,12 @@ export function ObjectsClient({
 
   const rows: Row[] = useMemo(
     () => [
-      ...data.folders.map<Row>((f) => ({
+      ...(data?.folders ?? []).map<Row>((f) => ({
         kind: "folder",
         name: basenameOf(prefix, f.prefix),
         fullPath: f.prefix,
       })),
-      ...data.objects.map<Row>((o) => ({
+      ...(data?.objects ?? []).map<Row>((o) => ({
         kind: "object",
         name: basenameOf(prefix, o.key),
         fullPath: o.key,
@@ -247,7 +256,7 @@ export function ObjectsClient({
         etag: o.etag,
       })),
     ],
-    [data.folders, data.objects, prefix],
+    [data, prefix],
   );
 
   const handleFilesSelected = (input: HTMLInputElement) => {
@@ -691,7 +700,11 @@ export function ObjectsClient({
         mode="proxy"
         rows={rows}
         refetch={refetch}
+        isLoading={isLoading}
+        isError={!!listError}
         isRefetching={isRefetching}
+        pages={pages}
+        pageData={data}
         onRemove={openRemoveDialog}
         rowActions={[
           {
@@ -719,7 +732,13 @@ export function ObjectsClient({
         ]}
       />
 
-      {data.accessDenied && (
+      {listError && (
+        <div role="alert" className="wrap-anywhere text-sm text-destructive">
+          {listError.message}
+        </div>
+      )}
+
+      {data?.accessDenied && (
         <div className="flex gap-2 rounded-md border border-status-warning-border bg-status-warning-soft p-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
           <div className="min-w-0 wrap-anywhere">
@@ -737,12 +756,6 @@ export function ObjectsClient({
             </div>
           </div>
         </div>
-      )}
-
-      {data.isTruncated && (
-        <p className="text-sm text-muted-foreground">
-          Listing truncated at 1000 entries. Pagination not yet implemented.
-        </p>
       )}
 
       <Dialog

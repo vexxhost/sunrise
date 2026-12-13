@@ -24,6 +24,7 @@ interface DataTableToolbarProps<TData> {
   table?: Table<TData>;
   additionalFilters?: React.ReactNode;
   serverPageNavigation?: React.ReactNode;
+  filterLabel?: string;
   forceVisibleColumnIds?: string[];
   resourceName: string;
   rowActions?: DataTableRowAction<TData>[];
@@ -39,6 +40,7 @@ export function DataTableToolbar<TData>({
   table,
   additionalFilters,
   serverPageNavigation,
+  filterLabel,
   forceVisibleColumnIds = [],
   resourceName,
   rowActions = [],
@@ -55,7 +57,7 @@ export function DataTableToolbar<TData>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const filterControls =
     hasTable &&
-    serverPageNavigation === undefined &&
+    (serverPageNavigation === undefined || filterLabel !== undefined) &&
     filterFields.length > 0 &&
     getFilterValues &&
     onFiltersChange
@@ -73,6 +75,7 @@ export function DataTableToolbar<TData>({
               getValues={filterControls.getFilterValues}
               onFiltersChange={filterControls.onFiltersChange}
               triggerRef={triggerRef}
+              label={filterLabel}
             />
           ) : !hasTable && serverPageNavigation === undefined ? (
             <Button variant="outline" disabled size="lg">

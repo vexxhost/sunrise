@@ -16,6 +16,7 @@ import { guardMutationContext } from '@/lib/mutation-context';
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
 import { normalizeStorageClass } from '@/lib/s3/storage-class';
 import { s3FailureLogFields } from '@/lib/s3/logging';
+import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 
 const logger = createLogger('s3');
 
@@ -192,7 +193,7 @@ async function listObjectsWithCredentialRefresh(
         Prefix: prefix || undefined,
         Delimiter: '/',
         ContinuationToken: continuationToken,
-        MaxKeys: 1000,
+        MaxKeys: S3_OBJECT_PAGE_SIZE,
       })
     );
     const objects: S3Object[] = (res.Contents ?? [])

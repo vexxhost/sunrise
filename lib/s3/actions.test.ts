@@ -15,14 +15,41 @@ import {
   getBucketInfo,
   headObjectForRender,
   listBucketsForRender,
+  listObjects,
   listObjectsForRender,
 } from '@/lib/s3/actions';
+import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 
 describe('S3 object listing failures', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     mocks.getS3Client.mockResolvedValue({ send: mocks.send });
+  });
+
+  it('continues a proxy listing with the same bucket, prefix, and delimiter', async () => {
+    mocks.send.mockResolvedValue({
+      IsTruncated: true,
+      NextContinuationToken: 'next/+ token',
+      Contents: [{ Key: 'archive/' }, { Key: 'archive/readme.txt', Size: 42 }],
+      CommonPrefixes: [{ Prefix: 'archive/nested/' }],
+    });
+
+    await expect(listObjects('test-bucket', 'archive/', 'opaque/+ token')).resolves.toMatchObject({
+      ok: true,
+      objects: [{ key: 'archive/readme.txt', size: 42 }],
+      folders: [{ prefix: 'archive/nested/' }],
+      isTruncated: true,
+      nextContinuationToken: 'next/+ token',
+    });
+    expect(mocks.send.mock.calls[0][0].input).toEqual({
+      Bucket: 'test-bucket',
+      Prefix: 'archive/',
+      Delimiter: '/',
+      ContinuationToken: 'opaque/+ token',
+      MaxKeys: S3_OBJECT_PAGE_SIZE,
+    });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true });
   });
 
   it('returns an expected not-found state without logging an application error', async () => {
