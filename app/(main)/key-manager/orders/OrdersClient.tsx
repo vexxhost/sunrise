@@ -6,6 +6,10 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, ScrollText, Trash2 } from "lucide-react";
 
 import { OrderCreateSheet } from "@/components/KeyManager/OrderCreateSheet";
+import {
+  deleteOrder,
+  useRecordOrderRemoval,
+} from "@/components/KeyManager/useRecordOrderRemoval";
 import { DataTable } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -16,7 +20,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { ordersQueryOptions } from "@/hooks/queries/useBarbican";
-import { deleteOrderAction } from "@/lib/openstack/barbican-actions";
 import { formatAge } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
 import type { BarbicanOrder, BarbicanPage } from "@/types/openstack";
@@ -39,6 +42,7 @@ export function OrdersClient({
   regionId: string;
 }) {
   const clearCreateIntent = useClearCreateActionIntent();
+  const recordRemoval = useRecordOrderRemoval();
   const query = useQuery({
     ...ordersQueryOptions(regionId, projectId),
     initialData,
@@ -157,10 +161,11 @@ export function OrdersClient({
     },
   ];
   const remove = async () => {
-    if (!deleteTarget || confirmation !== orderName(deleteTarget)) return;
+    if (pending || !deleteTarget || confirmation !== orderName(deleteTarget)) return;
     setPending(true);
     setError(null);
-    const result = await deleteOrderAction(scope, deleteTarget.id);
+    setMessage(null);
+    const result = await deleteOrder(scope, deleteTarget.id);
     setPending(false);
     if (!result.ok) {
       setError(result.error.message);
@@ -168,7 +173,7 @@ export function OrdersClient({
     }
     setDeleteTarget(null);
     setConfirmation("");
-    setMessage(result.message);
+    if (!recordRemoval(result, confirmation)) setMessage(result.message);
     await query.refetch();
   };
   return (

@@ -429,20 +429,3 @@ export async function createOrderAction(
     },
   });
 }
-
-export async function deleteOrderAction(
-  scope: MutationScope,
-  orderId: string,
-): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, orderId, scope);
-  if (!parsedId.ok) return parsedId.result;
-  return barbicanMutation({
-    actionLabel: "delete this order",
-    scope,
-    path: resourcePath("orders", parsedId.value),
-    method: "DELETE",
-    removedResource: { kind: "secret-order", id: parsedId.value },
-    invalidates: ["/key-manager", "/key-manager/orders"],
-    successMessage: "Order deleted.",
-  });
-}

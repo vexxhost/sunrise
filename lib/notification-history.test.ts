@@ -502,6 +502,40 @@ describe("notification history view", () => {
     }
   });
 
+  it("retires key generation links only for the exact confirmed Barbican order removal", () => {
+    const request = { name: "QA encryption key", scope, resourceId: "order-a" };
+    const create = { ...request, kind: "barbican-order-create", orderType: "key" } as const;
+    const original = createOperationMessage(create, 1_000, 1);
+    const [ready] = settleOperationMessage([original], original.key, "succeeded", 2_000);
+    const failed = { ...ready, state: "failed" } as const;
+    const sameName = createOperationMessage({ ...create, resourceId: "order-b" }, 1_000, 2);
+    const [other] = settleOperationMessage([sameName], sameName.key, "succeeded", 2_000);
+    const sameElsewhere = createOperationMessage({
+      ...create, scope: { ...scope, regionId: "RegionTwo" },
+    }, 1_000, 3);
+    const [elsewhere] = settleOperationMessage([sameElsewhere], sameElsewhere.key, "succeeded", 2_000);
+    const deletion = createOperationMessage({ ...request, kind: "barbican-order-delete" }, 3_000, 4);
+    expect(deletion).toMatchObject({ state: "succeeded", completedAt: 3_000 });
+    for (const prior of [ready, failed]) {
+      const observed = addOperationMessage([prior, other, elsewhere], deletion);
+      const [removed, old, sibling, differentScope] = notificationHistoryRows(observed);
+      expect(removed.details).toMatchObject({ title: "Key order deleted", href: "/key-manager/orders" });
+      expect(old.message).toMatchObject({ state: prior.state, completedAt: 2_000 });
+      expect(old.details).toMatchObject({ actionLabel: "View deletion", deletedResource: { label: "Order removed" } });
+      expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+      expect(sibling.details.href).toBe("/key-manager/orders/order-b");
+      expect(differentScope.details.href).toBe("/key-manager/orders/order-a");
+      expect(notificationHistoryRows([old.message, { ...removed.message, dismissed: true }])[0].details).toMatchObject({
+        actionLabel: "View orders", href: "/key-manager/orders",
+      });
+    }
+
+    const superseded = addOperationMessage([original, sameElsewhere], deletion);
+    expect(superseded[1]).toMatchObject({ state: "unverified", unread: false, completedAt: 3_000 });
+    expect(superseded[2]).toEqual(sameElsewhere);
+    expect(settleOperationMessage(superseded, original.key, "succeeded", 4_000)).toBe(superseded);
+  });
+
   it("keeps history links bound to the exact S3 bucket deletion even after name reuse", () => {
     const request = { name: "work-artifacts", resourceId: "work-artifacts", scope };
     const create = (occurrence: number) => createOperationMessage({ ...request, kind: "s3-bucket-create" }, 1_000, occurrence);
