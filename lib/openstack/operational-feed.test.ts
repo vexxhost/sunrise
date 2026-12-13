@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getServiceCatalog: vi.fn(),
@@ -164,13 +164,24 @@ describe("operational feed loading", () => {
     mocks.getServiceCatalog.mockReset();
     mocks.redirect.mockClear();
   });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("loads bounded, active-project operational signals from each service", async () => {
-    const fetchMock = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (!(url in payloads)) throw new Error(`Unexpected URL: ${url}`);
-      return Response.json(payloads[url]);
-    });
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (!(url in payloads)) throw new Error(`Unexpected URL: ${url}`);
+        // Older versions route even the documented messages path to 404.
+        if (
+          url.includes("/messages?") &&
+          new Headers(init?.headers).get("OpenStack-API-Version") !==
+            "volume 3.5"
+        ) {
+          return new Response(null, { status: 404 });
+        }
+        return Response.json(payloads[url]);
+      },
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await loadOperationalFeed({
@@ -201,6 +212,68 @@ describe("operational feed loading", () => {
     );
     expect(mocks.getServiceCatalog).not.toHaveBeenCalled();
   });
+
+  it("does not bypass a deployed Block Storage microversion cap", async () => {
+    vi.stubEnv("SUNRISE_API_MICROVERSION_VOLUME", "3.4");
+    const fetchMock = vi.fn(async (input: string | URL | Request) =>
+      Response.json(payloads[String(input)]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await loadOperationalFeed({
+      token: "project-token",
+      regionId: "RegionOne",
+      projectId: "project-id",
+      catalog,
+      now,
+    });
+
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).includes("/messages?"),
+      ),
+    ).toBe(false);
+    expect(
+      result.sources.find(({ id }) => id === "block-storage"),
+    ).toMatchObject({
+      status: "unavailable",
+      message: expect.stringContaining("exceeds the configured maximum 3.4"),
+    });
+    expect(result.sources.find(({ id }) => id === "compute")?.status).toBe(
+      "available",
+    );
+  });
+
+  it.each([
+    [404, "Cinder operation messages endpoint unavailable"],
+    [406, "Cinder operation messages require API microversion 3.5"],
+    [403, "Resource health requires permission"],
+  ])(
+    "labels Cinder HTTP %i according to the response",
+    async (status, message) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          return url.includes("/messages?")
+            ? new Response(null, { status })
+            : Response.json(payloads[url]);
+        }),
+      );
+      const result = await loadOperationalFeed({
+        token: "project-token",
+        regionId: "RegionOne",
+        projectId: "project-id",
+        catalog,
+        now,
+      });
+      expect(
+        result.sources.find(({ id }) => id === "block-storage"),
+      ).toMatchObject({
+        status: status === 403 ? "forbidden" : "unavailable",
+        message,
+      });
+    },
+  );
 
   it("reports per-source coverage failures without discarding healthy sources", async () => {
     vi.stubGlobal(
