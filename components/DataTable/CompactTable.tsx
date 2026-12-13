@@ -1,0 +1,212 @@
+import { useId, useState, type ComponentType } from "react";
+import {
+  flexRender,
+  type Row,
+  type Table as TableModel,
+} from "@tanstack/react-table";
+import { ChevronDown } from "lucide-react";
+import pluralize from "pluralize";
+import { Button } from "@/components/ui/button";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { TableEmpty } from "@/components/TableEmpty";
+import { cn } from "@/lib/utils";
+import {
+  ColumnSortButton,
+  DataTableCellValue,
+  columnAriaSort,
+} from "./ColumnPresentation";
+
+export const COMPACT_TABLE_ONLY = "@min-[44rem]/data-table:hidden";
+export const FULL_TABLE_ONLY = "@max-[44rem]/data-table:hidden";
+
+export type CompactTableLayout<TData> = {
+  primary: { id: string; label: string };
+  secondary: { id: string; label: string };
+  getRowLabel: (row: TData) => string;
+};
+
+function CompactRow<TData>({
+  row,
+  layout,
+  selectable,
+}: {
+  row: Row<TData>;
+  layout: CompactTableLayout<TData>;
+  selectable: boolean;
+}) {
+  "use no memo";
+
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const allCells = row.getAllCells();
+  const selection = allCells.find((cell) => cell.column.id === "select");
+  const primary = allCells.find((cell) => cell.column.id === layout.primary.id);
+  const secondary = allCells.find(
+    (cell) => cell.column.id === layout.secondary.id,
+  );
+  const details = row
+    .getVisibleCells()
+    .filter(
+      (cell) => cell !== selection && cell !== primary && cell !== secondary,
+    );
+  const selected = row.getIsSelected() ? "selected" : undefined;
+  const detailLabel = `Details for ${layout.getRowLabel(row.original)}`;
+
+  return (
+    <>
+      <TableRow data-state={selected}>
+        {selectable && (
+          <TableCell className="px-2">
+            {selection && <DataTableCellValue cell={selection} />}
+          </TableCell>
+        )}
+        <TableCell className="px-1.5 whitespace-normal wrap-anywhere">
+          {primary && <DataTableCellValue cell={primary} />}
+        </TableCell>
+        <TableCell className="px-1.5 whitespace-normal wrap-anywhere">
+          {secondary && <DataTableCellValue cell={secondary} />}
+        </TableCell>
+        <TableCell className="px-0.5">
+          {details.length > 0 && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              aria-label={detailLabel}
+              title={detailLabel}
+              onClick={() => setExpanded(!expanded)}
+            >
+              <ChevronDown className={cn(expanded && "rotate-180")} />
+            </Button>
+          )}
+        </TableCell>
+      </TableRow>
+      {details.length > 0 && (
+        <TableRow
+          id={detailsId}
+          hidden={!expanded}
+          data-state={selected}
+          className="bg-muted/25 hover:bg-muted/25"
+        >
+          <TableCell
+            colSpan={selectable ? 4 : 3}
+            className="p-3 whitespace-normal"
+          >
+            {expanded && (
+              <dl className="grid gap-3 @min-[26rem]/data-table:grid-cols-2">
+                {details.map((cell) => {
+                  const { header, meta } = cell.column.columnDef;
+                  return (
+                    <div className="min-w-0" key={cell.id}>
+                      <dt className="text-xs font-medium text-muted-foreground">
+                        {meta?.label ??
+                          (typeof header === "string"
+                            ? header
+                            : cell.column.id)}
+                      </dt>
+                      <dd className="mt-1 min-w-0 wrap-anywhere">
+                          <DataTableCellValue cell={cell} wrapId />
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            )}
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
+
+export function CompactTable<TData>({
+  table,
+  layout,
+  rows,
+  resourceName,
+  emptyIcon,
+}: {
+  table: TableModel<TData>;
+  layout: CompactTableLayout<TData>;
+  rows: Row<TData>[];
+  resourceName: string;
+  emptyIcon: ComponentType<{ className?: string }>;
+}) {
+  "use no memo";
+
+  const selection = table
+    .getFlatHeaders()
+    .find((header) => header.column.id === "select");
+  const selectable = !!selection;
+  return (
+    <div className={COMPACT_TABLE_ONLY}>
+      <Table
+        className="table-fixed"
+        aria-label={pluralize(resourceName)}
+        data-layout="compact"
+      >
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            {selection && (
+              <TableHead scope="col" className="w-9 px-2">
+                {flexRender(
+                  selection.column.columnDef.header,
+                  selection.getContext(),
+                )}
+              </TableHead>
+            )}
+            {[layout.primary, layout.secondary].map(({ id, label }, index) => {
+              const column = table.getColumn(id);
+              return (
+                <TableHead
+                  key={id}
+                  scope="col"
+                  aria-sort={column && columnAriaSort(column)}
+                  className={cn("px-0", index === 1 && "w-28")}
+                >
+                  {column?.getCanSort() ? (
+                    <ColumnSortButton column={column} className="px-1.5">
+                      {label}
+                    </ColumnSortButton>
+                  ) : (
+                    <span className="px-1.5">{label}</span>
+                  )}
+                </TableHead>
+              );
+            })}
+            <TableHead scope="col" className="w-10 p-0">
+              <span className="sr-only">Details</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.length ? (
+            rows.map((row) => (
+              <CompactRow
+                key={row.id}
+                row={row}
+                layout={layout}
+                selectable={selectable}
+              />
+            ))
+          ) : (
+            <TableEmpty
+              columns={selectable ? 4 : 3}
+              message={`No ${pluralize(resourceName)} found.`}
+              icon={emptyIcon}
+            />
+          )}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}

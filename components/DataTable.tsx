@@ -8,7 +8,6 @@ import {
   useReactTable,
   RowData,
 } from "@tanstack/react-table";
-import { formatDistanceToNow } from "date-fns";
 import {
   Table,
   TableBody,
@@ -18,12 +17,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import React from "react";
-import { Button } from "@/components/ui/button";
 import { TableEmpty } from "./TableEmpty";
-import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import pluralize from "pluralize";
 import { Checkbox } from "@/components/ui/checkbox";
-import { IDCell } from "@/components/DataTable/IDCell";
 import { useColumnVisibility } from "@/hooks/useColumnVisibility";
 import { useColumnOrder } from "@/hooks/useColumnOrder";
 import { useGlobalFilter, createGlobalFilterFn } from "@/hooks/useGlobalFilter";
@@ -32,13 +28,20 @@ import {
   clampDataTablePageIndex,
   DATA_TABLE_PAGE_SIZES,
 } from "@/lib/data-table-pagination";
-import { formatAge } from "@/lib/openstack/time";
-import {
-  resourceDetailHref,
-  type ResourceDetailKind,
-} from "@/lib/resource-detail-paths";
+import type { ResourceDetailKind } from "@/lib/resource-detail-paths";
 import { cn } from "@/lib/utils";
 import { DataTableToolbar } from "./DataTable/Toolbar";
+import {
+  ColumnSortButton,
+  DataTableCellValue,
+  columnAriaSort,
+  isIdColumn,
+} from "./DataTable/ColumnPresentation";
+import {
+  CompactTable,
+  FULL_TABLE_ONLY,
+  type CompactTableLayout,
+} from "./DataTable/CompactTable";
 
 const NO_FORCED_VISIBLE_COLUMNS: string[] = [];
 
@@ -73,6 +76,7 @@ interface DataTableBaseProps<TData, TValue> {
   resourceName: string;
   emptyIcon: React.ComponentType<{ className?: string }>;
   onPageRowsChange?: (rows: TData[]) => void;
+  compactLayout?: CompactTableLayout<TData>;
   // Use the source rows when async cell data can change without a new list.
   paginationResetKey?: string | readonly unknown[];
 }
@@ -104,6 +108,7 @@ export function DataTable<TData, TValue>({
   onPageRowsChange,
   paginationResetKey,
   getRowId,
+  compactLayout,
 }: DataTableProps<TData, TValue>) {
   "use no memo";
 
@@ -233,31 +238,39 @@ export function DataTable<TData, TValue>({
         onFiltersChange={setGlobalFilter}
       />
 
-      <div className="rounded-md border">
-        <Table>
+      <div
+        className={cn(
+          "rounded-md border",
+          compactLayout && "@container/data-table",
+        )}
+      >
+        {compactLayout && (
+          <CompactTable
+            table={table}
+            layout={compactLayout}
+            rows={pageRows}
+            resourceName={resourceName}
+            emptyIcon={emptyIcon}
+          />
+        )}
+        <Table
+          className={compactLayout && FULL_TABLE_ONLY}
+          aria-label={compactLayout ? pluralize(resourceName) : undefined}
+        >
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} className="hover:bg-transparent">
                 {headerGroup.headers.map((header) => {
-                  const isIDColumn =
-                    header.column.columnDef.header === "ID" ||
-                    Boolean(header.column.columnDef.meta?.idResourceKind);
+                  const isIDColumn = isIdColumn(header.column);
                   const isSelectColumn = header.column.id === "select";
                   const canSort = header.column.getCanSort();
-                  const isSorted = header.column.getIsSorted();
 
                   return (
                     <TableHead
                       key={header.id}
                       colSpan={header.colSpan}
                       scope={header.colSpan > 1 ? "colgroup" : "col"}
-                      aria-sort={
-                        isSorted === "asc"
-                          ? "ascending"
-                          : isSorted === "desc"
-                            ? "descending"
-                            : undefined
-                      }
+                      aria-sort={columnAriaSort(header.column)}
                       className={cn(
                         "border-r last:border-r-0",
                         isIDColumn && "max-w-36",
@@ -272,29 +285,12 @@ export function DataTable<TData, TValue>({
                           header.getContext(),
                         )
                       ) : canSort ? (
-                        <Button
-                          variant="ghost"
-                          onClick={() =>
-                            header.column.toggleSorting(isSorted === "asc")
-                          }
-                          className="h-full min-h-10 w-full justify-between rounded-none px-3 py-2 text-sm font-semibold hover:bg-transparent"
-                        >
-                          <span>
-                            {typeof header.column.columnDef.header === "string"
-                              ? header.column.columnDef.header
-                              : flexRender(
-                                  header.column.columnDef.header,
-                                  header.getContext(),
-                                )}
-                          </span>
-                          {isSorted === "asc" ? (
-                            <ArrowUp className="h-3 w-3 shrink-0" />
-                          ) : isSorted === "desc" ? (
-                            <ArrowDown className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <ArrowUpDown className="h-3 w-3 opacity-50 shrink-0" />
+                        <ColumnSortButton column={header.column}>
+                          {flexRender(
+                            header.column.columnDef.header,
+                            header.getContext(),
                           )}
-                        </Button>
+                        </ColumnSortButton>
                       ) : (
                         <div className="py-2">
                           {flexRender(
@@ -318,59 +314,10 @@ export function DataTable<TData, TValue>({
                   className={`group/row`}
                 >
                   {row.getVisibleCells().map((cell) => {
-                    const idResourceKind =
-                      cell.column.columnDef.meta?.idResourceKind;
-                    const isIDColumn =
-                      cell.column.columnDef.header === "ID" ||
-                      Boolean(idResourceKind);
+                    const isIDColumn = isIdColumn(cell.column);
                     const isSelectColumn = cell.column.id === "select";
                     const isMonospace =
                       cell.column.columnDef.meta?.monospace || isIDColumn;
-                    const cellValue = cell.getValue();
-                    const fieldType = cell.column.columnDef.meta?.fieldType;
-
-                    // Auto-format date fields if it's a date type and has a plain string value
-                    let renderedCell;
-                    if (
-                      isIDColumn &&
-                      typeof cellValue === "string" &&
-                      cellValue.length
-                    ) {
-                      renderedCell = (
-                        <IDCell
-                          value={cellValue}
-                          href={
-                            idResourceKind
-                              ? resourceDetailHref(idResourceKind, cellValue)
-                              : undefined
-                          }
-                        />
-                      );
-                    } else if (
-                      fieldType === "date" &&
-                      cell.column.columnDef.meta?.dateDisplay === "age"
-                    ) {
-                      renderedCell = formatAge(cellValue);
-                    } else if (
-                      fieldType === "date" &&
-                      typeof cellValue === "string"
-                    ) {
-                      // Automatically format date fields using date-fns
-                      try {
-                        renderedCell = formatDistanceToNow(
-                          new Date(cellValue),
-                          { addSuffix: true },
-                        );
-                      } catch {
-                        renderedCell = cellValue;
-                      }
-                    } else {
-                      renderedCell = flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext(),
-                      );
-                    }
-
                     return (
                       <TableCell
                         key={cell.id}
@@ -380,7 +327,7 @@ export function DataTable<TData, TValue>({
                           isSelectColumn && "w-10 min-w-10 max-w-10",
                         )}
                       >
-                        {renderedCell}
+                        <DataTableCellValue cell={cell} />
                       </TableCell>
                     );
                   })}
