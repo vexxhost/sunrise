@@ -9,6 +9,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { Fragment } from "react";
+import { cn } from "@/lib/utils";
 
 const serviceNames: Record<string, string> = {
   compute: "Compute",
@@ -76,7 +77,9 @@ const serviceNames: Record<string, string> = {
   notifications: "Notifications",
 };
 
-export function Breadcrumbs() {
+export function Breadcrumbs({
+  singleLine = false,
+}: { singleLine?: boolean } = {}) {
   const pathname = usePathname();
   const segments = pathname.split("/").filter(Boolean);
 
@@ -85,8 +88,8 @@ export function Breadcrumbs() {
   }
 
   return (
-    <Breadcrumb>
-      <BreadcrumbList>
+    <Breadcrumb className={singleLine ? "min-w-0" : undefined}>
+      <BreadcrumbList className={singleLine ? "flex-nowrap" : undefined}>
         <BreadcrumbItem>
           <BreadcrumbLink asChild>
             <Link href="/">Home</Link>
@@ -102,18 +105,38 @@ export function Breadcrumbs() {
             ? `/${segments.slice(0, index).join("/")}#${segment}`
             : "/" + segments.slice(0, index + 1).join("/");
           const isLast = index === segments.length - 1;
-          const label = segment === "shared" && segments[0] === "networking" && segments[1] === "networks"
-            ? "Shared networks"
-            : serviceNames[segment] || segment;
+          const label =
+            segment === "shared" &&
+            segments[0] === "networking" &&
+            segments[1] === "networks"
+              ? "Shared networks"
+              : serviceNames[segment] || segment;
+          const longIdentifier = label === segment && segment.length > 16;
 
           return (
             <Fragment key={segment + index}>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
+              <BreadcrumbSeparator
+                className={singleLine ? "shrink-0" : undefined}
+              />
+              <BreadcrumbItem
+                className={cn(
+                  singleLine && "min-w-0",
+                  singleLine && longIdentifier && "shrink-[12]",
+                )}
+              >
                 {isLast ? (
-                  <BreadcrumbPage>{label}</BreadcrumbPage>
+                  <BreadcrumbPage
+                    className={singleLine ? "truncate" : undefined}
+                    title={label}
+                  >
+                    {label}
+                  </BreadcrumbPage>
                 ) : (
-                  <BreadcrumbLink asChild>
+                  <BreadcrumbLink
+                    asChild
+                    className={singleLine ? "truncate" : undefined}
+                    title={label}
+                  >
                     <Link href={href}>{label}</Link>
                   </BreadcrumbLink>
                 )}

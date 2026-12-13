@@ -21,7 +21,11 @@ import {
   requestJson,
   serviceUrl,
 } from "@/lib/openstack/request";
-import { getServicePolicy } from "@/lib/deployment-config";
+import {
+  getApiMicroversionPolicy,
+  getServicePolicy,
+} from "@/lib/deployment-config";
+import { apiMicroversionPolicyViolation } from "@/lib/openstack/microversion-policy";
 import {
   isServiceEnabled,
   type OpenStackServiceId,
@@ -32,6 +36,8 @@ const logger = createLogger("openstack.operations");
 
 const RESOURCE_LIMIT = 20;
 const CINDER_MESSAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// User messages start at 3.3; bounded listing requires pagination from 3.5.
+const CINDER_MESSAGES_API_VERSION = "volume 3.5";
 
 type SourceLoadResult = {
   signals: OperationalSignal[];
@@ -46,7 +52,7 @@ type SourceDefinition = {
   serviceType: string;
   serviceName: string;
   apiVersion?: string;
-  unsupportedStatuses?: number[];
+  unsupportedResponses?: Partial<Record<number, string>>;
   load: (
     endpoint: string,
     headers: Record<string, string>,
@@ -381,7 +387,11 @@ const sourceDefinitions: SourceDefinition[] = [
     href: "/compute/volumes",
     serviceType: "volumev3",
     serviceName: "cinder",
-    apiVersion: "volume 3.0",
+    apiVersion: CINDER_MESSAGES_API_VERSION,
+    unsupportedResponses: {
+      404: "Cinder operation messages endpoint unavailable",
+      406: "Cinder operation messages require API microversion 3.5",
+    },
     load: loadCinderSignals,
   },
   {
@@ -401,7 +411,9 @@ const sourceDefinitions: SourceDefinition[] = [
     serviceType: "container-infra",
     serviceName: "magnum",
     apiVersion: MAGNUM_BASELINE_API_VERSION,
-    unsupportedStatuses: [400],
+    unsupportedResponses: {
+      400: "Project-scoped resource health is not supported",
+    },
     load: loadMagnumSignals,
   },
 ];
@@ -445,6 +457,19 @@ async function loadSource(
     };
   }
 
+  const versionViolation = apiMicroversionPolicyViolation(
+    getApiMicroversionPolicy(),
+    definition.serviceType,
+    regionId,
+    definition.apiVersion,
+  );
+  if (versionViolation) {
+    return {
+      source: unavailableSource(definition, "unavailable", versionViolation),
+      signals: [],
+    };
+  }
+
   try {
     const result = await definition.load(
       endpoint,
@@ -477,13 +502,10 @@ async function loadSource(
           signals: [],
         };
       }
-      if (definition.unsupportedStatuses?.includes(error.status)) {
+      const unsupported = definition.unsupportedResponses?.[error.status];
+      if (unsupported) {
         return {
-          source: unavailableSource(
-            definition,
-            "unavailable",
-            "Project-scoped resource health is not supported",
-          ),
+          source: unavailableSource(definition, "unavailable", unsupported),
           signals: [],
         };
       }

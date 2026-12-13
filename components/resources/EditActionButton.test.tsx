@@ -21,4 +21,16 @@ describe("EditActionButton", () => {
     expect(html).toContain("size-8");
     expect(html).toContain("sr-only");
   });
+
+  it("keeps the outline action accessible when its mobile label is hidden", () => {
+    const html = renderToStaticMarkup(
+      <EditActionButton iconOnlyOnMobile label="Edit volume" />,
+    );
+
+    expect(html).toContain('aria-label="Edit volume"');
+    expect(html).toContain('title="Edit volume"');
+    expect(html).toContain("size-10");
+    expect(html).toContain("sm:w-auto");
+    expect(html).toContain('<span class="hidden sm:inline">Edit</span>');
+  });
 });
