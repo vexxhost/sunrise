@@ -83,7 +83,7 @@ test("compact Objects keeps navigation, details, selection and upload queue in r
   const folderLinks = objects.locator('tbody a[href*="?prefix="]');
   const empty = objects.getByText("No objects found.", { exact: true });
   const entries = objectLinks.first().or(folderLinks.first()).or(empty).first();
-  const loading = page.getByText("Loading objects", { exact: true });
+  const loading = objects.getByText("Loading objects", { exact: true });
   await expect(loading).toBeHidden();
   await expect(entries).toBeVisible();
   for (

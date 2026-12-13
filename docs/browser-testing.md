@@ -93,20 +93,24 @@ SUNRISE_E2E_CLOUD_PROFILE=cloud \
 SUNRISE_E2E_CLOUD_MUTATIONS=key-pairs pnpm test:e2e:cloud
 ```
 
-The S3 multipart check creates a uniquely named disposable bucket and uploads a
-sparse file just above the configured browser mode's multipart threshold. It
-uses 9 MiB in server-browser mode and 101 MiB in direct-browser mode, verifying
-the real Sunrise proxy path or RGW multipart API and CORS configuration before
-removing the object and bucket:
+The opt-in S3 transfer checks use a new disposable bucket for each browser
+mode. They verify nested-prefix uploads, single and bulk downloads, and
+multipart resume after a reload at 320 px. The checks compare the resumed
+object's checksum and verify that the completed part is not sent again.
+Set the project explicitly. For proxy coverage, run a Sunrise instance at
+the same hostname with `SUNRISE_S3_DIRECT_BROWSER=false` and provide its
+origin. The proxy check uses `unzip` to validate the downloaded archive:
 
 ```bash
 SUNRISE_E2E_CLOUD_PROFILE=cloud \
-SUNRISE_E2E_CLOUD_MUTATIONS=s3-multipart pnpm test:e2e:cloud
+SUNRISE_E2E_CLOUD_BUCKET_PROJECT=demo-project1 \
+SUNRISE_E2E_CLOUD_MUTATIONS=s3-multipart \
+SUNRISE_E2E_CLOUD_S3_PROXY_URL=http://localhost:9991 \
+pnpm test:e2e:cloud e2e/cloud/s3-object-transfers.spec.ts
 ```
 
-Run the check once with `SUNRISE_S3_DIRECT_BROWSER=false` and once with it set
-to `true` to cover both transports. The test follows the active mode selected
-by the Sunrise server; changing the variable requires restarting that server.
+Without the proxy origin, only the direct case runs. The direct case uses
+the base URL and requires the RGW CORS policy to allow that origin.
 
 Run mutation checks only with a disposable test identity and project. An
 interrupted process cannot guarantee cleanup, so confirm that no key pair whose
