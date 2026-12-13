@@ -7,6 +7,8 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
   Camera,
   HardDrive,
@@ -19,14 +21,14 @@ import {
   volumeQueryOptions,
   volumesQueryOptions,
 } from "@/hooks/queries/useVolumes";
-import { Badge } from "@/components/ui/badge";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
-import { Volume } from "@/types/openstack";
-import { ColumnDef } from "@tanstack/react-table";
+import type { Volume } from "@/types/openstack";
+import type { ColumnDef } from "@tanstack/react-table";
 import {
   VolumeMutationDialog,
   type VolumeMutationKind,
 } from "@/components/Volume/VolumeMutationDialog";
+import { VolumeAttachmentsCell } from "@/components/Volume/VolumeAttachmentsCell";
+import { VolumeStatusBadge } from "@/components/Volume/VolumeStatusBadge";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -36,11 +38,17 @@ import {
   isVolumeTransitioning,
   mergeVolumeUpdates,
 } from "@/lib/openstack/storage-lifecycle";
-import { formatVolumeStatus } from "@/lib/openstack/storage-status";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
-import { ResourceLink } from "@/components/resources/ResourceLink";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
+
+const COMPACT_VOLUME_LAYOUT: CompactTableLayout<Volume> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: (volume) => volume.name || "Unnamed volume",
+  fullWidthDetails: ["attachments", "description"],
+};
 
 function formatBooleanLike(value: unknown) {
   if (value === null || value === undefined || value === "") return "-";
@@ -56,12 +64,11 @@ const columns: ColumnDef<Volume>[] = [
   {
     accessorKey: "name",
     header: "Name",
-    cell: ({ row }: { row: { original: Volume } }) => (
-      <ResourceLink
-        href={`/compute/volumes/${encodeURIComponent(row.original.id)}`}
-      >
-        {row.original.name || "Unnamed volume"}
-      </ResourceLink>
+    cell: ({ row }) => (
+      <ResourceNameCell
+        href={resourceDetailHref("volume", row.original.id)}
+        value={row.original.name || "Unnamed volume"}
+      />
     ),
     meta: {
       fieldType: "string",
@@ -78,15 +85,6 @@ const columns: ColumnDef<Volume>[] = [
     },
   },
   {
-    accessorKey: "description",
-    header: "Description",
-    cell: ({ row }: { row: { original: Volume } }) => row.original.description,
-    meta: {
-      fieldType: "string",
-      visible: true,
-    },
-  },
-  {
     accessorKey: "size",
     header: "Size",
     cell: ({ row }: { row: { original: Volume } }) => row.original.size + " GiB",
@@ -98,33 +96,23 @@ const columns: ColumnDef<Volume>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }: { row: { original: Volume } }) => {
-      const status = formatVolumeStatus(row.original.status);
-      const transitioning = isVolumeTransitioning(row.original);
-      let variant: "default" | "secondary" | "destructive" | "outline";
-
-      // Determine the badge variant based on the status value
-      switch (status) {
-        case "In Use":
-          variant = "secondary";
-          break;
-        case "Deleting":
-          variant = "destructive";
-          break;
-        case "Available":
-          variant = "default";
-          break;
-        default:
-          variant = "outline";
-          break;
-      }
-
-      return transitioning ? (
-        <ProgressStatusBadge label={status} />
-      ) : (
-        <Badge variant={variant}>{status}</Badge>
-      );
+    cell: ({ row }) => <VolumeStatusBadge volume={row.original} />,
+    meta: {
+      fieldType: "string",
+      visible: true,
     },
+  },
+  {
+    id: "attachments",
+    accessorFn: (volume) => volume.attachments?.length ?? 0,
+    header: "Attachments",
+    cell: ({ row }) => <VolumeAttachmentsCell volume={row.original} />,
+    meta: { fieldType: "number", visible: true },
+  },
+  {
+    accessorKey: "description",
+    header: "Description",
+    cell: ({ row }) => row.original.description || "-",
     meta: {
       fieldType: "string",
       visible: true,
@@ -181,7 +169,7 @@ const columns: ColumnDef<Volume>[] = [
   },
   {
     accessorKey: "multiattach",
-    header: "Multi-Attached",
+    header: "Multiattach",
     cell: ({ row }: { row: { original: Volume } }) =>
       formatBooleanLike(row.original.multiattach),
     meta: {
@@ -298,6 +286,7 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
   return (
     <>
       <DataTable
+        compactLayout={COMPACT_VOLUME_LAYOUT}
         data={data}
         isRefetching={isRefetching}
         refetch={refetch}

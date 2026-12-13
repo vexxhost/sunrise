@@ -6,6 +6,7 @@ import {
   VolumeSummary,
 } from "@/components/Volume/VolumeDetailSections";
 import type { Volume } from "@/types/openstack";
+import { VolumeAttachmentsCell } from "./VolumeAttachmentsCell";
 
 const volume = (fields: Partial<Volume> = {}): Volume => ({
   id: "volume-id",
@@ -44,6 +45,15 @@ describe("volume detail presentation", () => {
     expect(html).toContain("Encrypted");
     expect(html).not.toContain("backend#pool");
     expect(html).not.toContain("user-id");
+  });
+
+  it("uses the same destructive error presentation in the detail summary", () => {
+    const html = renderToStaticMarkup(
+      <VolumeSummary volume={volume({ status: "error_extending" })} />,
+    );
+    expect(html).toContain("Extension Error");
+    expect(html).toContain("bg-destructive");
+    expect(html).not.toContain('role="status"');
   });
 
   it("links attached instances and all reported sources without backend details", () => {
@@ -106,5 +116,47 @@ describe("volume detail presentation", () => {
     expect(html).toContain("lifecycle");
     expect(html).toContain(">0<");
     expect(html).not.toContain("Encryption key ID");
+  });
+});
+
+describe("volume attachments cell", () => {
+  it("links only the instances reported by Cinder, with a fallback for incomplete entries", () => {
+    const reported = {
+      id: "attachment-id",
+      attachment_id: "attachment-id",
+      volume_id: "volume-id",
+      server_id: "server-id",
+      device: "/dev/sdb",
+      host_name: "internal-host",
+      attached_at: "",
+    };
+    const partial = {
+      ...reported,
+      id: "partial-id",
+      attachment_id: "",
+      server_id: "",
+      device: "",
+    };
+    const html = renderToStaticMarkup(
+      <VolumeAttachmentsCell
+        volume={volume({ attachments: [reported, partial] })}
+      />,
+    );
+    expect(html).toContain(
+      'href="/compute/volumes/volume-id#volume-attachments-heading"',
+    );
+    expect(html).toContain("reported attachments");
+    expect(html).toContain('href="/compute/instances/server-id/overview"');
+    expect(html).toContain("/dev/sdb");
+    expect(html).toContain("Instance not reported");
+    expect(html).not.toContain("internal-host");
+  });
+
+  it("does not render a link if no attachments are reported", () => {
+    const html = renderToStaticMarkup(
+      <VolumeAttachmentsCell volume={volume()} />,
+    );
+    expect(html).toContain("None reported");
+    expect(html).not.toContain("href=");
   });
 });
