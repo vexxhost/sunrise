@@ -336,6 +336,35 @@ describe("notification history view", () => {
     }
   });
 
+  it("retargets only the exact Magnum template and preserves its create and edit outcomes", () => {
+    const target = { scope, name: "Template A", resourceId: "template-a" };
+    const created = createOperationMessage({ ...target, kind: "magnum-template-create" }, 1_000, 1);
+    const edited = createOperationMessage({ ...target, name: "Renamed", kind: "magnum-template-update" }, 2_000, 2);
+    const deleted = createOperationMessage({ ...edited, kind: "magnum-template-delete" }, 3_000, 3);
+    const recreated = createOperationMessage({ ...target, resourceId: "template-b", kind: "magnum-template-create" }, 4_000, 4);
+    const otherScope = createOperationMessage({ ...target, scope: { ...scope, projectId: "project-b" }, kind: "magnum-template-create" }, 1_000, 5);
+    const upgraded = createOperationMessage({
+      ...target, resourceId: "cluster-a", kind: "magnum-cluster-upgrade",
+      previousTemplateId: "prior-template", targetTemplateId: target.resourceId,
+    }, 1_000, 6);
+    const [completedUpgrade] = settleOperationMessage([upgraded], upgraded.key, "succeeded", 2_000);
+
+    expect(notificationHistoryRows([created, edited]).map(({ details }) => details.href))
+      .toEqual(["/kubernetes/templates/template-a", "/kubernetes/templates/template-a"]);
+    const history = addOperationMessage([created, edited, recreated, otherScope, completedUpgrade], deleted);
+    const [receipt, oldCreate, oldEdit, replacement, foreign, cluster] = notificationHistoryRows(history);
+    expect(receipt.details).toMatchObject({ title: "Cluster template deleted", href: "/kubernetes/templates" });
+    for (const [row, original] of [[oldCreate, created], [oldEdit, edited]] as const) {
+      expect(row.message).toMatchObject({ state: "succeeded", completedAt: original.completedAt, name: original.name });
+      expect(new URL(row.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deleted.key);
+    }
+    expect(replacement.details.href).toBe("/kubernetes/templates/template-b");
+    expect(foreign.details.href).toBe("/kubernetes/templates/template-a");
+    expect(cluster.details.href).toBe("/kubernetes/clusters/cluster-a/overview");
+    expect(notificationHistoryRows([{ ...receipt.message, dismissed: true }, oldEdit.message])[1].details)
+      .toMatchObject({ href: "/kubernetes/templates", deletedResource: { label: "Template removed" } });
+  });
+
   it("points a confirmed deletion to its batch even when another volume is still pending", () => {
     const batch = createOperationMessage({
       kind: "volume-delete-batch", scope, resourceId: "batch-a", name: "Bulk volume deletion",

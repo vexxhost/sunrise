@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   guardMutationContext: vi.fn(),
+  getClusterTemplate: vi.fn(),
   getOwnedClusterStatus: vi.fn(),
   getOwnedNodeGroupStatus: vi.fn(),
 }));
@@ -15,6 +16,7 @@ vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guardMutationContext,
 }));
 vi.mock("@/lib/openstack/magnum-server", () => ({
+  getClusterTemplate: mocks.getClusterTemplate,
   getOwnedClusterStatus: mocks.getOwnedClusterStatus,
   getOwnedNodeGroupStatus: mocks.getOwnedNodeGroupStatus,
 }));
@@ -45,6 +47,8 @@ import type {
 } from "@/types/openstack";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
+const templateId = "8fdbf9b9-64b1-42aa-9fbe-a0b1c64c63b2";
+const otherTemplateId = "6a915cdd-ad25-4097-a587-c81bb3038ff7";
 
 function input(
   overrides: Partial<MagnumClusterTemplateMutationInput> = {},
@@ -83,7 +87,8 @@ function template(
   value: MagnumClusterTemplateMutationInput = input(),
 ): MagnumClusterTemplate {
   return {
-    uuid: "template-a",
+    uuid: templateId,
+    project_id: scope.projectId,
     ...buildClusterTemplateRequest(value),
   } as unknown as MagnumClusterTemplate;
 }
@@ -91,6 +96,8 @@ function template(
 describe("Magnum cluster template mutations", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.getClusterTemplate.mockResolvedValue(template());
     mocks.executeOpenStackMutation.mockResolvedValue({
       ok: true,
       status: "success",
@@ -231,7 +238,7 @@ describe("Magnum cluster template mutations", () => {
   it("sends JSON Patch operations for an edit", async () => {
     await updateClusterTemplateAction(
       scope,
-      "template-a",
+      templateId,
       input({ name: "production" }),
       template(),
     );
@@ -239,7 +246,7 @@ describe("Magnum cluster template mutations", () => {
     const call = mocks.executeOpenStackMutation.mock.calls[0][0];
     expect(call).toMatchObject({
       method: "PATCH",
-      path: "/clustertemplates/template-a",
+      path: `/clustertemplates/${templateId}`,
     });
     expect(call.body).toEqual([
       { op: "replace", path: "/name", value: "production" },
@@ -250,7 +257,7 @@ describe("Magnum cluster template mutations", () => {
     const original = input();
     await updateClusterTemplateAction(
       scope,
-      "template-a",
+      templateId,
       input({ autoScalingEnabled: true }),
       template(original),
     );
@@ -268,15 +275,61 @@ describe("Magnum cluster template mutations", () => {
   });
 
   it("deletes a cluster template by UUID", async () => {
-    await deleteClusterTemplateAction(scope, "template-a");
+    await deleteClusterTemplateAction(scope, templateId);
 
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "DELETE",
-        path: "/clustertemplates/template-a",
+        path: `/clustertemplates/${templateId}`,
         apiVersion: "container-infra 1.12",
       }),
     );
+  });
+
+  it("returns only confirmed template identity and name for creation and updates", async () => {
+    const state = { uuid: templateId, project_id: scope.projectId, name: "Saved name", labels: { ignored: "example" } };
+    await createClusterTemplateAction(scope, input());
+    const created = mocks.executeOpenStackMutation.mock.calls[0][0].transform;
+    expect(created(state, 201)).toEqual({ uuid: templateId, name: state.name });
+    expect(() => created(state, 202)).toThrow();
+    expect(() => created({ ...state, uuid: "not-an-id" }, 201)).toThrow();
+    expect(() => created({ ...state, project_id: "project-b" }, 201)).toThrow();
+
+    await updateClusterTemplateAction(scope, templateId, input({ name: state.name }), template());
+    const updated = mocks.executeOpenStackMutation.mock.calls[1][0].transform;
+    expect(updated({ clustertemplate: state }, 200)).toEqual({ uuid: templateId, name: state.name });
+    expect(() => updated(state, 202)).toThrow();
+    expect(() => updated({ ...state, uuid: otherTemplateId }, 200)).toThrow();
+  });
+
+  it("only acknowledges a completed delete and uses the verified template name", async () => {
+    mocks.getClusterTemplate.mockResolvedValueOnce({ ...template(), name: "Renamed template" });
+    await deleteClusterTemplateAction(scope, templateId);
+    const confirmDeletion = mocks.executeOpenStackMutation.mock.calls[0][0].transform;
+    expect(confirmDeletion(null, 204)).toEqual({ uuid: templateId, name: "Renamed template" });
+    expect(() => confirmDeletion(null, 202)).toThrow();
+  });
+
+  it.each([{ project_id: "project-b" }, { project_id: undefined }, { uuid: otherTemplateId }])(
+    "rejects an edit or delete when the lookup does not confirm ownership and identity (%j)",
+    async (overrides) => {
+      mocks.getClusterTemplate.mockResolvedValue({ ...template(), ...overrides, public: true });
+      await expect(updateClusterTemplateAction(scope, templateId, input({ name: "Changed" }), template()))
+        .resolves.toMatchObject({ ok: false, error: { code: "permission-denied" } });
+      await expect(deleteClusterTemplateAction(scope, templateId))
+        .resolves.toMatchObject({ ok: false, error: { code: "permission-denied" } });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not read or mutate templates for a no-op, another baseline ID, or a name alias", async () => {
+    for (const result of [
+      await updateClusterTemplateAction(scope, templateId, input(), template()),
+      await updateClusterTemplateAction(scope, otherTemplateId, input({ name: "Changed" }), template()),
+      await deleteClusterTemplateAction(scope, "template-name"),
+    ]) expect(result).toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.getClusterTemplate).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("rejects a version without a patch component", async () => {
