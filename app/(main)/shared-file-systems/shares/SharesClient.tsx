@@ -7,15 +7,17 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, FolderTree, Pencil, Scaling, Trash2 } from "lucide-react";
+import { Archive, FolderTree, Lock, Pencil, Scaling, Trash2 } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   ShareMutationDialog,
   type ShareMutationKind,
 } from "@/components/SharedFileSystem/ShareMutationDialog";
+import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import {
   recycledSharesQueryOptions,
@@ -28,28 +30,45 @@ import {
   canEditShare,
   canRecycleShare,
   canResizeShare,
-  formatManilaStatus,
   isShareTransitioning,
-  shareStatusVariant,
 } from "@/lib/openstack/manila-lifecycle";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaShare } from "@/types/openstack";
 
 type ShareRow = ManilaShare & { deletionLocked: boolean };
+
+const COMPACT_SHARE_LAYOUT: CompactTableLayout<ShareRow> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: (share) => share.name || "Unnamed share",
+  fullWidthDetails: ["share_network"],
+};
 
 const columns: ColumnDef<ShareRow>[] = [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <ResourceLink
-          href={`/shared-file-systems/shares/${encodeURIComponent(row.original.id)}`}
-        >
-          {row.original.name || "Unnamed share"}
-        </ResourceLink>
-        {row.original.deletionLocked ? (
-          <Badge variant="outline">Deletion locked</Badge>
-        ) : null}
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <ResourceNameCell
+            href={resourceDetailHref("share", row.original.id)}
+            value={row.original.name || "Unnamed share"}
+          />
+          {row.original.deletionLocked ? (
+            <Badge variant="outline" title="Deletion locked">
+              <Lock aria-hidden="true" />
+              <span className="in-data-[compact-preview=true]:sr-only">
+                Deletion locked
+              </span>
+            </Badge>
+          ) : null}
+        </div>
+        {row.original.share_proto && (
+          <span className="mt-1 hidden text-xs text-muted-foreground in-data-[compact-preview=true]:block">
+            {row.original.share_proto}
+          </span>
+        )}
       </div>
     ),
     meta: { fieldType: "string", visible: true },
@@ -72,14 +91,12 @@ const columns: ColumnDef<ShareRow>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) =>
-      isShareTransitioning(row.original) ? (
-        <ProgressStatusBadge label={formatManilaStatus(row.original.status)} />
-      ) : (
-        <Badge variant={shareStatusVariant(row.original.status)}>
-          {formatManilaStatus(row.original.status)}
-        </Badge>
-      ),
+    cell: ({ row }) => (
+      <ShareStatusBadge
+        status={row.original.status}
+        inProgress={isShareTransitioning(row.original)}
+      />
+    ),
     meta: { fieldType: "string", visible: true },
   },
   {
@@ -103,7 +120,8 @@ const columns: ColumnDef<ShareRow>[] = [
     cell: ({ row }) =>
       row.original.share_network_id ? (
         <ResourceLink
-          href={`/shared-file-systems/share-networks/${encodeURIComponent(row.original.share_network_id)}`}
+          href={resourceDetailHref("share-network", row.original.share_network_id)}
+          prefetch={false}
           title={row.original.share_network_id}
         >
           {row.original.share_network_name || row.original.share_network_id}
@@ -261,6 +279,7 @@ export function SharesClient({
   return (
     <>
       <DataTable
+        compactLayout={COMPACT_SHARE_LAYOUT}
         columns={columns}
         data={tableData}
         emptyIcon={FolderTree}

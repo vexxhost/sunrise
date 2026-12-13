@@ -6,10 +6,11 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Archive, ArchiveRestore, RefreshCw } from "lucide-react";
 
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ShareMutationDialog } from "@/components/SharedFileSystem/ShareMutationDialog";
-import { Badge } from "@/components/ui/badge";
+import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -17,33 +18,37 @@ import {
   shareQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
-import {
-  canRestoreShare,
-  formatManilaStatus,
-  shareStatusVariant,
-} from "@/lib/openstack/manila-lifecycle";
-import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { canRestoreShare } from "@/lib/openstack/manila-lifecycle";
+import { formatUtcTimestamp, normalizeOpenStackTimestamp } from "@/lib/openstack/time";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaRecycledShare } from "@/types/openstack";
+
+const COMPACT_RECYCLE_LAYOUT: CompactTableLayout<ManilaRecycledShare> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: {
+    id: "scheduled_to_be_deleted_at",
+    label: "Deletes at",
+    widthClassName: "w-28",
+  },
+  getRowLabel: (share) => share.name || "Unnamed share",
+};
 
 const columns: ColumnDef<ManilaRecycledShare>[] = [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <ResourceLink
+      <ResourceNameCell
         href={resourceDetailHref("share", row.original.id)}
-        className="break-all"
-      >
-        {row.original.name || "Unnamed share"}
-      </ResourceLink>
+        value={row.original.name || "Unnamed share"}
+      />
     ),
     meta: { fieldType: "string", visible: true },
   },
   {
     accessorKey: "id",
     header: "ID",
-    meta: { fieldType: "string", visible: true },
+    meta: { fieldType: "string", visible: true, idResourceKind: "share" },
   },
   {
     accessorKey: "size",
@@ -54,18 +59,23 @@ const columns: ColumnDef<ManilaRecycledShare>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) => (
-      <Badge variant={shareStatusVariant(row.original.status)}>
-        {formatManilaStatus(row.original.status)}
-      </Badge>
-    ),
+    cell: ({ row }) => <ShareStatusBadge status={row.original.status} />,
     meta: { fieldType: "string", visible: true },
   },
   {
     accessorKey: "scheduled_to_be_deleted_at",
     header: "Scheduled deletion",
-    cell: ({ row }) =>
-      formatUtcTimestamp(row.original.scheduled_to_be_deleted_at),
+    cell: ({ row }) => {
+      const timestamp = row.original.scheduled_to_be_deleted_at;
+      return timestamp ? (
+        <time
+          dateTime={normalizeOpenStackTimestamp(timestamp)}
+          className="tabular-nums"
+        >
+          {formatUtcTimestamp(timestamp)}
+        </time>
+      ) : "-";
+    },
     meta: { fieldType: "string", visible: true },
   },
 ];
@@ -110,6 +120,7 @@ export function RecycleBinClient({
         </div>
       ) : (
         <DataTable
+          compactLayout={COMPACT_RECYCLE_LAYOUT}
           columns={columns}
           data={data ?? []}
           emptyIcon={Archive}
