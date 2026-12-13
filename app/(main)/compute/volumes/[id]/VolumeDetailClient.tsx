@@ -9,7 +9,7 @@ import { EditActionButton } from "@/components/resources/EditActionButton";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
+import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import {
   VolumeDiagnostics,
   VolumeRelatedResources,
@@ -93,17 +93,7 @@ export function VolumeDetailClient({
           <h1 className="text-2xl font-semibold wrap-anywhere">
             {volume.name || "Unnamed volume"}
           </h1>
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere">
-              {volume.id}
-            </span>
-            <CopyButton
-              size="icon-xs"
-              value={volume.id}
-              label="Copy volume ID"
-              className="shrink-0"
-            />
-          </div>
+          <ResourceDetailId id={volume.id} label="Copy volume ID" />
           {volume.description && (
             <p className="text-sm text-muted-foreground wrap-anywhere">
               {volume.description}

@@ -68,7 +68,7 @@ function render(client: QueryClient, instance: Server) {
 function summary(markup: string) {
   return (
     markup.match(
-      /<section aria-labelledby="instance-summary-title">[\s\S]*?<\/section>/,
+      /<section aria-labelledby="[^"]+"[^>]*><h2[^>]*>Summary<\/h2>[\s\S]*?<\/section>/,
     )?.[0] ?? ""
   );
 }
@@ -86,6 +86,46 @@ async function cacheFailure(client: QueryClient, queryKey: readonly unknown[]) {
 }
 
 describe("Instance Overview storage reads", () => {
+  it("shows clear empty states when Nova reports no addresses or security groups", () => {
+    const markup = render(new QueryClient(), server([]));
+    expect(summary(markup)).toContain("No address");
+    expect(markup).toContain("No addresses reported");
+    expect(markup).toContain("No security groups reported");
+  });
+
+  it("keeps the preferred floating address and storage details visible before diagnostics", () => {
+    const instance = server([]);
+    instance.addresses = {
+      "project network": [
+        {
+          addr: "192.0.2.10",
+          version: 4,
+          "OS-EXT-IPS:type": "fixed",
+          "OS-EXT-IPS-MAC:mac_addr": "fa:16:3e:00:00:01",
+        },
+        {
+          addr: "2001:db8::1",
+          version: 6,
+          "OS-EXT-IPS:type": "floating",
+          "OS-EXT-IPS-MAC:mac_addr": "fa:16:3e:00:00:01",
+        },
+      ],
+    };
+
+    const markup = render(new QueryClient(), instance);
+    const header = summary(markup);
+    expect(header).toContain("2001:db8::1");
+    expect(header).not.toContain("192.0.2.10");
+    expect(header).toContain("2 addresses");
+    expect(header).toContain("2026-01-01 00:00:00 UTC");
+    expect(markup.indexOf("Storage and boot")).toBeLessThan(
+      markup.indexOf("Diagnostics"),
+    );
+    expect(markup.indexOf("Network addresses")).toBeLessThan(
+      markup.indexOf("Diagnostics"),
+    );
+  });
+
   it("links the named Glance image directly in the boot source summary", () => {
     const client = new QueryClient();
     const imageId = "original-image-id";

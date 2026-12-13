@@ -13,6 +13,7 @@ interface DetailFieldProps {
   label: string;
   children?: ReactNode;
   className?: string;
+  wrapLabel?: boolean;
 }
 
 export function DetailSection({
@@ -36,11 +37,20 @@ export function DetailSection({
   );
 }
 
-export function DetailField({ label, children, className }: DetailFieldProps) {
+export function DetailField({
+  label,
+  children,
+  className,
+  wrapLabel,
+}: DetailFieldProps) {
   return (
     <div className="grid gap-1 border-b px-3 py-2 text-sm last:border-b-0 sm:grid-cols-[12rem_1fr] sm:gap-4">
       <div className="min-w-0 text-muted-foreground">
-        <FadedText value={label} />
+        {wrapLabel ? (
+          <span className="wrap-anywhere">{label}</span>
+        ) : (
+          <FadedText value={label} />
+        )}
       </div>
       <div
         className={cn(

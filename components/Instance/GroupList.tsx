@@ -116,7 +116,7 @@ export default function SecurityGroupListByNames({
           );
         })
       ) : (
-        <DetailField label="Security Groups" />
+        <DetailField label="Security groups">No security groups reported</DetailField>
       )}
     </DetailSection>
   );

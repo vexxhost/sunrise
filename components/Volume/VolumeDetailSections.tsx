@@ -1,9 +1,13 @@
-import type { ReactNode } from "react";
-import { ChevronDown, Server } from "lucide-react";
+import { Server } from "lucide-react";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import {
+  ResourceDetailFact,
+  ResourceDetailSummary,
+  ResourceDiagnostics,
+  ResourceDiagnosticSection,
+} from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
-import { CopyButton } from "@/components/ui/copy-button";
 import { isVolumeTransitioning } from "@/lib/openstack/storage-lifecycle";
 import { formatVolumeStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
@@ -26,71 +30,51 @@ function volumeStatusVariant(status: string) {
   return "outline";
 }
 
-function VolumeFact({
-  label,
-  children,
-}: {
-  label: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-sm wrap-anywhere">{children || "-"}</dd>
-    </div>
-  );
-}
-
 export function VolumeSummary({ volume }: { volume: Volume }) {
   const description = volumeStatusDescriptions[volume.status];
   return (
-    <section aria-labelledby="volume-summary-heading" className="space-y-3">
-      <h2 id="volume-summary-heading" className="text-sm font-semibold">
-        Summary
-      </h2>
-      <div className="space-y-4 border-y px-1 py-4">
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <VolumeFact label="Status">
-            {isVolumeTransitioning(volume) ? (
-              <ProgressStatusBadge
-                label={formatVolumeStatus(volume.status)}
-                className="max-w-full whitespace-normal text-left"
-              />
-            ) : (
-              <Badge
-                className="max-w-full whitespace-normal text-left"
-                variant={volumeStatusVariant(volume.status)}
-              >
-                {formatVolumeStatus(volume.status)}
-              </Badge>
-            )}
-          </VolumeFact>
-          <VolumeFact label="Size">
-            <span className="font-semibold tabular-nums">
-              {volume.size} GiB
-            </span>
-          </VolumeFact>
-          <VolumeFact label="Type">{volume.volume_type}</VolumeFact>
-          <VolumeFact label="Availability zone">
-            {volume.availability_zone}
-          </VolumeFact>
-        </dl>
-        {description && (
-          <p className="text-sm text-muted-foreground">{description}</p>
-        )}
-        <dl className="flex flex-wrap gap-x-8 gap-y-3">
-          <VolumeFact label="Bootable">
-            {formatBooleanLike(volume.bootable)}
-          </VolumeFact>
-          <VolumeFact label="Encrypted">
-            {formatBooleanLike(volume.encrypted)}
-          </VolumeFact>
-          <VolumeFact label="Multiattach">
-            {formatBooleanLike(volume.multiattach)}
-          </VolumeFact>
-        </dl>
-      </div>
-    </section>
+    <ResourceDetailSummary>
+      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <ResourceDetailFact label="Status">
+          {isVolumeTransitioning(volume) ? (
+            <ProgressStatusBadge
+              label={formatVolumeStatus(volume.status)}
+              className="max-w-full whitespace-normal text-left"
+            />
+          ) : (
+            <Badge
+              className="max-w-full whitespace-normal text-left"
+              variant={volumeStatusVariant(volume.status)}
+            >
+              {formatVolumeStatus(volume.status)}
+            </Badge>
+          )}
+        </ResourceDetailFact>
+        <ResourceDetailFact label="Size">
+          <span className="font-semibold tabular-nums">{volume.size} GiB</span>
+        </ResourceDetailFact>
+        <ResourceDetailFact label="Type">
+          {volume.volume_type}
+        </ResourceDetailFact>
+        <ResourceDetailFact label="Availability zone">
+          {volume.availability_zone}
+        </ResourceDetailFact>
+      </dl>
+      {description && (
+        <p className="text-sm text-muted-foreground">{description}</p>
+      )}
+      <dl className="flex flex-wrap gap-x-8 gap-y-3">
+        <ResourceDetailFact label="Bootable">
+          {formatBooleanLike(volume.bootable)}
+        </ResourceDetailFact>
+        <ResourceDetailFact label="Encrypted">
+          {formatBooleanLike(volume.encrypted)}
+        </ResourceDetailFact>
+        <ResourceDetailFact label="Multiattach">
+          {formatBooleanLike(volume.multiattach)}
+        </ResourceDetailFact>
+      </dl>
+    </ResourceDetailSummary>
   );
 }
 
@@ -149,12 +133,12 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
                       )}
                     </dd>
                   </div>
-                  <VolumeFact label="Device">
+                  <ResourceDetailFact label="Device">
                     <span className="font-mono text-xs">
                       {attachment.device || "-"}
                     </span>
-                  </VolumeFact>
-                  <VolumeFact label="Attached">
+                  </ResourceDetailFact>
+                  <ResourceDetailFact label="Attached">
                     {attachment.attached_at ? (
                       <time
                         className="text-xs"
@@ -165,7 +149,7 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
                     ) : (
                       "-"
                     )}
-                  </VolumeFact>
+                  </ResourceDetailFact>
                 </dl>
               </li>
             ))}
@@ -188,7 +172,7 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
             {sources.map(
               (source) =>
                 source.id && (
-                  <VolumeFact key={source.kind} label={source.label}>
+                  <ResourceDetailFact key={source.kind} label={source.label}>
                     <ResourceLink
                       href={resourceDetailHref(source.kind, source.id)}
                     >
@@ -198,7 +182,7 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
                         <span className="font-mono text-xs">{source.id}</span>
                       )}
                     </ResourceLink>
-                  </VolumeFact>
+                  </ResourceDetailFact>
                 ),
             )}
           </dl>
@@ -212,64 +196,6 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
   );
 }
 
-type DiagnosticField = {
-  label: string;
-  value: unknown;
-  copy?: boolean;
-};
-
-function DiagnosticSection({
-  title,
-  fields,
-}: {
-  title: string;
-  fields: DiagnosticField[];
-}) {
-  const visible = fields.filter(
-    ({ value }) => value !== null && value !== undefined && value !== "",
-  );
-  if (!visible.length) return null;
-
-  return (
-    <section className="min-w-0 space-y-2">
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <dl className="divide-y border-y">
-        {visible.map(({ label, value, copy }) => (
-          <div
-            className="grid gap-1 px-2 py-2 text-sm sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:gap-4"
-            key={label}
-          >
-            <dt className="text-muted-foreground wrap-anywhere">{label}</dt>
-            <dd className="min-w-0 wrap-anywhere">
-              {typeof value === "object" ? (
-                <pre className="whitespace-pre-wrap wrap-anywhere text-xs">
-                  {JSON.stringify(value, null, 2)}
-                </pre>
-              ) : copy && typeof value === "string" ? (
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 font-mono text-xs wrap-anywhere">
-                    {value}
-                  </span>
-                  <CopyButton
-                    size="icon-xs"
-                    value={value}
-                    label={`Copy ${label[0].toLowerCase()}${label.slice(1)}`}
-                    className="shrink-0"
-                  />
-                </span>
-              ) : typeof value === "boolean" ? (
-                formatBooleanLike(value)
-              ) : (
-                String(value)
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
 function metadataFields(metadata?: object) {
   return Object.entries(metadata ?? {})
     .sort(([left], [right]) => left.localeCompare(right))
@@ -278,96 +204,87 @@ function metadataFields(metadata?: object) {
 
 export function VolumeDiagnostics({ volume }: { volume: Volume }) {
   return (
-    <details className="group border-y">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 py-2 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <ChevronDown
-          aria-hidden="true"
-          className="size-4 shrink-0 group-open:rotate-180"
-        />
-        Diagnostics
-      </summary>
-      <div className="min-w-0 space-y-5 border-t py-4">
-        <DiagnosticSection
-          title="Identifiers"
+    <ResourceDiagnostics>
+      <ResourceDiagnosticSection
+        title="Identifiers"
+        fields={[
+          {
+            label: "Project ID",
+            value: volume["os-vol-tenant-attr:tenant_id"],
+            copy: true,
+          },
+          { label: "User ID", value: volume.user_id, copy: true },
+          { label: "Type ID", value: volume.volume_type_id, copy: true },
+          {
+            label: "Encryption key ID",
+            value: volume.encryption_key_id,
+            copy: true,
+          },
+          { label: "Group ID", value: volume.group_id, copy: true },
+          {
+            label: "Consistency group ID",
+            value: volume.consistencygroup_id,
+            copy: true,
+          },
+          { label: "Provider ID", value: volume.provider_id, copy: true },
+          { label: "Service UUID", value: volume.service_uuid, copy: true },
+          {
+            label: "Image ID",
+            value: volume.volume_image_metadata?.image_id,
+            copy: true,
+          },
+        ]}
+      />
+      <ResourceDiagnosticSection
+        title="Backend and lifecycle"
+        fields={[
+          { label: "Host", value: volume["os-vol-host-attr:host"] },
+          { label: "Cluster name", value: volume.cluster_name },
+          { label: "Migration status", value: volume.migration_status },
+          {
+            label: "Migration state",
+            value: volume["os-vol-mig-status-attr:migstat"],
+          },
+          {
+            label: "Migration name ID",
+            value: volume["os-vol-mig-status-attr:name_id"],
+            copy: true,
+          },
+          { label: "Replication status", value: volume.replication_status },
+          { label: "Shared targets", value: volume.shared_targets },
+          { label: "Consumes quota", value: volume.consumes_quota },
+          {
+            label: "Created",
+            value: volume.created_at && formatUtcTimestamp(volume.created_at),
+          },
+          {
+            label: "Updated",
+            value: volume.updated_at && formatUtcTimestamp(volume.updated_at),
+          },
+        ]}
+      />
+      {volume.attachments.map((attachment, index) => (
+        <ResourceDiagnosticSection
+          key={attachment.attachment_id || index}
+          title={`Attachment ${index + 1} details`}
           fields={[
             {
-              label: "Project ID",
-              value: volume["os-vol-tenant-attr:tenant_id"],
+              label: "Attachment ID",
+              value: attachment.attachment_id,
               copy: true,
             },
-            { label: "User ID", value: volume.user_id, copy: true },
-            { label: "Type ID", value: volume.volume_type_id, copy: true },
-            {
-              label: "Encryption key ID",
-              value: volume.encryption_key_id,
-              copy: true,
-            },
-            { label: "Group ID", value: volume.group_id, copy: true },
-            {
-              label: "Consistency group ID",
-              value: volume.consistencygroup_id,
-              copy: true,
-            },
-            { label: "Provider ID", value: volume.provider_id, copy: true },
-            { label: "Service UUID", value: volume.service_uuid, copy: true },
-            {
-              label: "Image ID",
-              value: volume.volume_image_metadata?.image_id,
-              copy: true,
-            },
+            { label: "Host", value: attachment.host_name },
           ]}
         />
-        <DiagnosticSection
-          title="Backend and lifecycle"
-          fields={[
-            { label: "Host", value: volume["os-vol-host-attr:host"] },
-            { label: "Cluster name", value: volume.cluster_name },
-            { label: "Migration status", value: volume.migration_status },
-            {
-              label: "Migration state",
-              value: volume["os-vol-mig-status-attr:migstat"],
-            },
-            {
-              label: "Migration name ID",
-              value: volume["os-vol-mig-status-attr:name_id"],
-              copy: true,
-            },
-            { label: "Replication status", value: volume.replication_status },
-            { label: "Shared targets", value: volume.shared_targets },
-            { label: "Consumes quota", value: volume.consumes_quota },
-            {
-              label: "Created",
-              value: volume.created_at && formatUtcTimestamp(volume.created_at),
-            },
-            {
-              label: "Updated",
-              value: volume.updated_at && formatUtcTimestamp(volume.updated_at),
-            },
-          ]}
-        />
-        {volume.attachments.map((attachment, index) => (
-          <DiagnosticSection
-            key={attachment.attachment_id || index}
-            title={`Attachment ${index + 1} details`}
-            fields={[
-              {
-                label: "Attachment ID",
-                value: attachment.attachment_id,
-                copy: true,
-              },
-              { label: "Host", value: attachment.host_name },
-            ]}
-          />
-        ))}
-        <DiagnosticSection
-          title="Metadata"
-          fields={metadataFields(volume.metadata)}
-        />
-        <DiagnosticSection
-          title="Image metadata"
-          fields={metadataFields(volume.volume_image_metadata)}
-        />
-      </div>
-    </details>
+      ))}
+      <ResourceDiagnosticSection
+        title="Metadata"
+        fields={metadataFields(volume.metadata)}
+      />
+      <ResourceDiagnosticSection
+        title="Image metadata"
+        fields={metadataFields(volume.volume_image_metadata)}
+      />
+    </ResourceDiagnostics>
   );
 }
