@@ -143,7 +143,10 @@ export function LoadBalancerMutationDialog({
             </MutationAlert>
           ) : null}
           <div className="space-y-1.5">
-            <Label htmlFor="delete-load-balancer-confirmation">
+            <Label
+              className="block leading-normal wrap-anywhere"
+              htmlFor="delete-load-balancer-confirmation"
+            >
               Type <span className="font-mono">{confirmationLabel}</span> to
               confirm
             </Label>

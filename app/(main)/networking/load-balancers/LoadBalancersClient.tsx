@@ -12,6 +12,7 @@ import {
 } from "@/components/LoadBalancer/LoadBalancerMutationDialog";
 import { OctaviaTagList } from "@/components/LoadBalancer/OctaviaTags";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ResourceTagFilter } from "@/components/resources/ResourceTagFilter";
@@ -43,6 +44,39 @@ import type { OctaviaLoadBalancer } from "@/types/openstack";
 
 const TAG_FILTER_VISIBLE_COLUMNS = ["tags"];
 
+const loadBalancerLabel = (loadBalancer: OctaviaLoadBalancer) =>
+  loadBalancer.name || "Unnamed load balancer";
+
+const compactLoadBalancerLayout: CompactTableLayout<OctaviaLoadBalancer> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: {
+    id: "operating_status",
+    label: "Operating",
+    widthClassName: "w-28",
+  },
+  getRowLabel: loadBalancerLabel,
+  fullWidthDetails: ["vip_address", "tags", "actions"],
+};
+
+const statusClassName =
+  "text-sm in-data-[layout=compact]:max-w-full in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere in-data-[layout=compact]:text-xs";
+
+function ProvisioningBadge({
+  loadBalancer,
+}: {
+  loadBalancer: OctaviaLoadBalancer;
+}) {
+  const status = loadBalancer.provisioning_status;
+  const label = formatOctaviaStatus(status);
+  return isOctaviaProvisioning(loadBalancer) ? (
+    <ProgressStatusBadge className={statusClassName} label={label} />
+  ) : (
+    <Badge className={statusClassName} variant={octaviaStatusVariant(status)}>
+      {label}
+    </Badge>
+  );
+}
+
 const baseColumns: ColumnDef<OctaviaLoadBalancer>[] = [
   {
     accessorKey: "name",
@@ -50,7 +84,7 @@ const baseColumns: ColumnDef<OctaviaLoadBalancer>[] = [
     cell: ({ row }) => (
       <ResourceNameCell
         href={resourceDetailHref("load-balancer", row.original.id)}
-        value={row.original.name || "Unnamed load balancer"}
+        value={loadBalancerLabel(row.original)}
       />
     ),
     meta: { fieldType: "string", visible: true },
@@ -73,33 +107,37 @@ const baseColumns: ColumnDef<OctaviaLoadBalancer>[] = [
   {
     accessorKey: "operating_status",
     header: "Operating Status",
-    cell: ({ row }) => (
-      <Badge
-        className="text-sm"
-        variant={octaviaStatusVariant(row.original.operating_status)}
-      >
-        {formatOctaviaStatus(row.original.operating_status)}
-      </Badge>
-    ),
+    cell: ({ row }) => {
+      const loadBalancer = row.original;
+      const operating = loadBalancer.operating_status;
+      const showProvisioning =
+        isOctaviaProvisioning(loadBalancer) ||
+        loadBalancer.provisioning_status?.toUpperCase() === "ERROR";
+      return (
+        <div className="flex flex-col items-start gap-1">
+          <Badge
+            className={statusClassName}
+            variant={octaviaStatusVariant(operating)}
+          >
+            {formatOctaviaStatus(operating)}
+          </Badge>
+          {showProvisioning && (
+            <div className="hidden max-w-full space-y-0.5 in-data-[layout=compact]:block">
+              <span className="block text-xs text-muted-foreground">
+                Provisioning
+              </span>
+              <ProvisioningBadge loadBalancer={loadBalancer} />
+            </div>
+          )}
+        </div>
+      );
+    },
     meta: { fieldType: "string", visible: true },
   },
   {
     accessorKey: "provisioning_status",
     header: "Provisioning Status",
-    cell: ({ row }) =>
-      isOctaviaProvisioning(row.original) ? (
-        <ProgressStatusBadge
-          className="text-sm"
-          label={formatOctaviaStatus(row.original.provisioning_status)}
-        />
-      ) : (
-        <Badge
-          className="text-sm"
-          variant={octaviaStatusVariant(row.original.provisioning_status)}
-        >
-          {formatOctaviaStatus(row.original.provisioning_status)}
-        </Badge>
-      ),
+    cell: ({ row }) => <ProvisioningBadge loadBalancer={row.original} />,
     meta: { fieldType: "string", visible: true },
   },
   {
@@ -311,6 +349,7 @@ export function LoadBalancersClient({
           />
         }
         columns={columns}
+        compactLayout={compactLoadBalancerLayout}
         data={displayedLoadBalancers}
         emptyIcon={Waypoints}
         forceVisibleColumnIds={
