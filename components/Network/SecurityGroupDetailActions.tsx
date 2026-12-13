@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
@@ -386,6 +386,8 @@ export function SecurityGroupRuleActions({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const editTrigger = useRef<HTMLButtonElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const [dialog, setDialog] = useState<"delete" | "edit" | null>(null);
   const [description, setDescription] = useState(rule.description || "");
   const [direction, setDirection] = useState<SecurityRuleDirection>(
@@ -495,8 +497,14 @@ export function SecurityGroupRuleActions({
   return (
     <>
       <div className="flex items-center justify-end">
-        <EditActionButton compact label="Edit rule" onClick={openEdit} />
+        <EditActionButton
+          compact
+          label="Edit rule"
+          onClick={openEdit}
+          ref={editTrigger}
+        />
         <Button
+          ref={deleteTrigger}
           size="icon-sm"
           variant="ghost"
           tone="danger"
@@ -514,8 +522,14 @@ export function SecurityGroupRuleActions({
         open={dialog === "edit"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submitEdit}>
+        <DialogContent
+          className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            editTrigger.current?.focus({ preventScroll: true });
+          }}
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submitEdit}>
             <DialogHeader>
               <DialogTitle>Edit security group rule</DialogTitle>
               <DialogDescription>
@@ -570,6 +584,10 @@ export function SecurityGroupRuleActions({
       <MutationConfirmationDialog
         open={dialog === "delete"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          deleteTrigger.current?.focus({ preventScroll: true });
+        }}
         title="Delete rule?"
         description="Traffic that depends on this rule may be interrupted immediately."
         confirmLabel="Delete rule"

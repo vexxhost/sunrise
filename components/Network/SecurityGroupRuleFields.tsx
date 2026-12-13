@@ -72,7 +72,7 @@ export function SecurityGroupRuleFields({
   const portsDisabled = disabled || !securityRuleProtocolUsesPorts(protocol);
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-direction`}>Direction</Label>
         <Select
@@ -218,9 +218,13 @@ export function SecurityGroupRuleFields({
               <SelectTrigger id={`${idPrefix}-group`}>
                 <SelectValue placeholder="Select a security group" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-[var(--radix-select-trigger-width)]">
                 {groups.map((group) => (
-                  <SelectItem key={group.id} value={group.id}>
+                  <SelectItem
+                    className="[&>span:last-child]:min-w-0 [&>span:last-child]:truncate"
+                    key={group.id}
+                    value={group.id}
+                  >
                     {group.name || group.id}
                   </SelectItem>
                 ))}
