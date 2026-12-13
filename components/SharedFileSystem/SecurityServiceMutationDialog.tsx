@@ -178,7 +178,7 @@ export function SecurityServiceMutationDialog({
           <div className="space-y-4">
             <div className="flex gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
-              <span>
+              <span className="min-w-0 wrap-anywhere">
                 This operation cannot be undone. Type{" "}
                 <strong>{confirmationName}</strong> to confirm.
               </span>
