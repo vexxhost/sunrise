@@ -2,6 +2,7 @@ import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
 import type { RecordsetProvisioningReceipt, RecordsetRemovalReceipt } from "@/lib/openstack/designate-recordset-receipts";
+import type { MagnumBoundsTarget } from "@/lib/openstack/magnum-bounds-receipt";
 import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
@@ -169,6 +170,13 @@ export function isInstanceLifecycleKind(kind: string): kind is InstanceLifecycle
 type AcknowledgedOperationKind =
   "s3-bucket-create" | "s3-bucket-delete" | "s3-upload" | "glance-image-upload" | "glance-image-delete" |
   "dns-recordset-delete" | "barbican-order-delete";
+type MagnumNodeGroupChangeKind =
+  "magnum-node-group-delete" | "magnum-node-group-resize" | "magnum-node-group-bounds";
+
+export function isMagnumNodeGroupChangeKind(kind: string): kind is MagnumNodeGroupChangeKind {
+  return kind === "magnum-node-group-delete" || kind === "magnum-node-group-resize" || kind === "magnum-node-group-bounds";
+}
+
 type ObservedOperationKind =
   | Exclude<keyof typeof operationKinds, AcknowledgedOperationKind>
   | "instance-launch-batch"
@@ -187,9 +195,8 @@ type ObservedOperationKind =
   | "dns-recordset-change"
   | "magnum-node-group-create"
   | "magnum-cluster-delete"
-  | "magnum-node-group-delete"
   | "magnum-cluster-upgrade"
-  | "magnum-node-group-resize"
+  | MagnumNodeGroupChangeKind
   | "barbican-order-create"
   | "volume-attachment-change"
   | "volume-delete"
@@ -203,7 +210,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-node-group-delete" | "magnum-cluster-upgrade" | "magnum-node-group-resize" | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -225,6 +232,7 @@ export type OperationRequest = {
   | { kind: "magnum-node-group-delete"; clusterId: string; canVerifyFailure: boolean }
   | ({ kind: "magnum-cluster-upgrade" } & MagnumUpgradeTarget)
   | ({ kind: "magnum-node-group-resize" } & MagnumResizeTarget)
+  | ({ kind: "magnum-node-group-bounds" } & MagnumBoundsTarget)
   | { kind: "barbican-order-create"; orderType: "key" | "asymmetric" }
   | { kind: "barbican-order-delete" }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
@@ -284,6 +292,8 @@ export function operationReadbackTiming(request: OperationRequest) {
     case "magnum-cluster-upgrade":
     case "magnum-node-group-resize":
       return { interval: 20_000, deadline: 60 * minute };
+    case "magnum-node-group-bounds":
+      return { interval: 5_000, deadline: 2 * minute };
     default:
       return { interval: DEFAULT_OPERATION_POLL_INTERVAL, deadline: 10 * minute };
   }
@@ -314,7 +324,7 @@ export function operationKey(
   { scope, kind, resourceId, clusterId }: Pick<OperationRequest, "scope" | "kind" | "resourceId"> & { clusterId?: string },
   occurrence?: number | string,
 ) {
-  const resource = kind === "magnum-node-group-delete" || kind === "magnum-node-group-resize"
+  const resource = isMagnumNodeGroupChangeKind(kind)
     ? JSON.stringify([clusterId, resourceId]) : resourceId;
   const identity = [operationScopeKey(scope), kind, resource];
   return JSON.stringify(
@@ -323,7 +333,7 @@ export function operationKey(
 }
 
 function isResize(request: OperationRequest) {
-  return request.kind === "instance-resize" || request.kind === "share-resize" || request.kind === "magnum-node-group-resize";
+  return request.kind === "instance-resize" || request.kind === "share-resize";
 }
 
 export function createOperationMessage(
@@ -335,7 +345,7 @@ export function createOperationMessage(
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "share-recycle-change" || request.kind === "load-balancer-delete" ||
-    request.kind === "magnum-cluster-delete" || request.kind === "magnum-node-group-delete" || request.kind === "magnum-cluster-upgrade" ||
+    request.kind === "magnum-cluster-delete" || request.kind === "magnum-cluster-upgrade" || isMagnumNodeGroupChangeKind(request.kind) ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
     isStorageSnapshotDeletion(request.kind) || isOctaviaComponentDeletion(request.kind);
   const requestId = request.requestId && /^[a-zA-Z0-9._:-]{1,128}$/.test(request.requestId)
@@ -386,7 +396,7 @@ function magnumNodeGroupsHref(clusterId: string) {
 }
 
 function magnumNodeGroupTarget(
-  message: Extract<OperationMessage, { kind: "magnum-node-group-create" | "magnum-node-group-delete" | "magnum-node-group-resize" }>,
+  message: Extract<OperationMessage, { kind: "magnum-node-group-create" | MagnumNodeGroupChangeKind }>,
 ): MagnumNodeGroupDeletionTarget {
   return { kind: "magnum-node-group", id: message.resourceId, clusterId: message.clusterId };
 }
@@ -482,6 +492,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "magnum-cluster", id }];
     case "magnum-node-group-create":
     case "magnum-node-group-resize":
+    case "magnum-node-group-bounds":
     case "magnum-node-group-delete": {
       const parent: DeletionTarget = { kind: "magnum-cluster", id: message.clusterId };
       return message.kind !== "magnum-node-group-delete" || message.state === "failed"
@@ -715,7 +726,7 @@ export function addOperationMessage(
     return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
   }
   const canReplace = isResize(message) || message.kind === "share-access-change" ||
-    message.kind === "magnum-cluster-delete" || message.kind === "magnum-node-group-delete" || message.kind === "magnum-cluster-upgrade" ||
+    message.kind === "magnum-cluster-delete" || message.kind === "magnum-cluster-upgrade" || isMagnumNodeGroupChangeKind(message.kind) ||
     message.kind === "share-recycle-change" || message.kind === "dns-recordset-change";
   const history = canReplace
     ? messages.map((entry): OperationMessage =>
@@ -1084,6 +1095,16 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     return {
       title: state === "succeeded" ? "Node group resized"
         : `Node group resize ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: notificationServiceNames["container-infra"],
+      href: unverified ? "/kubernetes/clusters" : magnumNodeGroupHref(magnumNodeGroupTarget(message)),
+      actionLabel: unverified ? "View clusters" : "View node group",
+    };
+  }
+  if (kind === "magnum-node-group-bounds") {
+    const unverified = state === "unverified";
+    return {
+      title: state === "succeeded" ? "Node group limits saved"
+        : `Node group limits update ${state === "pending" ? "requested" : "not verified"}`,
       serviceName: notificationServiceNames["container-infra"],
       href: unverified ? "/kubernetes/clusters" : magnumNodeGroupHref(magnumNodeGroupTarget(message)),
       actionLabel: unverified ? "View clusters" : "View node group",

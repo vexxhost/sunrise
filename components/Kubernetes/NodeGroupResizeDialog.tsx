@@ -14,10 +14,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { updateClusterNodeGroupAction } from "@/lib/openstack/magnum-actions";
 import { clusterNodeGroupsQueryOptions } from "@/hooks/queries/useMagnum";
 import type { MagnumCluster, MagnumClusterNodeGroup } from "@/types/openstack";
 import { useMagnumNodeGroupResize } from "./useMagnumNodeGroupResize";
+import { useMagnumNodeGroupBounds } from "./useMagnumNodeGroupBounds";
 
 interface NodeGroupResizeDialogProps {
   autoScalingEnabled: boolean;
@@ -55,6 +55,7 @@ export function NodeGroupResizeDialog({
 }: NodeGroupResizeDialogProps) {
   const queryClient = useQueryClient();
   const resizeNodeGroup = useMagnumNodeGroupResize();
+  const saveNodeGroupBounds = useMagnumNodeGroupBounds();
   const currentMaximum = autoscalerMaximum(nodeGroup);
   const [nodeCount, setNodeCount] = useState(String(nodeGroup.node_count));
   const [minNodeCount, setMinNodeCount] = useState(
@@ -73,7 +74,7 @@ export function NodeGroupResizeDialog({
       const requestedMinimum = Number(minNodeCount);
       const requestedMaximum = Number(maxNodeCount);
       const result = usesAutoscaler
-        ? await updateClusterNodeGroupAction(scope, cluster.uuid, nodeGroup, {
+        ? await saveNodeGroupBounds(scope, cluster.uuid, nodeGroup, {
             minNodeCount: requestedMinimum,
             maxNodeCount: requestedMaximum,
           })
@@ -83,24 +84,7 @@ export function NodeGroupResizeDialog({
         return;
       }
       const { queryKey } = clusterNodeGroupsQueryOptions(regionId, projectId, cluster.uuid);
-      if (usesAutoscaler) {
-        queryClient.setQueryData<MagnumClusterNodeGroup[]>(
-          queryKey,
-          (current) =>
-            current?.map((candidate) =>
-              candidate.uuid === nodeGroup.uuid
-                ? {
-                    ...candidate,
-                    status: "UPDATE_IN_PROGRESS",
-                    min_node_count: requestedMinimum,
-                    max_node_count: requestedMaximum,
-                  }
-                : candidate,
-            ),
-        );
-      } else {
-        void queryClient.invalidateQueries({ queryKey, exact: true });
-      }
+      void queryClient.invalidateQueries({ queryKey, exact: true });
       onOpenChange(false);
     });
   };

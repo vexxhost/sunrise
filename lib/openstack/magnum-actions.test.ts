@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
-  getClusterNodeGroupAction: vi.fn(),
   guardMutationContext: vi.fn(),
   getOwnedClusterStatus: vi.fn(),
   getOwnedNodeGroupStatus: vi.fn(),
@@ -12,9 +11,6 @@ vi.mock("@/lib/openstack/mutations", () => ({
   executeOpenStackMutation: mocks.executeOpenStackMutation,
 }));
 
-vi.mock("@/lib/openstack/magnum", () => ({
-  getClusterNodeGroupAction: mocks.getClusterNodeGroupAction,
-}));
 vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guardMutationContext,
 }));
@@ -34,7 +30,6 @@ import {
   deleteClusterTemplateAction,
   resizeClusterAction,
   signClusterCertificateAction,
-  updateClusterNodeGroupAction,
   updateClusterTemplateAction,
   upgradeClusterAction,
 } from "@/lib/openstack/magnum-actions";
@@ -654,16 +649,6 @@ describe("Magnum cluster lifecycle mutations", () => {
 });
 
 describe("Magnum node-group lifecycle mutations", () => {
-  const nodeGroup = {
-    uuid: "node-group-a",
-    name: "workers-a",
-    role: "worker",
-    node_count: 2,
-    min_node_count: 1,
-    max_node_count: 4,
-    is_default: false,
-  };
-
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.executeOpenStackMutation.mockResolvedValue({
@@ -673,7 +658,6 @@ describe("Magnum node-group lifecycle mutations", () => {
       message: "done",
       scope,
     });
-    mocks.getClusterNodeGroupAction.mockResolvedValue(nodeGroup);
   });
 
   it("creates a node group with its RFC 1123 Kubernetes role", async () => {
@@ -719,95 +703,6 @@ describe("Magnum node-group lifecycle mutations", () => {
       error: { code: "validation-failed" },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
-  });
-
-  it("patches only Magnum-supported node-group settings", async () => {
-    await updateClusterNodeGroupAction(scope, "cluster-a", nodeGroup, {
-      minNodeCount: 1,
-      maxNodeCount: 5,
-    });
-
-    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "PATCH",
-        path: "/clusters/cluster-a/nodegroups/node-group-a",
-        body: [{ op: "replace", path: "/max_node_count", value: 5 }],
-      }),
-    );
-  });
-
-  it("raises capacity before applying a higher autoscaler minimum", async () => {
-    mocks.getClusterNodeGroupAction.mockResolvedValue({
-      ...nodeGroup,
-      node_count: 3,
-      min_node_count: 2,
-      max_node_count: 5,
-    });
-
-    const result = await updateClusterNodeGroupAction(
-      scope,
-      "cluster-a",
-      nodeGroup,
-      { minNodeCount: 3, maxNodeCount: 5 },
-    );
-
-    expect(result.ok).toBe(true);
-    expect(
-      mocks.executeOpenStackMutation.mock.calls.map(([call]) => call),
-    ).toEqual([
-      expect.objectContaining({
-        method: "PATCH",
-        body: [
-          { op: "replace", path: "/min_node_count", value: 2 },
-          { op: "replace", path: "/max_node_count", value: 5 },
-        ],
-      }),
-      expect.objectContaining({
-        method: "POST",
-        body: { node_count: 3, nodegroup: "workers-a" },
-      }),
-      expect.objectContaining({
-        method: "PATCH",
-        body: [{ op: "replace", path: "/min_node_count", value: 3 }],
-      }),
-    ]);
-  });
-
-  it("shrinks capacity before applying a lower autoscaler maximum", async () => {
-    mocks.getClusterNodeGroupAction.mockResolvedValue({
-      ...nodeGroup,
-      node_count: 1,
-      min_node_count: 0,
-      max_node_count: 2,
-    });
-
-    const result = await updateClusterNodeGroupAction(
-      scope,
-      "cluster-a",
-      nodeGroup,
-      { minNodeCount: 0, maxNodeCount: 1 },
-    );
-
-    expect(result.ok).toBe(true);
-    expect(
-      mocks.executeOpenStackMutation.mock.calls.map(([call]) => call),
-    ).toEqual([
-      expect.objectContaining({
-        method: "PATCH",
-        body: [
-          { op: "replace", path: "/min_node_count", value: 0 },
-          { op: "replace", path: "/max_node_count", value: 2 },
-        ],
-      }),
-      expect.objectContaining({
-        method: "POST",
-        body: { node_count: 1, nodegroup: "workers-a" },
-      }),
-      expect.objectContaining({
-        method: "PATCH",
-        body: [{ op: "replace", path: "/max_node_count", value: 1 }],
-      }),
-    ]);
   });
 
   it("rejects the reserved control-plane role for additional groups", async () => {

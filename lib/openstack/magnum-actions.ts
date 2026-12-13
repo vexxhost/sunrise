@@ -11,12 +11,10 @@ import {
   buildClusterRequest,
   buildClusterResizeRequest,
   buildClusterUpgradeRequest,
-  buildNodeGroupPatch,
   buildNodeGroupRequest,
-  planNodeGroupAutoscalerTransition,
 } from "@/lib/openstack/magnum-lifecycle";
-import { getClusterNodeGroupAction } from "@/lib/openstack/magnum";
 import { deleteMagnumNodeGroup } from "@/lib/openstack/magnum-delete.server";
+import { updateMagnumNodeGroupBounds } from "@/lib/openstack/magnum-node-group-bounds.server";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import { guardMagnumMutationContext } from "@/lib/openstack/magnum-mutation-context";
 import { magnumResizeCount, type MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
@@ -25,7 +23,6 @@ import { magnumClusterId, type MagnumUpgradeTarget } from "@/lib/openstack/magnu
 import {
   mutationErrorForStatus,
   mutationFailure,
-  mutationSuccess,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -38,7 +35,6 @@ import type {
   MagnumClusterUpgradeInput,
   MagnumCertificate,
   MagnumNodeGroupMutationInput,
-  MagnumNodeGroupUpdateInput,
 } from "@/types/openstack";
 import { z } from "zod";
 
@@ -315,22 +311,6 @@ const nodeGroupMutationSchema = z
     }
   });
 
-const nodeGroupUpdateSchema = z
-  .object({
-    autoScalingEnabled: z.boolean().optional(),
-    minNodeCount: z.coerce.number().int().min(0).max(10_000),
-    maxNodeCount: z.coerce.number().int().min(0).max(10_000),
-  })
-  .superRefine((value, context) => {
-    if (value.minNodeCount > value.maxNodeCount) {
-      context.addIssue({
-        code: "custom",
-        path: ["maxNodeCount"],
-        message: "Maximum capacity cannot be lower than the minimum.",
-      });
-    }
-  });
-
 export type MagnumClusterTemplateInput = z.input<typeof templateMutationSchema>;
 export type MagnumClusterInput = z.input<typeof clusterMutationSchema>;
 export type MagnumClusterResizeActionInput = z.input<
@@ -340,9 +320,6 @@ export type MagnumClusterUpgradeActionInput = z.input<
   typeof clusterUpgradeSchema
 >;
 export type MagnumNodeGroupInput = z.input<typeof nodeGroupMutationSchema>;
-export type MagnumNodeGroupUpdateActionInput = z.input<
-  typeof nodeGroupUpdateSchema
->;
 
 function validationFailure(scope: MutationScope, message: string) {
   return mutationFailure(
@@ -778,131 +755,10 @@ export async function createClusterNodeGroupAction(
 export async function updateClusterNodeGroupAction(
   scope: MutationScope,
   clusterId: string,
-  nodeGroup: MagnumClusterNodeGroup,
-  input: MagnumNodeGroupUpdateActionInput,
-): Promise<MutationResult<MagnumClusterNodeGroup>> {
-  const parsedClusterId = resourceIdSchema.safeParse(clusterId);
-  const parsedNodeGroupId = resourceIdSchema.safeParse(nodeGroup.uuid);
-  const parsed = nodeGroupUpdateSchema.safeParse(input);
-  if (!parsedClusterId.success || !parsedNodeGroupId.success) {
-    return validationFailure(scope, "Select a valid node group.");
-  }
-  if (!parsed.success) {
-    return validationFailure(
-      scope,
-      parsed.error.issues[0]?.message ?? "Review the node-group settings.",
-    );
-  }
-  if (nodeGroup.role === "master") {
-    return validationFailure(
-      scope,
-      "Autoscaler boundaries apply only to worker node groups.",
-    );
-  }
-  const value = parsed.data as MagnumNodeGroupUpdateInput;
-  const transitions = planNodeGroupAutoscalerTransition(nodeGroup, value);
-  if (!transitions.length) {
-    return validationFailure(scope, "No node-group settings changed.");
-  }
-
-  let observedNodeGroup = nodeGroup;
-  let requestId: string | undefined;
-
-  for (const transition of transitions) {
-    if (transition.type === "bounds") {
-      const patch = buildNodeGroupPatch(transition, observedNodeGroup);
-      if (!patch.length) continue;
-      const result = await executeOpenStackMutation({
-        actionLabel: "update this Kubernetes node group",
-        scope,
-        ...MAGNUM_SERVICE,
-        path: `/clusters/${encodeURIComponent(parsedClusterId.data)}/nodegroups/${encodeURIComponent(parsedNodeGroupId.data)}`,
-        method: "PATCH",
-        apiVersion: MAGNUM_API_VERSION,
-        body: patch,
-        invalidates: [
-          "/kubernetes",
-          `/kubernetes/clusters/${parsedClusterId.data}`,
-        ],
-        successMessage: `Node group ${nodeGroup.name} bounds updated.`,
-        transform: parseNodeGroup,
-      });
-      if (!result.ok) return result;
-      requestId = result.requestId ?? requestId;
-      observedNodeGroup = {
-        ...observedNodeGroup,
-        min_node_count: transition.minNodeCount,
-        max_node_count: transition.maxNodeCount,
-      };
-      continue;
-    }
-
-    const resize = await executeOpenStackMutation({
-      actionLabel: "resize this Kubernetes node group",
-      scope,
-      ...MAGNUM_SERVICE,
-      path: `/clusters/${encodeURIComponent(parsedClusterId.data)}/actions/resize`,
-      method: "POST",
-      apiVersion: MAGNUM_API_VERSION,
-      body: buildClusterResizeRequest({
-        nodeGroup: nodeGroup.name,
-        nodeCount: transition.nodeCount,
-      }),
-      invalidates: [
-        "/kubernetes",
-        "/kubernetes/clusters",
-        `/kubernetes/clusters/${parsedClusterId.data}`,
-      ],
-      successMessage: `Node group ${nodeGroup.name} resize started.`,
-      transform: (payload) => parseAcceptedResource(payload, "cluster"),
-    });
-    if (!resize.ok) return resize;
-    requestId = resize.requestId ?? requestId;
-
-    let reachedTarget = false;
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      try {
-        observedNodeGroup = await getClusterNodeGroupAction(
-          parsedClusterId.data,
-          parsedNodeGroupId.data,
-          scope.regionId,
-        );
-      } catch {
-        continue;
-      }
-      if (observedNodeGroup.node_count === transition.nodeCount) {
-        reachedTarget = true;
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-    }
-
-    if (!reachedTarget) {
-      return mutationFailure(
-        {
-          code: "service-error",
-          message:
-            "Magnum accepted the resize but has not exposed the new node count yet. Refresh and retry the autoscaler bounds after the resize appears.",
-          requestId,
-          retryable: true,
-        },
-        scope,
-      );
-    }
-  }
-
-  return mutationSuccess({
-    data: {
-      ...observedNodeGroup,
-      min_node_count: value.minNodeCount,
-      max_node_count: value.maxNodeCount,
-    },
-    message: value.autoScalingEnabled
-      ? `Node group ${nodeGroup.name} autoscaler range updated. Cluster Autoscaler will reconcile actual capacity.`
-      : `Node group ${nodeGroup.name} capacity limits updated. Magnum will reconcile the desired capacity.`,
-    requestId,
-    scope,
-  });
+  nodeGroupId: string,
+  input: unknown,
+) {
+  return updateMagnumNodeGroupBounds(scope, clusterId, nodeGroupId, input);
 }
 
 export async function deleteClusterNodeGroupAction(

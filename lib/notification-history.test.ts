@@ -298,6 +298,33 @@ describe("notification history view", () => {
     expect(deleted.at(-1)).toBe(otherParent);
   });
 
+  it("keeps bounds edits separate from resizes, and only retargets the matching group", () => {
+    const target = { scope, name: "QA worker", resourceId: "worker-a", clusterId: "cluster-a" };
+    const request = { ...target, kind: "magnum-node-group-bounds", minNodeCount: 0 } as const;
+    const first = createOperationMessage({ ...request, maxNodeCount: 3 }, 1_000, 1);
+    const otherParent = createOperationMessage({ ...request, clusterId: "cluster-b", maxNodeCount: 3 }, 1_000, 1);
+    const resize = createOperationMessage({
+      ...target, kind: "magnum-node-group-resize", nodeCount: 2, previousNodeCount: 1, canVerifyFailure: true,
+    }, 1_000, 2);
+    const second = createOperationMessage({ ...request, maxNodeCount: 5 }, 2_000, 3);
+    const history = addOperationMessage([first, otherParent, resize], second);
+    expect(history[1]).toMatchObject({ key: first.key, state: "unverified", unread: false });
+    expect(history.slice(2)).toEqual([otherParent, resize]);
+    const settled = settleOperationMessage(history, second.key, "succeeded", 3_000);
+    expect(notificationHistoryRows(settled)[0].details).toMatchObject({
+      title: "Node group limits saved", href: "/kubernetes/clusters/cluster-a/node-groups/worker-a",
+    });
+    const removal = createOperationMessage({
+      ...target, kind: "magnum-node-group-delete", canVerifyFailure: true,
+    }, 4_000, 4);
+    const removed = settleOperationMessage([removal, ...settled], removal.key, "succeeded", 5_000);
+    const [receipt, old] = notificationHistoryRows(removed);
+    expect(old.message).toMatchObject({ state: "succeeded", completedAt: 3_000 });
+    expect(new URL(old.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(receipt.message.key);
+    expect(notificationHistoryRows(removed.slice(1))[0].details.href).toBe("/kubernetes/clusters/cluster-a/node-groups");
+    expect(removed.find(({ key }) => key === otherParent.key)).toBe(otherParent);
+  });
+
   it("falls back to the volume list when the deletion is dismissed or unavailable", () => {
     const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
     const wrongScope = createOperationMessage({ ...deletion, scope: { ...scope, regionId: "RegionTwo" } }, 6_000, 4);

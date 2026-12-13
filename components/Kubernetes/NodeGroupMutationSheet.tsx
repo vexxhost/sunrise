@@ -29,10 +29,8 @@ import {
 } from "@/components/ui/wizard-dialog";
 import { formatFlavorCapacity } from "@/lib/openstack/flavor";
 import { serverAvailabilityZonesQueryOptions } from "@/hooks/queries/useServers";
-import {
-  createClusterNodeGroupAction,
-  updateClusterNodeGroupAction,
-} from "@/lib/openstack/magnum-actions";
+import { createClusterNodeGroupAction } from "@/lib/openstack/magnum-actions";
+import { useMagnumNodeGroupBounds } from "./useMagnumNodeGroupBounds";
 import type {
   Flavor,
   MagnumCluster,
@@ -87,6 +85,7 @@ export function NodeGroupMutationSheet({
   regionId,
 }: NodeGroupMutationSheetProps) {
   const { registerOperation } = useOperations();
+  const saveNodeGroupBounds = useMagnumNodeGroupBounds();
   const editing = Boolean(nodeGroup);
   const usesAutoscaler =
     labelEnabled(cluster.labels?.auto_scaling_enabled) &&
@@ -150,7 +149,7 @@ export function NodeGroupMutationSheet({
   };
 
   const submit = () => {
-    if (activeTab !== "review") return;
+    if (activeTab !== "review" || isPending) return;
     if (!projectId || !regionId) {
       setError("Select a project and region before changing node groups.");
       return;
@@ -165,7 +164,7 @@ export function NodeGroupMutationSheet({
         maxNodeCount: Number(maxNodeCount),
       };
       const result = nodeGroup
-        ? await updateClusterNodeGroupAction(
+        ? await saveNodeGroupBounds(
             scope,
             cluster.uuid,
             nodeGroup,
@@ -186,7 +185,7 @@ export function NodeGroupMutationSheet({
         setError(result.error.message);
         return;
       }
-      if (!nodeGroup && result.data.uuid && result.scope.regionId) {
+      if (!nodeGroup && "uuid" in result.data && result.data.uuid && result.scope.regionId) {
         registerOperation({
           kind: "magnum-node-group-create",
           scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },

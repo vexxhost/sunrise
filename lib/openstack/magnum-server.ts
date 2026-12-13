@@ -210,6 +210,10 @@ const nodeGroupLifecycleDetail = lifecycleDetail.extend({
   role: z.string().trim().toLowerCase().nullish(),
 });
 const nodeCount = z.int().nonnegative();
+const nodeCountLabel = z.union([
+  nodeCount,
+  z.string().trim().regex(/^\d+$/).transform(Number).pipe(nodeCount),
+]);
 const inventoryItems = z.array(z.object({ uuid: z.uuid().toLowerCase() }));
 const inventoryCursor = z.object({ next: z.string().min(1).nullish() });
 const inventoryPages = {
@@ -293,6 +297,7 @@ export async function getOwnedNodeGroupStatus(
     nodeCount: nodeCount.safeParse(group.node_count).data,
     minNodeCount: nodeCount.safeParse(group.min_node_count).data,
     maxNodeCount: nodeCount.safeParse(group.max_node_count).data,
+    labeledMaxNodeCount: nodeCountLabel.safeParse(group.labels?.max_node_count).data,
   };
 }
 

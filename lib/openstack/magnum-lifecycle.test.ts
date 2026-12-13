@@ -188,22 +188,30 @@ describe("Magnum lifecycle request builders", () => {
   });
 
   it("builds a minimal patch for supported node-group settings", () => {
+    const nodeGroup = {
+      uuid: "node-group-a",
+      name: "workers-a",
+      node_count: 2,
+      min_node_count: 1,
+      max_node_count: 4,
+      node_labels: { workload: "batch" },
+      node_taints: [],
+    };
     expect(
       buildNodeGroupPatch(
         {
           minNodeCount: 1,
           maxNodeCount: 6,
         },
-        {
-          uuid: "node-group-a",
-          name: "workers-a",
-          node_count: 2,
-          min_node_count: 1,
-          max_node_count: 4,
-          node_labels: { workload: "batch" },
-          node_taints: [],
-        },
+        nodeGroup,
       ),
     ).toEqual([{ op: "replace", path: "/max_node_count", value: 6 }]);
+  });
+
+  it("adds explicit bounds when Magnum currently reports unset fields", () => {
+    expect(buildNodeGroupPatch({ minNodeCount: 0, maxNodeCount: 4 }, {})).toEqual([
+      { op: "add", path: "/min_node_count", value: 0 },
+      { op: "add", path: "/max_node_count", value: 4 },
+    ]);
   });
 });
