@@ -11,6 +11,7 @@ import {
   type OperationMessage,
 } from "@/lib/operation-messages";
 import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
+import { cinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { recordsetProvisioningTarget, recordsetZoneTarget } from "@/lib/openstack/designate-recordset-receipts";
 import { designateZoneDeletionName } from "@/lib/openstack/designate-zone-input";
 import { glanceDeletedImageIds } from "@/lib/openstack/glance-image-deletion";
@@ -79,6 +80,8 @@ const storedMessage = z.discriminatedUnion("kind", [
     targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
+  message.extend({ kind: z.literal("volume-extend"), ...cinderVolumeExtendTarget.shape })
+    .refine(({ size, previousSize, state }) => size > previousSize && state !== "review-required"),
   message.extend({
     kind: z.literal("glance-image-delete"), imageIds: glanceDeletedImageIds, state: z.literal("succeeded"),
   }),

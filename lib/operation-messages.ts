@@ -1,6 +1,7 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
+import type { CinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
 import type { RecordsetProvisioningReceipt, RecordsetRemovalReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import type { MagnumBoundsTarget } from "@/lib/openstack/magnum-bounds-receipt";
 import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
@@ -201,6 +202,7 @@ type ObservedOperationKind =
   | "barbican-order-create"
   | "volume-attachment-change"
   | "volume-delete"
+  | "volume-extend"
   | "instance-interface-change"
   | StorageSnapshotDeleteKind
   | OctaviaComponentOperationKind;
@@ -211,7 +213,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-extend" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -238,6 +240,7 @@ export type OperationRequest = {
   | { kind: "barbican-order-delete" }
   | { kind: MagnumTemplateOperationKind }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
+  | ({ kind: "volume-extend" } & CinderVolumeExtendTarget)
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
@@ -338,7 +341,7 @@ export function operationKey(
 }
 
 function isResize(request: OperationRequest) {
-  return request.kind === "instance-resize" || request.kind === "share-resize";
+  return request.kind === "instance-resize" || request.kind === "share-resize" || request.kind === "volume-extend";
 }
 
 export function createOperationMessage(
@@ -581,6 +584,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return target ? [{ kind: "instance", id: target.id }] : [];
     }
     case "volume-create":
+    case "volume-extend":
       return [{ kind: "volume", id }];
     case "manila-share-create":
     case "share-resize":
@@ -1042,6 +1046,16 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         ? resourceDetailHref("instance", message.serverId).replace(/\/overview$/, "/action-log")
         : resourceDetailHref("volume", resourceId),
       actionLabel: state === "failed" ? "View activity" : "View volume",
+    };
+  }
+  if (kind === "volume-extend") {
+    return {
+      title: state === "succeeded" ? "Volume extended"
+        : `Volume extension ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: notificationServiceNames.volume,
+      href: resourceDetailHref("volume", resourceId),
+      actionLabel: "View volume",
+      ...(state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
     };
   }
   if (kind === "barbican-order-delete") {

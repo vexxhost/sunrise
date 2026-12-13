@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   cinderSnapshotQuotaImpacts,
+  cinderVolumeExtendQuotaImpacts,
   cinderVolumeQuotaImpacts,
   novaQuotaImpacts,
   novaResizeQuotaImpacts,
@@ -38,6 +39,19 @@ const flavor = {
 } as Flavor;
 
 describe("creation quota impact", () => {
+  it("charges only the extra GiB for extension while checking the per-volume limit against the target", () => {
+    const metrics = [
+      metric("volumes", 2, 2), metric("gigabytes", 8, 12, 1), metric("gigabytes_rbd", 8, 12),
+      metric("per_volume_gigabytes", 0, 4),
+    ];
+    expect(cinderVolumeExtendQuotaImpacts(metrics, 2, 5, "rbd").map(({ metric, kind, requested, projected, exceeds }) =>
+      [metric.id, kind, requested, projected, exceeds])).toEqual([
+      ["gigabytes", "consumable", 3, 12, false],
+      ["per_volume_gigabytes", "per-resource", 5, 5, true],
+      ["gigabytes_rbd", "consumable", 3, 11, false],
+    ]);
+    expect(cinderVolumeExtendQuotaImpacts(metrics, 3, 2, "rbd")).toEqual([]);
+  });
   it("includes reservations and instance count in Nova projections", () => {
     const impacts = novaQuotaImpacts(
       [

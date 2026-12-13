@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Camera, Link2, Link2Off, Trash2 } from "lucide-react";
+import { Camera, Link2, Link2Off, Scaling, Trash2 } from "lucide-react";
 import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
@@ -11,6 +11,7 @@ import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -23,10 +24,12 @@ import {
   canDeleteVolume,
   canDetachVolume,
   canEditVolume,
+  canExtendVolume,
   canSnapshotVolume,
   isVolumeTransitioning,
 } from "@/lib/openstack/storage-lifecycle";
 import { formatVolumeStatus } from "@/lib/openstack/storage-status";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 
 interface VolumeDetailClientProps {
   apiVersion: string;
@@ -114,6 +117,7 @@ export function VolumeDetailClient({
   projectId,
 }: VolumeDetailClientProps) {
   const queryClient = useQueryClient();
+  const { messages } = useOperations();
   const router = useRouter();
   const query = useMemo(
     () => volumeQueryOptions(regionId, projectId, volumeId, apiVersion),
@@ -129,6 +133,10 @@ export function VolumeDetailClient({
     refetchOnWindowFocus: false,
   });
   const [action, setAction] = useState<VolumeMutationKind | null>(null);
+  const extensionPending = messages.some((entry) => entry.kind === "volume-extend" &&
+    entry.resourceId === volume.id && entry.state === "pending");
+  const ownsVolume = Boolean(projectId && normalizeMutationProjectId(projectId) ===
+    normalizeMutationProjectId(volume["os-vol-tenant-attr:tenant_id"]));
   const refreshAfterAction = useCallback(async () => {
     if (action !== "delete") {
       await queryClient.invalidateQueries({ queryKey: query.queryKey });
@@ -200,6 +208,20 @@ export function VolumeDetailClient({
             disabled={!canEditVolume(volume)}
             onClick={() => setAction("edit")}
           />
+          {ownsVolume ? (
+            <Button
+              variant="outline"
+              size="icon-lg"
+              className="sm:w-auto sm:px-4"
+              aria-label="Extend volume"
+              title="Extend volume"
+              disabled={!canExtendVolume(volume) || extensionPending}
+              onClick={() => setAction("extend")}
+            >
+              <Scaling className="size-4" />
+              <span className="hidden sm:inline">Extend</span>
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="icon-lg"
@@ -247,7 +269,7 @@ export function VolumeDetailClient({
               ) : null}
             </div>
           </DetailField>
-          <DetailField label="Size">{volume.size} GB</DetailField>
+          <DetailField label="Size">{volume.size} GiB</DetailField>
           <DetailField label="Type">{emptyToDash(volume.volume_type)}</DetailField>
           <DetailField label="Type ID" className="font-mono text-xs">
             {emptyToDash(volume.volume_type_id)}

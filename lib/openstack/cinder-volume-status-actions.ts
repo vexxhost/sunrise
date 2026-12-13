@@ -2,32 +2,20 @@
 
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
-import { getServicePolicy } from "@/lib/deployment-config";
-import { guardMutationContext } from "@/lib/mutation-context";
 import {
   mutationFailure,
   mutationSuccess,
-  normalizeMutationProjectId,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
 import type { BatchOperationObservation, OperationReadback } from "@/lib/operation-messages";
-import { isServiceEnabled } from "@/lib/service-policy";
-import { CINDER_BASELINE_MICROVERSION } from "./capabilities-server";
-import { volumeDeleteBatchTargets, volumeDeleteReceipt } from "./cinder-deletion-receipts";
+import { volumeDeleteBatchTargets } from "./cinder-deletion-receipts";
 import { cinderDeletionOutcome, readCinderDeletionBatch, retryableDeletionRead } from "./cinder-deletion-readback";
+import { cinderVolumeId, cinderVolumeIdentity, getCinderVolumeReadContext, matchesCinderVolume } from "./cinder-volume-read.server";
 import { OpenStackRequestError } from "./request";
-import { openstackRequest } from "./request-server";
 import { checkStorageResourceAbsence } from "./storage-resource-absence";
 
-const volumeId = volumeDeleteReceipt.shape.id;
-const volumeObservation = z.object({
-  volume: z.object({
-    id: volumeId,
-    status: z.string(),
-    "os-vol-tenant-attr:tenant_id": z.string().nullish(),
-  }),
-});
+const volumeObservation = z.object({ volume: cinderVolumeIdentity });
 
 export async function getCinderVolumeCreateStatus(
   scope: MutationScope,
@@ -48,7 +36,7 @@ async function getVolumeStatus(
   id: unknown,
   action: "creation" | "deletion",
 ): Promise<MutationResult<OperationReadback>> {
-  const requestedId = volumeId.safeParse(id);
+  const requestedId = cinderVolumeId.safeParse(id);
   if (!requestedId.success) {
     return mutationFailure(
       {
@@ -59,7 +47,7 @@ async function getVolumeStatus(
       scope,
     );
   }
-  const context = await getVolumeReadContext(scope);
+  const context = await getCinderVolumeReadContext(scope);
   if (!context.ok) return context.result;
   const { active, read } = context;
   const deleting = action === "deletion";
@@ -74,7 +62,7 @@ async function getVolumeStatus(
       return mutationSuccess({ data, message, scope: active });
     }
     const { volume } = volumeObservation.parse(response);
-    if (!matchesVolume(volume, requestedId.data, active.projectId)) {
+    if (!matchesCinderVolume(volume, requestedId.data, active.projectId)) {
       return mutationFailure(
         {
           code: "not-found",
@@ -104,28 +92,6 @@ async function getVolumeStatus(
   }
 }
 
-async function getVolumeReadContext(scope: MutationScope) {
-  const guarded = await guardMutationContext(scope);
-  if (!guarded.ok) return guarded;
-  const active = guarded.context.scope;
-  const regionId = active.regionId!;
-  if (!isServiceEnabled(getServicePolicy(), "volume", regionId)) {
-    return { ok: false as const, result: mutationFailure({
-      code: "service-unavailable", message: "Block Storage is unavailable.", retryable: false,
-    }, active) };
-  }
-  const read = (suffix: string) => openstackRequest<unknown>({
-    regionId, serviceType: "volumev3", serviceName: "cinder", apiVersion: `volume ${CINDER_BASELINE_MICROVERSION}`,
-    path: `/volumes${suffix}`, errorMode: "throw",
-  });
-  return { ok: true as const, active, read };
-}
-
-function matchesVolume(volume: z.output<typeof volumeObservation>["volume"], id: string, projectId: string) {
-  return volume.id === id && normalizeMutationProjectId(volume["os-vol-tenant-attr:tenant_id"]) ===
-    normalizeMutationProjectId(projectId);
-}
-
 export async function getCinderVolumeDeleteBatchStatus(
   scope: MutationScope,
   reference: unknown,
@@ -134,12 +100,12 @@ export async function getCinderVolumeDeleteBatchStatus(
   if (!parsed.success || parsed.data.some(({ outcome }) => outcome)) return mutationFailure({
     code: "validation-failed", message: "Invalid volume deletion batch.", retryable: false,
   }, scope);
-  const context = await getVolumeReadContext(scope);
+  const context = await getCinderVolumeReadContext(scope);
   if (!context.ok) return context.result;
   const { active, read } = context;
   const observations = await readCinderDeletionBatch("volumes", parsed.data, async ({ id }) => {
     const { volume } = volumeObservation.parse(await read(`/${id}`));
-    return matchesVolume(volume, id, active.projectId) ? cinderDeletionOutcome(volume.status) : "unverified";
+    return matchesCinderVolume(volume, id, active.projectId) ? cinderDeletionOutcome(volume.status) : "unverified";
   }, read);
   return mutationSuccess({ scope: active, data: observations, message: "Volume deletion batch checked." });
 }
