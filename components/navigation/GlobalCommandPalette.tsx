@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useTransition,
   type ComponentType,
@@ -264,6 +266,8 @@ export function GlobalCommandPalette() {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const shortcutFocus = useRef<HTMLElement | null>(null);
+  const navigatingOnClose = useRef(false);
   const [favoriteDestinations, setFavoriteDestinations] = useState(
     initialFavoriteDestinations,
   );
@@ -281,17 +285,38 @@ export function GlobalCommandPalette() {
     refetchOnWindowFocus: false,
   });
 
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) setSearch("");
+  }, []);
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setOpen((current) => !current);
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== "k"
+      ) {
+        return;
       }
+
+      event.preventDefault();
+      if (event.repeat) return;
+      if (!open) {
+        const active = document.activeElement;
+        shortcutFocus.current =
+          active instanceof HTMLElement && active !== document.body
+            ? active
+            : null;
+      }
+      handleOpenChange(!open);
     }
 
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, []);
+    // Reserve Ctrl+K before cmdk's input handles it as a vim-style arrow key.
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [handleOpenChange, open]);
 
   const indexedResources = searchIndex.data?.resources;
   const pinned = useMemo(
@@ -324,14 +349,25 @@ export function GlobalCommandPalette() {
     [destinations, favoriteDestinationSet],
   );
 
-  function handleOpenChange(nextOpen: boolean) {
-    setOpen(nextOpen);
-    if (!nextOpen) setSearch("");
+  function restoreFocus(event: Event) {
+    const previous = shortcutFocus.current;
+    shortcutFocus.current = null;
+    if (navigatingOnClose.current) {
+      // The destination may take focus itself (for example, a launch wizard).
+      navigatingOnClose.current = false;
+      event.preventDefault();
+    } else if (previous?.isConnected && previous.getClientRects().length > 0) {
+      previous.focus({ preventScroll: true });
+      if (document.activeElement === previous) event.preventDefault();
+    }
   }
 
   function navigate(href: string) {
+    const currentUrl = window.location.href;
+    const changesLocation = new URL(href, currentUrl).href !== currentUrl;
+    navigatingOnClose.current = changesLocation;
     handleOpenChange(false);
-    router.push(href);
+    if (changesLocation) router.push(href);
   }
 
   function refresh() {
@@ -364,35 +400,29 @@ export function GlobalCommandPalette() {
 
   return (
     <>
-      <Button
-        variant="outline"
-        className="hidden w-full max-w-md justify-start px-3 text-muted-foreground xl:flex"
-        onClick={() => setOpen(true)}
-        aria-label="Search Sunrise (Control or Command K)"
-      >
-        <Search className="size-4" aria-hidden="true" />
-        <span className="truncate">Search resources and services</span>
-        <kbd className="ml-auto rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-          ⌘K
-        </kbd>
-      </Button>
-
-      <HeaderControl
-        className="xl:hidden"
-        onClick={() => setOpen(true)}
-        aria-label="Search Sunrise (Control or Command K)"
-        title="Search Sunrise"
-      >
-        <Search className="size-4" aria-hidden="true" />
-      </HeaderControl>
-
       <CommandDialog
         open={open}
         onOpenChange={handleOpenChange}
+        onCloseAutoFocus={restoreFocus}
         title="Search Sunrise"
         description="Search resources and services, or run a common action."
         className="sm:max-w-3xl"
         filter={commandPaletteFilter}
+        trigger={
+          <HeaderControl
+            className="xl:w-full xl:max-w-md xl:justify-start xl:border xl:bg-surface xl:px-3 xl:text-muted-foreground xl:shadow-(--shadow-control) xl:hover:bg-accent xl:hover:text-accent-foreground dark:xl:border-input"
+            aria-label="Search Sunrise (Control or Command K)"
+            title="Search Sunrise"
+          >
+            <Search className="size-4" aria-hidden="true" />
+            <span className="hidden truncate xl:block">
+              Search resources and services
+            </span>
+            <kbd className="ml-auto hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground xl:block">
+              ⌘K
+            </kbd>
+          </HeaderControl>
+        }
       >
         <CommandInput
           placeholder="Search pages, resources, services, and actions..."
