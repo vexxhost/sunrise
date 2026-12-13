@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { deleteMagnumCluster } from "@/lib/openstack/magnum-cluster-delete.server";
+import { deleteMagnumCluster } from "@/lib/openstack/magnum-delete.server";
 import { isSameOriginRequest } from "@/lib/request-origin";
 import { mutationFailure } from "@/lib/mutations";
 

@@ -13,7 +13,7 @@ vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
 vi.mock("./capabilities-server", () => ({ magnumDetailApiVersion: async () => "container-infra 1.12" }));
 
-import { getMagnumClusterDeleteStatus } from "./magnum-cluster-delete-status-actions";
+import { getMagnumClusterDeleteStatus, getMagnumNodeGroupDeleteStatus } from "./magnum-delete-status-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
@@ -26,6 +26,107 @@ beforeEach(() => {
   vi.resetAllMocks();
   mock.guard.mockResolvedValue({ ok: true, context: { scope } });
   mock.enabled.mockReturnValue(true);
+});
+
+describe("Magnum node-group deletion readback", () => {
+  const nodeGroupId = otherId;
+  const siblingId = "02d0c871-3b4e-4d51-8899-50b9776e7553";
+  const groupReceipt = { ...receipt, nodeGroupId };
+  const parent = { ...cluster, status: "UPDATE_COMPLETE" };
+  const inventoryPath = `/clusters/${clusterId}/nodegroups?limit=100&sort_key=id&sort_dir=asc`;
+  const group = { uuid: nodeGroupId, cluster_id: clusterId, project_id: "PROJECT-A" };
+
+  it("checks all pages after a detail 404 and rechecks the parent before success", async () => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockResolvedValueOnce({ nodegroups: [{ uuid: siblingId }], next: "https://not-the-catalog.invalid/" })
+      .mockResolvedValueOnce({ nodegroups: [] })
+      .mockResolvedValueOnce(parent);
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "succeeded" });
+    expect(mock.read.mock.calls.map(([options]) => options.path)).toEqual([
+      `/clusters/${clusterId}`, `/clusters/${clusterId}/nodegroups/${nodeGroupId}`,
+      inventoryPath, `${inventoryPath}&marker=${siblingId}`, `/clusters/${clusterId}`,
+    ]);
+  });
+
+  it("continues waiting if the missing child still appears on a later page", async () => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockResolvedValueOnce({ nodegroups: [{ uuid: siblingId }], next: "has-more" })
+      .mockResolvedValueOnce({ nodegroups: [{ uuid: nodeGroupId }] });
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "pending" });
+    expect(mock.read).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([404, 403, 503])("does not infer removal from a failing child inventory (%i)", async (status) => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockRejectedValueOnce(new OpenStackRequestError(status, "private response"));
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: false, error: { retryable: status >= 500 } });
+  });
+
+  it("does not treat a malformed collection as empty", async () => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockResolvedValueOnce({ clusters: [] });
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "pending" });
+  });
+
+  it("does not claim standalone deletion when the parent goes missing during the read", async () => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockResolvedValueOnce({ nodegroups: [] }).mockRejectedValueOnce(missing());
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "unverified" });
+  });
+
+  it("does not claim standalone deletion when the parent starts deleting during the read", async () => {
+    mock.read.mockResolvedValueOnce(parent).mockRejectedValueOnce(missing())
+      .mockResolvedValueOnce({ nodegroups: [] })
+      .mockResolvedValueOnce({ ...parent, status: "DELETE_IN_PROGRESS" });
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "unverified" });
+  });
+
+  it("does not report a standalone failure from a concurrent parent deletion", async () => {
+    mock.read.mockResolvedValueOnce(parent)
+      .mockResolvedValueOnce({ ...group, status: "DELETE_FAILED" })
+      .mockResolvedValueOnce({ ...parent, status: "DELETE_IN_PROGRESS" });
+    await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+      .resolves.toMatchObject({ ok: true, data: "unverified" });
+  });
+
+  it.each([{ project_id: "another-project" }, { status: "DELETE_IN_PROGRESS" }, { status: null }])(
+    "does not inspect a child when parent verification fails (%j)", async (changes) => {
+      mock.read.mockResolvedValueOnce({ ...parent, ...changes });
+      await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+        .resolves.toMatchObject({ ok: true, data: "unverified" });
+      expect(mock.read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([{ project_id: "another-project" }, { cluster_id: siblingId }, { uuid: siblingId }])(
+    "does not settle a child with contradictory identity (%j)", async (changes) => {
+      mock.read.mockResolvedValueOnce(parent)
+        .mockResolvedValueOnce({ ...group, ...changes, status: "DELETE_FAILED" });
+      await expect(getMagnumNodeGroupDeleteStatus(scope, groupReceipt))
+        .resolves.toMatchObject({ ok: true, data: "unverified" });
+      expect(mock.read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ["DELETE_IN_PROGRESS", true, "pending"],
+    ["UPDATE_FAILED", true, "pending"],
+    ["DELETE_FAILED", true, "failed"],
+    ["DELETE_FAILED", false, "pending"],
+  ] as const)("checks exact child status %s without forwarding backend details", async (status, canVerifyFailure, data) => {
+    mock.read.mockResolvedValueOnce(parent)
+      .mockResolvedValueOnce({ nodegroup: { uuid: nodeGroupId, status, status_reason: "do-not-return" } })
+      .mockResolvedValueOnce(parent);
+    const result = await getMagnumNodeGroupDeleteStatus(scope, { ...groupReceipt, canVerifyFailure });
+    expect(result).toMatchObject({ ok: true, scope, data });
+    expect(JSON.stringify(result)).not.toContain("do-not-return");
+  });
 });
 
 describe("Magnum cluster deletion readback", () => {

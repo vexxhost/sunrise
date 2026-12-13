@@ -11,7 +11,6 @@ import {
 } from "react";
 import {
   useQuery,
-  useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -39,6 +38,7 @@ import { ClusterLifecycleActions } from "@/components/Kubernetes/ClusterLifecycl
 import { NodeGroupMutationSheet } from "@/components/Kubernetes/NodeGroupMutationSheet";
 import { NodeGroupResizeDialog } from "@/components/Kubernetes/NodeGroupResizeDialog";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { Badge } from "@/components/ui/badge";
@@ -388,7 +388,11 @@ function NodeGroupsTable({
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, startDeleteTransition] = useTransition();
-  const queryClient = useQueryClient();
+  const { messages, registerOperation } = useOperations();
+  const pendingRemovals = useMemo(() => new Set(messages.flatMap((message) =>
+    message.kind === "magnum-node-group-delete" && message.state === "pending" &&
+      message.clusterId === cluster.uuid.toLowerCase() ? [message.resourceId] : [],
+  )), [messages, cluster.uuid]);
 
   const rows = useMemo<NodeGroupRow[]>(() => {
     const sourceRows: MagnumClusterNodeGroup[] =
@@ -574,44 +578,49 @@ function NodeGroupsTable({
   );
 
   const rowActions = useMemo(
-    () => [
-      {
-        label: "Scale",
-        icon: Scaling,
-        onClick: (selected: NodeGroupRow[]) => setResizing(selected[0] ?? null),
-        isDisabled: (selected: NodeGroupRow[]) =>
-          selected.length !== 1 || isTransitioning(selected[0]?.status),
-      },
-      {
-        label: "Edit settings",
-        icon: Pencil,
-        onClick: (selected: NodeGroupRow[]) => setEditing(selected[0] ?? null),
-        isDisabled: (selected: NodeGroupRow[]) =>
-          selected.length !== 1 ||
-          selected[0]?.role === "master" ||
-          isTransitioning(selected[0]?.status),
-      },
-      {
-        label: "Delete",
-        icon: Trash2,
-        variant: "destructive" as const,
-        onClick: (selected: NodeGroupRow[]) => {
-          setDeleteError(null);
-          setDeleteConfirmation("");
-          setDeleting(selected[0] ?? null);
+    () => {
+      const busy = (row?: NodeGroupRow) => Boolean(row &&
+        (isTransitioning(row.status) || pendingRemovals.has(row.uuid.toLowerCase())));
+      return [
+        {
+          label: "Scale",
+          icon: Scaling,
+          onClick: (selected: NodeGroupRow[]) => setResizing(selected[0] ?? null),
+          isDisabled: (selected: NodeGroupRow[]) =>
+            selected.length !== 1 || busy(selected[0]),
         },
-        isDisabled: (selected: NodeGroupRow[]) =>
-          selected.length !== 1 ||
-          Boolean(selected[0]?.is_default) ||
-          selected[0]?.role === "master" ||
-          isTransitioning(selected[0]?.status),
-      },
-    ],
-    [],
+        {
+          label: "Edit settings",
+          icon: Pencil,
+          onClick: (selected: NodeGroupRow[]) => setEditing(selected[0] ?? null),
+          isDisabled: (selected: NodeGroupRow[]) =>
+            selected.length !== 1 ||
+            selected[0]?.role === "master" ||
+            busy(selected[0]),
+        },
+        {
+          label: "Delete",
+          icon: Trash2,
+          variant: "destructive" as const,
+          onClick: (selected: NodeGroupRow[]) => {
+            setDeleteError(null);
+            setDeleteConfirmation("");
+            setDeleting(selected[0] ?? null);
+          },
+          isDisabled: (selected: NodeGroupRow[]) =>
+            selected.length !== 1 ||
+            selected[0]?.is_default !== false ||
+            selected[0]?.role === "master" ||
+            busy(selected[0]),
+        },
+      ];
+    },
+    [pendingRemovals],
   );
 
   const deleteNodeGroup = () => {
-    if (!deleting || !projectId || !regionId) return;
+    if (!deleting || !projectId || !regionId || isDeleting ||
+        pendingRemovals.has(deleting.uuid.toLowerCase())) return;
     if (deleteConfirmation !== deleting.name) {
       setDeleteError(`Enter ${deleting.name} to confirm deletion.`);
       return;
@@ -621,24 +630,26 @@ function NodeGroupsTable({
       const result = await deleteClusterNodeGroupAction(
         { projectId, regionId },
         cluster.uuid,
-        deleting,
+        deleting.uuid,
       );
       if (!result.ok) {
         setDeleteError(result.error.message);
         return;
       }
-      queryClient.setQueryData<MagnumClusterNodeGroup[]>(
-        clusterNodeGroupsQueryOptions(regionId, projectId, cluster.uuid)
-          .queryKey,
-        (current) =>
-          current?.map((nodeGroup) =>
-            nodeGroup.uuid === deleting.uuid
-              ? { ...nodeGroup, status: "DELETE_IN_PROGRESS" }
-              : nodeGroup,
-          ),
-      );
+      if (result.scope.regionId) {
+        registerOperation({
+          kind: "magnum-node-group-delete",
+          resourceId: result.data.nodeGroupId,
+          clusterId: result.data.clusterId,
+          canVerifyFailure: result.data.canVerifyFailure,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          name: deleting.name,
+          requestId: result.requestId,
+        });
+      }
       setDeleting(null);
       setDeleteConfirmation("");
+      refetch();
     });
   };
 

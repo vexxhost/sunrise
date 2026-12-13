@@ -63,6 +63,17 @@ describe("tab-scoped operation history", () => {
     });
   });
 
+  it("restores a pending group deletion only with the original parent in its receipt key", () => {
+    const { store, saveRaw } = fixture();
+    const receipt = createOperationMessage({
+      kind: "magnum-node-group-delete", scope, clusterId: vmId,
+      resourceId: otherId, name: "QA workers", requestId: "req-magnum-delete", canVerifyFailure: false,
+    }, now - 60_000, 1);
+    saveRaw([{ ...receipt, clusterId: otherId }, receipt]);
+    expect(store().getSnapshot()).toEqual([receipt]);
+    expect(operationReadbackTiming(receipt)).toEqual({ interval: 20_000, deadline: 3_600_000 });
+  });
+
   it("restores the key-order removal receipt and durable fallback without replaying the result", () => {
     const { store } = fixture();
     const target = { scope, name: "QA key", resourceId: otherId };

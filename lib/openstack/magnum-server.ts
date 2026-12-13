@@ -201,12 +201,22 @@ export async function getCluster(
 const deletionDetail = z.object({
   uuid: z.uuid().toLowerCase(),
   project_id: z.string().min(1),
-  status: z.string().nullish(),
+  status: z.string().trim().toUpperCase().nullish(),
 });
-const clusterInventoryPage = z.object({
-  clusters: z.array(z.object({ uuid: z.uuid().toLowerCase() })),
-  next: z.string().min(1).nullish(),
+const nodeGroupDeletionDetail = deletionDetail.extend({
+  cluster_id: z.uuid().toLowerCase().nullish(),
+  project_id: z.string().min(1).nullish(),
+  is_default: z.boolean().optional(),
+  role: z.string().trim().toLowerCase().nullish(),
 });
+const inventoryItems = z.array(z.object({ uuid: z.uuid().toLowerCase() }));
+const inventoryCursor = z.object({ next: z.string().min(1).nullish() });
+const inventoryPages = {
+  clusters: inventoryCursor.extend({ clusters: inventoryItems })
+    .transform(({ clusters, next }) => ({ items: clusters, next })),
+  nodegroups: inventoryCursor.extend({ nodegroups: inventoryItems })
+    .transform(({ nodegroups, next }) => ({ items: nodegroups, next })),
+};
 
 export async function getOwnedClusterDeletionDetail(
   id: string,
@@ -221,28 +231,52 @@ export async function getOwnedClusterDeletionDetail(
   return parsed.data;
 }
 
-export async function confirmClusterAbsent(id: string, regionId: string) {
+async function confirmMagnumResourceAbsent(
+  path: string, collection: keyof typeof inventoryPages, id: string, regionId: string,
+) {
   const apiVersion = await magnumDetailApiVersion(regionId);
   const markers = new Set<string>();
   const query = new URLSearchParams({ limit: "100", sort_key: "id", sort_dir: "asc" });
   for (let page = 0; page < 100; page++) {
     const result = await magnumGet<unknown>(
-      `/clusters?${query}`,
+      `${path}?${query}`,
       regionId,
       "throw",
       undefined,
       apiVersion,
     );
-    const parsed = clusterInventoryPage.safeParse(result);
-    if (!parsed.success || parsed.data.clusters.some(({ uuid }) => uuid === id)) return false;
+    const parsed = inventoryPages[collection].safeParse(result);
+    if (!parsed.success || parsed.data.items.some(({ uuid }) => uuid === id)) return false;
     if (!parsed.data.next) return true;
     // Rebuild the cursor against the catalog endpoint. Never follow a service-provided URL.
-    const marker = parsed.data.clusters.at(-1)?.uuid;
+    const marker = parsed.data.items.at(-1)?.uuid;
     if (!marker || markers.has(marker)) return false;
     markers.add(marker);
     query.set("marker", marker);
   }
   return false;
+}
+
+export function confirmClusterAbsent(id: string, regionId: string) {
+  return confirmMagnumResourceAbsent("/clusters", "clusters", id, regionId);
+}
+
+export function confirmNodeGroupAbsent(clusterId: string, id: string, regionId: string) {
+  return confirmMagnumResourceAbsent(`/clusters/${clusterId}/nodegroups`, "nodegroups", id, regionId);
+}
+
+export async function getOwnedNodeGroupDeletionDetail(
+  clusterId: string, nodeGroupId: string, regionId: string, projectId: string,
+) {
+  const parsed = nodeGroupDeletionDetail.safeParse(await getClusterNodeGroup(clusterId, nodeGroupId, regionId));
+  if (!parsed.success || parsed.data.uuid !== nodeGroupId ||
+      (parsed.data.cluster_id != null && parsed.data.cluster_id !== clusterId) ||
+      (parsed.data.project_id != null &&
+        normalizeMutationProjectId(parsed.data.project_id) !== normalizeMutationProjectId(projectId))) {
+    return null;
+  }
+  // The lookup itself is already scoped to a verified parent when older Magnum omits its fields.
+  return parsed.data;
 }
 
 export async function listClusterNodeGroups(
