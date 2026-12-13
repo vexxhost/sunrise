@@ -1,5 +1,4 @@
 import { Server } from "lucide-react";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import {
   ResourceDetailFact,
   ResourceDetailSummary,
@@ -7,13 +6,11 @@ import {
   ResourceDiagnosticSection,
 } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
-import { Badge } from "@/components/ui/badge";
-import { isVolumeTransitioning } from "@/lib/openstack/storage-lifecycle";
-import { formatVolumeStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
+import { VolumeStatusBadge } from "./VolumeStatusBadge";
 
 function formatBooleanLike(value: unknown) {
   if (value === null || value === undefined || value === "") return "-";
@@ -23,32 +20,13 @@ function formatBooleanLike(value: unknown) {
   return String(value);
 }
 
-function volumeStatusVariant(status: string) {
-  if (status.startsWith("error") || status === "deleting") return "destructive";
-  if (status === "available") return "default";
-  if (status === "in-use" || status === "reserved") return "secondary";
-  return "outline";
-}
-
 export function VolumeSummary({ volume }: { volume: Volume }) {
   const description = volumeStatusDescriptions[volume.status];
   return (
     <ResourceDetailSummary>
       <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <ResourceDetailFact label="Status">
-          {isVolumeTransitioning(volume) ? (
-            <ProgressStatusBadge
-              label={formatVolumeStatus(volume.status)}
-              className="max-w-full whitespace-normal text-left"
-            />
-          ) : (
-            <Badge
-              className="max-w-full whitespace-normal text-left"
-              variant={volumeStatusVariant(volume.status)}
-            >
-              {formatVolumeStatus(volume.status)}
-            </Badge>
-          )}
+          <VolumeStatusBadge volume={volume} />
         </ResourceDetailFact>
         <ResourceDetailFact label="Size">
           <span className="font-semibold tabular-nums">{volume.size} GiB</span>
