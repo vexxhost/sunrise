@@ -31,9 +31,11 @@ import {
 import {
   resourceKindLabel,
   resourcePreferenceHref,
+  resourcePreferenceKey,
   type ResourceKind,
   type ResourcePreference,
 } from "@/lib/resource-preferences";
+import { cn } from "@/lib/utils";
 
 const resourceIcons: Record<
   ResourceKind,
@@ -60,33 +62,24 @@ const resourceIcons: Record<
 
 function ResourceList({
   resources,
-  pinned,
+  pinnedKeys,
   pending,
   onTogglePin,
 }: {
   resources: ResourcePreference[];
-  pinned: boolean;
+  pinnedKeys: ReadonlySet<string>;
   pending: boolean;
   onTogglePin: (resource: ResourcePreference) => void;
 }) {
-  if (resources.length === 0) {
-    return (
-      <div className="border-y px-2 py-5 text-sm text-muted-foreground">
-        {pinned ? "No pinned resources" : "No recently viewed resources"}
-      </div>
-    );
-  }
-
   return (
     <ul className="divide-y border-y">
       {resources.map((resource) => {
         const Icon = resourceIcons[resource.kind];
+        const key = resourcePreferenceKey(resource);
+        const pinned = pinnedKeys.has(key);
         const action = pinned ? "Unpin" : "Pin";
         return (
-          <li
-            key={`${resource.kind}:${resource.id}`}
-            className="flex min-h-14 items-center gap-3 px-2 py-2"
-          >
+          <li key={key} className="flex min-h-14 items-center gap-3 px-2 py-2">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
               <Icon className="size-4" />
             </span>
@@ -164,34 +157,33 @@ export function PersonalResources({
     });
   };
 
+  const groups = [
+    { label: "Pinned", entries: resources.pinned },
+    { label: "Recently viewed", entries: resources.recent },
+  ].filter(({ entries }) => entries.length > 0);
+  if (!groups.length && !error) return null;
+
+  const pinnedKeys = new Set(resources.pinned.map(resourcePreferenceKey));
+
   return (
     <section aria-labelledby="personal-resources-heading" className="space-y-3">
       <h2 id="personal-resources-heading" className="text-sm font-semibold">
         Your resources
       </h2>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <div className="min-w-0 space-y-2">
-          <h3 className="text-xs font-semibold uppercase text-muted-foreground">
-            Pinned
-          </h3>
-          <ResourceList
-            resources={resources.pinned}
-            pinned
-            pending={isPending}
-            onTogglePin={togglePin}
-          />
-        </div>
-        <div className="min-w-0 space-y-2">
-          <h3 className="text-xs font-semibold uppercase text-muted-foreground">
-            Recent
-          </h3>
-          <ResourceList
-            resources={resources.recent}
-            pinned={false}
-            pending={isPending}
-            onTogglePin={togglePin}
-          />
-        </div>
+      <div className={cn("grid gap-6", groups.length > 1 && "lg:grid-cols-2")}>
+        {groups.map(({ label, entries }) => (
+          <div className="min-w-0 space-y-2" key={label}>
+            <h3 className="text-xs font-semibold uppercase text-muted-foreground">
+              {label}
+            </h3>
+            <ResourceList
+              resources={entries}
+              pinnedKeys={pinnedKeys}
+              pending={isPending}
+              onTogglePin={togglePin}
+            />
+          </div>
+        ))}
       </div>
       {error ? (
         <p className="text-sm text-destructive" role="status">
