@@ -243,6 +243,37 @@ describe("notification history view", () => {
     expect(settled[2]).toBe(otherParent);
   });
 
+  it("only supersedes pending upgrades on the same cluster and keeps completed results after removal", () => {
+    const target = { scope, name: "QA cluster", resourceId: "cluster-a", kind: "magnum-cluster-upgrade" } as const;
+    const first = createOperationMessage({
+      ...target, previousTemplateId: "template-a", targetTemplateId: "template-b", requestId: "req-first",
+    }, 1_000, 1);
+    const foreign = createOperationMessage({
+      ...target, scope: { ...scope, projectId: "project-b" },
+      previousTemplateId: "template-a", targetTemplateId: "template-b",
+    }, 1_000, 2);
+    const second = createOperationMessage({
+      ...target, previousTemplateId: "template-a", targetTemplateId: "template-c", requestId: "req-second",
+    }, 2_000, 3);
+    const history = addOperationMessage([first, foreign], second);
+    expect(history[1]).toMatchObject({ key: first.key, unread: false, state: "unverified" });
+    expect(history[2]).toBe(foreign);
+    expect(settleOperationMessage(history, first.key, "succeeded", 3_000)).toBe(history);
+    const checked = settleOperationMessage(history, second.key, "succeeded", 4_000);
+    expect(notificationHistoryRows(checked)[0].details).toMatchObject({
+      title: "Cluster upgraded", href: "/kubernetes/clusters/cluster-a/overview",
+    });
+
+    const deletion = createOperationMessage({
+      scope, name: target.name, resourceId: target.resourceId, kind: "magnum-cluster-delete", canVerifyFailure: true,
+    }, 5_000, 4);
+    const removed = settleOperationMessage([deletion, ...checked], deletion.key, "succeeded", 6_000);
+    const [, upgrade] = notificationHistoryRows(removed);
+    expect(upgrade.message).toMatchObject({ state: "succeeded", completedAt: 4_000 });
+    expect(upgrade.details.deletedResource?.label).toBe("Cluster removed");
+    expect(new URL(upgrade.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(deletion.key);
+  });
+
   it("falls back to the volume list when the deletion is dismissed or unavailable", () => {
     const [deleted, old] = settleOperationMessage([ready, deletion], deletion.key, "succeeded", 7_000);
     const wrongScope = createOperationMessage({ ...deletion, scope: { ...scope, regionId: "RegionTwo" } }, 6_000, 4);

@@ -198,12 +198,12 @@ export async function getCluster(
   return cluster;
 }
 
-const deletionDetail = z.object({
+const lifecycleDetail = z.object({
   uuid: z.uuid().toLowerCase(),
   project_id: z.string().min(1),
   status: z.string().trim().toUpperCase().nullish(),
 });
-const nodeGroupDeletionDetail = deletionDetail.extend({
+const nodeGroupDeletionDetail = lifecycleDetail.extend({
   cluster_id: z.uuid().toLowerCase().nullish(),
   project_id: z.string().min(1).nullish(),
   is_default: z.boolean().optional(),
@@ -218,17 +218,21 @@ const inventoryPages = {
     .transform(({ nodegroups, next }) => ({ items: nodegroups, next })),
 };
 
-export async function getOwnedClusterDeletionDetail(
+export async function getOwnedClusterStatus(
   id: string,
   regionId: string,
   projectId: string,
 ) {
-  const parsed = deletionDetail.safeParse(await getCluster(id, regionId));
+  const cluster = await getCluster(id, regionId);
+  const parsed = lifecycleDetail.safeParse(cluster);
   if (!parsed.success || parsed.data.uuid !== id ||
       normalizeMutationProjectId(parsed.data.project_id) !== normalizeMutationProjectId(projectId)) {
     return null;
   }
-  return parsed.data;
+  return {
+    ...parsed.data,
+    templateId: z.uuid().toLowerCase().safeParse(cluster.cluster_template_id).data,
+  };
 }
 
 async function confirmMagnumResourceAbsent(

@@ -116,7 +116,7 @@ export function ClusterLifecycleActions({
   templates,
 }: ClusterLifecycleActionsProps) {
   const queryClient = useQueryClient();
-  const { registerOperation } = useOperations();
+  const { messages, registerOperation } = useOperations();
   const [dialog, setDialog] = useState<ClusterDialog>(null);
   const [error, setError] = useState<string | null>(null);
   const [nodeGroupName, setNodeGroupName] = useState(
@@ -158,6 +158,10 @@ export function ClusterLifecycleActions({
       .sort((left, right) => left.name.localeCompare(right.name));
   }, [cluster, templates]);
   const transitioning = cluster.status.endsWith("_IN_PROGRESS");
+  const upgradePending = messages.some((message) =>
+    message.kind === "magnum-cluster-upgrade" && message.state === "pending" &&
+    message.resourceId === cluster.uuid.toLowerCase(),
+  );
   const scopeReady = Boolean(projectId && regionId);
   const ready = scopeReady && !transitioning;
   const deletionStarted = cluster.status === "DELETE_IN_PROGRESS";
@@ -229,7 +233,7 @@ export function ClusterLifecycleActions({
   };
 
   const upgrade = () => {
-    if (!projectId || !regionId) return;
+    if (!projectId || !regionId || isPending || upgradePending) return;
     startTransition(async () => {
       setError(null);
       const result = await upgradeClusterAction(
@@ -243,6 +247,17 @@ export function ClusterLifecycleActions({
       if (!result.ok) {
         setError(result.error.message);
         return;
+      }
+      if (result.scope.regionId) {
+        registerOperation({
+          kind: "magnum-cluster-upgrade",
+          resourceId: result.data.uuid,
+          previousTemplateId: result.data.previousTemplateId,
+          targetTemplateId: result.data.targetTemplateId,
+          name: cluster.name,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          requestId: result.requestId,
+        });
       }
       setDialog(null);
       await refreshMagnum();
@@ -371,14 +386,14 @@ export function ClusterLifecycleActions({
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
-            disabled={!ready || !nodeGroups.length}
+            disabled={!ready || upgradePending || !nodeGroups.length}
             onClick={() => openDialog("resize")}
           >
             <Scaling className="size-4" />
             Scale node group
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={!ready || !upgradeTemplates.length}
+            disabled={!ready || upgradePending || !upgradeTemplates.length}
             onClick={() => openDialog("upgrade")}
           >
             <Upload className="size-4" />

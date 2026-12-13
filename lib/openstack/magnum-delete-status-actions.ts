@@ -9,11 +9,11 @@ import {
   type MutationScope,
 } from "@/lib/mutations";
 import type { OperationReadback } from "@/lib/operation-messages";
-import { guardMagnumDeletionContext } from "./magnum-delete.server";
+import { guardMagnumMutationContext } from "./magnum-mutation-context";
 import {
   confirmClusterAbsent,
   confirmNodeGroupAbsent,
-  getOwnedClusterDeletionDetail,
+  getOwnedClusterStatus,
   getOwnedNodeGroupDeletionDetail,
 } from "./magnum-server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
@@ -40,14 +40,14 @@ async function checkMagnumDeleteStatus(
       code: "validation-failed", message: "Invalid Kubernetes deletion receipt.", retryable: false,
     }, scope);
   }
-  const guarded = await guardMagnumDeletionContext(scope);
+  const guarded = await guardMagnumMutationContext(scope);
   if (!guarded.ok) return guarded.result;
   const active = guarded.context.scope;
   const regionId = active.regionId!;
   const { clusterId, canVerifyFailure } = parsed.data;
   const nodeGroupId = "nodeGroupId" in parsed.data && typeof parsed.data.nodeGroupId === "string"
     ? parsed.data.nodeGroupId : undefined;
-  const readCluster = () => getOwnedClusterDeletionDetail(clusterId, regionId, active.projectId).catch(allowMissing);
+  const readCluster = () => getOwnedClusterStatus(clusterId, regionId, active.projectId).catch(allowMissing);
   const survivingParent = (cluster: Awaited<ReturnType<typeof readCluster>>) =>
     Boolean(cluster?.status && !cluster.status.startsWith("DELETE_"));
   const checked = (data: OperationReadback) => mutationSuccess({

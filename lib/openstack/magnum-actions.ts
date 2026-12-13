@@ -1,5 +1,6 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
 import { KUBERNETES_VERSION_PATTERN } from "@/lib/openstack/magnum-domain";
 import {
@@ -17,12 +18,17 @@ import {
 import { getClusterNodeGroupAction } from "@/lib/openstack/magnum";
 import { deleteMagnumNodeGroup } from "@/lib/openstack/magnum-delete.server";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
+import { guardMagnumMutationContext } from "@/lib/openstack/magnum-mutation-context";
+import { getOwnedClusterStatus } from "@/lib/openstack/magnum-server";
+import { magnumClusterId, type MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import {
+  mutationErrorForStatus,
   mutationFailure,
   mutationSuccess,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
+import { OpenStackRequestError } from "@/lib/openstack/request";
 import type {
   MagnumClusterTemplate,
   MagnumClusterTemplateMutationInput,
@@ -315,7 +321,7 @@ const clusterResizeSchema = z
   });
 
 const clusterUpgradeSchema = z.object({
-  clusterTemplateId: resourceIdSchema,
+  clusterTemplateId: magnumClusterId,
   maxBatchSize: z.coerce.number().int().min(1).max(10_000).optional(),
 });
 
@@ -624,8 +630,8 @@ export async function upgradeClusterAction(
   scope: MutationScope,
   id: string,
   input: MagnumClusterUpgradeActionInput,
-): Promise<MutationResult<{ uuid: string }>> {
-  const parsedId = resourceIdSchema.safeParse(id);
+): Promise<MutationResult<MagnumUpgradeTarget & { uuid: string }>> {
+  const parsedId = magnumClusterId.safeParse(id);
   const parsed = clusterUpgradeSchema.safeParse(input);
   if (!parsedId.success)
     return validationFailure(scope, "Select a valid cluster.");
@@ -636,9 +642,34 @@ export async function upgradeClusterAction(
     );
   }
   const value = parsed.data as MagnumClusterUpgradeInput;
+  const guarded = await guardMagnumMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  let cluster;
+  try {
+    cluster = await getOwnedClusterStatus(parsedId.data, active.regionId!, active.projectId);
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackRequestError) {
+      return mutationFailure(mutationErrorForStatus(error.status, "verify this cluster"), active);
+    }
+    return mutationFailure({
+      code: "service-error", message: "Could not verify the current cluster template. Refresh and try again.", retryable: true,
+    }, active);
+  }
+  if (!cluster) {
+    return mutationFailure({
+      code: "not-found", message: "This cluster is not available in the active project.", retryable: false,
+    }, active);
+  }
+  const previousTemplateId = cluster.templateId;
+  const targetTemplateId = value.clusterTemplateId;
+  if (!previousTemplateId || previousTemplateId === targetTemplateId) {
+    return validationFailure(active, "Select a different template from the cluster's current template.");
+  }
   return executeOpenStackMutation({
     actionLabel: "upgrade this Kubernetes cluster",
-    scope,
+    scope: active,
     ...MAGNUM_SERVICE,
     path: `/clusters/${encodeURIComponent(parsedId.data)}/actions/upgrade`,
     method: "POST",
@@ -651,7 +682,13 @@ export async function upgradeClusterAction(
       `/kubernetes/clusters/${parsedId.data}`,
     ],
     successMessage: "Cluster-wide Kubernetes upgrade started.",
-    transform: (payload) => parseAcceptedResource(payload, "cluster"),
+    transform: (payload, status) => {
+      const { uuid } = parseAcceptedResource(payload, "cluster");
+      if (status !== 202 || magnumClusterId.safeParse(uuid).data !== parsedId.data) {
+        throw new Error("Magnum did not acknowledge the upgrade for this cluster");
+      }
+      return { uuid: parsedId.data, previousTemplateId, targetTemplateId };
+    },
   });
 }
 

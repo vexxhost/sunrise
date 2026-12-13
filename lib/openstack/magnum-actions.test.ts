@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   executeOpenStackMutation: vi.fn(),
   getClusterNodeGroupAction: vi.fn(),
   guardMutationContext: vi.fn(),
-  getOwnedClusterDeletionDetail: vi.fn(),
+  getOwnedClusterStatus: vi.fn(),
   getOwnedNodeGroupDeletionDetail: vi.fn(),
 }));
 
@@ -19,7 +19,7 @@ vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guardMutationContext,
 }));
 vi.mock("@/lib/openstack/magnum-server", () => ({
-  getOwnedClusterDeletionDetail: mocks.getOwnedClusterDeletionDetail,
+  getOwnedClusterStatus: mocks.getOwnedClusterStatus,
   getOwnedNodeGroupDeletionDetail: mocks.getOwnedNodeGroupDeletionDetail,
 }));
 vi.mock("@/lib/deployment-config", () => ({
@@ -531,27 +531,57 @@ describe("Magnum cluster lifecycle mutations", () => {
   });
 
   it("upgrades the whole cluster without a node-group selector", async () => {
-    await upgradeClusterAction(scope, "cluster-a", {
-      clusterTemplateId: "template-b",
+    const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
+    const previousTemplateId = "98c8442b-daf3-4f04-80ef-f1983cbca515";
+    const targetTemplateId = "3e1cbb0f-6aea-4a7d-a09b-bcdf74ee8b7b";
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce({ status: "UPDATE_COMPLETE", templateId: previousTemplateId });
+    await upgradeClusterAction(scope, clusterId.toUpperCase(), {
+      clusterTemplateId: targetTemplateId.toUpperCase(),
       maxBatchSize: 2,
     });
 
+    expect(mocks.getOwnedClusterStatus).toHaveBeenCalledExactlyOnceWith(clusterId, scope.regionId, scope.projectId);
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: "/clusters/cluster-a/actions/upgrade",
-        body: { cluster_template: "template-b", max_batch_size: 2 },
+        method: "POST",
+        path: `/clusters/${clusterId}/actions/upgrade`,
+        body: { cluster_template: targetTemplateId, max_batch_size: 2 },
       }),
     );
+    const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
+    expect(transform({ uuid: clusterId }, 202)).toEqual({ uuid: clusterId, previousTemplateId, targetTemplateId });
+    expect(() => transform({ uuid: clusterId }, 200)).toThrow("did not acknowledge");
+    expect(() => transform({ uuid: targetTemplateId }, 202)).toThrow("did not acknowledge");
+  });
+
+  it("does not submit an upgrade for the cluster's current template", async () => {
+    const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
+    const targetTemplateId = "3e1cbb0f-6aea-4a7d-a09b-bcdf74ee8b7b";
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce({ templateId: targetTemplateId });
+    await expect(upgradeClusterAction(scope, clusterId, { clusterTemplateId: targetTemplateId }))
+      .resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not submit an upgrade when the cluster does not belong to the active project", async () => {
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce(null);
+    await expect(upgradeClusterAction(scope, "746e779a-751a-456b-a3e9-c883d734946f", {
+      clusterTemplateId: "3e1cbb0f-6aea-4a7d-a09b-bcdf74ee8b7b",
+    })).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("acknowledges deletion only for the exact owned cluster and HTTP 204", async () => {
     const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
     mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
-    mocks.getOwnedClusterDeletionDetail.mockResolvedValueOnce({ status: "CREATE_FAILED" });
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce({ status: "CREATE_FAILED" });
 
     await deleteMagnumCluster(scope, clusterId.toUpperCase());
 
-    expect(mocks.getOwnedClusterDeletionDetail).toHaveBeenCalledWith(
+    expect(mocks.getOwnedClusterStatus).toHaveBeenCalledWith(
       clusterId, scope.regionId, scope.projectId,
     );
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
@@ -569,7 +599,7 @@ describe("Magnum cluster lifecycle mutations", () => {
   it("does not mistake an existing DELETE_FAILED for a new failed delete", async () => {
     const clusterId = "746e779a-751a-456b-a3e9-c883d734946f";
     mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
-    mocks.getOwnedClusterDeletionDetail.mockResolvedValueOnce({ status: "DELETE_FAILED" });
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce({ status: "DELETE_FAILED" });
     await deleteMagnumCluster(scope, clusterId);
     const [{ transform }] = mocks.executeOpenStackMutation.mock.calls[0];
     expect(transform(undefined, 204)).toEqual({ clusterId, canVerifyFailure: false });
@@ -577,7 +607,7 @@ describe("Magnum cluster lifecycle mutations", () => {
 
   it("does not delete a cluster without confirming its ownership", async () => {
     mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
-    mocks.getOwnedClusterDeletionDetail.mockResolvedValueOnce(null);
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce(null);
     const result = await deleteMagnumCluster(scope, "746e779a-751a-456b-a3e9-c883d734946f");
     expect(result).toMatchObject({ ok: false, error: { code: "not-found" } });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
@@ -797,7 +827,7 @@ describe("Magnum node-group deletion submission", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
-    mocks.getOwnedClusterDeletionDetail.mockResolvedValue({ status: "CREATE_COMPLETE" });
+    mocks.getOwnedClusterStatus.mockResolvedValue({ status: "CREATE_COMPLETE" });
     mocks.getOwnedNodeGroupDeletionDetail.mockResolvedValue({
       is_default: false, role: "worker", status: "CREATE_COMPLETE",
     });
@@ -814,7 +844,7 @@ describe("Magnum node-group deletion submission", () => {
   );
 
   it.each([null, { status: "DELETE_IN_PROGRESS" }])("does not read children of an unverified parent (%j)", async (parent) => {
-    mocks.getOwnedClusterDeletionDetail.mockResolvedValueOnce(parent);
+    mocks.getOwnedClusterStatus.mockResolvedValueOnce(parent);
     await expect(deleteClusterNodeGroupAction(scope, clusterId, nodeGroupId)).resolves.toMatchObject({ ok: false });
     expect(mocks.getOwnedNodeGroupDeletionDetail).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
@@ -834,7 +864,7 @@ describe("Magnum node-group deletion submission", () => {
         is_default: false, role: "worker", status,
       });
       await deleteClusterNodeGroupAction(scope, clusterId.toUpperCase(), nodeGroupId.toUpperCase());
-      expect(mocks.getOwnedClusterDeletionDetail).toHaveBeenCalledExactlyOnceWith(
+      expect(mocks.getOwnedClusterStatus).toHaveBeenCalledExactlyOnceWith(
         clusterId, scope.regionId, scope.projectId,
       );
       expect(mocks.getOwnedNodeGroupDeletionDetail).toHaveBeenCalledExactlyOnceWith(
