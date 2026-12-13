@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { securityGroupRuleRemoteType } from "@/app/(main)/networking/security-groups/[id]/SecurityGroupDetailClient";
+import {
+  securityGroupRulePorts,
+  securityGroupRuleRemoteType,
+} from "@/components/Network/SecurityGroupRulesTable";
 
 describe("security group rule remote source", () => {
   it("distinguishes every Neutron remote source kind", () => {
@@ -42,5 +45,19 @@ describe("security group rule remote source", () => {
         remote_ip_prefix: "192.0.2.0/24",
       }),
     ).toBe("Address group");
+  });
+});
+
+describe("security group rule ports", () => {
+  it.each([
+    [null, null, "Any"],
+    [443, 443, "443"],
+    [10000, 10100, "10000-10100"],
+    [0, 0, "0"],
+    [0, null, "0-Any"],
+  ] as const)("formats %s and %s as %s", (min, max, expected) => {
+    expect(
+      securityGroupRulePorts({ port_range_min: min, port_range_max: max }),
+    ).toBe(expected);
   });
 });
