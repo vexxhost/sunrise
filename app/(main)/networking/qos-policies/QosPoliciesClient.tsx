@@ -5,16 +5,25 @@ import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Gauge } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { QosPolicyCreateAction } from "@/components/Network/QosPolicyActions";
 import { useCloudContext } from "@/components/cloud/CloudContext";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import type { QosPolicyChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+
+const policyName = (policy: QosPolicyChoice) => policy.name || policy.id;
+
+const compactLayout: CompactTableLayout<QosPolicyChoice> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "access", label: "Access", widthClassName: "w-24" },
+  getRowLabel: policyName,
+};
 
 export function QosPoliciesClient({
   canCreate,
@@ -33,9 +42,10 @@ export function QosPoliciesClient({
         accessorKey: "name",
         header: "Name",
         cell: ({ row }) => (
-          <ResourceLink href={resourceDetailHref("qos-policy", row.original.id)} prefetch={false}>
-            {row.original.name || row.original.id}
-          </ResourceLink>
+          <ResourceNameCell
+            href={resourceDetailHref("qos-policy", row.original.id)}
+            value={policyName(row.original)}
+          />
         ),
         meta: { fieldType: "string", visible: true },
       },
@@ -71,8 +81,10 @@ export function QosPoliciesClient({
       {query.isError ? <MutationAlert>Could not load QoS policies from Neutron.</MutationAlert> : null}
       <DataTable
         columns={columns}
+        compactLayout={compactLayout}
         data={query.data ?? []}
         emptyIcon={Gauge}
+        getRowId={(policy) => policy.id}
         isRefetching={query.isFetching}
         refetch={() => void query.refetch()}
         resourceName="QoS policy"
