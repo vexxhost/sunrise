@@ -30,6 +30,8 @@ export type CompactTableLayout<TData> = {
   primary: { id: string; label: string; includeInDetails?: boolean };
   secondary: { id: string; label: string; widthClassName?: string };
   getRowLabel: (row: TData) => string;
+  defaultExpandedRowId?: string;
+  fullWidthDetails?: readonly string[];
 };
 
 function CompactRow<TData>({
@@ -43,7 +45,9 @@ function CompactRow<TData>({
 }) {
   "use no memo";
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(
+    row.id === layout.defaultExpandedRowId,
+  );
   const detailsId = useId();
   const allCells = row.getAllCells();
   const selection = allCells.find((cell) => cell.column.id === "select");
@@ -118,7 +122,9 @@ function CompactRow<TData>({
                     <div
                       className={cn(
                         "min-w-0",
-                        cell === primary && "col-span-full",
+                        (cell === primary ||
+                          layout.fullWidthDetails?.includes(cell.column.id)) &&
+                          "col-span-full",
                       )}
                       key={cell.id}
                     >
