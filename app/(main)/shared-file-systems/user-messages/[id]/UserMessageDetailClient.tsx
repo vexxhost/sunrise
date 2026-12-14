@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
@@ -14,7 +14,9 @@ import {
 } from "@/components/SharedFileSystem/UserMessageResourceLink";
 import { Button } from "@/components/ui/button";
 import { userMessageQueryOptions } from "@/hooks/queries/useManila";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { userMessageListHref } from "@/lib/resource-detail-paths";
 
 export function UserMessageDetailClient({
   messageId,
@@ -26,6 +28,10 @@ export function UserMessageDetailClient({
   regionId?: string;
 }) {
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const queryClient = useQueryClient();
   const messageQuery = useMemo(
     () => userMessageQueryOptions(regionId, projectId, messageId),
@@ -37,19 +43,22 @@ export function UserMessageDetailClient({
     () => (projectId ? { projectId, regionId } : null),
     [projectId, regionId],
   );
-  const refreshAfterDelete = useCallback(async () => {
+  async function refreshAfterDelete() {
     await queryClient.invalidateQueries({
       queryKey: [regionId, projectId, "manila", "user-messages"],
     });
-    router.replace("/shared-file-systems/user-messages");
-  }, [projectId, queryClient, regionId, router]);
+    skipFocusReturn();
+    router.replace(userMessageListHref());
+  }
 
   return (
     <div className="max-w-screen-xl space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold">User message</h1>
+            <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-semibold">
+              User message
+            </h1>
             <UserMessageLevelBadge level={message.message_level} />
           </div>
           <p className="truncate font-mono text-sm text-muted-foreground">
@@ -57,9 +66,11 @@ export function UserMessageDetailClient({
           </p>
         </div>
         <Button
+          ref={triggerRef}
           size="icon"
           variant="outline"
           title="Delete user message"
+          aria-haspopup="dialog"
           disabled={!scope}
           onClick={() => setDeleting(true)}
           tone="danger"
@@ -113,6 +124,7 @@ export function UserMessageDetailClient({
       {deleting && scope ? (
         <UserMessageDeleteDialog
           messages={[message]}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterDelete}
           onOpenChange={() => setDeleting(false)}
           scope={scope}

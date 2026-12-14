@@ -5,7 +5,7 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { MessageSquareWarning, Trash2 } from "lucide-react";
 
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
@@ -15,7 +15,12 @@ import {
 import { UserMessageDeleteDialog } from "@/components/SharedFileSystem/UserMessageDeleteDialog";
 import { UserMessageLevelBadge } from "@/components/SharedFileSystem/UserMessageLevelBadge";
 import { userMessagesQueryOptions } from "@/hooks/queries/useManila";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import {
+  resourceDetailHref,
+  USER_MESSAGE_LIST_ID,
+} from "@/lib/resource-detail-paths";
 import type { ManilaUserMessage } from "@/types/openstack";
 
 const compactLayout: CompactTableLayout<ManilaUserMessage> = {
@@ -113,6 +118,10 @@ export function UserMessagesClient({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(USER_MESSAGE_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const query = useMemo(
     () => userMessagesQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -126,6 +135,7 @@ export function UserMessagesClient({
   const closeDialog = useCallback(() => setTargets([]), []);
   const refreshAfterDelete = useCallback(
     async (deletedMessages: ManilaUserMessage[]) => {
+      triggerRef.current = null;
       await queryClient.invalidateQueries({ queryKey: query.queryKey });
       await Promise.all(
         deletedMessages.map((message) =>
@@ -141,23 +151,32 @@ export function UserMessagesClient({
         ),
       );
     },
-    [projectId, query.queryKey, queryClient, regionId],
+    [projectId, query.queryKey, queryClient, regionId, triggerRef],
   );
-  const rowActions = useMemo(
+  const rowActions = useMemo<DataTableRowAction<ManilaUserMessage>[]>(
     () => [
       {
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: setTargets,
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
+          setTargets(rows);
+        },
         isDisabled: (rows: ManilaUserMessage[]) => rows.length === 0,
       },
     ],
-    [],
+    [triggerRef],
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={USER_MESSAGE_LIST_ID}
+      tabIndex={-1}
+      aria-label="User messages list"
+      className="scroll-mt-24"
+    >
       <DataTable
         columns={columns}
         compactLayout={compactLayout}
@@ -173,11 +192,12 @@ export function UserMessagesClient({
         <UserMessageDeleteDialog
           key={targets.map((message) => message.id).join(":")}
           messages={targets}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterDelete}
           onOpenChange={closeDialog}
           scope={scope}
         />
       ) : null}
-    </>
+    </section>
   );
 }

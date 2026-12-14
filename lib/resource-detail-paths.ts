@@ -38,6 +38,11 @@ export const SHARE_LIST_ID = "share-list";
 export const SHARE_SNAPSHOT_LIST_ID = "share-snapshot-list";
 export const SHARE_NETWORK_LIST_ID = "share-network-list";
 export const SECURITY_SERVICE_LIST_ID = "security-service-list";
+export const USER_MESSAGE_LIST_ID = "user-message-list";
+
+export function userMessageListHref() {
+  return `${detailPaths["user-message"]}#${USER_MESSAGE_LIST_ID}`;
+}
 
 export function shareNetworkListHref() {
   return `${detailPaths["share-network"]}#${SHARE_NETWORK_LIST_ID}`;

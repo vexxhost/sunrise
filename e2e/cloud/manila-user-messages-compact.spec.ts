@@ -135,6 +135,7 @@ test("compact User Messages retains diagnostic links and bulk delete confirmatio
     .toBe(0);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toBeHidden();
+  await expect(actions).toBeFocused();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(
@@ -149,4 +150,25 @@ test("compact User Messages retains diagnostic links and bulk delete confirmatio
   await expect(
     page.getByRole("heading", { name: "Diagnostic", exact: true }),
   ).toBeVisible();
+
+  const deleteMessage = page.getByRole("button", {
+    name: "Delete user message",
+    exact: true,
+  });
+  const detailConfirmation = page.getByRole("dialog", {
+    name: "Delete user message?",
+    exact: true,
+  });
+  for (const action of ["Escape", "Cancel", "Close"]) {
+    await deleteMessage.press("Enter");
+    await expect(detailConfirmation).toBeVisible();
+    if (action === "Escape") await page.keyboard.press("Escape");
+    else {
+      await detailConfirmation
+        .getByRole("button", { name: action, exact: true })
+        .press("Enter");
+    }
+    await expect(detailConfirmation).toBeHidden();
+    await expect(deleteMessage).toBeFocused();
+  }
 });

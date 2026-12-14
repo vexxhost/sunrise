@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { deleteUserMessageAction } from "@/lib/openstack/manila-actions";
@@ -9,71 +9,74 @@ import type { ManilaUserMessage } from "@/types/openstack";
 
 export function UserMessageDeleteDialog({
   messages,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
 }: {
   messages: ManilaUserMessage[];
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: (deletedMessages: ManilaUserMessage[]) => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
 }) {
-  const [pending, setPending] = useState(false);
+  const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [remainingMessages, setRemainingMessages] = useState(messages);
 
-  const remove = async () => {
-    setPending(true);
-    setError(null);
+  const remove = () => {
+    if (pending) return;
+    startTransition(async () => {
+      setError(null);
 
-    const results = await Promise.allSettled(
-      remainingMessages.map((message) =>
-        deleteUserMessageAction(scope, message.id),
-      ),
-    );
-    const deletedMessages: ManilaUserMessage[] = [];
-    const failedMessages: ManilaUserMessage[] = [];
-    const failures: string[] = [];
+      const results = await Promise.allSettled(
+        remainingMessages.map((message) =>
+          deleteUserMessageAction(scope, message.id),
+        ),
+      );
+      const deletedMessages: ManilaUserMessage[] = [];
+      const failedMessages: ManilaUserMessage[] = [];
+      const failures: string[] = [];
 
-    results.forEach((result, index) => {
-      const message = remainingMessages[index];
-      if (!message) return;
-      if (result.status === "rejected") {
+      results.forEach((result, index) => {
+        const message = remainingMessages[index];
+        if (!message) return;
+        if (result.status === "rejected") {
+          failedMessages.push(message);
+          failures.push(
+            `${message.id}: The deletion request could not be completed.`,
+          );
+          return;
+        }
+        if (result.value.ok) {
+          deletedMessages.push(message);
+          return;
+        }
+
         failedMessages.push(message);
-        failures.push(
-          `${message.id}: The deletion request could not be completed.`,
+        failures.push(`${message.id}: ${result.value.error.message}`);
+      });
+
+      if (deletedMessages.length) {
+        await onComplete(deletedMessages);
+      }
+
+      if (failedMessages.length) {
+        setRemainingMessages(failedMessages);
+        const shownFailures = failures.slice(0, 3).join(" ");
+        const additionalFailures = failures.length - 3;
+        setError(
+          `${deletedMessages.length} of ${results.length} messages deleted. ${shownFailures}${
+            additionalFailures > 0
+              ? ` ${additionalFailures} more deletion requests failed.`
+              : ""
+          }`,
         );
         return;
       }
-      if (result.value.ok) {
-        deletedMessages.push(message);
-        return;
-      }
 
-      failedMessages.push(message);
-      failures.push(`${message.id}: ${result.value.error.message}`);
+      startTransition(onOpenChange);
     });
-
-    if (deletedMessages.length) {
-      await onComplete(deletedMessages);
-    }
-    setPending(false);
-
-    if (failedMessages.length) {
-      setRemainingMessages(failedMessages);
-      const shownFailures = failures.slice(0, 3).join(" ");
-      const additionalFailures = failures.length - 3;
-      setError(
-        `${deletedMessages.length} of ${results.length} messages deleted. ${shownFailures}${
-          additionalFailures > 0
-            ? ` ${additionalFailures} more deletion requests failed.`
-            : ""
-        }`,
-      );
-      return;
-    }
-
-    onOpenChange();
   };
 
   const multiple = remainingMessages.length > 1;
@@ -81,6 +84,7 @@ export function UserMessageDeleteDialog({
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => !open && !pending && onOpenChange()}
       onConfirm={remove}
       pending={pending}
