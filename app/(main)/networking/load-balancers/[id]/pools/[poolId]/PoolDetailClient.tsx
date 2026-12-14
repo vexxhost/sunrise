@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -46,6 +46,7 @@ import {
   loadBalancerPoolRedirectPoliciesQueryOptions,
 } from "@/hooks/queries/useLoadBalancers";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   canChangeOctaviaListener,
   canChangeOctaviaListeners,
@@ -99,19 +100,23 @@ export function PoolDetailClient({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const [action, setAction] = useState<PoolDetailAction | null>(null);
   const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     message: string;
     at: number;
   } | null>(null);
+  const poolQuery = loadBalancerPoolDetailsQueryOptions(
+    regionId,
+    projectId,
+    loadBalancerId,
+    poolId,
+  );
   const { data, isFetching, isRefetchError } = useSuspenseQuery({
-    ...loadBalancerPoolDetailsQueryOptions(
-      regionId,
-      projectId,
-      loadBalancerId,
-      poolId,
-    ),
+    ...poolQuery,
     refetchInterval: ({ state }) => {
       const details = state.data;
       if (deletionNotice || state.error || !details) return false;
@@ -195,15 +200,15 @@ export function PoolDetailClient({
     healthMonitor && readHealthMonitorSettings(healthMonitor);
   const invalidatePoolData = (deleted = false) => {
     void queryClient.invalidateQueries({
+      queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
+    });
+    return queryClient.invalidateQueries({
       queryKey: loadBalancerDetailsQueryOptions(
         regionId,
         projectId,
         loadBalancerId,
       ).queryKey,
       refetchType: deleted ? "none" : "active",
-    });
-    void queryClient.invalidateQueries({
-      queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
     });
   };
   const refreshPoolData = () => invalidatePoolData();
@@ -245,7 +250,11 @@ export function PoolDetailClient({
         <div className="min-w-0 space-y-2">
           <div className="flex items-center gap-2">
             <Layers className="size-5 shrink-0 text-muted-foreground" />
-            <h1 className="wrap-anywhere text-2xl font-semibold">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="wrap-anywhere text-2xl font-semibold"
+            >
               {pool.name || "Unnamed pool"}
             </h1>
           </div>
@@ -260,10 +269,15 @@ export function PoolDetailClient({
               <Button
                 type="button"
                 variant="outline"
+                aria-haspopup="dialog"
                 disabled={!canChangePool}
-                onClick={() =>
-                  openAction({ kind: "pool", target: { action: "edit", pool } })
-                }
+                onClick={(event) => {
+                  triggerRef.current = event.currentTarget;
+                  openAction({
+                    kind: "pool",
+                    target: { action: "edit", pool },
+                  });
+                }}
               >
                 <Pencil className="size-4" /> Edit pool
               </Button>
@@ -271,13 +285,15 @@ export function PoolDetailClient({
                 type="button"
                 variant="outline"
                 tone="danger"
+                aria-haspopup="dialog"
                 disabled={!canChangePool}
-                onClick={() =>
+                onClick={(event) => {
+                  triggerRef.current = event.currentTarget;
                   openAction({
                     kind: "pool",
                     target: { action: "delete", pool },
-                  })
-                }
+                  });
+                }}
               >
                 <Trash2 className="size-4" /> Delete pool
               </Button>
@@ -627,16 +643,26 @@ export function PoolDetailClient({
           loadBalancerId={loadBalancerId}
           backendTlsSupported={backendTlsSupported && writesSupported}
           scope={{ projectId, regionId }}
+          changesAvailable={Boolean(canChangePool)}
           onClose={() => setAction(null)}
-          onRefresh={refreshPoolData}
-          onSuccess={(message) => {
+          onCloseAutoFocus={onCloseAutoFocus}
+          onRefresh={() =>
+            queryClient.invalidateQueries(
+              { queryKey: poolQuery.queryKey, exact: true },
+              { throwOnError: true },
+            )
+          }
+          onSuccess={async (message) => {
             if (action.target.action === "edit") {
-              onSuccess(message);
+              setNotice({ message, at: Date.now() });
+              await refreshPoolData();
+              setAction(null);
               return;
             }
+            skipFocusReturn();
             setAction(null);
             setDeletionNotice(message);
-            invalidatePoolData(true);
+            void invalidatePoolData(true);
             router.replace(parentHref);
           }}
         />

@@ -1940,7 +1940,11 @@ describe("Octavia pool actions", () => {
       mutateLoadBalancerPoolAction(scope, loadBalancerId, remove),
     ).resolves.toMatchObject({
       ok: false,
-      error: { message: expect.stringContaining("L7 policy dependencies") },
+      error: {
+        message: expect.stringContaining("L7 policy dependencies"),
+        requestAttempted: false,
+        retryable: true,
+      },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });

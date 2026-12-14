@@ -119,6 +119,84 @@ test("listener row and detail dialogs return focus to their action controls", as
   await expect(remove).toBeFocused();
 });
 
+test("pool creation returns focus and discards a canceled draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+
+  const section = page.getByRole("region", {
+    name: "Pools and members",
+    exact: true,
+  });
+  const create = section.getByRole("button", {
+    name: "Create pool",
+    exact: true,
+  });
+  test.skip(
+    !(await create.isVisible()) || (await create.isDisabled()),
+    "Pool changes are unavailable",
+  );
+  const dialog = page.getByRole("dialog", { name: "Create pool", exact: true });
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+  await create.press("Enter");
+  await name.fill("Discarded pool draft");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+  await create.press("Enter");
+  await expect(name).toHaveValue("");
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(create).toBeFocused();
+});
+
+test("pool row and detail dialogs return focus to their action controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+  const pools = page.getByRole("table", { name: "pools", exact: true });
+  const toggle = pools.getByRole("button", { name: /^Details for / }).first();
+  test.skip(
+    !(await toggle.isVisible()),
+    "Requires a pool in the selected load balancer",
+  );
+  const link = pools.locator('a[href*="/pools/"]').first();
+  await toggle.press("Enter");
+  const rowEdit = pools.getByRole("button", { name: /^Edit pool / }).first();
+  test.skip(
+    !(await rowEdit.isVisible()) || (await rowEdit.isDisabled()),
+    "Pool changes are unavailable",
+  );
+  const edit = page.getByRole("dialog", { name: "Edit pool", exact: true });
+  await rowEdit.press("Enter");
+  await expect(edit).toBeVisible();
+  await edit.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(edit).toBeHidden();
+  await expect(rowEdit).toBeFocused();
+
+  await toggle.press("Space");
+  await link.click();
+  const remove = page.getByRole("button", { name: "Delete pool", exact: true });
+  await expect(remove).toBeVisible();
+  test.skip(await remove.isDisabled(), "Pool changes are unavailable");
+  const dialog = page.getByRole("dialog", {
+    name: "Delete pool?",
+    exact: true,
+  });
+  await remove.press("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(remove).toBeFocused();
+});
+
 test("Octavia topology fits on narrow screens and retains its desktop columns", async ({
   page,
 }) => {

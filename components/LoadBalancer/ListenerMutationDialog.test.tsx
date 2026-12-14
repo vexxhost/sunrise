@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => {
   return {
     recovery,
     useQuery: vi.fn(({ queryKey }: { queryKey: unknown[] }) => ({
-      data: queryKey.includes("octavia-listener-recovery")
-        ? recovery.reason
+      data: queryKey.includes("octavia-component-recovery")
+        ? recovery.reason && { kind: "unconfirmed", message: recovery.reason }
         : [],
     })),
   };
@@ -108,7 +108,7 @@ it("offers only read-only recovery for an unconfirmed listener edit", () => {
     expect(markup).not.toContain("Save changes");
     expect(mocks.useQuery).toHaveBeenCalledWith(
       expect.objectContaining({
-        queryKey: ["RegionOne", "project-a", "octavia-listener-recovery"],
+        queryKey: ["RegionOne", "project-a", "octavia-component-recovery"],
       }),
       expect.objectContaining({ setQueryData: expect.any(Function) }),
     );

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   useProjectQuotaImpact: vi.fn(),
+  useOctaviaMutationRecovery: vi.fn(),
 }));
 
 vi.mock("@/hooks/queries/useQuotas", () => ({
@@ -11,6 +12,9 @@ vi.mock("@/hooks/queries/useQuotas", () => ({
 }));
 vi.mock("@/hooks/useRegisterOctaviaComponent", () => ({
   useRegisterOctaviaComponent: () => vi.fn(),
+}));
+vi.mock("@/hooks/useOctaviaMutationRecovery", () => ({
+  useOctaviaMutationRecovery: mocks.useOctaviaMutationRecovery,
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [], isError: false }),
@@ -64,9 +68,10 @@ function renderDialog(
           : { target })}
       loadBalancerId="11111111-1111-4111-8111-111111111111"
       backendTlsSupported
+      changesAvailable
       scope={{ projectId: "project-a", regionId: "RegionOne" }}
       onClose={() => {}}
-      onRefresh={() => {}}
+      onRefresh={async () => {}}
       onSuccess={() => {}}
     />,
   );
@@ -74,6 +79,10 @@ function renderDialog(
 
 describe("Octavia pool dialog", () => {
   beforeEach(() => {
+    mocks.useOctaviaMutationRecovery.mockReturnValue({
+      recovery: undefined,
+      setRecovery: vi.fn(),
+    });
     mocks.useProjectQuotaImpact.mockReturnValue({
       impacts: [],
       issues: [],
@@ -117,6 +126,31 @@ describe("Octavia pool dialog", () => {
     admin_state_up: false,
     lb_algorithm: "ROUND_ROBIN",
   };
+
+  it("only offers a deletion status check for an unconfirmed delete", () => {
+    mocks.useOctaviaMutationRecovery.mockReturnValue({
+      recovery: {
+        kind: "unconfirmed",
+        message: "Octavia did not confirm the deletion request.",
+      },
+    });
+    const markup = renderDialog({ action: "delete", pool: editablePool }, []);
+    expect(markup).toContain("Pool deletion unconfirmed");
+    expect(markup).toContain("Check deletion status");
+    expect(markup).not.toContain("Delete pool");
+  });
+
+  it("reloads rather than checking deletion if the listener attachments changed before the write", () => {
+    mocks.useOctaviaMutationRecovery.mockReturnValue({
+      recovery: {
+        kind: "stale",
+        message: "This pool's listener attachments changed.",
+      },
+    });
+    const markup = renderDialog({ action: "delete", pool: editablePool }, []);
+    expect(markup).toContain("Reload and close");
+    expect(markup).not.toContain("Check deletion status");
+  });
 
   it("offers backend TLS at pool creation", () => {
     const markup = renderDialog({ action: "create" });
