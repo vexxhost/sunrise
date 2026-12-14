@@ -1541,6 +1541,67 @@ describe("Nova mutation actions", () => {
     expect(() => transform({ interfaceAttachment: {} })).toThrow();
   });
 
+  it.each(["network-error", "invalid-response", "service-error"])(
+    "does not retry an uncertain interface attachment (%s)",
+    async (code) => {
+      mocks.openstackRequest
+        .mockResolvedValueOnce({ server: lifecycleTarget })
+        .mockResolvedValueOnce({
+          network: {
+            id: networkId,
+            project_id: scope.projectId,
+            admin_state_up: true,
+            shared: false,
+          },
+        });
+      mocks.executeOpenStackMutation.mockResolvedValue({
+        ok: false,
+        error: { code, message: "Original error", retryable: true },
+        scope,
+      });
+
+      for (const result of [
+        await attachNetworkInterfaceAction(scope, { serverId, networkId }),
+        await attachPortAction(scope, { serverId, portId }),
+      ]) {
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code,
+            message: expect.stringContaining("Nova did not confirm the attachment request"),
+            retryable: false,
+          },
+        });
+      }
+    },
+  );
+
+  it("keeps an attachment preflight read failure retryable", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(
+      new OpenStackRequestError(503, "Unavailable"),
+    );
+    await expect(
+      attachNetworkInterfaceAction(scope, { serverId, networkId }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", retryable: true, requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { code: "service-error", requestAttempted: false },
+    { code: "conflict", status: 409 },
+  ])("preserves known attachment rejections (%s)", async (error) => {
+    const failure = {
+      ok: false,
+      error: { ...error, message: "Try again", retryable: true },
+      scope,
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+    await expect(attachPortAction(scope, { serverId, portId })).resolves.toEqual(failure);
+  });
+
   it("omits public key material when asking Nova to generate a key pair", async () => {
     await createKeypairAction(scope, { name: "operator-key" });
 

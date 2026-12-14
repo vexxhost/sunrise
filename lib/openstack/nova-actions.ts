@@ -44,6 +44,7 @@ import {
 import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import {
   couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaInterfaceAttachmentMessage,
   unconfirmedNovaRebuildMessage,
 } from "./nova-mutation-outcome";
 import {
@@ -739,7 +740,7 @@ export async function attachPortAction(
   if (!parsed.ok) return parsed.result;
 
   const { portId, serverId } = parsed.value;
-  return executeOpenStackMutation<InterfaceAttachment>({
+  const result = await executeOpenStackMutation<InterfaceAttachment>({
     actionLabel: "attach this port to the instance",
     scope,
     serviceType: SERVICE_TYPE,
@@ -773,6 +774,17 @@ export async function attachPortAction(
       return responsePayload.interfaceAttachment as InterfaceAttachment;
     },
   });
+  return interfaceAttachmentSubmissionResult(result);
+}
+
+function interfaceAttachmentSubmissionResult(result: MutationResult<InterfaceAttachment>) {
+  if (!result.ok && couldBeUnconfirmedNovaWrite(result.error)) {
+    return mutationFailure(
+      { ...result.error, message: unconfirmedNovaInterfaceAttachmentMessage, retryable: false },
+      result.scope,
+    );
+  }
+  return result;
 }
 
 export async function attachNetworkInterfaceAction(
@@ -861,22 +873,24 @@ export async function attachNetworkInterfaceAction(
     }
   } catch (error) {
     return mutationFailure(
-      error instanceof OpenStackRequestError
-        ? mutationErrorForStatus(error.status, "check the instance and network")
-        : {
-            code:
-              error instanceof OpenStackConnectionError
-                ? "network-error"
-                : "invalid-response",
-            message:
-              "Could not verify the current instance and network. No attachment was requested.",
-            retryable: true,
-          },
+      {
+        ...(error instanceof OpenStackRequestError
+          ? mutationErrorForStatus(error.status, "check the instance and network")
+          : {
+              code: error instanceof OpenStackConnectionError
+                ? "network-error" as const
+                : "invalid-response" as const,
+              message:
+                "Could not verify the current instance and network. No attachment was requested.",
+              retryable: true,
+            }),
+        requestAttempted: false,
+      },
       active,
     );
   }
 
-  return executeOpenStackMutation<InterfaceAttachment>({
+  const result = await executeOpenStackMutation<InterfaceAttachment>({
     actionLabel: "attach a new interface to the instance",
     scope: active,
     serviceType: SERVICE_TYPE,
@@ -920,6 +934,7 @@ export async function attachNetworkInterfaceAction(
       };
     },
   });
+  return interfaceAttachmentSubmissionResult(result);
 }
 
 export async function detachPortAction(

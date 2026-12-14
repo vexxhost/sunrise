@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   instanceNetworkCatalogQueryOptions,
   networkSubnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { serverInterfacesQueryOptions } from "@/hooks/queries/useServers";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -50,6 +51,10 @@ import {
   isInstanceAttachmentNetwork,
 } from "@/lib/openstack/nova-interface-attachment";
 import { waitForInterfaceDetach } from "@/lib/openstack/nova-interface-detach";
+import {
+  couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaInterfaceAttachmentMessage,
+} from "@/lib/openstack/nova-mutation-outcome";
 
 export const columns: ColumnDef<Port>[] = [
   {
@@ -144,6 +149,7 @@ interface InterfacesProps {
   regionId?: string;
   serverId: string;
   serverName: string;
+  showTable: boolean;
 }
 
 type InterfaceDialog = "attach" | "detach" | "security-groups" | null;
@@ -156,9 +162,16 @@ export function Interfaces({
   regionId,
   serverId,
   serverName,
+  showTable,
 }: InterfacesProps) {
   const queryClient = useQueryClient();
   const recordInterfaceChange = useInstanceInterfaceOperation();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const attachTitleRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
+  const inFlight = useRef(false);
   const [dialog, setDialog] = useState<InterfaceDialog>(null);
   const [targets, setTargets] = useState<Port[]>([]);
   const [attachMode, setAttachMode] = useState<"network" | "port">("network");
@@ -167,12 +180,20 @@ export function Interfaces({
   const [fixedIp, setFixedIp] = useState("");
   const [securityGroupIds, setSecurityGroupIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmedAttach, setUnconfirmedAttach] = useState(false);
   const [unconfirmedDetaches, setUnconfirmedDetaches] = useState<string[]>([]);
   const [pending, startTransition] = useTransition();
+  useEffect(() => {
+    if (dialog === "attach" && unconfirmedAttach && !pending) {
+      attachTitleRef.current?.focus({ preventScroll: true });
+    }
+  }, [dialog, pending, unconfirmedAttach]);
+
   const portsQuery = useQuery({
     ...instanceNetworkCatalogQueryOptions(regionId, projectId, "ports"),
     enabled:
       dialog === "attach" &&
+      !unconfirmedAttach &&
       attachMode === "port" &&
       Boolean(regionId && projectId),
   });
@@ -180,6 +201,7 @@ export function Interfaces({
     ...instanceNetworkCatalogQueryOptions(regionId, projectId, "networks"),
     enabled:
       dialog === "attach" &&
+      !unconfirmedAttach &&
       attachMode === "network" &&
       Boolean(regionId && projectId),
   });
@@ -200,6 +222,7 @@ export function Interfaces({
     ...networkSubnetsQueryOptions(regionId, projectId, networkId),
     enabled:
       dialog === "attach" &&
+      !unconfirmedAttach &&
       attachMode === "network" &&
       Boolean(regionId && projectId && selectedNetwork?.subnets.length),
   });
@@ -244,11 +267,12 @@ export function Interfaces({
     [projectId, groupsQuery.data, groupsQuery.isSuccess],
   );
   const currentTarget = networkPorts.find((port) => port.id === targets[0]?.id);
+  const selectedPort = attachablePorts.find(({ id }) => id === portId);
   const canAttachPort =
     canModify &&
     portsQuery.isSuccess &&
     !portsQuery.isFetching &&
-    attachablePorts.some(({ id }) => id === portId);
+    Boolean(selectedPort);
   const requestedIp = fixedIp.trim();
   const fixedIpError =
     requestedIp && !interfaceFixedIpSchema.safeParse(requestedIp).success
@@ -260,7 +284,17 @@ export function Interfaces({
     !networksQuery.isFetching &&
     Boolean(selectedNetwork) &&
     !fixedIpError;
-  const canAttach = attachMode === "network" ? canAttachNetwork : canAttachPort;
+  const canAttach =
+    !unconfirmedAttach &&
+    (attachMode === "network" ? canAttachNetwork : canAttachPort);
+  const canDetach =
+    canModify &&
+    targets.length > 0 &&
+    targets.every(
+      ({ id }) =>
+        !unconfirmedDetaches.includes(id) &&
+        networkPorts.some((port) => port.id === id),
+    );
   const canSavePortPolicy =
     canModify &&
     groupsQuery.isSuccess &&
@@ -275,8 +309,7 @@ export function Interfaces({
     );
   }, [securityGroupIds, targets]);
 
-  const close = () => {
-    if (pending) return;
+  const resetDialog = () => {
     setDialog(null);
     setTargets([]);
     setPortId("");
@@ -285,6 +318,9 @@ export function Interfaces({
     setAttachMode("network");
     setSecurityGroupIds([]);
     setError(null);
+  };
+  const close = () => {
+    if (!pending && !inFlight.current) resetDialog();
   };
 
   const refresh = async (changedPortIds: string[]) => {
@@ -320,9 +356,13 @@ export function Interfaces({
     }
   };
 
-  const openSecurityGroups = (ports: Port[]) => {
+  const openSecurityGroups = (
+    ports: Port[],
+    trigger: HTMLButtonElement | null,
+  ) => {
     const port = ports[0];
     if (!port) return;
+    triggerRef.current = trigger;
     setTargets([port]);
     setSecurityGroupIds(port.security_groups);
     setError(null);
@@ -335,18 +375,23 @@ export function Interfaces({
       icon: ShieldCheck,
       onClick: openSecurityGroups,
       isDisabled: (rows) =>
-        !canModify || rows.length !== 1 || !rows[0]?.port_security_enabled,
+        pending ||
+        !canModify ||
+        rows.length !== 1 ||
+        !rows[0]?.port_security_enabled,
     },
     {
       label: "Detach interfaces",
       icon: Link2Off,
       variant: "destructive",
-      onClick: (rows) => {
+      onClick: (rows, trigger) => {
+        triggerRef.current = trigger;
         setTargets(rows);
         setError(null);
         setDialog("detach");
       },
       isDisabled: (rows) =>
+        pending ||
         !canModify ||
         rows.length === 0 ||
         rows.some(({ id }) => unconfirmedDetaches.includes(id)),
@@ -355,123 +400,191 @@ export function Interfaces({
 
   const submitAttach = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId || !canAttach) return;
+    if (pending || inFlight.current || !projectId || !regionId || !canAttach)
+      return;
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
       const scope = { projectId, regionId };
-      const result =
-        attachMode === "network"
-          ? await attachNetworkInterfaceAction(scope, {
-              networkId,
-              serverId,
-              fixedIp: requestedIp || undefined,
-            })
-          : await attachPortAction(scope, { portId, serverId });
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
+      try {
+        const result = await (
+          attachMode === "network"
+            ? attachNetworkInterfaceAction(scope, {
+                networkId,
+                serverId,
+                fixedIp: requestedIp || undefined,
+              })
+            : attachPortAction(scope, { portId, serverId })
+        ).catch(() => undefined);
+        if (
+          !result ||
+          (!result.ok && couldBeUnconfirmedNovaWrite(result.error))
+        ) {
+          setUnconfirmedAttach(true);
+          await refresh(portId && attachMode === "port" ? [portId] : []);
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error.message);
+          await (
+            attachMode === "network" ? networksQuery : portsQuery
+          ).refetch();
+          return;
+        }
+        setUnconfirmedDetaches((current) =>
+          current.filter((id) => id !== result.data.port_id),
+        );
+        recordInterfaceChange(
+          "attach",
+          serverId,
+          [{ portId: result.data.port_id, result }],
+          selectedPort?.name ||
+            result.data.fixed_ips?.[0]?.ip_address ||
+            serverName,
+        );
+        await refresh([result.data.port_id]);
+        resetDialog();
+      } finally {
+        inFlight.current = false;
       }
-      setUnconfirmedDetaches((current) =>
-        current.filter((id) => id !== result.data.port_id),
-      );
-      recordInterfaceChange(
-        "attach", serverId, [{ portId: result.data.port_id, result }],
-        attachablePorts.find(({ id }) => id === result.data.port_id)?.name ||
-          result.data.fixed_ips?.[0]?.ip_address || serverName,
-      );
-      await refresh([result.data.port_id]);
-      close();
     });
   };
 
   const submitSecurityGroups = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const port = currentTarget;
-    if (!projectId || !regionId || !port || !canSavePortPolicy) return;
+    if (
+      pending ||
+      inFlight.current ||
+      !projectId ||
+      !regionId ||
+      !port ||
+      !canSavePortPolicy ||
+      !securityGroupSelectionChanged
+    )
+      return;
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
-      const result = await updatePortAction({ projectId, regionId }, port.id, {
-        name: port.name,
-        description: port.description,
-        adminStateUp: port.admin_state_up,
-        portSecurityEnabled: port.port_security_enabled,
-        securityGroupIds,
-      });
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
+      try {
+        const result = await updatePortAction(
+          { projectId, regionId },
+          port.id,
+          {
+            name: port.name,
+            description: port.description,
+            adminStateUp: port.admin_state_up,
+            portSecurityEnabled: port.port_security_enabled,
+            securityGroupIds,
+          },
+        );
+        if (!result.ok) {
+          setError(result.error.message);
+          return;
+        }
+        await refresh([port.id]);
+        resetDialog();
+      } finally {
+        inFlight.current = false;
       }
-      await refresh([port.id]);
-      close();
     });
   };
 
   const confirmDetach = () => {
-    if (
-      !projectId ||
-      !regionId ||
-      !canModify ||
-      !targets.length ||
-      !targets.every(({ id }) => networkPorts.some((port) => port.id === id))
-    )
+    if (pending || inFlight.current || !projectId || !regionId || !canDetach)
       return;
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
       const receipts: AcceptedInterfaceChange[] = [];
-      let failed: string | null = null;
-      for (const port of targets) {
-        const result = await detachPortAction(
-          { projectId, regionId },
-          { portId: port.id, serverId },
-        );
-        if (!result.ok) {
-          failed = `${port.name || port.id}: ${result.error.message}`;
-          break;
+      const noRetry = new Set<string>();
+      const awaitingRemoval: string[] = [];
+      let failed: string | undefined;
+      try {
+        for (const port of targets) {
+          const result = await detachPortAction(
+            { projectId, regionId },
+            { portId: port.id, serverId },
+          ).catch(() => undefined);
+          if (!result || !result.ok) {
+            const error = result?.error;
+            if (!error || couldBeUnconfirmedNovaWrite(error)) {
+              awaitingRemoval.push(port.id);
+              noRetry.add(port.id);
+              failed = `${port.name || port.id}: Nova did not confirm the detach request. Check the instance interfaces before submitting it again.`;
+            } else {
+              const canRetry =
+                error.retryable &&
+                (error.requestAttempted === false ||
+                  error.status === 409 ||
+                  error.status === 412 ||
+                  error.status === 429);
+              if (!canRetry) noRetry.add(port.id);
+              failed = `${port.name || port.id}: ${error.message}`;
+            }
+            break;
+          }
+          noRetry.add(port.id);
+          receipts.push({ portId: port.id, result });
         }
-        receipts.push({ portId: port.id, result });
-      }
-      const accepted = receipts.map(({ portId }) => portId);
-      if (accepted.length > 0) {
-        const single = accepted.length === 1 ? targets[0] : undefined;
-        const name = single?.name || single?.fixed_ips[0]?.ip_address || serverName;
-        recordInterfaceChange("detach", serverId, receipts, name);
-        const options = serverInterfacesQueryOptions(
-          regionId,
-          projectId,
-          serverId,
-        );
-        const confirmed = await waitForInterfaceDetach(accepted, () =>
-          queryClient.fetchQuery({ ...options, retry: false, staleTime: 0 }),
-        );
-        if (!confirmed) {
+        const accepted = receipts.map(({ portId }) => portId);
+        if (accepted.length > 0) {
+          const single =
+            accepted.length === 1
+              ? targets.find(({ id }) => id === accepted[0])
+              : undefined;
+          const name =
+            single?.name || single?.fixed_ips[0]?.ip_address || serverName;
+          recordInterfaceChange("detach", serverId, receipts, name);
+          const options = serverInterfacesQueryOptions(
+            regionId,
+            projectId,
+            serverId,
+          );
+          const confirmed = await waitForInterfaceDetach(accepted, () =>
+            queryClient.fetchQuery({ ...options, retry: false, staleTime: 0 }),
+          );
+          if (!confirmed) awaitingRemoval.push(...accepted);
+        }
+        if (accepted.length || awaitingRemoval.length)
+          triggerRef.current = null;
+        if (awaitingRemoval.length) {
           setUnconfirmedDetaches((current) => [
-            ...new Set([...current, ...accepted]),
+            ...new Set([...current, ...awaitingRemoval]),
           ]);
         }
-      }
-      await refresh(accepted.length ? accepted : targets.map(({ id }) => id));
-      if (failed) {
-        setTargets((current) =>
-          current.filter(({ id }) => !accepted.includes(id)),
-        );
-        setError(
-          accepted.length ? `${accepted.length} accepted. ${failed}` : failed,
-        );
-      } else {
-        close();
+        if (failed) {
+          setTargets((current) => current.filter(({ id }) => !noRetry.has(id)));
+          setError(
+            accepted.length ? `${accepted.length} accepted. ${failed}` : failed,
+          );
+        }
+        await refresh([...new Set([...accepted, ...awaitingRemoval])]);
+        if (!failed) resetDialog();
+      } finally {
+        inFlight.current = false;
       }
     });
   };
 
   return (
-    <div className="space-y-3 p-3">
+    <section aria-labelledby="instance-interfaces-heading" className="space-y-3 p-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <h2 className="text-sm font-semibold">Instance interfaces</h2>
+        <h2
+          id="instance-interfaces-heading"
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-sm font-semibold"
+        >
+          Instance interfaces
+        </h2>
         <Button
           type="button"
           className="self-start"
-          disabled={!canModify}
-          onClick={() => {
+          aria-haspopup="dialog"
+          disabled={pending || !canModify}
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
             setError(null);
             setPortId("");
             setDialog("attach");
@@ -487,8 +600,7 @@ export function Interfaces({
         networkPorts.some((port) => port.id === id),
       ) ? (
         <MutationAlert variant="warning">
-          Nova accepted the detach request, but the interface list has not yet
-          confirmed removal.
+          Nova has not confirmed removal of some interfaces.
           <div className="mt-2">
             <Button
               type="button"
@@ -506,187 +618,235 @@ export function Interfaces({
         </MutationAlert>
       ) : null}
 
-      <DataTable
-        columns={columns}
-        data={networkPorts}
-        emptyIcon={Network}
-        resourceName="instance interface"
-        rowActions={rowActions}
-        getRowId={(port) => port.id}
-        refetch={() => void refresh(networkPorts.map(({ id }) => id))}
-      />
+      {showTable ? (
+        <DataTable
+          columns={columns}
+          data={networkPorts}
+          emptyIcon={Network}
+          resourceName="instance interface"
+          rowActions={rowActions}
+          getRowId={(port) => port.id}
+          refetch={() => void refresh(networkPorts.map(({ id }) => id))}
+        />
+      ) : null}
 
       <Dialog
         open={dialog === "attach"}
         onOpenChange={(open) => !open && close()}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-x-hidden overflow-y-auto">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <form className="min-w-0 space-y-5" onSubmit={submitAttach}>
             <DialogHeader>
-              <DialogTitle>Attach interface</DialogTitle>
+              <DialogTitle ref={attachTitleRef} tabIndex={-1}>
+                {unconfirmedAttach
+                  ? "Attachment request unconfirmed"
+                  : "Attach interface"}
+              </DialogTitle>
               <DialogDescription>
-                Connect this instance to a network using a new or existing port.
+                {unconfirmedAttach
+                  ? serverName
+                  : "Connect this instance to a network using a new or existing port."}
               </DialogDescription>
             </DialogHeader>
-            <Tabs
-              value={attachMode}
-              onValueChange={(value) => {
-                setAttachMode(value === "port" ? "port" : "network");
-                setError(null);
-              }}
-            >
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="network" disabled={pending}>
-                  New port
-                </TabsTrigger>
-                <TabsTrigger value="port" disabled={pending}>
-                  Existing port
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="network" className="space-y-4 pt-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="instance-attach-network">Network</Label>
+            {unconfirmedAttach ? (
+              <MutationAlert variant="warning">
+                {unconfirmedNovaInterfaceAttachmentMessage}
+              </MutationAlert>
+            ) : (
+              <Tabs
+                value={attachMode}
+                onValueChange={(value) => {
+                  setAttachMode(value === "port" ? "port" : "network");
+                  setError(null);
+                }}
+              >
+                <TabsList className="grid w-full grid-cols-2">
+                  <TabsTrigger value="network" disabled={pending}>
+                    New port
+                  </TabsTrigger>
+                  <TabsTrigger value="port" disabled={pending}>
+                    Existing port
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="network" className="space-y-4 pt-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="instance-attach-network">Network</Label>
+                    <Select
+                      value={selectedNetwork?.id ?? ""}
+                      onValueChange={(value) => {
+                        setNetworkId(value);
+                        setFixedIp("");
+                        setError(null);
+                      }}
+                      disabled={
+                        pending ||
+                        !networksQuery.isSuccess ||
+                        networksQuery.isFetching ||
+                        !canModify
+                      }
+                    >
+                      <SelectTrigger
+                        id="instance-attach-network"
+                        className="w-full min-w-0"
+                      >
+                        <SelectValue placeholder="Choose a network" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {attachableNetworks.map((network) => (
+                          <SelectItem key={network.id} value={network.id}>
+                            {network.name || "Unnamed network"} ·{" "}
+                            {network.id.slice(0, 8)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {networksQuery.isError ? (
+                      <MutationAlert>
+                        <p>Networks unavailable.</p>
+                        <Button
+                          type="button"
+                          className="mt-2"
+                          size="sm"
+                          variant="outline"
+                          loading={networksQuery.isFetching}
+                          onClick={() => void networksQuery.refetch()}
+                        >
+                          <RefreshCw />
+                          Retry networks
+                        </Button>
+                      </MutationAlert>
+                    ) : networksQuery.isPending ? (
+                      <p
+                        role="status"
+                        className="text-sm text-muted-foreground"
+                      >
+                        Loading networks...
+                      </p>
+                    ) : networkId && !selectedNetwork ? (
+                      <MutationAlert variant="warning">
+                        The selected network is no longer available. Choose
+                        another network.
+                      </MutationAlert>
+                    ) : attachableNetworks.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        No eligible networks.
+                      </p>
+                    ) : null}
+                  </div>
+                  {selectedNetwork ? (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="instance-attach-fixed-ip">
+                        Fixed IP (optional)
+                      </Label>
+                      <Input
+                        id="instance-attach-fixed-ip"
+                        value={fixedIp}
+                        placeholder="Automatic allocation"
+                        maxLength={45}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={pending}
+                        aria-invalid={Boolean(fixedIpError)}
+                        aria-describedby={
+                          fixedIpError || subnetCidrs.length
+                            ? "instance-attach-fixed-ip-hint"
+                            : undefined
+                        }
+                        onChange={(event) => {
+                          setFixedIp(event.target.value);
+                          setError(null);
+                        }}
+                      />
+                      {fixedIpError || subnetCidrs.length ? (
+                        <p
+                          id="instance-attach-fixed-ip-hint"
+                          className={
+                            fixedIpError
+                              ? "text-sm text-destructive"
+                              : "text-sm text-muted-foreground break-words"
+                          }
+                        >
+                          {fixedIpError ??
+                            `Network subnets: ${subnetCidrs.join(", ")}`}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </TabsContent>
+                <TabsContent value="port" className="space-y-1.5 pt-2">
+                  <Label htmlFor="instance-port">Port</Label>
                   <Select
-                    value={networkId}
+                    value={selectedPort?.id ?? ""}
                     onValueChange={(value) => {
-                      setNetworkId(value);
-                      setFixedIp("");
+                      setPortId(value);
                       setError(null);
                     }}
-                    disabled={pending || !networksQuery.isSuccess || !canModify}
+                    disabled={
+                      pending ||
+                      !portsQuery.isSuccess ||
+                      portsQuery.isFetching ||
+                      !canModify
+                    }
                   >
                     <SelectTrigger
-                      id="instance-attach-network"
+                      id="instance-port"
                       className="w-full min-w-0"
                     >
-                      <SelectValue placeholder="Choose a network" />
+                      <SelectValue placeholder="Choose an available port" />
                     </SelectTrigger>
                     <SelectContent>
-                      {attachableNetworks.map((network) => (
-                        <SelectItem key={network.id} value={network.id}>
-                          {network.name || "Unnamed network"} ·{" "}
-                          {network.id.slice(0, 8)}
+                      {attachablePorts.map((port) => (
+                        <SelectItem key={port.id} value={port.id}>
+                          {port.name || port.id} ·{" "}
+                          {networkNames.get(port.network_id) || port.network_id}{" "}
+                          ·{" "}
+                          {port.fixed_ips
+                            .map(({ ip_address }) => ip_address)
+                            .join(", ") || "IP pending"}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                  {networksQuery.isError ? (
+                  {portsQuery.isError ? (
                     <MutationAlert>
-                      <p>Networks unavailable.</p>
+                      <p>Unbound ports unavailable.</p>
                       <Button
                         type="button"
                         className="mt-2"
                         size="sm"
                         variant="outline"
-                        loading={networksQuery.isFetching}
-                        onClick={() => void networksQuery.refetch()}
+                        loading={portsQuery.isFetching}
+                        onClick={() => void portsQuery.refetch()}
                       >
                         <RefreshCw />
-                        Retry networks
+                        Retry ports
                       </Button>
                     </MutationAlert>
-                  ) : networksQuery.isPending ? (
+                  ) : portsQuery.isPending ? (
                     <p role="status" className="text-sm text-muted-foreground">
-                      Loading networks...
+                      Loading ports...
                     </p>
-                  ) : attachableNetworks.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      No eligible networks.
+                  ) : portId && !selectedPort ? (
+                    <MutationAlert variant="warning">
+                      The selected port is no longer available. Choose another
+                      port.
+                    </MutationAlert>
+                  ) : attachablePorts.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No unbound project ports are available.{" "}
+                      <ResourceLink href="/networking/ports">
+                        Create a port in Networking
+                      </ResourceLink>
+                      , then return to attach it.
                     </p>
                   ) : null}
-                </div>
-                {selectedNetwork ? (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="instance-attach-fixed-ip">
-                      Fixed IP (optional)
-                    </Label>
-                    <Input
-                      id="instance-attach-fixed-ip"
-                      value={fixedIp}
-                      placeholder="Automatic allocation"
-                      maxLength={45}
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={pending}
-                      aria-invalid={Boolean(fixedIpError)}
-                      aria-describedby={
-                        fixedIpError || subnetCidrs.length
-                          ? "instance-attach-fixed-ip-hint"
-                          : undefined
-                      }
-                      onChange={(event) => {
-                        setFixedIp(event.target.value);
-                        setError(null);
-                      }}
-                    />
-                    {fixedIpError || subnetCidrs.length ? (
-                      <p
-                        id="instance-attach-fixed-ip-hint"
-                        className={
-                          fixedIpError
-                            ? "text-sm text-destructive"
-                            : "text-sm text-muted-foreground break-words"
-                        }
-                      >
-                        {fixedIpError ??
-                          `Network subnets: ${subnetCidrs.join(", ")}`}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </TabsContent>
-              <TabsContent value="port" className="space-y-1.5 pt-2">
-                <Label htmlFor="instance-port">Port</Label>
-                <Select
-                  value={portId}
-                  onValueChange={setPortId}
-                  disabled={pending || !portsQuery.isSuccess || !canModify}
-                >
-                  <SelectTrigger id="instance-port" className="w-full min-w-0">
-                    <SelectValue placeholder="Choose an available port" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {attachablePorts.map((port) => (
-                      <SelectItem key={port.id} value={port.id}>
-                        {port.name || port.id} ·{" "}
-                        {networkNames.get(port.network_id) || port.network_id} ·{" "}
-                        {port.fixed_ips
-                          .map(({ ip_address }) => ip_address)
-                          .join(", ") || "IP pending"}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {portsQuery.isError ? (
-                  <MutationAlert>
-                    <p>Unbound ports unavailable.</p>
-                    <Button
-                      type="button"
-                      className="mt-2"
-                      size="sm"
-                      variant="outline"
-                      loading={portsQuery.isFetching}
-                      onClick={() => void portsQuery.refetch()}
-                    >
-                      <RefreshCw />
-                      Retry ports
-                    </Button>
-                  </MutationAlert>
-                ) : portsQuery.isPending ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    Loading ports...
-                  </p>
-                ) : attachablePorts.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    No unbound project ports are available.{" "}
-                    <ResourceLink href="/networking/ports">
-                      Create a port in Networking
-                    </ResourceLink>
-                    , then return to attach it.
-                  </p>
-                ) : null}
-              </TabsContent>
-            </Tabs>
+                </TabsContent>
+              </Tabs>
+            )}
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button
@@ -695,15 +855,17 @@ export function Interfaces({
                 onClick={close}
                 disabled={pending}
               >
-                Cancel
+                {unconfirmedAttach ? "Done" : "Cancel"}
               </Button>
-              <Button
-                type="submit"
-                disabled={pending || !canAttach}
-                loading={pending}
-              >
-                {pending ? "Attaching" : "Attach interface"}
-              </Button>
+              {!unconfirmedAttach ? (
+                <Button
+                  type="submit"
+                  disabled={pending || !canAttach}
+                  loading={pending}
+                >
+                  {pending ? "Attaching" : "Attach interface"}
+                </Button>
+              ) : null}
             </DialogFooter>
           </form>
         </DialogContent>
@@ -713,7 +875,11 @@ export function Interfaces({
         open={dialog === "security-groups"}
         onOpenChange={(open) => !open && close()}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-x-hidden overflow-y-auto">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-2xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <form className="min-w-0 space-y-5" onSubmit={submitSecurityGroups}>
             <DialogHeader>
               <DialogTitle>Manage port security groups</DialogTitle>
@@ -804,18 +970,28 @@ export function Interfaces({
         confirmLabel="Detach interfaces"
         pendingLabel="Detaching"
         pending={pending}
-        error={error}
+        error={
+          error ??
+          (targets.length && !canDetach && canModify
+            ? "One or more selected interfaces are no longer available. Close this dialog and select the remaining interfaces."
+            : null)
+        }
         variant="destructive"
+        confirmDisabled={!canDetach}
+        cancelLabel={targets.length ? "Cancel" : "Done"}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={confirmDetach}
       >
-        <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-          {targets.map((port) => (
-            <div key={port.id} className="truncate py-1">
-              {port.name || port.id}
-            </div>
-          ))}
-        </div>
+        {targets.length ? (
+          <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
+            {targets.map((port) => (
+              <div key={port.id} className="truncate py-1">
+                {port.name || port.id}
+              </div>
+            ))}
+          </div>
+        ) : null}
       </MutationConfirmationDialog>
-    </div>
+    </section>
   );
 }
