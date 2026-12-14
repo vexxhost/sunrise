@@ -904,6 +904,24 @@ describe("Nova mutation actions", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
+  it("keeps catalog discovery retryable when it fails before the rebuild write", async () => {
+    const failure = {
+      ok: false,
+      error: {
+        code: "service-error",
+        message: "Cloud service discovery is temporarily unavailable.",
+        retryable: true,
+        requestAttempted: false,
+      },
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+    await expect(
+      rebuildServerAction(scope, serverId, { imageRef: imageId }),
+    ).resolves.toEqual(failure);
+    expect(mocks.rebuildTarget).toHaveBeenCalledTimes(1);
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
   it("does not submit a write for a stale selection or forbidden Glance read", async () => {
     mocks.getGlanceImageChoice
       .mockResolvedValueOnce(null)

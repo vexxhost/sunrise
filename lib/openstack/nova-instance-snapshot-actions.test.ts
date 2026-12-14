@@ -357,6 +357,23 @@ describe("createInstanceSnapshotAction", () => {
       },
     });
   });
+
+  it("keeps catalog discovery retryable before a boot-volume snapshot write", async () => {
+    verifiedVolumeSource();
+    const failure = {
+      ok: false,
+      error: {
+        code: "service-error",
+        message: "Cloud service discovery is temporarily unavailable.",
+        retryable: true,
+        requestAttempted: false,
+      },
+    };
+    mocks.mutate.mockResolvedValueOnce(failure);
+    await expect(
+      createInstanceSnapshotAction(scope, serverId, "Snapshot"),
+    ).resolves.toEqual(failure);
+  });
 });
 
 describe("getInstanceSnapshotStatusAction", () => {
