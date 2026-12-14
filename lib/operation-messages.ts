@@ -244,7 +244,8 @@ export type OperationRequest = {
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
-  | { kind: "s3-bucket-create" | "s3-bucket-delete" | "glance-image-upload" }
+  | { kind: "s3-bucket-create" | "glance-image-upload" }
+  | { kind: "s3-bucket-delete"; unconfirmed?: true }
   | { kind: "glance-image-delete"; imageIds: string[] }
   | { kind: "s3-upload"; mode: "direct" | "proxy"; prefix: string }
 );
@@ -258,6 +259,8 @@ export type OperationMessage = OperationRequest & {
   dismissed?: boolean;
   deletedResources?: DeletionResourceKind[];
   bucketDeletedBy?: string;
+  bucketRemovalUnconfirmedBy?: string;
+  bucketRemovalCheckStopped?: true;
   permanentlyDeleted?: true;
   failure?: OperationFailure;
 };
@@ -267,6 +270,7 @@ export type ObservedOperationMessage = Exclude<
 >;
 export type OperationRegistrationOptions = {
   bucketLinksBeforeDelete?: ReadonlySet<string>;
+  verifiedBucketRemovalKey?: string;
 };
 export type BatchOperationMessage = Extract<OperationMessage, { kind: BatchOperationKind }>;
 export type BatchOperationObservation = Omit<VolumeDeleteBatchTarget, "outcome"> & {
@@ -350,6 +354,7 @@ export function createOperationMessage(
   occurrence: number | string,
 ): OperationMessage {
   const complete = !isObservedOperation(request);
+  const unconfirmed = request.kind === "s3-bucket-delete" && request.unconfirmed;
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
     request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "share-recycle-change" || request.kind === "load-balancer-delete" ||
@@ -364,7 +369,7 @@ export function createOperationMessage(
     requestId,
     acceptedAt,
     ...(complete ? { completedAt: acceptedAt } : {}),
-    state: complete ? "succeeded" : "pending",
+    state: unconfirmed ? "unverified" : complete ? "succeeded" : "pending",
     unread: complete,
   };
 }
@@ -719,17 +724,27 @@ export function reconcileDeletionHistory(messages: OperationMessage[]) {
 export function addOperationMessage(
   messages: OperationMessage[],
   message: OperationMessage,
-  { bucketLinksBeforeDelete }: OperationRegistrationOptions = {},
+  { bucketLinksBeforeDelete, verifiedBucketRemovalKey }: OperationRegistrationOptions = {},
 ) {
   if (messages.some(({ key }) => key === message.key)) return messages;
-  if (message.kind === "s3-bucket-delete" && message.state === "succeeded" && bucketLinksBeforeDelete?.size) {
-    // Bucket names can be reused. Tag only exact prior entries captured before DeleteBucket.
-    const history = messages.map((entry): OperationMessage =>
-      (entry.kind === "s3-bucket-create" || entry.kind === "s3-upload") && !entry.bucketDeletedBy &&
-        entry.state === "succeeded" && bucketLinksBeforeDelete.has(entry.key) &&
-        entry.resourceId === message.resourceId && operationScopeKey(entry.scope) === operationScopeKey(message.scope)
-        ? { ...entry, bucketDeletedBy: message.key }
-        : entry);
+  if (message.kind === "s3-bucket-delete" && (message.state === "succeeded" || message.state === "unverified")) {
+    const sameBucket = (entry: OperationMessage) =>
+      entry.resourceId === message.resourceId && operationScopeKey(entry.scope) === operationScopeKey(message.scope);
+    const verifiedReceipt = message.state === "succeeded" && verifiedBucketRemovalKey
+      ? messages.find((entry) => entry.key === verifiedBucketRemovalKey &&
+          entry.kind === "s3-bucket-delete" && entry.state === "unverified" && sameBucket(entry))
+      : undefined;
+    // Bucket names can be reused. Retire only links captured before this write.
+    const history = messages.filter((entry) => entry !== verifiedReceipt).map((entry): OperationMessage => {
+      if ((entry.kind !== "s3-bucket-create" && entry.kind !== "s3-upload") ||
+          entry.bucketDeletedBy || entry.state !== "succeeded" || !sameBucket(entry)) return entry;
+      if (verifiedReceipt
+        ? entry.bucketRemovalUnconfirmedBy !== verifiedReceipt.key
+        : entry.bucketRemovalUnconfirmedBy || !bucketLinksBeforeDelete?.has(entry.key)) return entry;
+      return message.state === "succeeded"
+        ? { ...entry, bucketDeletedBy: message.key, bucketRemovalUnconfirmedBy: undefined }
+        : { ...entry, bucketRemovalUnconfirmedBy: message.key };
+    });
     return limitCompletedMessages([message, ...history]);
   }
   if ((message.kind === "dns-recordset-delete" || message.kind === "barbican-order-delete") && message.state === "succeeded") {
@@ -754,6 +769,22 @@ export function addOperationMessage(
           : entry)
     : messages;
   return limitCompletedMessages(reconcileDeletionHistory([message, ...history]));
+}
+
+export function stopBucketRemovalCheck(
+  messages: OperationMessage[],
+  scopeKey: string | null,
+  key: string,
+) {
+  const index = messages.findIndex((entry) =>
+    entry.kind === "s3-bucket-delete" &&
+    entry.state === "unverified" &&
+    entry.key === key &&
+    operationScopeKey(entry.scope) === scopeKey &&
+    !entry.bucketRemovalCheckStopped,
+  );
+  if (index < 0) return messages;
+  return messages.with(index, { ...messages[index], bucketRemovalCheckStopped: true });
 }
 
 function limitCompletedMessages(messages: OperationMessage[]) {
@@ -891,6 +922,12 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       deletedResource: { key: message.bucketDeletedBy, label: "Bucket removed" },
     };
   }
+  if ((message.kind === "s3-bucket-create" || message.kind === "s3-upload") && message.bucketRemovalUnconfirmedBy) {
+    return {
+      ...details, href: "/object-storage/buckets", actionLabel: "View buckets",
+      deletedResource: { key: message.bucketRemovalUnconfirmedBy, label: "Bucket deletion unconfirmed" },
+    };
+  }
   if (!message.deletedResources?.length) return details;
   // Match the link itself: some receipts can link to an independently surviving resource.
   const target = potentialDeletionLinks(message).find((target) => {
@@ -951,7 +988,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
   const { kind, resourceId, state } = message;
   if (kind === "s3-bucket-delete") {
     return {
-      title: "Bucket deleted",
+      title: state === "succeeded" ? "Bucket deleted" : "Bucket deletion unconfirmed",
       serviceName: notificationServiceNames["object-storage"],
       href: "/object-storage/buckets",
       actionLabel: "View buckets",

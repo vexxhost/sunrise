@@ -11,6 +11,8 @@ import {
   GetBucketLocationCommand,
   GetBucketPolicyCommand,
   GetBucketVersioningCommand,
+  HeadBucketCommand,
+  ListBucketsCommand,
   PutBucketCorsCommand,
   PutBucketLifecycleConfigurationCommand,
   PutBucketPolicyCommand,
@@ -78,7 +80,7 @@ export type BucketSettingsResult =
 
 export type BucketSettingsSection = Exclude<keyof BucketSettingsSnapshot, 'location'>;
 
-type PreparedMutation =
+type PreparedBucketRequest =
   | { ok: true; client: S3Client; scope: MutationScope }
   | { ok: false; result: MutationFailure };
 
@@ -321,9 +323,10 @@ export async function getBucketSetting<K extends BucketSettingsSection>(
   }
 }
 
-async function prepareMutation(
+async function prepareBucketRequest(
   expectedScope: MutationScope,
-): Promise<PreparedMutation> {
+  mode: 'write' | 'read' = 'write',
+): Promise<PreparedBucketRequest> {
   const guarded = await guardMutationContext(expectedScope, {
     requireProjectToken: false,
   });
@@ -333,7 +336,10 @@ async function prepareMutation(
     return {
       ok: true,
       // An uncertain response needs readback, not a second write from the SDK.
-      client: await getS3Client({ allowCredentialRefresh: true, maxAttempts: 1 }),
+      client: await getS3Client({
+        allowCredentialRefresh: true,
+        ...(mode === 'write' ? { maxAttempts: 1 } : {}),
+      }),
       scope: guarded.context.scope,
     };
   } catch (error) {
@@ -409,7 +415,7 @@ export async function createBucket(
   expectedScope: MutationScope,
   bucket: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   const normalizedBucket = bucket.trim();
@@ -458,9 +464,6 @@ export async function deleteBucket(
   expectedScope: MutationScope,
   bucket: string,
 ): Promise<MutationResult<{ bucket: string; confirmedRemoval?: true }>> {
-  const prepared = await prepareMutation(expectedScope);
-  if (!prepared.ok) return prepared.result;
-
   const normalizedBucket = bucket.trim();
   if (!normalizedBucket) {
     return mutationFailure(
@@ -469,9 +472,11 @@ export async function deleteBucket(
         message: 'Missing bucket name.',
         retryable: false,
       },
-      prepared.scope,
+      expectedScope,
     );
   }
+  const prepared = await prepareBucketRequest(expectedScope);
+  if (!prepared.ok) return prepared.result;
 
   let confirmedRemoval = false;
   let requestId: string | undefined;
@@ -492,6 +497,8 @@ export async function deleteBucket(
       ),
       prepared.scope,
     );
+  } finally {
+    prepared.client.destroy();
   }
 
   revalidateBuckets();
@@ -525,6 +532,77 @@ export async function deleteBucket(
   });
 }
 
+export async function checkBucketDeletion(
+  expectedScope: MutationScope,
+  name: string,
+): Promise<MutationResult<'present' | 'absent'>> {
+  const bucket = name.trim();
+  if (!bucket) {
+    return mutationFailure({
+      code: 'validation-failed',
+      message: 'Missing bucket name.',
+      retryable: false,
+    }, expectedScope);
+  }
+  const prepared = await prepareBucketRequest(expectedScope, 'read');
+  if (!prepared.ok) return prepared.result;
+  const { client, scope } = prepared;
+  const present = () => mutationSuccess({
+    data: 'present' as const,
+    message: 'A bucket with this name is still present. Deletion is unconfirmed.',
+    scope,
+  });
+  const unverified = () => mutationFailure({
+    code: 'invalid-response',
+    message: 'Object Storage did not return a complete, verifiable bucket listing.',
+    retryable: true,
+  }, scope);
+  try {
+    try {
+      await client.send(new HeadBucketCommand({ Bucket: bucket }));
+      return present();
+    } catch (error) {
+      if (errorStatus(error) !== 404) {
+        return mutationFailure(s3MutationError(error, 'check this bucket'), scope);
+      }
+    }
+
+    // HEAD can hide an inaccessible bucket. Require a complete owner listing
+    // with no exact name match before treating a 404 as absence.
+    const seenTokens = new Set<string>();
+    let token: string | undefined;
+    let owner: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const listing = await client.send(new ListBucketsCommand(
+        token ? { ContinuationToken: token } : {},
+      ));
+      const currentOwner = listing.Owner?.ID?.trim();
+      const buckets = listing.Buckets ?? [];
+      if (!currentOwner || listing.Prefix || (owner && owner !== currentOwner) ||
+          buckets.some(({ Name }) => !Name?.trim())) {
+        return unverified();
+      }
+      if (buckets.some(({ Name }) => Name === bucket)) return present();
+      token = listing.ContinuationToken;
+      if (!token) {
+        return mutationSuccess({
+          data: 'absent',
+          message: 'Bucket removal confirmed.',
+          scope,
+        });
+      }
+      if (seenTokens.has(token)) return unverified();
+      seenTokens.add(token);
+      owner = currentOwner;
+    }
+    return unverified();
+  } catch (error) {
+    return mutationFailure(s3MutationError(error, 'list buckets to verify deletion'), scope);
+  } finally {
+    client.destroy();
+  }
+}
+
 function parsePolicy(policy: string):
   | { ok: true; value: string }
   | { ok: false; message: string } {
@@ -539,7 +617,7 @@ export async function saveBucketPolicy(
   bucket: string,
   policy: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   const parsed = parsePolicy(policy);
@@ -577,7 +655,7 @@ export async function removeBucketPolicy(
   expectedScope: MutationScope,
   bucket: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   try {
@@ -679,7 +757,7 @@ export async function saveBucketLifecycle(
   bucket: string,
   configuration: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   const parsed = parseLifecycleConfiguration(configuration);
@@ -720,7 +798,7 @@ export async function removeBucketLifecycle(
   expectedScope: MutationScope,
   bucket: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   try {
@@ -804,7 +882,7 @@ export async function saveBucketCors(
   bucket: string,
   rules: BucketCorsRule[],
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   const normalized = normalizeCorsRules(rules);
@@ -856,7 +934,7 @@ export async function removeBucketCors(
   expectedScope: MutationScope,
   bucket: string,
 ): Promise<MutationResult<{ bucket: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   try {
@@ -881,7 +959,7 @@ export async function updateBucketVersioning(
   bucket: string,
   status: Exclude<BucketVersioningState, 'Unversioned'>,
 ): Promise<MutationResult<{ bucket: string; status: string }>> {
-  const prepared = await prepareMutation(expectedScope);
+  const prepared = await prepareBucketRequest(expectedScope);
   if (!prepared.ok) return prepared.result;
 
   if (status !== 'Enabled' && status !== 'Suspended') {

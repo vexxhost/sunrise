@@ -150,12 +150,17 @@ const storedMessage = z.discriminatedUnion("kind", [
     kind: z.enum(["octavia-l7-rule-create", "octavia-l7-rule-delete"]), loadBalancerId: uuid, listenerId: uuid, policyId: uuid,
   }),
   message.extend({
-    kind: z.literal("s3-bucket-create"), resourceId: identifier, bucketDeletedBy: message.shape.key.optional(),
+    kind: z.literal("s3-bucket-create"), resourceId: identifier,
+    bucketDeletedBy: message.shape.key.optional(), bucketRemovalUnconfirmedBy: message.shape.key.optional(),
   }),
-  message.extend({ kind: z.literal("s3-bucket-delete"), resourceId: identifier, state: z.literal("succeeded") }),
+  message.extend({
+    kind: z.literal("s3-bucket-delete"), resourceId: identifier, state: z.enum(["succeeded", "unverified"]),
+    bucketRemovalCheckStopped: z.literal(true).optional(),
+  }),
   message.extend({
     kind: z.literal("s3-upload"), resourceId: identifier, mode: z.enum(["direct", "proxy"]),
     bucketDeletedBy: message.shape.key.optional(),
+    bucketRemovalUnconfirmedBy: message.shape.key.optional(),
     prefix: z.string().max(1_024).refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
   }),
 ]) satisfies z.ZodType<OperationMessage>;
@@ -201,6 +206,9 @@ function eligibleEntries(entries: readonly unknown[], now: number, restoring: bo
       continue;
     if (entry.bucketDeletedBy && !matchesOperationKey(entry.bucketDeletedBy, { ...entry, kind: "s3-bucket-delete" }, true)) {
       delete entry.bucketDeletedBy;
+    }
+    if (entry.bucketRemovalUnconfirmedBy && !matchesOperationKey(entry.bucketRemovalUnconfirmedBy, { ...entry, kind: "s3-bucket-delete" }, true)) {
+      delete entry.bucketRemovalUnconfirmedBy;
     }
     if (isBatchOperation(entry) && operationBatchState(entry.targets) !== entry.state)
       continue;

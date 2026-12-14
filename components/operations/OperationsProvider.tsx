@@ -46,6 +46,7 @@ import {
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
+  stopBucketRemovalCheck,
   unannouncedOperationMessages,
   updateOperationBatch,
   type BatchOperationMessage,
@@ -104,6 +105,7 @@ const readOperationStatus = {
 const OperationsContext = createContext<{
   messages: OperationMessage[];
   registerOperation: (request: OperationRequest, options?: OperationRegistrationOptions) => void;
+  stopCheckingBucketRemoval: (key: string) => void;
   markSeen: () => void;
   dismissCompleted: (key?: string) => void;
   clearHistory: () => void;
@@ -424,6 +426,10 @@ export function OperationsProvider({
     historyStore.update((current) => addOperationMessage(current, message, options));
   }, [historyStore]);
 
+  const stopCheckingBucketRemoval = useCallback((key: string) => {
+    historyStore.update((current) => stopBucketRemovalCheck(current, scopeKey, key));
+  }, [historyStore, scopeKey]);
+
   const onOutcome = useCallback(
     (message: ObservedOperationMessage, outcome: OperationSettlement) => {
       if (scopeKey !== operationScopeKey(message.scope)) return;
@@ -730,7 +736,7 @@ export function OperationsProvider({
   return (
     <OperationsContext.Provider
       value={{
-        messages, registerOperation, markSeen, dismissCompleted,
+        messages, registerOperation, stopCheckingBucketRemoval, markSeen, dismissCompleted,
         clearHistory: historyStore.discard,
         notificationsMuted: allToastsMuted,
         muteRules, muteChangePending: pendingMuteChange !== null, muteError, changeMute,

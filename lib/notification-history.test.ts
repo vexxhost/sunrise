@@ -818,6 +818,43 @@ describe("notification history view", () => {
     });
   });
 
+  it("protects only old bucket links while an uncertain deletion is checked", () => {
+    const request = { name: "work-artifacts", resourceId: "work-artifacts", scope };
+    const original = createOperationMessage({ ...request, kind: "s3-bucket-create" }, 1_000, 1);
+    const oldUpload = createOperationMessage({
+      ...request, kind: "s3-upload", mode: "direct", prefix: "old/",
+    }, 1_001, 2);
+    const unconfirmed = createOperationMessage({
+      ...request, kind: "s3-bucket-delete", unconfirmed: true,
+    }, 2_000, 3);
+    const next = createOperationMessage({ ...request, kind: "s3-bucket-create" }, 2_001, 4);
+    const pending = addOperationMessage([original, oldUpload], unconfirmed, {
+      bucketLinksBeforeDelete: new Set([original.key, oldUpload.key]),
+    });
+    const history = addOperationMessage(pending, next);
+    expect(unconfirmed.state).toBe("unverified");
+    const [current, warning, ...old] = notificationHistoryRows(history);
+    expect(current.details.href).toBe("/object-storage/buckets/work-artifacts");
+    expect(warning.details.title).toBe("Bucket deletion unconfirmed");
+    for (const row of old) {
+      expect(row.message.bucketDeletedBy).toBeUndefined();
+      expect(row.details).toMatchObject({
+        actionLabel: "View buckets", deletedResource: { label: "Bucket deletion unconfirmed" },
+      });
+    }
+
+    const confirmed = createOperationMessage({ ...request, kind: "s3-bucket-delete" }, 3_000, 5);
+    const verified = addOperationMessage(history, confirmed, { verifiedBucketRemovalKey: unconfirmed.key });
+    expect(verified.map(({ key }) => key)).toEqual([confirmed.key, next.key, original.key, oldUpload.key]);
+    expect(verified[1]).toEqual(next);
+    for (const entry of verified.slice(2)) expect(entry.bucketDeletedBy).toBe(confirmed.key);
+
+    const differentScope = createOperationMessage({
+      ...request, kind: "s3-bucket-delete", scope: { ...scope, projectId: "other-project" },
+    }, 3_000, 6);
+    expect(addOperationMessage(history, differentScope, { verifiedBucketRemovalKey: unconfirmed.key }).slice(1)).toEqual(history);
+  });
+
   it.each(["owned", "shared"] as const)("retires only the deleted recordset in a zone with %s access", (zoneAccess) => {
     const request = { name: "service.example.test.", scope, zoneId: "zone-a", zoneAccess, resourceId: "record-a" };
     const change = { ...request, kind: "dns-recordset-change", operation: "create", version: 1 } as const;
