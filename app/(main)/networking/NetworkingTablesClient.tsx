@@ -373,7 +373,6 @@ export function RoutersTableClient({
   defaultRouteEcmpSupport,
   projectId,
   regionId,
-  initiallyOpen = false,
   tagFilter,
   tagFilterError,
   tagSupport,
@@ -498,7 +497,6 @@ export function RoutersTableClient({
           <CreateRouterAction
             projectId={projectId}
             regionId={regionId}
-            initiallyOpen={initiallyOpen}
             availabilityZoneSupport={availabilityZoneSupport}
             canManageAdminOnlyRouterSettings={canManageAdminOnlyRouterSettings}
             defaultRouteBfdSupport={defaultRouteBfdSupport}
@@ -912,7 +910,6 @@ export function FloatingIpsTableClient({
   dnsIntegrationSupport,
   projectId,
   regionId,
-  initiallyOpen = false,
   qosNetworkPolicySupport,
   qosSupport,
   tagFilter,
@@ -1140,7 +1137,6 @@ export function FloatingIpsTableClient({
             dnsIntegrationSupport={dnsIntegrationSupport}
             projectId={projectId}
             regionId={regionId}
-            initiallyOpen={initiallyOpen}
             qosSupport={qosSupport}
           />
         }

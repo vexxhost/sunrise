@@ -511,7 +511,6 @@ export function CreateRouterAction({
   canManageAdminOnlyRouterSettings,
   defaultRouteBfdSupport,
   defaultRouteEcmpSupport,
-  initiallyOpen = false,
   projectId,
   regionId,
 }: ScopeProps & {
@@ -521,8 +520,6 @@ export function CreateRouterAction({
   defaultRouteEcmpSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
-  const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [adminStateUp, setAdminStateUp] = useState(true);
@@ -532,6 +529,18 @@ export function CreateRouterAction({
     useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "router",
+    () => {
+      setError(null);
+      setName("");
+      setDescription("");
+      setAdminStateUp(true);
+      setEnableDefaultRouteBfd(false);
+      setEnableDefaultRouteEcmp(false);
+      setSelectedAvailabilityZones("");
+    },
+  );
   const availabilityZonesAvailable =
     availabilityZoneSupport.status !== "unsupported";
   const defaultRouteBfdAvailable =
@@ -555,19 +564,6 @@ export function CreateRouterAction({
     requests: [{ metricId: "router", requested: 1 }],
     serviceId: "network",
   });
-  const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) clearCreateActionIntent();
-    setError(null);
-    if (next) {
-      setName("");
-      setDescription("");
-      setAdminStateUp(true);
-      setEnableDefaultRouteBfd(false);
-      setEnableDefaultRouteEcmp(false);
-      setSelectedAvailabilityZones("");
-    }
-  };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     startTransition(async () => {
@@ -603,11 +599,13 @@ export function CreateRouterAction({
 
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" />
-        Create router
-      </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" />
+            Create router
+          </Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
           <form className="space-y-5" onSubmit={submit}>
             <DialogHeader>
@@ -1363,7 +1361,6 @@ export function CreatePortAction({
 
 export function AllocateFloatingIpAction({
   dnsIntegrationSupport,
-  initiallyOpen = false,
   projectId,
   regionId,
   qosSupport,
@@ -1372,8 +1369,6 @@ export function AllocateFloatingIpAction({
   qosSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
-  const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
   const [floatingNetworkId, setFloatingNetworkId] = useState("");
   const [portSelection, setPortSelection] = useState("none");
   const [description, setDescription] = useState("");
@@ -1382,6 +1377,18 @@ export function AllocateFloatingIpAction({
   const [qosPolicySelection, setQosPolicySelection] = useState(QOS_POLICY_NONE);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "floating-ip",
+    () => {
+      setError(null);
+      setFloatingNetworkId("");
+      setPortSelection("none");
+      setDescription("");
+      setDnsDomain("");
+      setDnsName("");
+      setQosPolicySelection(QOS_POLICY_NONE);
+    },
+  );
   const dnsIntegrationAvailable =
     dnsIntegrationSupport.status !== "unsupported";
   const qosAvailable = qosSupport.status !== "unsupported";
@@ -1421,19 +1428,6 @@ export function AllocateFloatingIpAction({
       }),
     [externalNetworks.data, ports.data, servers.data],
   );
-  const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) clearCreateActionIntent();
-    setError(null);
-    if (next) {
-      setFloatingNetworkId("");
-      setPortSelection("none");
-      setDescription("");
-      setDnsDomain("");
-      setDnsName("");
-      setQosPolicySelection(QOS_POLICY_NONE);
-    }
-  };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const association = parseFloatingIpPortSelection(portSelection);
@@ -1465,11 +1459,13 @@ export function AllocateFloatingIpAction({
 
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" />
-        Allocate floating IP
-      </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" />
+            Allocate floating IP
+          </Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
           <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>

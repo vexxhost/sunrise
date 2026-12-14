@@ -4,7 +4,6 @@ import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
 import { RoutersTableClient } from "../NetworkingTablesClient";
-import { isCreateActionRequested } from "@/lib/create-actions";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import {
   discoverNetworkCapabilities,
@@ -19,23 +18,14 @@ import {
   type NeutronTagFilterSearchParams,
 } from "@/lib/openstack/neutron-tag-filters";
 
-type RouterSearchParams = NeutronTagFilterSearchParams & {
-  create?: string | string[];
-};
-
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<RouterSearchParams>;
+  searchParams: Promise<NeutronTagFilterSearchParams>;
 }) {
   const session = await getSession();
   if (!session.projectId || !session.regionId) return null;
-  const pageSearchParams = await searchParams;
-  const createRequested = isCreateActionRequested(
-    pageSearchParams.create,
-    "router",
-  );
-  const parsedTagFilter = parseNeutronTagFilterSearchParams(pageSearchParams);
+  const parsedTagFilter = parseNeutronTagFilterSearchParams(await searchParams);
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const tagFilterPromise = parsedTagFilter.filter
     ? capabilitiesPromise.then((capabilities) =>
@@ -85,10 +75,8 @@ export default async function Page({
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <RoutersTableClient
-        key={createRequested ? "create" : "idle"}
         regionId={session.regionId}
         projectId={session.projectId}
-        initiallyOpen={createRequested}
         availabilityZoneSupport={availabilityZoneSupport}
         defaultRouteBfdSupport={defaultRouteBfdSupport}
         defaultRouteEcmpSupport={defaultRouteEcmpSupport}
