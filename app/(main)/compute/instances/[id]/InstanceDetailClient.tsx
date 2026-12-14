@@ -182,6 +182,7 @@ export function InstanceDetailClient({
         </div>
         <div className="min-w-0 xl:max-w-[55%] xl:shrink-0">
           <InstanceDetailActions
+            key={`${regionId}:${projectId}:${server.id}`}
             server={server}
             projectId={projectId}
             regionId={regionId}

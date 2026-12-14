@@ -1,6 +1,7 @@
 "use server";
 
 import { unstable_rethrow } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
@@ -8,6 +9,7 @@ import {
   mutationFailure,
   mutationSuccess,
   normalizeMutationProjectId,
+  type MutationError,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
@@ -16,6 +18,10 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 import { resolveNovaHostnameApiVersion } from "./nova-instance-configuration-actions";
 import { novaHostname } from "./nova-hostname";
+import {
+  couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaIdentityMessage,
+} from "./nova-mutation-outcome";
 import {
   instanceDescription,
   instanceDisplayName,
@@ -78,6 +84,61 @@ function isOwnedInstance(
   );
 }
 
+async function readIdentity(
+  scope: MutationScope,
+  id: string,
+  apiVersion: string,
+): Promise<MutationResult<z.output<typeof identityResponse>>> {
+  let payload: unknown;
+  try {
+    payload = await openstackRequest({
+      ...nova,
+      apiVersion,
+      regionId: scope.regionId!,
+      path: `/servers/${id}`,
+      errorMode: "throw",
+    });
+  } catch (error) {
+    unstable_rethrow(error);
+    const failure: MutationError =
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read this instance")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "service-error",
+            message:
+              "The instance details could not be verified. Try again shortly.",
+            retryable: true,
+          };
+    return mutationFailure({ ...failure, requestAttempted: false }, scope);
+  }
+  const current = identityResponse.safeParse(payload);
+  if (!current.success) {
+    return mutationFailure(
+      {
+        code: "invalid-response",
+        message: "Nova did not return verifiable instance details.",
+        retryable: true,
+        requestAttempted: false,
+      },
+      scope,
+    );
+  }
+  if (!isOwnedInstance(current.data, id, scope.projectId)) {
+    return mutationFailure(
+      mutationErrorForStatus(403, "edit this instance"),
+      scope,
+    );
+  }
+  return mutationSuccess({
+    data: current.data,
+    message: "Instance details verified.",
+    scope,
+  });
+}
+
 export async function updateInstanceIdentityAction(
   scope: MutationScope,
   id: unknown,
@@ -116,53 +177,8 @@ export async function updateInstanceIdentityAction(
   }
   const serverId = parsedId.data;
   const path = `/servers/${serverId}`;
-  let payload: unknown;
-  try {
-    payload = await openstackRequest({
-      ...nova,
-      apiVersion,
-      regionId: active.regionId!,
-      path,
-      errorMode: "throw",
-    });
-  } catch (error) {
-    unstable_rethrow(error);
-    if (error instanceof OpenStackRequestError) {
-      return mutationFailure(
-        mutationErrorForStatus(error.status, "read this instance"),
-        active,
-      );
-    }
-    return mutationFailure(
-      {
-        code:
-          error instanceof OpenStackConnectionError
-            ? "network-error"
-            : "service-error",
-        message:
-          "The instance details could not be verified. Try again shortly.",
-        retryable: true,
-      },
-      active,
-    );
-  }
-  const current = identityResponse.safeParse(payload);
-  if (!current.success) {
-    return mutationFailure(
-      {
-        code: "invalid-response",
-        message: "Nova did not return verifiable instance details.",
-        retryable: true,
-      },
-      active,
-    );
-  }
-  if (!isOwnedInstance(current.data, serverId, active.projectId)) {
-    return mutationFailure(
-      mutationErrorForStatus(403, "edit this instance"),
-      active,
-    );
-  }
+  const current = await readIdentity(active, serverId, apiVersion);
+  if (!current.ok) return current;
 
   const {
     name,
@@ -183,6 +199,7 @@ export async function updateInstanceIdentityAction(
         message:
           "The instance details changed while this dialog was open. Refresh and reopen it before saving.",
         retryable: true,
+        requestAttempted: false,
       },
       active,
     );
@@ -206,7 +223,31 @@ export async function updateInstanceIdentityAction(
     });
   }
 
-  return executeOpenStackMutation<InstanceIdentity>({
+  const verifiedDetails = (
+    saved: z.output<typeof identityResponse>,
+  ): InstanceIdentity | undefined => {
+    if (
+      !isOwnedInstance(saved, serverId, active.projectId) ||
+      (patch.name !== undefined && saved.name !== patch.name) ||
+      (patch.description !== undefined &&
+        saved.description !== patch.description) ||
+      (patch.hostname !== undefined &&
+        saved["OS-EXT-SRV-ATTR:hostname"] !== patch.hostname)
+    )
+      return undefined;
+    return {
+      name: saved.name,
+      description: saved.description,
+      ...(patch.hostname !== undefined ? { hostname: patch.hostname } : {}),
+    };
+  };
+  const invalidates = [
+    "/compute",
+    "/compute/instances",
+    `/compute/instances/${serverId}`,
+    `/compute/instances/${serverId}/overview`,
+  ];
+  const result = await executeOpenStackMutation<InstanceIdentity>({
     ...nova,
     apiVersion,
     scope: active,
@@ -214,30 +255,34 @@ export async function updateInstanceIdentityAction(
     method: "PUT",
     path,
     body: { server: patch },
-    invalidates: [
-      "/compute",
-      "/compute/instances",
-      `/compute/instances/${serverId}`,
-      `/compute/instances/${serverId}/overview`,
-    ],
+    invalidates,
     successMessage: "Instance details saved.",
     transform: (result) => {
-      const saved = identityResponse.parse(result);
-      if (
-        !isOwnedInstance(saved, serverId, active.projectId) ||
-        (patch.name !== undefined && saved.name !== patch.name) ||
-        (patch.description !== undefined &&
-          saved.description !== patch.description) ||
-        (patch.hostname !== undefined &&
-          saved["OS-EXT-SRV-ATTR:hostname"] !== patch.hostname)
-      ) {
+      const saved = verifiedDetails(identityResponse.parse(result));
+      if (!saved) {
         throw new Error("Nova did not confirm the requested instance details.");
       }
-      return {
-        name: saved.name,
-        description: saved.description,
-        ...(patch.hostname !== undefined ? { hostname: patch.hostname } : {}),
-      };
+      return saved;
     },
   });
+  if (result.ok || !couldBeUnconfirmedNovaWrite(result.error)) return result;
+
+  const readback = await readIdentity(active, serverId, apiVersion);
+  const saved = readback.ok ? verifiedDetails(readback.data) : undefined;
+  if (saved) {
+    for (const route of invalidates) revalidatePath(route);
+    return mutationSuccess({
+      data: saved,
+      message: "Instance details verified.",
+      scope: active,
+    });
+  }
+  return mutationFailure(
+    {
+      ...result.error,
+      message: unconfirmedNovaIdentityMessage,
+      retryable: false,
+    },
+    active,
+  );
 }

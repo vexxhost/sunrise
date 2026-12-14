@@ -66,6 +66,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { serverQueryOptions } from "@/hooks/queries/useServers";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { Label } from "@/components/ui/label";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
@@ -148,6 +149,7 @@ export function InstanceDetailActions({
   const [rebuildOpen, setRebuildOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [identityOpen, setIdentityOpen] = useState(false);
+  const [identityReloadReason, setIdentityReloadReason] = useState<string>();
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [attachVolumeOpen, setAttachVolumeOpen] = useState(false);
@@ -757,7 +759,26 @@ export function InstanceDetailActions({
           server={server}
           projectId={projectId}
           regionId={regionId}
+          reloadReason={identityReloadReason}
           onClose={() => setIdentityOpen(false)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onReloadRequired={setIdentityReloadReason}
+          onReload={async () => {
+            const latest = await queryClient.fetchQuery({
+              ...serverQueryOptions(regionId, projectId, server.id),
+              staleTime: 0,
+              retry: false,
+            });
+            await queryClient.invalidateQueries({
+              queryKey: instanceConfigurationQueryOptions({ regionId, projectId }, server.id).queryKey,
+              exact: true,
+            });
+            setIdentityReloadReason(undefined);
+            onIdentitySaved({
+              name: latest.name,
+              description: latest.description ?? null,
+            });
+          }}
           onSaved={onIdentitySaved}
         />
       ) : null}
