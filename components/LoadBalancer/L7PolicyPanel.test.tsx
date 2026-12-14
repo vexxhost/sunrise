@@ -5,6 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/openstack/octavia-l7-actions", () => ({
   mutateOctaviaL7Action: vi.fn(),
 }));
+vi.mock("@/lib/openstack/octavia-component-status-actions", () => ({
+  getOctaviaComponentStatus: vi.fn(),
+}));
+vi.mock("@/hooks/useOctaviaMutationRecovery", () => ({
+  useOctaviaMutationRecovery: () => ({}),
+}));
 vi.mock("@/hooks/queries/useQuotas", () => ({
   useProjectQuotaImpact: () => ({ issues: [] }),
 }));
@@ -112,6 +118,7 @@ function renderPanel(
       supportsChanges={supportsChanges}
       busy={false}
       scope={scope}
+      onRefresh={async () => {}}
       onChanged={() => {}}
     />,
   );
@@ -190,7 +197,10 @@ describe("Octavia L7 error recovery controls", () => {
         loadBalancerId="lb"
         listeners={[]}
         pools={[]}
+        busy={false}
         onClose={() => {}}
+        onCloseAutoFocus={() => {}}
+        onRefresh={async () => {}}
         onSuccess={() => {}}
       />,
     );

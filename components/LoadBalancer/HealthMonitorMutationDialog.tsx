@@ -5,7 +5,7 @@ import { Plus, Save } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { OctaviaPoolChildRecoveryDialog } from "@/components/LoadBalancer/OctaviaPoolChildRecoveryDialog";
+import { OctaviaComponentRecoveryDialog } from "@/components/LoadBalancer/OctaviaComponentRecoveryDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -175,7 +175,7 @@ export function HealthMonitorMutationDialog({
     });
   if (recovery) {
     return (
-      <OctaviaPoolChildRecoveryDialog
+      <OctaviaComponentRecoveryDialog
         label="Health monitor"
         action={original.target.action}
         recovery={recovery}

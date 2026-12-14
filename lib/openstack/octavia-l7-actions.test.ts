@@ -178,6 +178,20 @@ describe("Octavia L7 pool routing", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
+  it.each([
+    new OpenStackRequestError(503, "Listener unavailable"),
+    new Error("Could not read the listener"),
+  ])("marks failed routing preflight as a write not attempted: %s", async (error) => {
+    mocks.getLoadBalancerListener.mockRejectedValueOnce(error);
+    await expect(
+      mutate({ action: "create-policy", settings: policySettings }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("moves a disabled policy with one Octavia update", async () => {
     mocks.listOctaviaListenerL7PolicyOrder.mockResolvedValue(order.before);
     await expect(mutate({ ...editPolicy, order })).resolves.toMatchObject({

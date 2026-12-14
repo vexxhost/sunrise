@@ -11,16 +11,17 @@ export type OctaviaMutationRecovery = {
 
 export function useOctaviaMutationRecovery(
   scope: MutationScope,
-  resource: "listener" | "pool" | "member" | "health-monitor",
+  resource:
+    "listener" | "pool" | "member" | "health-monitor" | "l7-policy" | "l7-rule",
   loadBalancerId: string,
   action: "create" | "edit" | "delete",
   resourceId?: string,
-  poolId?: string,
+  parentId?: string,
 ) {
   const queryClient = getAppQueryClient();
   // Detail routes have separate caches; an unresolved write follows the resource.
   const key = [scope.regionId, scope.projectId, "octavia-component-recovery"];
-  const identity = `${resource}:${loadBalancerId}:${poolId ?? ""}:${action}:${resourceId ?? ""}`;
+  const identity = `${resource}:${loadBalancerId}:${parentId ?? ""}:${action}:${resourceId ?? ""}`;
   const { data: recovery } = useQuery(
     {
       queryKey: key,
