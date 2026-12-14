@@ -5,13 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   state: vi.fn(),
   transition: vi.fn(),
-  start: vi.fn<(action: () => Promise<void>) => Promise<void>>(),
+  start: vi.fn<(action: () => void | Promise<void>) => void | Promise<void>>(),
   query: vi.fn(),
   refetch: vi.fn(),
   submit: vi.fn<(event: FormEvent<HTMLFormElement>) => void>(),
   mutate: vi.fn(),
   setDialog: vi.fn(),
   setNotice: vi.fn(),
+  setError: vi.fn(),
 }));
 
 vi.mock("react", async (original) => ({
@@ -80,7 +81,7 @@ function renderDialog({
     .mockReturnValueOnce(["share", mocks.setDialog])
     .mockReturnValueOnce(["", vi.fn()])
     .mockReturnValueOnce([target, vi.fn()])
-    .mockReturnValueOnce([error, vi.fn()])
+    .mockReturnValueOnce([error, mocks.setError])
     .mockReturnValueOnce(["", mocks.setNotice]);
   mocks.transition.mockReturnValue([pending, mocks.start]);
   mocks.query.mockReturnValue({
@@ -110,18 +111,34 @@ describe("sharing a DNS zone", () => {
     expect(refreshButton).toContain('data-loading=""');
   });
 
-  it("closes on success before refreshing the list, then shows the confirmation", async () => {
+  it("keeps the dialog open until the shares refresh so focus can return to an enabled action", async () => {
     mocks.mutate.mockResolvedValue({ ok: true, message: "Zone shared." });
     mocks.refetch.mockImplementation(async () => {
-      expect(mocks.setDialog).toHaveBeenLastCalledWith(null);
+      expect(mocks.setDialog).not.toHaveBeenCalled();
       expect(mocks.setNotice).not.toHaveBeenCalled();
     });
     renderDialog();
 
     mocks.submit({ preventDefault() {} } as FormEvent<HTMLFormElement>);
     await mocks.start.mock.results[0].value;
+    expect(mocks.setDialog).toHaveBeenLastCalledWith(null);
     expect(mocks.setNotice).toHaveBeenLastCalledWith("Zone shared.");
     expect(mocks.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the shares without closing the draft after a conflict", async () => {
+    mocks.mutate.mockResolvedValue({
+      ok: false,
+      error: { message: "Share conflict" },
+    });
+    renderDialog();
+
+    mocks.submit({ preventDefault() {} } as FormEvent<HTMLFormElement>);
+    await mocks.start.mock.results[0].value;
+    expect(mocks.setError).toHaveBeenLastCalledWith("Share conflict");
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+    expect(mocks.setDialog).not.toHaveBeenCalled();
+    expect(mocks.setNotice).not.toHaveBeenCalled();
   });
 
   it("does not flash a duplicate error if the refreshed list includes the pending target", () => {

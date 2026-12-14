@@ -33,6 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   listDesignateZoneSharesAction,
@@ -65,6 +66,13 @@ export function DesignateZoneShares({
   const { projects } = useCloudContext();
   const projectField = useId();
   const customField = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shareButton = useRef<HTMLButtonElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    shareButton.current && !shareButton.current.disabled
+      ? shareButton.current
+      : heading.current,
+  );
   const [dialog, setDialog] = useState<"share" | DesignateZoneShare | null>(
     null,
   );
@@ -124,12 +132,21 @@ export function DesignateZoneShares({
   const zoneReady = canChangePrimaryZone(zone, "update");
   const canShare = query.isSuccess && zoneReady;
 
-  function open(next: "share" | DesignateZoneShare) {
+  function open(
+    next: "share" | DesignateZoneShare,
+    trigger: HTMLButtonElement,
+  ) {
+    if (inFlight.current) return;
+    triggerRef.current = trigger;
     setError("");
     setNotice("");
     setSelection("");
     setProjectId("");
     setDialog(next);
+  }
+
+  function close(next: boolean) {
+    if (!next && !pending && !inFlight.current) setDialog(null);
   }
 
   function run(change: ZoneShareMutation) {
@@ -145,7 +162,7 @@ export function DesignateZoneShares({
           change,
         );
         if (result.ok) {
-          setDialog(null);
+          if (change.operation === "revoke") triggerRef.current = null;
           successMessage = result.message;
         } else {
           setError(result.error.message);
@@ -158,14 +175,21 @@ export function DesignateZoneShares({
         await query.refetch();
         inFlight.current = false;
       }
-      if (successMessage) setNotice(successMessage);
+      if (successMessage) {
+        start(() => {
+          setDialog(null);
+          setNotice(successMessage);
+        });
+      }
     });
   }
 
   return (
     <section className="space-y-3" aria-label="Zone shares">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Zone shares</h2>
+        <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold">
+          Zone shares
+        </h2>
         <div className="flex items-center gap-2">
           <Button
             type="button"
@@ -179,13 +203,15 @@ export function DesignateZoneShares({
             <RefreshCw />
           </Button>
           <Button
+            ref={shareButton}
             type="button"
             variant="outline"
+            aria-haspopup="dialog"
             disabled={!canShare || pending}
             title={
               !zoneReady ? "Only active primary zones can be shared" : undefined
             }
-            onClick={() => open("share")}
+            onClick={(event) => open("share", event.currentTarget)}
           >
             <Share2 /> Share zone
           </Button>
@@ -239,9 +265,10 @@ export function DesignateZoneShares({
                       variant="ghost"
                       tone="danger"
                       aria-label={`Revoke share for ${projectName(share.target_project_id) ?? share.target_project_id}`}
+                      aria-haspopup="dialog"
                       title="Revoke zone share"
                       disabled={pending}
-                      onClick={() => open(share)}
+                      onClick={(event) => open(share, event.currentTarget)}
                     >
                       <Unlink2 />
                     </Button>
@@ -252,13 +279,12 @@ export function DesignateZoneShares({
           </Table>
         </div>
       )}
-      <Dialog
-        open={dialog === "share"}
-        onOpenChange={(next) => {
-          if (!next && !inFlight.current) setDialog(null);
-        }}
-      >
-        <DialogContent className="grid-cols-1" showCloseButton={!pending}>
+      <Dialog open={dialog === "share"} onOpenChange={close}>
+        <DialogContent
+          className="grid-cols-1"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <form
             className="min-w-0 space-y-4"
             onSubmit={(event) => {
@@ -328,7 +354,7 @@ export function DesignateZoneShares({
                 type="button"
                 variant="outline"
                 disabled={pending}
-                onClick={() => setDialog(null)}
+                onClick={() => close(false)}
               >
                 Cancel
               </Button>
@@ -346,9 +372,8 @@ export function DesignateZoneShares({
       {dialog && dialog !== "share" && (
         <MutationConfirmationDialog
           open
-          onOpenChange={(next) => {
-            if (!next && !inFlight.current) setDialog(null);
-          }}
+          onOpenChange={close}
+          onCloseAutoFocus={onCloseAutoFocus}
           title="Revoke zone share?"
           description={
             <span className="[overflow-wrap:anywhere]">
