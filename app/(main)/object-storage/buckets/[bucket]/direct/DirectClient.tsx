@@ -15,10 +15,10 @@ import {
   X,
 } from "lucide-react";
 import bytes from "bytes";
-import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
+import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import {
@@ -73,6 +73,7 @@ import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
 import { s3WebUploadLimitError } from "@/lib/s3/web-upload-limits";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
+import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
 import { resourceRecoveryPath } from "@/lib/resource-recovery";
 
 interface DirectClientProps {
@@ -93,6 +94,7 @@ interface DirectDownload {
 
 interface DirectBrowserSession {
   client: S3Client;
+  getDeletionClient: () => S3Client;
   endpoint: string;
   projectId: string;
 }
@@ -167,11 +169,6 @@ export function DirectClient({
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderMessage, setFolderMessage] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [removeOpen, setRemoveOpen] = useState(false);
-  const [removeTargets, setRemoveTargets] = useState<BrowserObjectRow[]>([]);
-  const [removing, setRemoving] = useState(false);
-  const [removeMessage, setRemoveMessage] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
   const [sizeBusy, setSizeBusy] = useState(false);
   const [sizeResult, setSizeResult] = useState<SizeState | null>(null);
   const [sizeError, setSizeError] = useState<string | null>(null);
@@ -232,6 +229,7 @@ export function DirectClient({
   useEffect(() => {
     let cancelled = false;
     let client: S3Client | null = null;
+    let deletionClient: S3Client | undefined;
     void (async () => {
       const result = await getStsCredentialsForBrowser();
       if (cancelled) return;
@@ -268,14 +266,17 @@ export function DirectClient({
         }
         return refreshed.credentials;
       };
-      client = makeBrowserS3Client(
+      const makeClient = (maxAttempts?: number) => makeBrowserS3Client(
         result.credentials,
         result.endpoint,
         result.region,
         refreshCredentials,
+        maxAttempts,
       );
+      client = makeClient();
       setBrowserSession({
         client,
+        getDeletionClient: () => (deletionClient ??= makeClient(1)),
         endpoint: result.endpoint,
         projectId: activeProjectId,
       });
@@ -283,6 +284,7 @@ export function DirectClient({
     return () => {
       cancelled = true;
       client?.destroy();
+      deletionClient?.destroy();
     };
   }, [activeProjectId]);
 
@@ -324,6 +326,28 @@ export function DirectClient({
     pages.reset();
     await refreshObjectPages();
   };
+  const removal = useS3ObjectRemoval({
+    remove: async (targets) => {
+      if (!activeBrowserSession) return { ok: false, needsAuth: true };
+      try {
+        return {
+          ok: true,
+          ...(await removeBrowserSelection(
+            activeBrowserSession.client,
+            bucket,
+            targets,
+            activeBrowserSession.getDeletionClient(),
+          )),
+        };
+      } catch (error) {
+        // Listing a folder can fail before any removal was attempted.
+        return { ok: false, needsAuth: false, error: describeBrowserS3Error(error) };
+      }
+    },
+    queryKey: directObjectsKey,
+    resetPages: pages.reset,
+  });
+  const { open: openRemoval, clearOutcome: clearRemovalOutcome } = removal;
 
   const rows = useMemo(
     () => listQuery.data?.rows ?? [],
@@ -366,11 +390,10 @@ export function DirectClient({
     setUploadError(null);
     setFolderMessage(null);
     setFolderError(null);
-    setRemoveMessage(null);
-    setRemoveError(null);
+    clearRemovalOutcome();
     setDownloadMessage(null);
     setDownloadError(null);
-  }, []);
+  }, [clearRemovalOutcome]);
 
   const handleFilesSelected = (input: HTMLInputElement) => {
     const selectedFiles = input.files ? Array.from(input.files) : [];
@@ -527,38 +550,13 @@ export function DirectClient({
     }
   };
 
-  const openRemoveDialog = useCallback((targets: BrowserObjectRow[]) => {
-    if (targets.length === 0) return;
-    clearMessages();
-    setRemoveTargets(targets);
-    setRemoveOpen(true);
-  }, [clearMessages]);
-
-  const confirmRemove = async () => {
-    if (!s3 || removeTargets.length === 0 || removing) return;
-    setRemoving(true);
-    setRemoveError(null);
-    try {
-      const result = await removeBrowserSelection(s3, bucket, removeTargets);
-      setRemoveOpen(false);
-      setRemoveTargets([]);
-      setRemoveMessage(
-        `Removed ${result.deleted} ${
-          result.deleted === 1 ? "object" : "objects"
-        } directly from RGW.`,
-      );
-      if (result.errors.length > 0) {
-        setRemoveError(
-          `${result.errors.length} delete failed. ${result.errors[0].key}: ${result.errors[0].error}`,
-        );
-      }
-      await refreshObjects();
-    } catch (error) {
-      setRemoveError(describeBrowserS3Error(error));
-    } finally {
-      setRemoving(false);
-    }
-  };
+  const openRemoveDialog = useCallback(
+    (targets: BrowserObjectRow[], trigger: HTMLButtonElement | null) => {
+      clearMessages();
+      openRemoval(targets, trigger);
+    },
+    [clearMessages, openRemoval],
+  );
 
   const calculateRows = async (selectedRows: BrowserObjectRow[]) => {
     if (!s3 || selectedRows.length === 0 || sizeBusy) return;
@@ -585,7 +583,7 @@ export function DirectClient({
     }
   };
 
-  const downloadRows = async (selectedRows: BrowserObjectRow[]) => {
+  const downloadRows = useCallback(async (selectedRows: BrowserObjectRow[]) => {
     if (!s3 || selectedRows.length === 0 || downloadBusy) return;
     clearMessages();
     setDownloadOpen(false);
@@ -624,7 +622,7 @@ export function DirectClient({
     } finally {
       setDownloadBusy(false);
     }
-  };
+  }, [bucket, clearMessages, downloadBusy, s3]);
 
   if (credsError) {
     return (
@@ -684,18 +682,6 @@ export function DirectClient({
       </div>
     );
   }
-
-  const removeDialogTarget = removeTargets[0];
-  const removeDialogTitle =
-    removeTargets.length === 1
-      ? `Remove ${removeDialogTarget?.kind === "folder" ? "folder" : "item"}?`
-      : "Remove selected?";
-  const removeDialogDescription =
-    removeTargets.length === 1
-      ? removeDialogTarget?.kind === "folder"
-        ? "This will remove this folder and all items inside it."
-        : "This will remove this item."
-      : "This will remove the selected items. Selected folders include all items inside them.";
 
   return (
     <div className="space-y-3">
@@ -821,8 +807,6 @@ export function DirectClient({
         uploadError ||
         folderMessage ||
         folderError ||
-        removeMessage ||
-        removeError ||
         downloadMessage ||
         downloadError) && (
         <div className="space-y-1 text-sm">
@@ -832,20 +816,17 @@ export function DirectClient({
           {folderMessage && (
             <div className="text-muted-foreground">{folderMessage}</div>
           )}
-          {removeMessage && (
-            <div className="text-muted-foreground">{removeMessage}</div>
-          )}
           {downloadMessage && (
             <div className="text-muted-foreground">{downloadMessage}</div>
           )}
           {uploadError && <div className="text-destructive">{uploadError}</div>}
           {folderError && <div className="text-destructive">{folderError}</div>}
-          {removeError && <div className="text-destructive">{removeError}</div>}
           {downloadError && (
             <div className="text-destructive">{downloadError}</div>
           )}
         </div>
       )}
+      <ObjectRemovalNotice removal={removal} />
 
       <ResumableUploadNotice
         checkpoints={uploadCheckpoints}
@@ -892,6 +873,7 @@ export function DirectClient({
         pages={pages}
         pageData={listQuery.data}
         onRemove={openRemoveDialog}
+        regionRef={removal.tableRegion}
         onDownload={downloadRows}
         downloadBusy={downloadBusy}
         rowActions={[
@@ -995,34 +977,7 @@ export function DirectClient({
         </DialogContent>
       </Dialog>
 
-      <MutationConfirmationDialog
-        open={removeOpen}
-        onOpenChange={setRemoveOpen}
-        onConfirm={confirmRemove}
-        pending={removing}
-        title={removeDialogTitle}
-        description={removeDialogDescription}
-        confirmLabel="Remove"
-        pendingLabel="Removing"
-        error={removeError}
-        variant="destructive"
-      >
-        <div className="max-h-64 overflow-auto rounded-md border p-3 text-sm">
-          {removeTargets.slice(0, 10).map((target) => (
-            <div key={target.fullPath} className="flex gap-2 text-xs">
-              <span className="shrink-0 text-muted-foreground">
-                {target.kind === "folder" ? "Folder" : "Item"}
-              </span>
-              <span className="break-all font-mono">{target.fullPath}</span>
-            </div>
-          ))}
-          {removeTargets.length > 10 && (
-            <div className="mt-2 text-muted-foreground">
-              and {removeTargets.length - 10} more
-            </div>
-          )}
-        </div>
-      </MutationConfirmationDialog>
+      <ObjectRemovalDialog removal={removal} />
 
       <Dialog open={downloadOpen} onOpenChange={setDownloadOpen}>
         <DialogContent className="sm:max-w-2xl">

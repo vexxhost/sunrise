@@ -1,7 +1,6 @@
 'use server';
 
 import {
-  DeleteObjectsCommand,
   ListBucketsCommand,
   ListObjectsV2Command,
   HeadObjectCommand,
@@ -17,6 +16,7 @@ import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
 import { normalizeStorageClass } from '@/lib/s3/storage-class';
 import { s3FailureLogFields } from '@/lib/s3/logging';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
+import { removeS3ObjectKeys, type RemoveSelectionResult } from '@/lib/s3/object-removal';
 
 const logger = createLogger('s3');
 
@@ -553,11 +553,6 @@ export async function calculateSelectionSize(
   }
 }
 
-export type RemoveSelectionResult =
-  | { ok: true; deleted: number; errors: { key: string; error: string }[] }
-  | { ok: false; needsAuth: true }
-  | { ok: false; needsAuth: false; error: string };
-
 async function collectSelectionKeys(
   client: Awaited<ReturnType<typeof getS3Client>>,
   bucket: string,
@@ -633,33 +628,23 @@ export async function removeSelection(
   try {
     const client = await getS3Client({ allowCredentialRefresh: true });
     const keys = await collectSelectionKeys(client, bucket, entries);
-    const errors: { key: string; error: string }[] = [];
-    let deleted = 0;
-
-    for (let index = 0; index < keys.length; index += 1000) {
-      const chunk = keys.slice(index, index + 1000);
-      if (chunk.length === 0) continue;
-
-      const res = await client.send(
-        new DeleteObjectsCommand({
-          Bucket: bucket,
-          Delete: {
-            Objects: chunk.map((key) => ({ Key: key })),
-            Quiet: false,
-          },
-        })
-      );
-
-      deleted += res.Deleted?.length ?? 0;
-      for (const error of res.Errors ?? []) {
-        errors.push({
-          key: error.Key ?? '',
-          error: error.Message ?? error.Code ?? 'Delete failed',
+    // Keep folder discovery on the ordinary client. Never retry a delete
+    // whose response may have been lost after the write.
+    const deletionClient = await getS3Client({
+      allowCredentialRefresh: true,
+      maxAttempts: 1,
+    });
+    try {
+      const result = await removeS3ObjectKeys(deletionClient, bucket, keys, async (error) => {
+        logger.error('delete-batch-failed', {
+          operation: 'remove-selection',
+          ...(await s3FailureLogFields(error)),
         });
-      }
+      });
+      return { ok: true, ...result };
+    } finally {
+      deletionClient.destroy();
     }
-
-    return { ok: true, deleted, errors };
   } catch (e) {
     if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
     const detail = describeAwsError(e);
