@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, useTransition, type FormEvent } from "react";
+import { useId, useRef, useState, useTransition, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightLeft, KeyRound, RefreshCw, X } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -36,6 +36,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   getDesignateZoneTransferKeyAction,
@@ -51,9 +53,12 @@ import { transferKey } from "@/lib/openstack/designate-transfer-input";
 import type { DesignateZoneTransfer } from "@/lib/openstack/designate-transfer-server";
 import { canChangePrimaryZone } from "@/lib/openstack/designate-zone-input";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  DNS_ZONE_HEADING_ID,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 
-const transfersHref = "/dns/transfers";
+const transfersHeadingId = "dns-zone-transfers";
 const transfersKey = ({ regionId, projectId }: DesignateScope) =>
   [regionId, projectId, "designate", "transfers"] as const;
 const customProject = "custom";
@@ -68,6 +73,8 @@ export function DesignateZoneTransferOffer({
   const { projects } = useCloudContext();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn();
   const fieldId = useId();
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState("");
@@ -113,8 +120,9 @@ export function DesignateZoneTransferOffer({
           return;
         }
         await queryClient.invalidateQueries({ queryKey: transfersKey(scope) });
+        skipFocusReturn();
         setOpen(false);
-        router.push(transfersHref);
+        router.push(`/dns/transfers#${transfersHeadingId}`);
       } catch {
         setError(
           "Could not confirm the transfer request. Check Transfers before trying again.",
@@ -136,13 +144,18 @@ export function DesignateZoneTransferOffer({
     >
       <DialogTrigger asChild>
         <Button
+          ref={triggerRef}
           variant="outline"
           disabled={!canChangePrimaryZone(zone, "update")}
         >
           <ArrowRightLeft /> Transfer ownership
         </Button>
       </DialogTrigger>
-      <DialogContent className="min-w-0 grid-cols-1" showCloseButton={!pending}>
+      <DialogContent
+        className="min-w-0 grid-cols-1"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="min-w-0 space-y-4" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Start zone transfer</DialogTitle>
@@ -230,6 +243,10 @@ type TransferDialog = {
 export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const heading = useFocusOnFragment<HTMLHeadingElement>(transfersHeadingId);
+  const inFlight = useRef(false);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => heading.current);
   const { projects } = useCloudContext();
   const fieldId = useId();
   const projectId = normalizeMutationProjectId(scope.projectId);
@@ -246,17 +263,24 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
     projects.find((project) => normalizeMutationProjectId(project.id) === id)
       ?.name ?? id;
 
-  function close() {
+  function resetDialog() {
     setDialog(null);
     setKey("");
     setError("");
   }
 
-  function open(next: TransferDialog) {
+  function close() {
+    if (!pending && !inFlight.current) resetDialog();
+  }
+
+  function open(next: TransferDialog, trigger: HTMLButtonElement) {
+    if (pending || inFlight.current) return;
+    triggerRef.current = trigger;
     setKey("");
     setError("");
     setDialog(next);
     if (next.kind !== "reveal") return;
+    inFlight.current = true;
     start(async () => {
       try {
         setKey(await getDesignateZoneTransferKeyAction(scope, next.offer.id));
@@ -264,12 +288,15 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
         setError(
           "Could not retrieve the transfer key. Refresh Transfers and try again.",
         );
+      } finally {
+        inFlight.current = false;
       }
     });
   }
 
   function submit() {
-    if (pending || !dialog || dialog.kind === "reveal") return;
+    if (pending || inFlight.current || !dialog || dialog.kind === "reveal")
+      return;
     const parsedKey = transferKey.safeParse(key);
     if (dialog.kind === "accept" && !parsedKey.success) return;
     const requestId = dialog.offer.id;
@@ -277,6 +304,7 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
       dialog.kind === "accept"
         ? { operation: "accept" as const, requestId, key: key.trim() }
         : { operation: "cancel" as const, requestId };
+    inFlight.current = true;
     setError("");
     start(async () => {
       try {
@@ -285,14 +313,23 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
           setError(result.error.message);
           return;
         }
-        close();
+        triggerRef.current = null;
         await queryClient.invalidateQueries({ queryKey: transfersKey(scope) });
-        if (result.data)
-          router.push(resourceDetailHref("dns-zone", result.data.zoneId));
+        if (result.data) {
+          skipFocusReturn();
+          resetDialog();
+          router.push(
+            `${resourceDetailHref("dns-zone", result.data.zoneId)}#${DNS_ZONE_HEADING_ID}`,
+          );
+        } else {
+          start(resetDialog);
+        }
       } catch {
         setError(
           "Could not confirm the transfer change. Refresh before trying again.",
         );
+      } finally {
+        inFlight.current = false;
       }
     });
   }
@@ -300,7 +337,14 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Zone Transfers</h1>
+        <h1
+          ref={heading}
+          id={transfersHeadingId}
+          tabIndex={-1}
+          className="scroll-mt-24 text-2xl font-semibold"
+        >
+          Zone Transfers
+        </h1>
         <Button
           variant="outline"
           loading={query.isFetching}
@@ -361,7 +405,13 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => open({ kind: "reveal", offer })}
+                              aria-haspopup="dialog"
+                              onClick={(event) =>
+                                open(
+                                  { kind: "reveal", offer },
+                                  event.currentTarget,
+                                )
+                              }
                             >
                               <KeyRound /> Show key
                             </Button>
@@ -369,7 +419,13 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
                               variant="ghost"
                               tone="danger"
                               size="sm"
-                              onClick={() => open({ kind: "cancel", offer })}
+                              aria-haspopup="dialog"
+                              onClick={(event) =>
+                                open(
+                                  { kind: "cancel", offer },
+                                  event.currentTarget,
+                                )
+                              }
                             >
                               <X /> Cancel transfer
                             </Button>
@@ -378,7 +434,13 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => open({ kind: "accept", offer })}
+                            aria-haspopup="dialog"
+                            onClick={(event) =>
+                              open(
+                                { kind: "accept", offer },
+                                event.currentTarget,
+                              )
+                            }
                           >
                             <ArrowRightLeft /> Accept transfer
                           </Button>
@@ -401,10 +463,14 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
         <Dialog
           open
           onOpenChange={(next) => {
-            if (!next && !pending) close();
+            if (!next) close();
           }}
         >
-          <DialogContent className="grid-cols-1" showCloseButton={!pending}>
+          <DialogContent
+            className="grid-cols-1"
+            showCloseButton={!pending}
+            onCloseAutoFocus={onCloseAutoFocus}
+          >
             <DialogHeader>
               <DialogTitle>Transfer credentials</DialogTitle>
               <DialogDescription className="[overflow-wrap:anywhere]">
@@ -457,8 +523,9 @@ export function DesignateZoneTransfers({ scope }: { scope: DesignateScope }) {
       {dialog && dialog.kind !== "reveal" && (
         <MutationConfirmationDialog
           open
+          onCloseAutoFocus={onCloseAutoFocus}
           onOpenChange={(next) => {
-            if (!next && !pending) close();
+            if (!next) close();
           }}
           title={
             dialog.kind === "accept"

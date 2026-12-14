@@ -17,7 +17,6 @@ import {
   type ReactNode,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +42,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import {
   listDesignateRecordsetsAction,
   listDesignateZoneNameserversAction,
@@ -315,7 +315,7 @@ export function DesignateProjectRecordsetsTable({
 }
 
 export function DesignateZonesTable({ regionId, projectId }: Scope) {
-  const zoneList = useRef<HTMLElement>(null);
+  const zoneList = useFocusOnFragment<HTMLElement>(DNS_ZONE_LIST_ID);
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
     () => zoneList.current,
   );
@@ -329,10 +329,6 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
     action: ZoneAction;
     zoneId: string;
   } | null>(null);
-  useEffect(() => {
-    if (window.location.hash === `#${DNS_ZONE_LIST_ID}`)
-      zoneList.current?.focus({ preventScroll: true });
-  }, []);
   const openAction = useCallback(
     (
       action: ZoneAction,

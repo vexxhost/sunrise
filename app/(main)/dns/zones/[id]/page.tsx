@@ -1,6 +1,7 @@
 import { notFound, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
+import { DesignateZoneHeading } from "@/components/Dns/DesignateZoneHeading";
 import {
   DesignateSecondaryZoneRefresh,
   DesignateZoneDetailActions,
@@ -87,9 +88,7 @@ export default async function DesignateZonePage({
       <RecentResourceTracker kind="dns-zone" id={zone.id} name={zone.name} />
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <h1 className="min-w-0 break-words text-2xl font-semibold [overflow-wrap:anywhere]">
-            {zone.name}
-          </h1>
+          <DesignateZoneHeading name={zone.name} />
           <CopyButton label="Copy zone name" value={zone.name} />
           <DesignateStatus status={zone.status} />
         </div>
