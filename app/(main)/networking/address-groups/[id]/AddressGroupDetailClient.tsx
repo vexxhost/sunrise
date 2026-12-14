@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ListTree } from "lucide-react";
 
@@ -42,6 +43,7 @@ export function AddressGroupDetailClient({
   rbacSharingSupported: boolean;
   regionId: string;
 }) {
+  const addressesHeading = useRef<HTMLHeadingElement>(null);
   const group = useSuspenseQuery(
     addressGroupQueryOptions(regionId, projectId, id, rbacSharingSupported),
   );
@@ -91,9 +93,16 @@ export function AddressGroupDetailClient({
           scope={{ regionId, projectId }}
         />
       ) : null}
-      <section className="space-y-3">
+      <section aria-labelledby="address-group-addresses" className="space-y-3">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold">Addresses</h3>
+          <h3
+            ref={addressesHeading}
+            id="address-group-addresses"
+            tabIndex={-1}
+            className="text-sm font-semibold"
+          >
+            Addresses
+          </h3>
           <Badge variant="outline">{group.data.addresses.length}</Badge>
         </div>
         {group.data.addresses.length ? (
@@ -109,6 +118,7 @@ export function AddressGroupDetailClient({
                   {owned ? (
                     <AddressGroupAddressActions
                       address={address}
+                      addressesHeading={addressesHeading}
                       groupId={group.data.id}
                       projectId={projectId}
                       regionId={regionId}

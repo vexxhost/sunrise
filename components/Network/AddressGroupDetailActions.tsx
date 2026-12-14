@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { type RefObject, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
@@ -25,6 +25,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   addAddressGroupAddressesAction,
   deleteAddressGroupAction,
@@ -46,6 +47,8 @@ export function AddressGroupDetailActions({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef: addTrigger, onCloseAutoFocus: restoreAddFocus } =
+    useDialogFocusReturn();
   const [dialog, setDialog] = useState<DialogName>(null);
   const [name, setName] = useState(group.name);
   const [description, setDescription] = useState(group.description);
@@ -131,7 +134,7 @@ export function AddressGroupDetailActions({
         }}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={openAdd}>
+          <Button ref={addTrigger} onClick={openAdd}>
             <Plus className="size-4" />
             Add addresses
           </Button>
@@ -202,9 +205,13 @@ export function AddressGroupDetailActions({
       </Dialog>
       <Dialog
         open={dialog === "add"}
-        onOpenChange={(next) => !next && setDialog(null)}
+        onOpenChange={(next) => !pending && !next && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
+        <DialogContent
+          className="max-w-xl"
+          onCloseAutoFocus={restoreAddFocus}
+          showCloseButton={!pending}
+        >
           <form className="space-y-5" onSubmit={submitAddresses}>
             <DialogHeader>
               <DialogTitle>Add addresses</DialogTitle>
@@ -273,17 +280,21 @@ export function AddressGroupDetailActions({
 
 export function AddressGroupAddressActions({
   address,
+  addressesHeading,
   groupId,
   projectId,
   regionId,
 }: {
   address: string;
+  addressesHeading: RefObject<HTMLHeadingElement | null>;
   groupId: string;
   projectId: string;
   regionId: string;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
+  const removed = useRef(false);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -298,6 +309,7 @@ export function AddressGroupAddressActions({
         setError(result.error.message);
         return;
       }
+      removed.current = true;
       setOpen(false);
       await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
       router.refresh();
@@ -307,11 +319,13 @@ export function AddressGroupAddressActions({
   return (
     <>
       <Button
+        ref={triggerRef}
         size="icon-sm"
         variant="ghost"
         tone="danger"
         title={`Remove ${address}`}
         onClick={() => {
+          removed.current = false;
           setError(null);
           setOpen(true);
         }}
@@ -322,6 +336,17 @@ export function AddressGroupAddressActions({
       <MutationConfirmationDialog
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          if (!removed.current && triggerRef.current) {
+            onCloseAutoFocus(event);
+            return;
+          }
+          const heading = addressesHeading.current;
+          if (heading) {
+            event.preventDefault();
+            heading.focus();
+          }
+        }}
         title="Remove address?"
         description="Security group rules that reference this group stop matching this address immediately."
         confirmLabel="Remove address"
