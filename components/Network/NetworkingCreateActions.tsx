@@ -950,7 +950,7 @@ export function CreatePortAction({
                 Reserve a virtual interface and address on a project network.
               </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="port-name">Name</Label>
                 <Input
@@ -1200,13 +1200,13 @@ export function CreatePortAction({
               ) : null}
               {securityGroupsAvailable &&
               (!portSecurityAvailable || portSecurityEnabled) ? (
-                <div className="space-y-2 sm:col-span-2">
+                <div className="min-w-0 space-y-2 sm:col-span-2">
                   <Label>Security groups</Label>
-                  <div className="grid max-h-36 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
+                  <div className="grid max-h-36 grid-cols-1 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
                     {(groups.data ?? []).map((group) => (
                       <label
                         key={group.id}
-                        className="flex items-center gap-2 text-sm"
+                          className="flex min-w-0 items-center gap-2 text-sm"
                       >
                         <Checkbox
                           checked={securityGroupIds.includes(group.id)}

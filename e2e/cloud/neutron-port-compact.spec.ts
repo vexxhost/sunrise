@@ -480,6 +480,121 @@ test("Edit port preserves attached groups and the draft during catalog loading",
   }
 });
 
+for (const mode of ["Create port", "Edit port"]) {
+  test(`${mode} fits repeatable fields and preserves keyboard focus on phones`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    if (mode === "Edit port") {
+      const ports = page.getByRole("table", { name: "ports", exact: true });
+      const link = ports.getByRole("link").first();
+      const empty = ports.getByText("No ports found.", { exact: true });
+      await expect(link.or(empty)).toBeVisible();
+      test.skip(await empty.isVisible(), "Requires a project with a port");
+      await link.click();
+      await expect(
+        page.getByRole("heading", { name: "Port details", exact: true }),
+      ).toBeVisible();
+    }
+
+    const trigger = page.getByRole("button", { name: mode, exact: true });
+    test.skip(!(await trigger.isVisible()), `Requires access to ${mode}`);
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: mode, exact: true });
+    const fields = [
+      {
+        section: "Allowed address pairs",
+        group: "Address pair",
+        add: "Add pair",
+        remove: "Remove allowed address pair",
+        first: "IP address or CIDR",
+        second: "MAC address (optional)",
+        left: "2001:0db8:0123:4567:89ab:cdef:0123:4566/127",
+        right: "fa:16:3e:00:00:28",
+      },
+      {
+        section: "Extra DHCP options",
+        group: "DHCP option",
+        add: "Add option",
+        remove: "Remove DHCP option",
+        first: "Option name",
+        second: "Option value",
+        left: "bootfile-name",
+        right: "netboot/configurations/very-long-profile-name/ipxe.efi",
+      },
+    ];
+    let tested = 0;
+    for (const field of fields) {
+      const section = dialog.getByRole("region", {
+        name: field.section,
+        exact: true,
+      });
+      const add = section.getByRole("button", { name: field.add, exact: true });
+      if (!(await add.isVisible()) || !(await add.isEnabled())) continue;
+      tested++;
+      const rows = section.getByRole("group", {
+        name: new RegExp(`^${field.group} `),
+      });
+      const initialCount = await rows.count();
+      const firstField = (index: number) =>
+        rows
+          .nth(index)
+          .getByRole("textbox", { name: field.first, exact: true });
+      const remove = (index: number) =>
+        rows.nth(index).getByRole("button", {
+          name: `${field.remove} ${index + 1}`,
+          exact: true,
+        });
+
+      await add.press("Enter");
+      const first = firstField(initialCount);
+      const second = rows.nth(initialCount).getByRole("textbox", {
+        name: field.second,
+        exact: true,
+      });
+      await expect(first).toBeFocused();
+      await first.fill(field.left);
+      await second.fill(field.right);
+      await expect
+        .poll(() =>
+          second.evaluate((element) => {
+            const row = element.closest("fieldset")!;
+            const first = row.querySelector("[data-port-row-focus]")!;
+            return (
+              Math.abs(
+                element.getBoundingClientRect().width -
+                  first.getBoundingClientRect().width,
+              ) < 1 &&
+              element.getBoundingClientRect().top >
+                first.getBoundingClientRect().bottom
+            );
+          }),
+        )
+        .toBe(true);
+
+      await add.press("Space");
+      const next = firstField(initialCount + 1);
+      await expect(next).toBeFocused();
+      await next.fill(`${field.left}-draft`);
+      await remove(initialCount).press("Enter");
+      await expect(first).toHaveValue(`${field.left}-draft`);
+      await expect(first).toBeFocused();
+      await remove(initialCount).press("Space");
+      await expect(
+        initialCount ? firstField(initialCount - 1) : add,
+      ).toBeFocused();
+      await expect(rows).toHaveCount(initialCount);
+    }
+    test.skip(!tested, "Cloud must allow address pairs or DHCP options");
+    await expect
+      .poll(() =>
+        dialog.evaluate((element) => element.scrollWidth - element.clientWidth),
+      )
+      .toBe(0);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  });
+}
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {
