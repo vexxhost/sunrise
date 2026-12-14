@@ -30,9 +30,14 @@ export type CompactTableLayout<TData> = {
   primary: { id: string; label: string; includeInDetails?: boolean };
   secondary: { id: string; label: string; widthClassName?: string };
   getRowLabel: (row: TData) => string;
+  getRowAnchor?: (row: TData) => string;
   defaultExpandedRowId?: string;
   fullWidthDetails?: readonly string[];
 };
+
+export function compactTableAnchor(id: string) {
+  return `compact-${id}`;
+}
 
 function CompactRow<TData>({
   row,
@@ -66,10 +71,15 @@ function CompactRow<TData>({
       : secondaryDetails;
   const selected = row.getIsSelected() ? "selected" : undefined;
   const detailLabel = `Details for ${layout.getRowLabel(row.original)}`;
+  const anchor = layout.getRowAnchor?.(row.original);
 
   return (
     <>
-      <TableRow data-state={selected}>
+      <TableRow
+        data-state={selected}
+        id={anchor && compactTableAnchor(anchor)}
+        className={anchor ? "scroll-mt-24" : undefined}
+      >
         {selectable && (
           <TableCell className="px-2">
             {selection && <DataTableCellValue cell={selection} />}

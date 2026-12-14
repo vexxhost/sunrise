@@ -77,8 +77,9 @@ const policy: OctaviaL7Policy = {
 };
 
 function renderPanel(
-  nextPolicy: OctaviaL7Policy,
+  nextPolicy: OctaviaL7Policy | OctaviaL7Policy[],
   nextRule: OctaviaL7Rule | OctaviaL7Rule[] | null = rule,
+  supportsChanges = true,
 ) {
   return renderToStaticMarkup(
     <L7PolicyPanel
@@ -101,14 +102,14 @@ function renderPanel(
             provisioning_status: "ACTIVE",
           },
         ],
-        l7Policies: [nextPolicy],
+        l7Policies: Array.isArray(nextPolicy) ? nextPolicy : [nextPolicy],
         l7Rules: Array.isArray(nextRule)
           ? nextRule
           : nextRule
             ? [nextRule]
             : [],
       }}
-      supportsChanges
+      supportsChanges={supportsChanges}
       busy={false}
       scope={scope}
       onChanged={() => {}}
@@ -119,8 +120,27 @@ function renderPanel(
 describe("Octavia L7 error recovery controls", () => {
   it("renders deep link targets for the exact policy and rule", () => {
     const markup = renderPanel(policy);
-    expect(markup).toContain(`id="l7-policy-${policyId}"`);
-    expect(markup).toContain(`id="l7-rule-${ruleId}"`);
+    expect(markup.split(`id="l7-policy-${policyId}"`)).toHaveLength(2);
+    expect(markup.split(`id="l7-rule-${ruleId}"`)).toHaveLength(2);
+    expect(markup).toContain(`id="compact-l7-policy-${policyId}"`);
+  });
+
+  it("preserves policy positions and related links in read-only views", () => {
+    const later = { ...policy, id: "later-policy", position: 2, rules: [] };
+    const markup = renderPanel([later, policy], rule, false);
+    expect(markup.indexOf(`id="compact-l7-policy-${policyId}"`)).toBeLessThan(
+      markup.indexOf('id="compact-l7-policy-later-policy"'),
+    );
+    expect(markup).toContain(`/networking/load-balancers/lb/pools/${poolId}`);
+    expect(markup).not.toContain("Create routing policy");
+    expect(markup).not.toContain("Actions for");
+  });
+
+  it("shows a compact empty state without unusable routing headers", () => {
+    const markup = renderPanel([], null);
+    expect(markup).toContain("No L7 policies are configured.");
+    expect(markup).toContain("Create routing policy");
+    expect(markup).not.toContain("<table");
   });
 
   it("offers only failed policy deletion for a settled failed policy with a rule", () => {
