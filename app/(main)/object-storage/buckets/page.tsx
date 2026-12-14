@@ -30,7 +30,7 @@ export default async function Page({
 
   return (
     <BucketsClient
-      key={createRequested ? "create" : "idle"}
+      key={JSON.stringify([activeProjectId, activeRegionId])}
       activeProjectId={activeProjectId}
       activeRegionId={activeRegionId}
       initiallyCreateOpen={createRequested}
