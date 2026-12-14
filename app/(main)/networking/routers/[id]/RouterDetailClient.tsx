@@ -6,10 +6,10 @@ import { Cable, Route, Router as RouterIcon } from "lucide-react";
 
 import { AttachedNetworkAddressScopes } from "@/components/Network/AttachedNetworkAddressScopes";
 import {
-  DisconnectRouterInterfaceAction,
   RemoveRouterExternalGatewayAction,
   RouterDetailActions,
 } from "@/components/Network/RouterDetailActions";
+import { RouterSubnetInterfaces } from "@/components/Network/RouterSubnetInterfaces";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
 import {
@@ -28,6 +28,7 @@ import {
 } from "@/hooks/queries/useNetworks";
 import { detectIpVersion } from "@/lib/network-address";
 import { listNetworkAddressScopeReferences } from "@/lib/openstack/neutron-address-scope-actions";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
 import { neutronPrimaryGatewayQos } from "@/lib/openstack/neutron-gateway-qos";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -88,11 +89,10 @@ export function RouterDetailClient({
       qosGatewaySupport.status !== "unsupported" ||
       Boolean(gatewayPolicyId),
   });
-  const subnetById = useMemo(
-    () => new Map(subnets.data.map((subnet) => [subnet.id, subnet])),
-    [subnets.data],
+  const interfacePorts = useMemo(
+    () => ports.data.filter(isRouterInterfacePort),
+    [ports.data],
   );
-  const interfacePorts = ports.data.filter(isRouterInterfacePort);
   const gateways = routerExternalGateways(router.data);
   const networkIds = [...new Set([...interfacePorts, ...gateways].map(({ network_id }) => network_id))].sort();
   const scope = { regionId, projectId };
@@ -452,67 +452,16 @@ export function RouterDetailClient({
           </div>
         )}
       </section>
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Cable className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">Subnet interfaces</h3>
-        </div>
-        {interfacePorts.length ? (
-          <div className="overflow-x-auto rounded-md border">
-            <div className="grid min-w-[30rem] grid-cols-[minmax(9rem,1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_3rem] border-b bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground">
-              <span>Subnet</span>
-              <span>Address</span>
-              <span>Port</span>
-              <span />
-            </div>
-            {interfacePorts
-              .flatMap((port) =>
-                port.fixed_ips.map((fixedIp) => ({
-                  port,
-                  fixedIp,
-                  subnet: subnetById.get(fixedIp.subnet_id),
-                  ipVersion: detectIpVersion(fixedIp.ip_address),
-                })),
-              )
-              .map(({ port, fixedIp, subnet, ipVersion }) => (
-                <div
-                  key={`${port.id}-${fixedIp.subnet_id}-${fixedIp.ip_address}`}
-                  className="grid min-w-[30rem] grid-cols-[minmax(9rem,1fr)_minmax(8rem,1fr)_minmax(8rem,1fr)_3rem] items-center px-3 py-2.5 text-sm not-last:border-b"
-                >
-                  <span className="truncate">
-                    {subnet?.name || subnet?.cidr || fixedIp.subnet_id}
-                  </span>
-                  <div className="min-w-0 space-y-0.5 pr-2">
-                    <span className="block font-mono text-xs [overflow-wrap:anywhere]">{fixedIp.ip_address}</span>
-                    <AttachedNetworkAddressScopes {...attachmentScopeProps}
-                      network={networkScopesById.get(port.network_id.toLowerCase())} families={ipVersion ? [ipVersion] : []} />
-                  </div>
-                  <span className="truncate font-mono text-xs">
-                    <ResourceLink
-                      href={`/networking/ports/${encodeURIComponent(port.id)}`}
-                    >
-                      {port.id}
-                    </ResourceLink>
-                  </span>
-                  <span>
-                    {owned && subnet ? (
-                      <DisconnectRouterInterfaceAction
-                        projectId={projectId}
-                        regionId={regionId}
-                        routerId={router.data.id}
-                        subnet={subnet}
-                      />
-                    ) : null}
-                  </span>
-                </div>
-              ))}
-          </div>
-        ) : (
-          <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-            No project subnets are connected to this router.
-          </div>
-        )}
-      </section>
+      <RouterSubnetInterfaces
+        ports={interfacePorts}
+        subnets={subnets.data}
+        addressScopes={attachmentScopeProps}
+        networkScopes={networkScopesById}
+        routerOwned={neutronResourceOwnedByProject(router.data, projectId)}
+        routerId={router.data.id}
+        projectId={projectId}
+        regionId={regionId}
+      />
     </div>
   );
 }
