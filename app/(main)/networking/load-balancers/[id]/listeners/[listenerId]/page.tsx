@@ -35,6 +35,7 @@ export default async function ListenerPage({
   return (
     <PrefetchHydrationBoundary queries={[query]} queryClient={queryClient}>
       <ListenerDetailClient
+        key={`${regionId}:${projectId}:${id}:${listenerId}`}
         loadBalancerId={id.toLowerCase()}
         listenerId={listenerId.toLowerCase()}
         projectId={projectId}

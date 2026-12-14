@@ -43,6 +43,82 @@ async function expectCompactFit(table: Locator) {
     .toBe(0);
 }
 
+test("listener creation returns focus and discards a canceled draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+
+  const section = page.getByRole("region", { name: "Listeners", exact: true });
+  const create = section.getByRole("button", {
+    name: "Create listener",
+    exact: true,
+  });
+  test.skip(await create.isDisabled(), "Listener changes are unavailable");
+  const dialog = page.getByRole("dialog", {
+    name: "Create listener",
+    exact: true,
+  });
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+  await create.press("Enter");
+  await name.fill("Discarded listener draft");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+  await create.press("Enter");
+  await expect(name).toHaveValue("");
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(create).toBeFocused();
+});
+
+test("listener row and detail dialogs return focus to their action controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+  const section = page.getByRole("region", { name: "Listeners", exact: true });
+  const toggle = section.getByRole("button", { name: /^Details for / }).first();
+  test.skip(
+    !(await toggle.isVisible()),
+    "Requires a listener in the selected load balancer",
+  );
+  await toggle.press("Enter");
+  const rowEdit = section
+    .getByRole("button", { name: /^Edit listener / })
+    .first();
+  await expect(rowEdit).toBeVisible();
+  test.skip(await rowEdit.isDisabled(), "Listener changes are unavailable");
+  const edit = page.getByRole("dialog", { name: "Edit listener", exact: true });
+  await rowEdit.press("Enter");
+  await expect(edit).toBeVisible();
+  await edit.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(edit).toBeHidden();
+  await expect(rowEdit).toBeFocused();
+
+  await section.locator('a[href*="/listeners/"]').first().click();
+  const remove = page.getByRole("button", {
+    name: "Delete listener",
+    exact: true,
+  });
+  await expect(remove).toBeVisible();
+  test.skip(await remove.isDisabled(), "Listener changes are unavailable");
+  const dialog = page.getByRole("dialog", {
+    name: "Delete listener?",
+    exact: true,
+  });
+  await remove.press("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(remove).toBeFocused();
+});
+
 test("Octavia topology fits on narrow screens and retains its desktop columns", async ({
   page,
 }) => {

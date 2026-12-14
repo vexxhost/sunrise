@@ -2,8 +2,24 @@ import type { PropsWithChildren } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ useQuery: vi.fn(() => ({ data: [] })) }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.useQuery }));
+const mocks = vi.hoisted(() => {
+  const recovery = { reason: null as string | null };
+  return {
+    recovery,
+    useQuery: vi.fn(({ queryKey }: { queryKey: unknown[] }) => ({
+      data: queryKey.includes("octavia-listener-recovery")
+        ? recovery.reason
+        : [],
+    })),
+  };
+});
+vi.mock("@tanstack/react-query", () => ({
+  skipToken: Symbol("skipToken"),
+  useQuery: mocks.useQuery,
+}));
+vi.mock("@/components/Providers/Client", () => ({
+  getAppQueryClient: () => ({ setQueryData: vi.fn() }),
+}));
 vi.mock("@/hooks/queries/useLoadBalancers", () => ({
   loadBalancerPoolChoicesQueryOptions: () => ({ queryKey: ["pools"] }),
 }));
@@ -77,10 +93,29 @@ function renderEdit(
       }}
       scope={scope}
       onClose={() => {}}
+      onReload={async () => {}}
       onSuccess={() => {}}
     />,
   );
 }
+
+it("offers only read-only recovery for an unconfirmed listener edit", () => {
+  mocks.recovery.reason = "Octavia did not confirm the update.";
+  try {
+    const markup = renderEdit(null);
+    expect(markup).toContain("Octavia did not confirm the update.");
+    expect(markup).toContain("Reload and close");
+    expect(markup).not.toContain("Save changes");
+    expect(mocks.useQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: ["RegionOne", "project-a", "octavia-listener-recovery"],
+      }),
+      expect.objectContaining({ setQueryData: expect.any(Function) }),
+    );
+  } finally {
+    mocks.recovery.reason = null;
+  }
+});
 
 describe("SNI-only listener editing", () => {
   it("renders SNI controls and loads certificate choices without a default certificate", () => {
