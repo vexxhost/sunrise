@@ -11,6 +11,7 @@ import { getSession } from "@/lib/session";
 import { FloatingIpDetailClient } from "./FloatingIpDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import {
   discoverNetworkCapabilities,
   NEUTRON_DNS_INTEGRATION_EXTENSION,
@@ -84,7 +85,8 @@ export default async function Page({
     floatingIp.tenant_id === session.projectId;
   const [designateAvailable] = await Promise.all([
     owned && isDesignateAvailable(session),
-    owned && portForwardingSupport.status !== "unsupported"
+    neutronResourceOwnedByProject(floatingIp, session.projectId) &&
+    portForwardingSupport.status !== "unsupported"
       ? queryClient.prefetchQuery(
           floatingIpPortForwardingsQueryOptions(
             session.regionId,

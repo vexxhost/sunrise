@@ -22,6 +22,7 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 
 export function FloatingIpDetailClient({
   designateAvailable,
@@ -66,6 +67,7 @@ export function FloatingIpDetailClient({
   const owned =
     floatingIp.data.project_id === projectId ||
     floatingIp.data.tenant_id === projectId;
+  const ownsForwardings = neutronResourceOwnedByProject(floatingIp.data, projectId);
   const dnsScope = { regionId, projectId };
   const address = floatingIp.data.floating_ip_address;
   const { dns_name: dnsName, dns_domain: dnsDomain } = floatingIp.data;
@@ -81,7 +83,7 @@ export function FloatingIpDetailClient({
           : "Releasing this address does not remove manually created DNS records.";
   const portForwardings = useQuery({
     ...floatingIpPortForwardingsQueryOptions(regionId, projectId, id),
-    enabled: owned && portForwardingSupport.status !== "unsupported",
+    enabled: ownsForwardings && portForwardingSupport.status !== "unsupported",
   });
   const rows: Array<[string, ReactNode]> = [
     ["ID", floatingIp.data.id],
@@ -255,7 +257,7 @@ export function FloatingIpDetailClient({
         baseSupport={portForwardingSupport}
         descriptionSupport={portForwardingDescriptionSupport}
         floatingIp={floatingIp.data}
-        owned={owned}
+        owned={ownsForwardings}
         ports={ports.data}
         projectId={projectId}
         rangeSupport={portForwardingRangeSupport}

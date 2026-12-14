@@ -1,13 +1,11 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Plus, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { EditActionButton } from "@/components/resources/EditActionButton";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,6 +53,12 @@ import type {
   FloatingIpPortForwarding,
   Port,
 } from "@/types/openstack";
+import {
+  FloatingIpPortForwardingTable,
+  forwardingEndpoint,
+  type ForwardingRow,
+} from "./FloatingIpPortForwardingTable";
+import { NetworkAddressText } from "./NetworkAddressText";
 
 type DialogState =
   | { kind: "create" }
@@ -104,6 +108,9 @@ export function FloatingIpPortForwardingSection({
   rangeSupport: OpenStackFeatureSupport;
   regionId: string;
 }) {
+  const headingId = useId();
+  const addTrigger = useRef<HTMLButtonElement>(null);
+  const lastTrigger = useRef<HTMLButtonElement | null>(null);
   const queryClient = useQueryClient();
   const query = useQuery({
     ...floatingIpPortForwardingsQueryOptions(
@@ -177,12 +184,26 @@ export function FloatingIpPortForwardingSection({
     setError(null);
   };
   const openCreate = () => {
+    lastTrigger.current = addTrigger.current;
     resetForm();
     setDialog({ kind: "create" });
   };
-  const openEdit = (rule: FloatingIpPortForwarding) => {
-    resetForm(rule);
-    setDialog({ kind: "edit", rule });
+  const openRowAction: NonNullable<ForwardingRow["open"]> = (
+    kind,
+    rule,
+    trigger,
+  ) => {
+    lastTrigger.current = trigger;
+    if (kind === "edit") resetForm(rule);
+    else setError(null);
+    setDialog({ kind, rule });
+  };
+  const restoreFocus = (event: Event) => {
+    const last = lastTrigger.current;
+    const target = last?.getClientRects().length ? last : addTrigger.current;
+    if (!target?.getClientRects().length || target.disabled) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
   };
   const refresh = async () => {
     await queryClient.invalidateQueries({
@@ -252,6 +273,7 @@ export function FloatingIpPortForwardingSection({
         setError(result.error.message);
         return;
       }
+      lastTrigger.current = addTrigger.current;
       setDialog(null);
       await refresh();
     });
@@ -259,8 +281,10 @@ export function FloatingIpPortForwardingSection({
 
   if (baseSupport.status === "unsupported") {
     return (
-      <section className="space-y-3">
-        <h3 className="text-sm font-semibold">Port forwarding</h3>
+      <section aria-labelledby={headingId} className="space-y-3">
+        <h3 id={headingId} className="text-sm font-semibold">
+          Port forwarding
+        </h3>
         <MutationAlert variant="info" title="Port forwarding unavailable">
           {baseSupport.message}
         </MutationAlert>
@@ -268,20 +292,59 @@ export function FloatingIpPortForwardingSection({
     );
   }
 
+  const associated = Boolean(floatingIp.port_id);
+  const portsById = new Map(ports.map((port) => [port.id, port]));
+  const eligibleTargets = new Set(portOptions.map(({ value }) => value));
+  const rows: ForwardingRow[] = (query.data ?? []).map((rule) => ({
+    id: rule.id,
+    rule,
+    publicEndpoint: forwardingEndpoint(
+      floatingIp.floating_ip_address,
+      portForwardingExternalPorts(rule),
+    ),
+    internalEndpoint: forwardingEndpoint(
+      rule.internal_ip_address,
+      portForwardingInternalPorts(rule),
+    ),
+    targetPort: portsById.get(rule.internal_port_id),
+    open: owned && !associated ? openRowAction : undefined,
+    editBlocked:
+      externalNetworks.data === undefined
+        ? "Editing is unavailable until internal networks are checked."
+        : !rangesAvailable &&
+            (rule.external_port_range != null ||
+              rule.internal_port_range != null)
+          ? "This cloud does not support editing port ranges."
+          : !eligibleTargets.has(
+                floatingIpPortSelectionValue(
+                  rule.internal_port_id,
+                  rule.internal_ip_address,
+                ),
+              )
+            ? "Editing is unavailable because the internal target is no longer eligible."
+            : undefined,
+  }));
+
   return (
-    <section className="space-y-3">
+    <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold">Port forwarding</h3>
-          <Badge variant="outline">{query.data?.length ?? 0}</Badge>
+          <h3 id={headingId} className="text-sm font-semibold">
+            Port forwarding
+          </h3>
+          {owned && !query.isError && query.data !== undefined && (
+            <Badge variant="outline">{query.data.length}</Badge>
+          )}
         </div>
         {owned ? (
           <Button
+            ref={addTrigger}
             variant="outline"
             onClick={openCreate}
             disabled={
-              Boolean(floatingIp.port_id) ||
-              query.isLoading ||
+              associated ||
+              query.isError ||
+              query.data === undefined ||
               externalNetworks.data === undefined
             }
           >
@@ -301,9 +364,9 @@ export function FloatingIpPortForwardingSection({
           active project.
         </MutationAlert>
       ) : null}
-      {floatingIp.port_id ? (
+      {owned && associated ? (
         <MutationAlert variant="info" title="Floating IP is associated">
-          Disassociate this address before creating port forwarding rules.
+          Disassociate this address before changing its port forwarding rules.
         </MutationAlert>
       ) : null}
       {externalNetworks.isError && externalNetworks.data === undefined ? (
@@ -322,109 +385,20 @@ export function FloatingIpPortForwardingSection({
         <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           Loading forwarding rules...
         </div>
-      ) : query.data?.length ? (
-        <div className="divide-y rounded-md border">
-          {query.data.map((rule) => {
-            const port = ports.find(
-              (candidate) => candidate.id === rule.internal_port_id,
-            );
-            const targetAvailable = portOptions.some(
-              (option) =>
-                option.value ===
-                floatingIpPortSelectionValue(
-                  rule.internal_port_id,
-                  rule.internal_ip_address,
-                ),
-            );
-            const rangeUpdateUnavailable =
-              !rangesAvailable &&
-              (rule.external_port_range != null ||
-                rule.internal_port_range != null);
-            const editUnavailable =
-              externalNetworks.data === undefined ||
-              !targetAvailable ||
-              rangeUpdateUnavailable;
-            return (
-              <div
-                key={rule.id}
-                className="grid gap-3 px-3 py-3 text-sm lg:grid-cols-[minmax(8rem,0.7fr)_auto_minmax(14rem,1.4fr)_minmax(10rem,1fr)_auto] lg:items-center"
-              >
-                <div>
-                  <span className="font-medium uppercase">{rule.protocol}</span>
-                  <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
-                    {floatingIp.floating_ip_address}:
-                    {portForwardingExternalPorts(rule)}
-                  </div>
-                </div>
-                <ArrowRight className="hidden size-4 text-muted-foreground lg:block" />
-                <div className="min-w-0">
-                  {port ? (
-                    <ResourceLink
-                      href={`/networking/ports/${encodeURIComponent(port.id)}`}
-                    >
-                      {port.name || port.id}
-                    </ResourceLink>
-                  ) : (
-                    <span className="break-all font-mono text-xs">
-                      {rule.internal_port_id}
-                    </span>
-                  )}
-                  <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
-                    {rule.internal_ip_address}:
-                    {portForwardingInternalPorts(rule)}
-                  </div>
-                </div>
-                <span className="min-w-0 break-words text-muted-foreground">
-                  {rule.description || "No description"}
-                </span>
-                {owned ? (
-                  <div className="flex items-center justify-end">
-                    <EditActionButton
-                      compact
-                      label="Edit forwarding rule"
-                      disabled={editUnavailable}
-                      title={
-                        rangeUpdateUnavailable
-                          ? "This cloud does not advertise range updates for this rule"
-                          : !targetAvailable
-                            ? "The current internal target is no longer eligible"
-                            : externalNetworks.data === undefined
-                              ? "Wait until internal networks have been checked"
-                              : undefined
-                      }
-                      onClick={() => openEdit(rule)}
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      tone="danger"
-                      title="Delete forwarding rule"
-                      onClick={() => {
-                        setError(null);
-                        setDialog({ kind: "delete", rule });
-                      }}
-                    >
-                      <Trash2 className="size-4" />
-                      <span className="sr-only">Delete forwarding rule</span>
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
       ) : owned ? (
-        <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-          No port forwarding rules are configured.
-        </div>
+        <FloatingIpPortForwardingTable rows={rows} />
       ) : null}
       <Dialog
         open={dialog?.kind === "create" || dialog?.kind === "edit"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+          showCloseButton={!pending}
+          onCloseAutoFocus={restoreFocus}
+        >
           <form
-            className="space-y-5"
+            className="min-w-0 space-y-5"
             onSubmit={(event) => {
               event.preventDefault();
               submit();
@@ -463,7 +437,7 @@ export function FloatingIpPortForwardingSection({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor="port-forwarding-target">Internal target</Label>
                 <Select
                   value={portSelection}
@@ -616,6 +590,7 @@ export function FloatingIpPortForwardingSection({
       <MutationConfirmationDialog
         open={dialog?.kind === "delete"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onCloseAutoFocus={restoreFocus}
         title="Delete forwarding rule?"
         description="Connections through this public port or range will stop immediately."
         confirmLabel="Delete rule"
@@ -626,9 +601,16 @@ export function FloatingIpPortForwardingSection({
         onConfirm={confirmDelete}
       >
         {selectedRule ? (
-          <div className="rounded-md border px-3 py-2 font-mono text-sm">
-            {floatingIp.floating_ip_address}:
-            {portForwardingExternalPorts(selectedRule)}
+          <div className="space-y-1 rounded-md border px-3 py-2">
+            <p className="text-xs font-medium uppercase">
+              {selectedRule.protocol}
+            </p>
+            <NetworkAddressText
+              value={forwardingEndpoint(
+                floatingIp.floating_ip_address,
+                portForwardingExternalPorts(selectedRule),
+              )}
+            />
           </div>
         ) : null}
       </MutationConfirmationDialog>
