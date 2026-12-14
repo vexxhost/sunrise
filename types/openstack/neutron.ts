@@ -290,11 +290,12 @@ export interface Network {
   project_id: string;
 }
 
+// Keep counters as decimal strings across the server/client boundary.
 export interface NetworkIpAvailabilityDetails {
-  total_ips_in_subnet: number;
-  total_ips_in_allocation_pool: number;
-  used_ips_in_subnet: number;
-  used_ips_in_allocation_pool: number;
+  total_ips_in_subnet: string;
+  total_ips_in_allocation_pool: string;
+  used_ips_in_subnet: string;
+  used_ips_in_allocation_pool: string;
 }
 
 export interface SubnetIpAvailability {
@@ -302,8 +303,8 @@ export interface SubnetIpAvailability {
   subnet_name: string;
   ip_version: 4 | 6;
   cidr: string;
-  total_ips: number;
-  used_ips: number;
+  total_ips: string;
+  used_ips: string;
   ip_availability_details?: NetworkIpAvailabilityDetails;
 }
 
@@ -312,8 +313,8 @@ export interface NetworkIpAvailability {
   network_name: string;
   tenant_id?: string;
   project_id?: string;
-  total_ips: number;
-  used_ips: number;
+  total_ips: string;
+  used_ips: string;
   subnet_ip_availability: SubnetIpAvailability[];
   ip_availability_details?: NetworkIpAvailabilityDetails;
 }

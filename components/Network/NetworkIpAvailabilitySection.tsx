@@ -1,27 +1,39 @@
 "use client";
 
+import { Fragment } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
 import { Gauge } from "lucide-react";
 
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { Badge } from "@/components/ui/badge";
 import {
   formatIpCount,
   ipCapacity,
   ipUsagePercentage,
+  type IpCapacity,
 } from "@/lib/openstack/neutron-ip-availability";
 import type { NetworkIpAvailabilityResult } from "@/lib/openstack/neutron-ip-availability-actions";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import type { SubnetIpAvailability } from "@/types/openstack";
+import { NetworkAddressText } from "./NetworkAddressText";
 
-function CapacityValue({ value }: { value: number }) {
-  return <span className="font-mono text-sm">{formatIpCount(value)}</span>;
+function CapacityValue({ value }: { value: bigint }) {
+  return (
+    <span className="font-mono text-xs tabular-nums wrap-anywhere">
+      {formatIpCount(value)
+        .split(/(?<=,)/)
+        .map((part, index) => (
+          <Fragment key={index}>
+            {index > 0 && <wbr />}
+            {part}
+          </Fragment>
+        ))}
+    </span>
+  );
 }
 
-function UtilizationBar({ total, used }: { total: number; used: number }) {
-  const percentage = ipUsagePercentage({
-    available: Math.max(total - used, 0),
-    total,
-    used,
-    usageExceedsCapacity: used > total,
-  });
+function UtilizationBar({ percentage }: { percentage: number }) {
   return (
     <div
       className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
@@ -39,6 +51,60 @@ function UtilizationBar({ total, used }: { total: number; used: number }) {
   );
 }
 
+type CapacityRow = {
+  id: string;
+  subnet: SubnetIpAvailability;
+  label: string;
+  capacity: IpCapacity;
+};
+
+const capacityLayout: CompactTableLayout<CapacityRow> = {
+  breakpoint: "wide",
+  primary: { id: "subnet", label: "Subnet", includeInDetails: true },
+  secondary: { id: "available", label: "Available", widthClassName: "w-[48%]" },
+  getRowLabel: ({ label, subnet }) => `${label} (${subnet.cidr})`,
+  fullWidthDetails: ["cidr"],
+};
+
+const capacityColumns: ColumnDef<CapacityRow>[] = [
+  {
+    id: "subnet",
+    header: "Subnet",
+    cell: ({ row }) => (
+      <span className="block wrap-anywhere in-data-[compact-preview=true]:line-clamp-3">
+        {row.original.label}
+      </span>
+    ),
+  },
+  {
+    id: "cidr",
+    header: "CIDR",
+    cell: ({ row }) => <NetworkAddressText value={row.original.subnet.cidr} />,
+  },
+  {
+    id: "version",
+    header: "Version",
+    cell: ({ row }) => `IPv${row.original.subnet.ip_version}`,
+  },
+  {
+    id: "total",
+    header: "Capacity",
+    cell: ({ row }) => <CapacityValue value={row.original.capacity.total} />,
+  },
+  {
+    id: "used",
+    header: "Allocated",
+    cell: ({ row }) => <CapacityValue value={row.original.capacity.used} />,
+  },
+  {
+    id: "available",
+    header: "Available",
+    cell: ({ row }) => (
+      <CapacityValue value={row.original.capacity.available} />
+    ),
+  },
+];
+
 export function NetworkIpAvailabilitySection({
   result,
   support,
@@ -49,10 +115,18 @@ export function NetworkIpAvailabilitySection({
   if (result.status === "restricted") {
     const confirmed = support.status === "supported";
     return (
-      <section className="space-y-3">
+      <section
+        aria-labelledby="network-ip-capacity-heading"
+        className="space-y-3"
+      >
         <div className="flex items-center gap-2">
           <Gauge className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">IP capacity</h3>
+          <h3
+            id="network-ip-capacity-heading"
+            className="text-sm font-semibold"
+          >
+            IP capacity
+          </h3>
           <Badge variant="outline">
             {confirmed ? "Policy restricted" : "Unavailable"}
           </Badge>
@@ -69,12 +143,26 @@ export function NetworkIpAvailabilitySection({
   const { availability } = result;
   const networkCapacity = ipCapacity(availability);
   const networkPercentage = ipUsagePercentage(networkCapacity);
+  const rows = availability.subnet_ip_availability.map((subnet) => ({
+    id: subnet.subnet_id,
+    subnet,
+    label: subnet.subnet_name.trim() || subnet.subnet_id,
+    capacity: ipCapacity(subnet),
+  }));
+  const outOfPool =
+    networkCapacity.usageExceedsCapacity ||
+    rows.some(({ capacity }) => capacity.usageExceedsCapacity);
 
   return (
-    <section className="space-y-3">
+    <section
+      aria-labelledby="network-ip-capacity-heading"
+      className="space-y-3"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Gauge className="size-4 text-muted-foreground" />
-        <h3 className="text-sm font-semibold">IP capacity</h3>
+        <h3 id="network-ip-capacity-heading" className="text-sm font-semibold">
+          IP capacity
+        </h3>
         <Badge variant="outline">
           {networkPercentage.toLocaleString("en-US", {
             maximumFractionDigits: 1,
@@ -83,27 +171,24 @@ export function NetworkIpAvailabilitySection({
         </Badge>
       </div>
 
-      <div className="overflow-hidden rounded-md border">
-        <div className="grid divide-y sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-          <div className="px-3 py-2.5">
+      <div className="@container/capacity rounded-md border">
+        <div className="grid divide-y @min-[40rem]/capacity:grid-cols-3 @min-[40rem]/capacity:divide-x @min-[40rem]/capacity:divide-y-0">
+          <div className="min-w-0 px-3 py-2.5">
             <p className="text-xs text-muted-foreground">Pool capacity</p>
             <CapacityValue value={networkCapacity.total} />
           </div>
-          <div className="px-3 py-2.5">
+          <div className="min-w-0 px-3 py-2.5">
             <p className="text-xs text-muted-foreground">Allocated</p>
             <CapacityValue value={networkCapacity.used} />
           </div>
-          <div className="px-3 py-2.5">
+          <div className="min-w-0 px-3 py-2.5">
             <p className="text-xs text-muted-foreground">Available</p>
             <CapacityValue value={networkCapacity.available} />
           </div>
         </div>
         <div className="border-t px-3 py-2.5">
-          <UtilizationBar
-            total={networkCapacity.total}
-            used={networkCapacity.used}
-          />
-          {networkCapacity.usageExceedsCapacity ? (
+          <UtilizationBar percentage={networkPercentage} />
+          {outOfPool ? (
             <p className="mt-2 text-xs text-muted-foreground">
               Some allocated addresses are outside the reported allocation
               pools.
@@ -112,40 +197,14 @@ export function NetworkIpAvailabilitySection({
         </div>
       </div>
 
-      {availability.subnet_ip_availability.length ? (
-        <div className="overflow-x-auto rounded-md border">
-          <div className="grid min-w-[58rem] grid-cols-[minmax(10rem,1fr)_minmax(10rem,1.2fr)_6rem_8rem_8rem_8rem] border-b bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground">
-            <span>Subnet</span>
-            <span>CIDR</span>
-            <span>Version</span>
-            <span>Capacity</span>
-            <span>Allocated</span>
-            <span>Available</span>
-          </div>
-          {availability.subnet_ip_availability.map((subnet) => {
-            const capacity = ipCapacity(subnet);
-            return (
-              <div
-                key={subnet.subnet_id}
-                className="grid min-w-[58rem] grid-cols-[minmax(10rem,1fr)_minmax(10rem,1.2fr)_6rem_8rem_8rem_8rem] items-center px-3 py-2 text-sm not-last:border-b"
-              >
-                <span className="truncate" title={subnet.subnet_name}>
-                  {subnet.subnet_name || subnet.subnet_id}
-                </span>
-                <span className="font-mono text-xs">{subnet.cidr}</span>
-                <span>IPv{subnet.ip_version}</span>
-                <CapacityValue value={capacity.total} />
-                <CapacityValue value={capacity.used} />
-                <CapacityValue value={capacity.available} />
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="rounded-md border border-dashed px-4 py-6 text-sm text-muted-foreground">
-          No subnet capacity data was reported.
-        </div>
-      )}
+      <RelatedResourcesTable
+        columns={capacityColumns}
+        data={rows}
+        layout={capacityLayout}
+        emptyIcon={Gauge}
+        emptyMessage="No subnet capacity data was reported."
+        resourceName="subnet IP capacity"
+      />
     </section>
   );
 }

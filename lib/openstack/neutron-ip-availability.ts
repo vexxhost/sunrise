@@ -36,17 +36,33 @@ function optionalString(
   return value;
 }
 
+const countFields = new Set([
+  "total_ips",
+  "used_ips",
+  "total_ips_in_subnet",
+  "total_ips_in_allocation_pool",
+  "used_ips_in_subnet",
+  "used_ips_in_allocation_pool",
+]);
+
+export function parseIpAvailabilityJson(text: string): unknown {
+  return JSON.parse(
+    text,
+    (key, value: unknown, context?: { source?: string }) => {
+      if (!countFields.has(key) || typeof value !== "number") return value;
+      // Number has already rounded an unsafe integer; source retains its digits.
+      const raw = context?.source;
+      return raw && /^\d+$/.test(raw) ? BigInt(raw) : undefined;
+    },
+  );
+}
+
 function count(record: Record<string, unknown>, field: string, label: string) {
   const value = record[field];
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    !Number.isInteger(value) ||
-    value < 0
-  ) {
-    throw new Error(`Invalid Neutron ${label} response`);
-  }
-  return value;
+  if (typeof value === "bigint" && value >= BigInt(0)) return value.toString();
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return String(value);
+  throw new Error(`Invalid Neutron ${label} response`);
 }
 
 function parseDetails(
@@ -78,11 +94,7 @@ function parseSubnet(value: unknown): SubnetIpAvailability {
     throw new Error("Invalid Neutron subnet IP availability response");
   }
   return {
-    subnet_id: requiredString(
-      subnet,
-      "subnet_id",
-      "subnet IP availability",
-    ),
+    subnet_id: requiredString(subnet, "subnet_id", "subnet IP availability"),
     subnet_name: requiredString(
       subnet,
       "subnet_name",
@@ -137,19 +149,10 @@ export function parseNetworkIpAvailability(
       "project_id",
       "network IP availability",
     ),
-    total_ips: count(
-      availability,
-      "total_ips",
-      "network IP availability",
-    ),
-    used_ips: count(
-      availability,
-      "used_ips",
-      "network IP availability",
-    ),
-    subnet_ip_availability: availability.subnet_ip_availability.map(
-      parseSubnet,
-    ),
+    total_ips: count(availability, "total_ips", "network IP availability"),
+    used_ips: count(availability, "used_ips", "network IP availability"),
+    subnet_ip_availability:
+      availability.subnet_ip_availability.map(parseSubnet),
     ip_availability_details: parseDetails(
       availability.ip_availability_details,
       "network IP availability details",
@@ -158,9 +161,9 @@ export function parseNetworkIpAvailability(
 }
 
 export type IpCapacity = {
-  available: number;
-  total: number;
-  used: number;
+  available: bigint;
+  total: bigint;
+  used: bigint;
   usageExceedsCapacity: boolean;
 };
 
@@ -170,14 +173,16 @@ export function ipCapacity(
     "ip_availability_details" | "total_ips" | "used_ips"
   >,
 ): IpCapacity {
-  const total =
+  const total = BigInt(
     availability.ip_availability_details?.total_ips_in_allocation_pool ??
-    availability.total_ips;
-  const used =
+      availability.total_ips,
+  );
+  const used = BigInt(
     availability.ip_availability_details?.used_ips_in_allocation_pool ??
-    availability.used_ips;
+      availability.used_ips,
+  );
   return {
-    available: Math.max(total - used, 0),
+    available: used > total ? BigInt(0) : total - used,
     total,
     used,
     usageExceedsCapacity: used > total,
@@ -185,12 +190,13 @@ export function ipCapacity(
 }
 
 export function ipUsagePercentage({ total, used }: IpCapacity) {
-  if (total === 0) return used === 0 ? 0 : 100;
-  return Math.min((used / total) * 100, 100);
+  if (!used) return 0;
+  if (used >= total) return 100;
+  return Number((used * BigInt(100_000_000)) / total) / 1_000_000;
 }
 
 const countFormatter = new Intl.NumberFormat("en-US");
 
-export function formatIpCount(value: number) {
-  return `${Number.isSafeInteger(value) ? "" : "~"}${countFormatter.format(value)}`;
+export function formatIpCount(value: bigint) {
+  return countFormatter.format(value);
 }

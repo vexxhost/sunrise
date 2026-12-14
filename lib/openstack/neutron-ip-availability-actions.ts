@@ -1,6 +1,9 @@
 "use server";
 
-import { parseNetworkIpAvailability } from "@/lib/openstack/neutron-ip-availability";
+import {
+  parseIpAvailabilityJson,
+  parseNetworkIpAvailability,
+} from "@/lib/openstack/neutron-ip-availability";
 import { OpenStackRequestError } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { getSession } from "@/lib/session";
@@ -48,6 +51,7 @@ export async function getNetworkIpAvailability(
       serviceName: SERVICE_NAME,
       path: `/v2.0/network-ip-availabilities/${encodeURIComponent(networkId)}`,
       errorMode: "throw",
+      parseJson: parseIpAvailabilityJson,
     });
     return {
       status: "available",
