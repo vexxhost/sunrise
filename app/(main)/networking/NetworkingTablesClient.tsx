@@ -137,7 +137,6 @@ export function NetworksTableClient({
   mtuSupport,
   projectId,
   regionId,
-  initiallyOpen = false,
   portSecuritySupport,
   qosSupport,
   tagFilter,
@@ -312,7 +311,6 @@ export function NetworksTableClient({
           <CreateNetworkAction
             projectId={projectId}
             regionId={regionId}
-            initiallyOpen={initiallyOpen}
             availabilityZoneSupport={availabilityZoneSupport}
             dnsIntegrationSupport={dnsIntegrationSupport}
             mtuSupport={mtuSupport}
@@ -563,7 +561,6 @@ export function PortsTableClient({
   hardwareOffloadSupport,
   projectId,
   regionId,
-  initiallyOpen = false,
   numaAffinitySupport,
   numaSocketSupport,
   portBindingSupport,
@@ -838,7 +835,6 @@ export function PortsTableClient({
             networkCatalog={networks}
             projectId={projectId}
             regionId={regionId}
-            initiallyOpen={initiallyOpen}
             numaAffinitySupport={numaAffinitySupport}
             numaSocketSupport={numaSocketSupport}
             portBindingSupport={portBindingSupport}
