@@ -8,7 +8,6 @@ import {
   routersQueryOptions,
   visibleSubnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { NetworkTopologyClient } from "../NetworkTopologyClient";
@@ -30,7 +29,6 @@ export default async function Page() {
     queryClient.prefetchQuery(routersQueryOptions(regionId, projectId)),
     queryClient.prefetchQuery(portsQueryOptions(regionId, projectId)),
     queryClient.prefetchQuery(floatingIpsQueryOptions(regionId, projectId)),
-    queryClient.prefetchQuery(serversQueryOptions(regionId, projectId)),
   ]);
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
 

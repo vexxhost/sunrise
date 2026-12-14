@@ -107,6 +107,43 @@ function floatingIp(id: string): FloatingIp {
 }
 
 describe("network topology", () => {
+  it("adds late instance nodes without moving the Neutron graph", () => {
+    const networkData = {
+      projectId,
+      networks: [network("network-a"), network("network-b")],
+      externalNetworks: [],
+      subnets: [subnet("subnet-a", "network-a")],
+      routers: [],
+      ports: [
+        port("compute-port", {
+          device_id: "instance-a",
+          device_owner: "compute:nova",
+          fixed_ips: [{ subnet_id: "subnet-a", ip_address: "10.0.0.10" }],
+        }),
+      ],
+      floatingIps: [],
+    };
+    const initial = buildNetworkTopology({ ...networkData, servers: [] });
+    const complete = buildNetworkTopology({
+      ...networkData,
+      servers: [server("instance-a"), server("unattached")],
+    });
+
+    expect(
+      complete.nodes.filter(({ data }) => data.kind !== "instance"),
+    ).toEqual(initial.nodes);
+    expect(
+      complete.nodes.filter(({ data }) => data.kind === "instance"),
+    ).toEqual([expect.objectContaining({ id: "instance:instance-a" })]);
+    expect(complete.edges).toEqual([
+      ...initial.edges,
+      expect.objectContaining({
+        source: "port:compute-port",
+        target: "instance:instance-a",
+      }),
+    ]);
+  });
+
   it("includes shared network context used by project ports", () => {
     const sharedNetwork = network("shared-network", {
       project_id: "service-project",
