@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { RefreshCw, ShieldCheck } from "lucide-react";
@@ -48,10 +48,12 @@ const resourceType = (policy: NeutronRbacPolicy) =>
   typeLabels.get(policy.objectType) ?? policy.objectType;
 
 export function RbacPoliciesClient({
+  headingId,
   supportedResources,
   regionId,
   projectId,
 }: {
+  headingId: string;
   supportedResources: NeutronGrantResource[];
   regionId: string;
   projectId: string;
@@ -60,6 +62,7 @@ export function RbacPoliciesClient({
     projects,
     user: { roles },
   } = useCloudContext();
+  const inventory = useRef<HTMLDivElement>(null);
   const query = useQuery(neutronRbacInventoryQueryOptions(regionId, projectId));
   const projectName = useMemo(() => {
     const names = new Map(
@@ -84,6 +87,26 @@ export function RbacPoliciesClient({
     fullWidthDetails: ["owner", "id"],
   };
   const columns = useMemo<ColumnDef<NeutronRbacPolicy>[]>(() => {
+    function focusInventory(event: Event, policyId?: string) {
+      const actions = inventory.current?.querySelectorAll<HTMLButtonElement>(
+        "[data-rbac-policy-action]",
+      );
+      const action =
+        policyId && actions
+          ? Array.from(actions).find(
+              (button) =>
+                button.dataset.rbacPolicyAction === policyId &&
+                !button.disabled &&
+                button.getClientRects().length > 0,
+            )
+          : undefined;
+      const destination = action ?? document.getElementById(headingId);
+      if (!destination) return;
+      destination.focus();
+      if (destination.ownerDocument.activeElement === destination)
+        event.preventDefault();
+    }
+
     function renderProject(id: string | null, kind: "owner" | "target") {
       const label = projectName(id);
       return id && label === id ? (
@@ -200,6 +223,12 @@ export function RbacPoliciesClient({
           return access ? (
             <NeutronRbacPolicyActions
               access={access}
+              onMutationFocusFallback={(event, kind, policyId) =>
+                focusInventory(
+                  event,
+                  kind === "retarget" ? policyId : undefined,
+                )
+              }
               policy={policy}
               scope={{ projectId, regionId }}
             />
@@ -209,7 +238,7 @@ export function RbacPoliciesClient({
         },
       },
     ];
-  }, [supportedResources, projectId, projectName, regionId, roles]);
+  }, [headingId, supportedResources, projectId, projectName, regionId, roles]);
 
   if (query.isPending)
     return (
@@ -243,15 +272,17 @@ export function RbacPoliciesClient({
   }
 
   return (
-    <DataTable
-      columns={columns}
-      compactLayout={compactLayout}
-      data={result.policies}
-      getRowId={({ id }) => id}
-      emptyIcon={ShieldCheck}
-      isRefetching={query.isRefetching}
-      refetch={() => void query.refetch()}
-      resourceName="RBAC policy"
-    />
+    <div ref={inventory}>
+      <DataTable
+        columns={columns}
+        compactLayout={compactLayout}
+        data={result.policies}
+        getRowId={({ id }) => id}
+        emptyIcon={ShieldCheck}
+        isRefetching={query.isRefetching}
+        refetch={() => void query.refetch()}
+        resourceName="RBAC policy"
+      />
+    </div>
   );
 }

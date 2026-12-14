@@ -27,6 +27,7 @@ import {
   networkProjectSharesQueryOptions,
   ownedNeutronGrantChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { changeNeutronProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
@@ -51,6 +52,7 @@ export function CreateNeutronRbacGrant({
 }) {
   const { projects } = useCloudContext();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const field = useId();
   const [open, setOpen] = useState(false);
   const [type, setType] = useState<NeutronGrantResource>("network");
@@ -176,7 +178,7 @@ export function CreateNeutronRbacGrant({
   };
   return (
     <>
-      <Button type="button" onClick={() => show(true)}>
+      <Button ref={triggerRef} type="button" onClick={() => show(true)}>
         <Plus /> {title}
       </Button>
       {open ? (
@@ -186,6 +188,7 @@ export function CreateNeutronRbacGrant({
           description={descriptions[type]}
           confirmLabel="Create grant"
           pending={pending}
+          onCloseAutoFocus={onCloseAutoFocus}
           confirmDisabled={!ready || !target.success || !!targetError}
           onConfirm={submit}
           onOpenChange={(next) => {
