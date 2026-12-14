@@ -8,7 +8,7 @@ import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
@@ -77,8 +77,10 @@ export function SubnetPoolScopeAction({ scope, pool }: { scope: NetworkSharingSc
 
   return (
     <>
-      <Button type="button" size="sm" variant="outline" onClick={() => show(true)}><Pencil /> {pool.address_scope_id ? "Change address scope" : "Set address scope"}</Button>
       <Dialog open={open} onOpenChange={show}>
+        <DialogTrigger asChild>
+          <Button type="button" size="sm" variant="outline"><Pencil /> {pool.address_scope_id ? "Change address scope" : "Set address scope"}</Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>Change address scope</DialogTitle>
