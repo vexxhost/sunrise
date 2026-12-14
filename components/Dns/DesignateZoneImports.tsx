@@ -12,6 +12,7 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import {
   listDesignateZoneImportsAction,
@@ -71,6 +72,10 @@ const columns: ColumnDef<DesignateZoneImport>[] = [
 
 export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
   const client = useQueryClient();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const getFocusFallback = () => heading.current;
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const [removalTarget, setRemovalTarget] = useState<DesignateZoneImport>();
   const prefix = [scope.regionId, scope.projectId, "designate"];
   const key = [...prefix, "zone-imports"];
@@ -101,8 +106,12 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
                 tone="danger"
                 size="icon-sm"
                 aria-label={`Remove import entry ${row.original.id}`}
+                aria-haspopup="dialog"
                 title="Remove from import history"
-                onClick={() => setRemovalTarget(row.original)}
+                onClick={(event) => {
+                  triggerRef.current = event.currentTarget;
+                  setRemovalTarget(row.original);
+                }}
               >
                 <Trash2 />
               </Button>
@@ -110,7 +119,7 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
           ) : null,
       },
     ],
-    [],
+    [triggerRef],
   );
 
   function onSubmitted(task?: DesignateZoneImport) {
@@ -132,6 +141,7 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
 
   async function onRemoved(id: string) {
     await client.cancelQueries({ queryKey: key, exact: true });
+    triggerRef.current = null;
     client.setQueryData<DesignateZoneImport[]>(key, (previous) =>
       previous?.filter((task) => task.id !== id),
     );
@@ -142,9 +152,15 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Zone Imports</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">
+          Zone Imports
+        </h1>
         {query.data && (
-          <DesignateZoneImportAction scope={scope} onSubmitted={onSubmitted} />
+          <DesignateZoneImportAction
+            scope={scope}
+            onSubmitted={onSubmitted}
+            getFocusFallback={getFocusFallback}
+          />
         )}
       </header>
       {query.isError && (
@@ -185,6 +201,7 @@ export function DesignateZoneImports({ scope }: { scope: DesignateScope }) {
           scope={scope}
           task={removalTarget}
           onClose={() => setRemovalTarget(undefined)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onRemoved={onRemoved}
           onRefresh={() => void query.refetch()}
         />
@@ -197,12 +214,14 @@ function RemoveZoneImportDialog({
   scope,
   task,
   onClose,
+  onCloseAutoFocus,
   onRemoved,
   onRefresh,
 }: {
   scope: DesignateScope;
   task: DesignateZoneImport;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   onRemoved: (id: string) => Promise<void>;
   onRefresh: () => void;
 }) {
@@ -237,6 +256,7 @@ function RemoveZoneImportDialog({
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && !inFlight.current) onClose();
       }}

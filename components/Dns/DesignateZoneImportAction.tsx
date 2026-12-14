@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { importDesignateZoneAction } from "@/lib/openstack/designate-actions";
 import {
   MAX_ZONE_IMPORT_BYTES,
@@ -31,11 +32,15 @@ const unknownOutcome =
 export function DesignateZoneImportAction({
   scope,
   onSubmitted,
+  getFocusFallback,
 }: {
   scope: DesignateScope;
   onSubmitted: (task?: DesignateZoneImport) => void;
+  getFocusFallback: () => HTMLElement | null;
 }) {
   const { registerOperation } = useOperations();
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const formId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -94,7 +99,10 @@ export function DesignateZoneImportAction({
           if (result.scope.regionId) {
             registerOperation({
               kind: "dns-zone-import",
-              scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+              scope: {
+                projectId: result.scope.projectId,
+                regionId: result.scope.regionId,
+              },
               resourceId: result.data.id,
               name: filename?.slice(0, 255) || "Pasted zone file",
               requestId: result.requestId,
@@ -120,12 +128,13 @@ export function DesignateZoneImportAction({
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button type="button">
+        <Button ref={triggerRef} type="button">
           <Upload /> Import zone
         </Button>
       </DialogTrigger>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={!busy}
       >
         <form className="min-w-0 space-y-4" onSubmit={submit}>
