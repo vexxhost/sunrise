@@ -265,9 +265,9 @@ export function LoadBalancerDetailClient({
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Waypoints className="size-5 text-muted-foreground" />
-            <h1 className="truncate text-2xl font-semibold">
+          <div className="flex items-start gap-2">
+            <Waypoints className="mt-1 size-5 shrink-0 text-muted-foreground" />
+            <h1 className="min-w-0 wrap-anywhere text-2xl font-semibold">
               {loadBalancer.name || "Unnamed load balancer"}
             </h1>
           </div>
