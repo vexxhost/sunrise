@@ -36,6 +36,7 @@ import {
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
 import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
+import { InstanceMetadataDialog } from "@/components/Instance/InstanceMetadataDialog";
 import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { InstanceResizeDialog } from "@/components/Instance/InstanceResizeDialog";
 import { InstanceSnapshotDialog } from "@/components/Instance/InstanceSnapshotDialog";
@@ -65,6 +66,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { Label } from "@/components/ui/label";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
@@ -84,7 +86,6 @@ import {
   confirmResizeServerAction,
   getNovaRebuildTargetAction,
   rebuildServerAction,
-  replaceServerMetadataAction,
   revertResizeServerAction,
 } from "@/lib/openstack/nova-actions";
 import {
@@ -100,8 +101,6 @@ import {
   markServersDeleting,
 } from "@/lib/openstack/server-lifecycle";
 import type { Server } from "@/types/openstack";
-
-type MetadataEntry = { id: number; key: string; value: string };
 
 interface InstanceDetailActionsProps {
   projectId?: string;
@@ -124,6 +123,14 @@ export function InstanceDetailActions({
   const router = useRouter();
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
+  const refreshRef = useRef<HTMLButtonElement>(null);
+  const { triggerRef: actionsRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => refreshRef.current,
+  );
+  const {
+    triggerRef: resizeDecisionRef,
+    onCloseAutoFocus: onResizeDecisionCloseAutoFocus,
+  } = useDialogFocusReturn(() => actionsRef.current ?? refreshRef.current);
   const [lifecycleAction, setLifecycleAction] =
     useState<InstanceMutationKind | null>(null);
   const [rebuildOpen, setRebuildOpen] = useState(false);
@@ -143,8 +150,6 @@ export function InstanceDetailActions({
   const [preserveEphemeral, setPreserveEphemeral] = useState(false);
   const [rebuildConfirmation, setRebuildConfirmation] = useState("");
   const rebuildInFlight = useRef(false);
-  const [metadata, setMetadata] = useState<MetadataEntry[]>([]);
-  const [nextMetadataId, setNextMetadataId] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const [resizeDecisionError, setResizeDecisionError] = useState<string | null>(
@@ -213,20 +218,6 @@ export function InstanceDetailActions({
     setRebuildOpen(true);
   };
 
-  const openMetadataDialog = () => {
-    const entries = Object.entries(server.metadata ?? {}).map(
-      ([key, value], index) => ({
-        id: index + 1,
-        key,
-        value,
-      }),
-    );
-    setMetadata(entries);
-    setNextMetadataId(entries.length + 1);
-    setError(null);
-    setMetadataOpen(true);
-  };
-
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({
@@ -257,7 +248,8 @@ export function InstanceDetailActions({
   };
 
   const resolveResize = () => {
-    if (!resizeDecision || !projectId || !regionId) return;
+    if (resizeDecisionPending || !resizeDecision || !projectId || !regionId)
+      return;
     startResizeDecision(async () => {
       setResizeDecisionError(null);
       const result =
@@ -269,7 +261,6 @@ export function InstanceDetailActions({
         return;
       }
       const completedDecision = resizeDecision;
-      setResizeDecision(null);
       await refresh();
       const expectedStatuses = new Set(["VERIFY_RESIZE"]);
       const taskState =
@@ -295,6 +286,8 @@ export function InstanceDetailActions({
               )
             : current,
       );
+      resizeDecisionRef.current = null;
+      setResizeDecision(null);
     });
   };
 
@@ -349,36 +342,6 @@ export function InstanceDetailActions({
     return null;
   }, [lifecycleReadbackPending, server]);
 
-  const saveMetadata = () => {
-    if (!projectId || !regionId) return;
-    const duplicateKeys = metadata
-      .map(({ key }) => key.trim())
-      .filter((key, index, values) => key && values.indexOf(key) !== index);
-    if (duplicateKeys.length) {
-      setError(`Metadata key ${duplicateKeys[0]} is duplicated.`);
-      return;
-    }
-
-    startTransition(async () => {
-      setError(null);
-      const result = await replaceServerMetadataAction(
-        { projectId, regionId },
-        server.id,
-        Object.fromEntries(
-          metadata
-            .map(({ key, value }) => [key.trim(), value] as const)
-            .filter(([key]) => key),
-        ),
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
-      }
-      setMetadataOpen(false);
-      void refresh();
-    });
-  };
-
   const rebuild = () => {
     if (
       !projectId ||
@@ -416,7 +379,10 @@ export function InstanceDetailActions({
             imageId: imageRef,
             bootVolumeId: bootVolume?.id,
             requestId: result.requestId,
-            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+            scope: {
+              projectId: result.scope.projectId,
+              regionId: result.scope.regionId,
+            },
           });
         }
         setRebuildOpen(false);
@@ -486,6 +452,7 @@ export function InstanceDetailActions({
         </Link>
         <ButtonGroup>
           <Button
+            ref={refreshRef}
             type="button"
             variant="outline"
             className="size-10 sm:w-auto sm:px-4"
@@ -512,7 +479,11 @@ export function InstanceDetailActions({
           <ButtonGroup>
             <Button
               type="button"
-              onClick={() => setResizeDecision("confirm")}
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                resizeDecisionRef.current = event.currentTarget;
+                setResizeDecision("confirm");
+              }}
               size="lg"
             >
               <Check className="size-4" />
@@ -521,7 +492,11 @@ export function InstanceDetailActions({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setResizeDecision("revert")}
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                resizeDecisionRef.current = event.currentTarget;
+                setResizeDecision("revert");
+              }}
               size="lg"
             >
               <Undo2 className="size-4" />
@@ -533,6 +508,7 @@ export function InstanceDetailActions({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
+              ref={actionsRef}
               variant="outline"
               size="icon-lg"
               aria-label="Instance actions"
@@ -651,8 +627,8 @@ export function InstanceDetailActions({
               Create snapshot
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={configurationUnavailable}
-              onClick={openMetadataDialog}
+              disabled={configurationUnavailable || !regionId || !projectId}
+              onClick={() => setMetadataOpen(true)}
             >
               <Pencil className="size-4" />
               Edit metadata
@@ -693,6 +669,7 @@ export function InstanceDetailActions({
 
       <InstanceResizeDialog
         open={resizeOpen}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={setResizeOpen}
         onComplete={refresh}
         projectId={projectId}
@@ -751,6 +728,7 @@ export function InstanceDetailActions({
       {tagsOpen ? (
         <InstanceTagsDialog
           open
+          onCloseAutoFocus={onCloseAutoFocus}
           onOpenChange={setTagsOpen}
           onComplete={refresh}
           projectId={projectId}
@@ -761,6 +739,7 @@ export function InstanceDetailActions({
 
       <MutationConfirmationDialog
         open={resizeDecision !== null}
+        onCloseAutoFocus={onResizeDecisionCloseAutoFocus}
         onOpenChange={(open) => {
           if (!open) {
             setResizeDecision(null);
@@ -785,94 +764,16 @@ export function InstanceDetailActions({
         onConfirm={resolveResize}
       />
 
-      <Dialog open={metadataOpen} onOpenChange={setMetadataOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Edit metadata</DialogTitle>
-            <DialogDescription>
-              Replace the metadata exposed to the instance metadata service.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
-            {metadata.map((entry) => (
-              <div
-                key={entry.id}
-                className="grid grid-cols-[1fr_1fr_auto] gap-2"
-              >
-                <Input
-                  aria-label="Metadata key"
-                  maxLength={255}
-                  placeholder="Key"
-                  value={entry.key}
-                  onChange={(event) =>
-                    setMetadata((current) =>
-                      current.map((item) =>
-                        item.id === entry.id
-                          ? { ...item, key: event.target.value }
-                          : item,
-                      ),
-                    )
-                  }
-                />
-                <Input
-                  aria-label="Metadata value"
-                  maxLength={255}
-                  placeholder="Value"
-                  value={entry.value}
-                  onChange={(event) =>
-                    setMetadata((current) =>
-                      current.map((item) =>
-                        item.id === entry.id
-                          ? { ...item, value: event.target.value }
-                          : item,
-                      ),
-                    )
-                  }
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Remove metadata"
-                  onClick={() =>
-                    setMetadata((current) =>
-                      current.filter((item) => item.id !== entry.id),
-                    )
-                  }
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setMetadata((current) => [
-                  ...current,
-                  { id: nextMetadataId, key: "", value: "" },
-                ]);
-                setNextMetadataId((value) => value + 1);
-              }}
-            >
-              Add metadata
-            </Button>
-          </div>
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setMetadataOpen(false)}
-              disabled={isPending}
-            >
-              Cancel
-            </Button>
-            <Button onClick={saveMetadata} disabled={isPending}>
-              {isPending ? "Saving" : "Save metadata"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {metadataOpen && projectId && regionId ? (
+        <InstanceMetadataDialog
+          onClose={() => setMetadataOpen(false)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onComplete={refresh}
+          projectId={projectId}
+          regionId={regionId}
+          server={server}
+        />
+      ) : null}
 
       <Dialog
         open={rebuildOpen}
