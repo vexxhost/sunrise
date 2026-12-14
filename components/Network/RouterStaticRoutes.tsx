@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Route } from "lucide-react";
 
@@ -10,6 +10,7 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Badge } from "@/components/ui/badge";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import type { HostRoute } from "@/types/openstack";
+import { NetworkAddressText } from "./NetworkAddressText";
 import {
   AddRouterRouteAction,
   RouterRouteRowActions,
@@ -28,29 +29,16 @@ const routeLayout: CompactTableLayout<StaticRouteRow> = {
   fullWidthDetails: ["actions"],
 };
 
-function RouteAddress({ value }: { value: string }) {
-  return (
-    <code className="text-xs">
-      {value.split(/(?<=:)(?!:)|(?=\/)/).map((part, index) => (
-        <Fragment key={index}>
-          {index > 0 && <wbr />}
-          {part}
-        </Fragment>
-      ))}
-    </code>
-  );
-}
-
 const routeColumns: ColumnDef<StaticRouteRow>[] = [
   {
     accessorKey: "destination",
     header: "Destination",
-    cell: ({ row }) => <RouteAddress value={row.original.destination} />,
+    cell: ({ row }) => <NetworkAddressText value={row.original.destination} />,
   },
   {
     accessorKey: "nexthop",
     header: "Next hop",
-    cell: ({ row }) => <RouteAddress value={row.original.nexthop} />,
+    cell: ({ row }) => <NetworkAddressText value={row.original.nexthop} />,
   },
   {
     id: "actions",
