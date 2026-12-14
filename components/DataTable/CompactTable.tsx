@@ -23,10 +23,20 @@ import {
   columnAriaSort,
 } from "./ColumnPresentation";
 
-export const COMPACT_TABLE_ONLY = "@min-[44rem]/data-table:hidden";
-export const FULL_TABLE_ONLY = "@max-[44rem]/data-table:hidden";
+export function tableLayoutClasses(breakpoint?: "wide") {
+  return breakpoint === "wide"
+    ? {
+        compact: "@min-[64rem]/data-table:hidden",
+        full: "@max-[64rem]/data-table:hidden",
+      }
+    : {
+        compact: "@min-[44rem]/data-table:hidden",
+        full: "@max-[44rem]/data-table:hidden",
+      };
+}
 
 export type CompactTableLayout<TData> = {
+  breakpoint?: "wide";
   primary: { id: string; label: string; includeInDetails?: boolean };
   secondary: { id: string; label: string; widthClassName?: string };
   getRowLabel: (row: TData) => string;
@@ -181,7 +191,7 @@ export function CompactTable<TData>({
     .find((header) => header.column.id === "select");
   const selectable = !!selection;
   return (
-    <div className={COMPACT_TABLE_ONLY}>
+    <div className={tableLayoutClasses(layout.breakpoint).compact}>
       <Table
         className="table-fixed"
         aria-label={pluralize(resourceName)}

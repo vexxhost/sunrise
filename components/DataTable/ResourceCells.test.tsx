@@ -99,4 +99,27 @@ describe("resource table cells", () => {
     expect(markup).toContain('dateTime="2020-04-02T03:04:05.000Z"');
     expect(markup).not.toContain("excluded");
   });
+
+  it("keeps compact and full tables mutually exclusive at the wide breakpoint", () => {
+    const markup = renderToStaticMarkup(
+      <DataTable
+        columns={[
+          { accessorKey: "name", header: "Name" },
+          { accessorKey: "status", header: "Status" },
+        ]}
+        compactLayout={{
+          breakpoint: "wide",
+          primary: { id: "name", label: "Name" },
+          secondary: { id: "status", label: "Status" },
+          getRowLabel: (row) => row.name,
+        }}
+        data={[{ name: "archive", status: "ACTIVE" }]}
+        emptyIcon={Calendar}
+        resourceName="key order"
+      />,
+    );
+    expect(markup).toContain("@min-[64rem]/data-table:hidden");
+    expect(markup).toContain("@max-[64rem]/data-table:hidden");
+    expect(markup).not.toContain("[44rem]/data-table:hidden");
+  });
 });

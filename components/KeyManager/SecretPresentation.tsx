@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import {
   formatUtcTimestamp,
   normalizeOpenStackTimestamp,
@@ -7,17 +6,6 @@ import type { BarbicanSecret } from "@/types/openstack";
 
 export function secretDisplayName(secret: BarbicanSecret) {
   return secret.name || "Unnamed secret";
-}
-
-export function SecretStatus({ status }: { status: string }) {
-  return (
-    <Badge
-      variant={status === "ACTIVE" ? "secondary" : "outline"}
-      className="max-w-full whitespace-normal wrap-anywhere"
-    >
-      {status}
-    </Badge>
-  );
 }
 
 export function secretExpirationValue(expiration: string | null) {

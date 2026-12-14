@@ -49,7 +49,7 @@ import {
 } from "./DataTable/ColumnPresentation";
 import {
   CompactTable,
-  FULL_TABLE_ONLY,
+  tableLayoutClasses,
   type CompactTableLayout,
 } from "./DataTable/CompactTable";
 
@@ -337,7 +337,9 @@ export function DataTable<TData, TValue>({
           />
         )}
         <Table
-          className={compactLayout && FULL_TABLE_ONLY}
+          className={
+            compactLayout && tableLayoutClasses(compactLayout.breakpoint).full
+          }
           aria-label={compactLayout ? pluralize(resourceName) : undefined}
         >
           <TableHeader>

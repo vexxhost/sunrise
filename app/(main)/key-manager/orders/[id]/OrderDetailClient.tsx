@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ScrollText, Trash2 } from "lucide-react";
 
 import { JsonEditor } from "@/components/JsonEditor";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
+import { BarbicanStatus } from "@/components/KeyManager/BarbicanStatus";
 import {
   deleteOrder,
   useRecordOrderRemoval,
@@ -18,9 +19,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { orderQueryOptions } from "@/hooks/queries/useBarbican";
-import { barbicanIdFromRef } from "@/lib/openstack/barbican-schema";
+import {
+  getOrderResultIds,
+  orderDisplayName,
+  orderStatusDetail,
+} from "@/lib/openstack/barbican-presentation";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export function OrderDetailClient({
   orderId,
@@ -38,10 +44,8 @@ export function OrderDetailClient({
       state.data?.status === "PENDING" ? 5_000 : false,
   });
   const order = query.data;
-  const name =
-    typeof order.meta.name === "string" && order.meta.name.trim()
-      ? order.meta.name
-      : `${order.type} order`;
+  const name = orderDisplayName(order);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const scope: MutationScope = { projectId, regionId };
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
@@ -61,42 +65,33 @@ export function OrderDetailClient({
     // Load the list from Barbican instead of restoring prefetched order rows.
     window.location.replace("/key-manager/orders");
   };
-  const secretId = order.secret_ref
-    ? barbicanIdFromRef(order.secret_ref, "secret")
-    : null;
-  const containerId = order.container_ref
-    ? barbicanIdFromRef(order.container_ref, "container")
-    : null;
+  const { secretId, containerId } = getOrderResultIds(order);
   return (
-    <div className="max-w-screen-xl space-y-6">
+    <div className="min-w-0 max-w-screen-xl space-y-6">
       <RecentResourceTracker kind="secret-order" id={order.id} name={name} />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 max-w-full items-start gap-3">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted/30">
             <ScrollText className="size-5 text-muted-foreground" />
           </span>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold">{name}</h1>
+              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+                {name}
+              </h1>
               <Badge variant="outline">{order.type}</Badge>
-              <Badge
-                variant={
-                  order.status === "ACTIVE"
-                    ? "secondary"
-                    : order.status === "ERROR"
-                      ? "destructive"
-                      : "outline"
-                }
-              >
-                {order.status}
-              </Badge>
+              <BarbicanStatus status={order.status} />
             </div>
-            <p className="mt-1 font-mono text-sm text-muted-foreground">
+            <p className="mt-1 font-mono text-sm wrap-anywhere text-muted-foreground">
               {order.id}
             </p>
           </div>
         </div>
-        <Button variant="destructive" onClick={() => setDeleteOpen(true)}>
+        <Button
+          ref={deleteTrigger}
+          variant="destructive"
+          onClick={() => setDeleteOpen(true)}
+        >
           <Trash2 className="size-4" />
           Delete order
         </Button>
@@ -110,16 +105,15 @@ export function OrderDetailClient({
           <DetailField label="Type">{order.type}</DetailField>
           <DetailField label="Status">{order.status}</DetailField>
           <DetailField label="Status detail">
-            {order.sub_status_message ||
-              order.sub_status ||
-              "No status details reported"}
+            {orderStatusDetail(order) || "No status details reported"}
           </DetailField>
         </DetailSection>
         <DetailSection title="Result">
           <DetailField label="Generated secret">
             {secretId ? (
               <ResourceLink
-                href={`/key-manager/secrets/${encodeURIComponent(secretId)}`}
+                href={resourceDetailHref("secret", secretId)}
+                prefetch={false}
               >
                 {secretId}
               </ResourceLink>
@@ -130,7 +124,8 @@ export function OrderDetailClient({
           <DetailField label="Generated container">
             {containerId ? (
               <ResourceLink
-                href={`/key-manager/containers/${encodeURIComponent(containerId)}`}
+                href={resourceDetailHref("secret-container", containerId)}
+                prefetch={false}
               >
                 {containerId}
               </ResourceLink>
@@ -169,6 +164,10 @@ export function OrderDetailClient({
             setError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          deleteTrigger.current?.focus();
+        }}
         onConfirm={remove}
         pending={pending}
         title="Delete key order?"
@@ -181,7 +180,8 @@ export function OrderDetailClient({
       >
         <div className="space-y-2">
           <Label htmlFor="delete-order-detail-confirmation">
-            Type <span className="font-mono">{name}</span> to confirm
+            Type <span className="font-mono wrap-anywhere">{name}</span> to
+            confirm
           </Label>
           <Input
             id="delete-order-detail-confirmation"

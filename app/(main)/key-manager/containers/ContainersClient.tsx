@@ -1,15 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Package, Plus, Trash2 } from "lucide-react";
 
 import { ContainerCreateSheet } from "@/components/KeyManager/ContainerCreateSheet";
+import { BarbicanStatus } from "@/components/KeyManager/BarbicanStatus";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,13 +19,22 @@ import { Label } from "@/components/ui/label";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { containersQueryOptions } from "@/hooks/queries/useBarbican";
 import { deleteContainerAction } from "@/lib/openstack/barbican-actions";
-import { formatAge } from "@/lib/openstack/time";
+import { containerDisplayName } from "@/lib/openstack/barbican-presentation";
 import type { MutationScope } from "@/lib/mutations";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type {
   BarbicanContainer,
   BarbicanPage,
   BarbicanSecret,
 } from "@/types/openstack";
+
+const compactContainerLayout: CompactTableLayout<BarbicanContainer> = {
+  breakpoint: "wide",
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: containerDisplayName,
+  fullWidthDetails: ["id", "actions"],
+};
 
 export function ContainersClient({
   initiallyCreateOpen,
@@ -52,96 +63,98 @@ export function ContainersClient({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
   const scope: MutationScope = { projectId, regionId };
-  const columns: ColumnDef<BarbicanContainer>[] = [
-    {
-      accessorKey: "name",
-      header: "Name",
-      enableHiding: false,
-      cell: ({ row }) => (
-        <ResourceLink
-          href={`/key-manager/containers/${encodeURIComponent(row.original.id)}`}
-        >
-          {row.original.name || "Unnamed container"}
-        </ResourceLink>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "id",
-      header: "ID",
-      enableHiding: false,
-      meta: {
-        fieldType: "string",
-        visible: true,
-        monospace: true,
-        idResourceKind: "secret-container",
+  const columns = useMemo<ColumnDef<BarbicanContainer>[]>(
+    () => [
+      {
+        id: "name",
+        accessorFn: containerDisplayName,
+        header: "Name",
+        enableHiding: false,
+        cell: ({ row }) => (
+          <div className="max-w-[min(16rem,13cqw)] in-data-[layout=compact]:max-w-none">
+            <ResourceNameCell
+              href={resourceDetailHref("secret-container", row.original.id)}
+              value={containerDisplayName(row.original)}
+            />
+          </div>
+        ),
+        meta: { fieldType: "string", visible: true },
       },
-    },
-    {
-      accessorKey: "type",
-      header: "Type",
-      cell: ({ row }) => <Badge variant="outline">{row.original.type}</Badge>,
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      id: "secrets",
-      accessorFn: (container) => container.secret_refs.length,
-      header: "Secrets",
-      meta: { fieldType: "number", visible: true },
-    },
-    {
-      id: "consumers",
-      accessorFn: (container) => container.consumers.length,
-      header: "Consumers",
-      meta: { fieldType: "number", visible: true },
-    },
-    {
-      accessorKey: "status",
-      header: "Status",
-      cell: ({ row }) => (
-        <Badge
-          variant={row.original.status === "ACTIVE" ? "secondary" : "outline"}
-        >
-          {row.original.status}
-        </Badge>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "created",
-      header: "Age",
-      cell: ({ row }) => formatAge(row.original.created),
-      meta: { fieldType: "date", dateDisplay: "age", visible: true },
-    },
-    {
-      id: "actions",
-      header: "Actions",
-      enableSorting: false,
-      enableHiding: false,
-      cell: ({ row }) => (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          title={`Delete ${row.original.name || row.original.id}`}
-          onClick={() => {
-            setConfirmation("");
-            setError(null);
-            setDeleteTarget(row.original);
-          }}
-          tone="danger"
-        >
-          <Trash2 className="size-4" />
-          <span className="sr-only">Delete container</span>
-        </Button>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-  ];
+      {
+        accessorKey: "id",
+        header: "ID",
+        enableHiding: false,
+        meta: {
+          fieldType: "string",
+          visible: true,
+          monospace: true,
+          idResourceKind: "secret-container",
+        },
+      },
+      {
+        accessorKey: "type",
+        header: "Type",
+        cell: ({ row }) => <Badge variant="outline">{row.original.type}</Badge>,
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        id: "secrets",
+        accessorFn: (container) => container.secret_refs.length,
+        header: "Secrets",
+        meta: { fieldType: "number", visible: true },
+      },
+      {
+        id: "consumers",
+        accessorFn: (container) => container.consumers.length,
+        header: "Consumers",
+        meta: { fieldType: "number", visible: true },
+      },
+      {
+        accessorKey: "status",
+        header: "Status",
+        cell: ({ row }) => <BarbicanStatus status={row.original.status} />,
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        accessorKey: "created",
+        header: "Age",
+        meta: { fieldType: "date", dateDisplay: "age", visible: true },
+      },
+      {
+        id: "actions",
+        header: "Actions",
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row }) => (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            title={`Delete ${row.original.name || row.original.id}`}
+            onClick={(event) => {
+              deleteTrigger.current = event.currentTarget;
+              setConfirmation("");
+              setError(null);
+              setDeleteTarget(row.original);
+            }}
+            tone="danger"
+          >
+            <Trash2 className="size-4" />
+            <span className="sr-only">Delete container</span>
+          </Button>
+        ),
+        meta: { fieldType: "string", visible: true },
+      },
+    ],
+    [],
+  );
   const remove = async () => {
     if (
       !deleteTarget ||
+      pending ||
       confirmation !== (deleteTarget.name || deleteTarget.id)
     )
       return;
@@ -153,6 +166,7 @@ export function ContainersClient({
       setError(result.error.message);
       return;
     }
+    deleteTrigger.current = null;
     setDeleteTarget(null);
     setConfirmation("");
     setMessage(result.message);
@@ -167,7 +181,7 @@ export function ContainersClient({
             Typed groups of related Barbican secret references.
           </p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
+        <Button ref={createTrigger} onClick={() => setCreateOpen(true)}>
           <Plus className="size-4" />
           Create container
         </Button>
@@ -183,6 +197,7 @@ export function ContainersClient({
         resourceName="secret container"
         emptyIcon={Package}
         getRowId={(container) => container.id}
+        compactLayout={compactContainerLayout}
       />
       <ContainerCreateSheet
         open={createOpen}
@@ -206,6 +221,13 @@ export function ContainersClient({
             setError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = deleteTrigger.current;
+          if (trigger?.getClientRects().length) trigger.focus();
+          else createTrigger.current?.focus();
+          deleteTrigger.current = null;
+        }}
         onConfirm={remove}
         pending={pending}
         title="Delete secret container?"
@@ -222,7 +244,7 @@ export function ContainersClient({
           <div className="space-y-2">
             <Label htmlFor="delete-container-confirmation">
               Type{" "}
-              <span className="font-mono">
+              <span className="font-mono wrap-anywhere">
                 {deleteTarget.name || deleteTarget.id}
               </span>{" "}
               to confirm

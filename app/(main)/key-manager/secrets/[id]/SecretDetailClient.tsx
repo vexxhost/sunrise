@@ -6,11 +6,11 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Download, Plus, Save, Trash2, Vault } from "lucide-react";
 
 import { JsonEditor } from "@/components/JsonEditor";
+import { BarbicanStatus } from "@/components/KeyManager/BarbicanStatus";
 import { SecretPayloadRevealDialog } from "@/components/KeyManager/SecretPayloadRevealDialog";
 import { SecretPayloadUploadSheet } from "@/components/KeyManager/SecretPayloadUploadSheet";
 import {
   SecretExpiration,
-  SecretStatus,
   secretDisplayName,
 } from "@/components/KeyManager/SecretPresentation";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
@@ -209,7 +209,7 @@ export function SecretDetailClient({
               <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
                 {displayName}
               </h1>
-              <SecretStatus status={secret.status} />
+              <BarbicanStatus status={secret.status} />
               <Badge
                 variant="outline"
                 className="whitespace-normal wrap-anywhere"

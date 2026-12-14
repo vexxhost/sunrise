@@ -19,7 +19,7 @@ import {
 import {
   CompactTable,
   compactTableAnchor,
-  FULL_TABLE_ONLY,
+  tableLayoutClasses,
   type CompactTableLayout,
 } from "./CompactTable";
 import { DataTableCellValue } from "./ColumnPresentation";
@@ -80,7 +80,10 @@ export function RelatedResourcesTable<T extends { id: string }>({
           table={table}
         />
       </CompactPresentation.Provider>
-      <Table aria-label={pluralize(resourceName)} className={FULL_TABLE_ONLY}>
+      <Table
+        aria-label={pluralize(resourceName)}
+        className={tableLayoutClasses(layout.breakpoint).full}
+      >
         <TableHeader>
           {table.getHeaderGroups().map((group) => (
             <TableRow key={group.id} className="hover:bg-transparent">
