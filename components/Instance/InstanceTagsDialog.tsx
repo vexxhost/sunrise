@@ -27,6 +27,7 @@ import type { Server } from "@/types/openstack";
 type TagDraft = { id: number; value: string };
 
 interface InstanceTagsDialogProps {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -36,6 +37,7 @@ interface InstanceTagsDialogProps {
 }
 
 export function InstanceTagsDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   open,
@@ -74,6 +76,7 @@ export function InstanceTagsDialog({
       !regionId ||
       !parsed.ok ||
       !changed ||
+      pending ||
       submissionInFlight.current
     ) {
       return;
@@ -101,18 +104,22 @@ export function InstanceTagsDialog({
       }
 
       if (!saved) return;
-      onOpenChange(false);
       try {
         await onComplete();
       } catch {
         // The mutation succeeded; cached data will refresh on the next read.
       }
+      onOpenChange(false);
     });
   };
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-x-hidden overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="min-w-0 space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Edit instance tags</DialogTitle>

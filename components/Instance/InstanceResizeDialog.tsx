@@ -46,6 +46,7 @@ import {
 import type { Server } from "@/types/openstack";
 
 interface InstanceResizeDialogProps {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -55,6 +56,7 @@ interface InstanceResizeDialogProps {
 }
 
 export function InstanceResizeDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   open,
@@ -127,6 +129,11 @@ export function InstanceResizeDialog({
     quota,
     "Compute quotas are unavailable. Nova will validate the resize when it is submitted.",
   );
+  const canSubmit = Boolean(
+    selectedFlavor &&
+    !flavorUnavailableReasons.get(flavorRef) &&
+    quotaIssues.length === 0,
+  );
 
   const close = () => {
     if (pending) return;
@@ -137,7 +144,7 @@ export function InstanceResizeDialog({
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId || !flavorRef) return;
+    if (pending || !projectId || !regionId || !canSubmit) return;
 
     startTransition(async () => {
       setError(null);
@@ -152,13 +159,17 @@ export function InstanceResizeDialog({
       }
       if (result.requestId && result.scope.regionId) {
         registerOperation({
-          kind: "instance-resize", resourceId: server.id, flavorId: flavorRef,
-          name: server.name || server.id, requestId: result.requestId,
-          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          kind: "instance-resize",
+          resourceId: server.id,
+          flavorId: flavorRef,
+          name: server.name || server.id,
+          requestId: result.requestId,
+          scope: {
+            projectId: result.scope.projectId,
+            regionId: result.scope.regionId,
+          },
         });
       }
-      setFlavorRef("");
-      onOpenChange(false);
       await onComplete();
       const expectedStatuses = new Set([server.status.trim().toUpperCase()]);
       queryClient.setQueryData<Server>(
@@ -184,12 +195,18 @@ export function InstanceResizeDialog({
               )
             : current,
       );
+      setFlavorRef("");
+      onOpenChange(false);
     });
   };
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Resize instance</DialogTitle>
@@ -205,8 +222,8 @@ export function InstanceResizeDialog({
               <p className="mt-1 text-sm font-medium">{currentFlavor.name}</p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {server.flavor.vcpus} vCPU ·{" "}
-                {formatFlavorRam(server.flavor.ram)} RAM ·{" "}
-                {server.flavor.disk} GiB root disk
+                {formatFlavorRam(server.flavor.ram)} RAM · {server.flavor.disk}{" "}
+                GiB root disk
               </p>
             </div>
             <div className="rounded-md border px-3 py-2.5">
@@ -284,11 +301,7 @@ export function InstanceResizeDialog({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={pending || !flavorRef || quotaIssues.length > 0}
-              loading={pending}
-            >
+            <Button type="submit" disabled={!canSubmit} loading={pending}>
               {pending ? "Starting resize" : "Resize instance"}
             </Button>
           </DialogFooter>
