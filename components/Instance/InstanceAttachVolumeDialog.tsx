@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
@@ -26,10 +27,12 @@ import {
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import { attachVolumeAction } from "@/lib/openstack/cinder-actions";
+import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
 import { canAttachVolume } from "@/lib/openstack/storage-lifecycle";
 import type { Server } from "@/types/openstack";
 
 interface InstanceAttachVolumeDialogProps {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -39,6 +42,7 @@ interface InstanceAttachVolumeDialogProps {
 }
 
 export function InstanceAttachVolumeDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   open,
@@ -54,8 +58,10 @@ export function InstanceAttachVolumeDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const volumes = useQuery({
-    ...volumesQueryOptions(regionId, projectId),
+    ...volumesQueryOptions(regionId, projectId, "throw"),
     enabled: open && Boolean(regionId && projectId),
+    retry: false,
+    staleTime: 0,
   });
   const choices = useMemo(
     () =>
@@ -64,10 +70,16 @@ export function InstanceAttachVolumeDialog({
           canAttachVolume(volume) &&
           !volume.attachments.some(
             (attachment) => attachment.server_id === server.id,
+          ) &&
+          !server["os-extended-volumes:volumes_attached"]?.some(
+            (attachment) => attachment.id === volume.id,
           ),
       ),
-    [server.id, volumes.data],
+    [server, volumes.data],
   );
+  const selectedVolume = choices.find(({ id }) => id === volumeId);
+  const canAttach = canModifyServerAttachments(server);
+  const ready = canAttach && volumes.isSuccess && !volumes.isFetching;
 
   const close = () => {
     if (pending) return;
@@ -80,7 +92,7 @@ export function InstanceAttachVolumeDialog({
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId || !volumeId) return;
+    if (pending || !projectId || !regionId || !ready || !selectedVolume) return;
 
     startTransition(async () => {
       setError(null);
@@ -95,10 +107,10 @@ export function InstanceAttachVolumeDialog({
       );
       if (!result.ok) {
         setError(result.error.message);
+        await onComplete();
         return;
       }
-      const selectedVolume = choices.find(({ id }) => id === volumeId);
-      registerAttachment("attach", selectedVolume ?? { id: volumeId, name: "" }, server.id, result);
+      registerAttachment("attach", selectedVolume, server.id, result);
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "volume", volumeId],
@@ -137,7 +149,11 @@ export function InstanceAttachVolumeDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Attach volume</DialogTitle>
@@ -149,9 +165,9 @@ export function InstanceAttachVolumeDialog({
           <div className="space-y-1.5">
             <Label htmlFor="instance-volume">Volume</Label>
             <Select
-              value={volumeId}
+              value={selectedVolume?.id ?? ""}
               onValueChange={setVolumeId}
-              disabled={pending || volumes.isLoading}
+              disabled={pending || !ready}
             >
               <SelectTrigger id="instance-volume">
                 <SelectValue
@@ -169,10 +185,31 @@ export function InstanceAttachVolumeDialog({
                 ))}
               </SelectContent>
             </Select>
-            {!volumes.isLoading && choices.length === 0 ? (
+            {volumes.isError ? (
+              <MutationAlert>
+                <p>Could not load available volumes.</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="mt-2"
+                  disabled={pending}
+                  loading={volumes.isFetching}
+                  onClick={() => void volumes.refetch()}
+                >
+                  <RefreshCw /> Retry volume list
+                </Button>
+              </MutationAlert>
+            ) : volumes.isSuccess && choices.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 No attachable volumes are available in this project.
               </p>
+            ) : null}
+            {canAttach && volumes.isSuccess && volumeId && !selectedVolume ? (
+              <MutationAlert variant="warning">
+                The selected volume is no longer attachable. Choose another
+                volume.
+              </MutationAlert>
             ) : null}
           </div>
 
@@ -206,6 +243,11 @@ export function InstanceAttachVolumeDialog({
             </span>
           </label>
 
+          {!canAttach ? (
+            <MutationAlert variant="warning">
+              This instance can no longer accept volume attachments.
+            </MutationAlert>
+          ) : null}
           {error ? <MutationAlert>{error}</MutationAlert> : null}
           <DialogFooter>
             <Button
@@ -216,7 +258,11 @@ export function InstanceAttachVolumeDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={pending || !volumeId} loading={pending}>
+            <Button
+              type="submit"
+              disabled={!ready || !selectedVolume}
+              loading={pending}
+            >
               {pending ? "Attaching" : "Attach volume"}
             </Button>
           </DialogFooter>

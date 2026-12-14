@@ -699,6 +699,7 @@ export function InstanceDetailActions({
 
       <InstanceAttachVolumeDialog
         open={attachVolumeOpen}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={setAttachVolumeOpen}
         onComplete={refresh}
         projectId={projectId}
@@ -708,6 +709,7 @@ export function InstanceDetailActions({
 
       <InstanceSecurityGroupsDialog
         open={securityGroupsOpen}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={setSecurityGroupsOpen}
         onComplete={refresh}
         projectId={projectId}
