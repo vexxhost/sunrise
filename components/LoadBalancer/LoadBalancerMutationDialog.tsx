@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { RefreshCw } from "lucide-react";
 
 import {
   OctaviaTagsEditor,
@@ -29,25 +30,39 @@ import {
   deleteLoadBalancerAction,
   updateLoadBalancerAction,
 } from "@/lib/openstack/octavia-actions";
+import { getOctaviaLoadBalancerDeleteStatus } from "@/lib/openstack/octavia-load-balancer-status-actions";
+import { isOctaviaProvisioning } from "@/lib/openstack/octavia";
 import {
   sameOctaviaTags,
   validateOctaviaTags,
 } from "@/lib/openstack/octavia-tags";
-import type { MutationScope } from "@/lib/mutations";
+import {
+  couldBeUnconfirmedOpenStackWrite,
+  type MutationResult,
+  type MutationScope,
+} from "@/lib/mutations";
 import type { OctaviaLoadBalancer } from "@/types/openstack";
 
 export type LoadBalancerMutationKind = "delete" | "edit";
 
 export function LoadBalancerMutationDialog({
   action,
+  blockReason,
   loadBalancer,
+  onBlockChange,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   tagSupport,
 }: {
   action: LoadBalancerMutationKind;
+  blockReason?: string;
   loadBalancer: OctaviaLoadBalancer;
+  onBlockChange: (reason: string | undefined) => void;
+  onCloseAutoFocus: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
   onComplete: (deleted: boolean) => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
@@ -66,6 +81,14 @@ export function LoadBalancerMutationDialog({
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const inFlight = useRef(false);
+  const reloadRef = useRef<HTMLButtonElement>(null);
+  const deletionNoticeRef = useRef<HTMLSpanElement>(null);
+  const blocked = Boolean(blockReason);
+  useEffect(() => {
+    if (blocked && !pending)
+      (reloadRef.current ?? deletionNoticeRef.current)?.focus();
+  }, [blocked, pending]);
   const tagUpdatesAvailable =
     tagSupport.status !== "unsupported" && originalTags !== undefined;
   const submittedTags = octaviaTagsFromDrafts(tags);
@@ -78,28 +101,88 @@ export function LoadBalancerMutationDialog({
   const dependencyCount =
     (loadBalancer.listeners?.length ?? 0) + (loadBalancer.pools?.length ?? 0);
   const confirmationLabel = loadBalancer.name || loadBalancer.id;
+  const canEdit =
+    !blocked &&
+    !isOctaviaProvisioning(loadBalancer) &&
+    (detailsChanged || tagsChanged);
+  const canDelete =
+    !blocked &&
+    !isOctaviaProvisioning(loadBalancer) &&
+    dependencyCount === 0 &&
+    confirmation === confirmationLabel;
 
   const close = () => {
-    if (pending) return;
+    if (pending || inFlight.current) return;
     setError(null);
     onOpenChange();
   };
 
   const run = (
-    operation: () => Promise<{ ok: boolean; error?: { message: string } }>,
+    operation: () => Promise<MutationResult<unknown>>,
     deleted: boolean,
   ) => {
+    if (pending || inFlight.current || (deleted ? !canDelete : !canEdit))
+      return;
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
-      const result = await operation();
-      if (!result.ok) {
-        setError(
-          result.error?.message ?? "The operation could not be completed.",
-        );
-        return;
+      try {
+        const result = await operation().catch(() => undefined);
+        if (
+          !result ||
+          (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))
+        ) {
+          onBlockChange(
+            deleted
+              ? "Octavia did not confirm the deletion request. Check the deletion status before continuing."
+              : "Octavia did not confirm the update. Reload the current load balancer before editing again.",
+          );
+          return;
+        }
+        if (!result.ok) {
+          if (!deleted && result.error.code === "conflict") {
+            onBlockChange(result.error.message);
+          } else {
+            setError(result.error.message);
+          }
+          return;
+        }
+        await Promise.resolve(onComplete(deleted)).catch(() => undefined);
+        onOpenChange();
+      } finally {
+        inFlight.current = false;
       }
-      onOpenChange();
-      await onComplete(deleted);
+    });
+  };
+
+  const check = () => {
+    if (!blocked || pending || inFlight.current) return;
+    inFlight.current = true;
+    startTransition(async () => {
+      setError(null);
+      try {
+        if (action === "delete") {
+          const result = await getOctaviaLoadBalancerDeleteStatus(
+            initial.scope,
+            original.id,
+          );
+          if (!result.ok || result.data !== "succeeded") {
+            setError(
+              !result.ok
+                ? result.error.message
+                : "The load balancer has not been confirmed deleted.",
+            );
+            return;
+          }
+        }
+        await onComplete(action === "delete");
+        onBlockChange(undefined);
+        onOpenChange();
+      } catch {
+        setError("Could not reload the load balancer. Try again.");
+      } finally {
+        inFlight.current = false;
+      }
     });
   };
 
@@ -111,7 +194,10 @@ export function LoadBalancerMutationDialog({
         resourceId: original.id,
         name: confirmationLabel,
         requestId: result.requestId,
-        scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        scope: {
+          projectId: result.scope.projectId,
+          regionId: result.scope.regionId,
+        },
       });
     }
     return result;
@@ -120,52 +206,67 @@ export function LoadBalancerMutationDialog({
   if (action === "delete") {
     return (
       <MutationConfirmationDialog
-        confirmDisabled={
-          dependencyCount > 0 || confirmation !== confirmationLabel
+        confirmDisabled={!blocked && !canDelete}
+        confirmLabel={
+          blocked ? "Check deletion status" : "Delete load balancer"
         }
-        confirmLabel="Delete load balancer"
-        description="This permanently removes the load balancer. Listener and pool topology must be removed first."
+        description={
+          blocked ? (
+            <span ref={deletionNoticeRef} tabIndex={-1}>
+              {blockReason}
+            </span>
+          ) : (
+            "This permanently removes the load balancer. Listener and pool topology must be removed first."
+          )
+        }
         error={error}
-        onConfirm={() => run(remove, true)}
+        onConfirm={blocked ? check : () => run(remove, true)}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={(open) => !open && close()}
         open
         pending={pending}
-        pendingLabel="Deleting load balancer"
-        title="Delete load balancer?"
-        variant="destructive"
+        pendingLabel={
+          blocked ? "Checking deletion status" : "Deleting load balancer"
+        }
+        title={
+          blocked ? "Deletion request unconfirmed" : "Delete load balancer?"
+        }
+        variant={blocked ? "default" : "destructive"}
       >
-        <div className="space-y-3">
-          {dependencyCount > 0 ? (
-            <MutationAlert variant="warning" title="Topology still attached">
-              Remove the {loadBalancer.listeners?.length ?? 0} listener(s) and{" "}
-              {loadBalancer.pools?.length ?? 0} pool(s) before deleting this
-              load balancer.
-            </MutationAlert>
-          ) : null}
-          <div className="space-y-1.5">
-            <Label
-              className="block leading-normal wrap-anywhere"
-              htmlFor="delete-load-balancer-confirmation"
-            >
-              Type <span className="font-mono">{confirmationLabel}</span> to
-              confirm
-            </Label>
-            <Input
-              autoComplete="off"
-              disabled={pending || dependencyCount > 0}
-              id="delete-load-balancer-confirmation"
-              onChange={(event) => setConfirmation(event.target.value)}
-              value={confirmation}
-            />
+        {!blocked ? (
+          <div className="space-y-3">
+            {dependencyCount > 0 ? (
+              <MutationAlert variant="warning" title="Topology still attached">
+                Remove the {loadBalancer.listeners?.length ?? 0} listener(s) and{" "}
+                {loadBalancer.pools?.length ?? 0} pool(s) before deleting this
+                load balancer.
+              </MutationAlert>
+            ) : null}
+            <div className="space-y-1.5">
+              <Label
+                className="block leading-normal wrap-anywhere"
+                htmlFor="delete-load-balancer-confirmation"
+              >
+                Type <span className="font-mono">{confirmationLabel}</span> to
+                confirm
+              </Label>
+              <Input
+                autoComplete="off"
+                disabled={pending || dependencyCount > 0}
+                id="delete-load-balancer-confirmation"
+                onChange={(event) => setConfirmation(event.target.value)}
+                value={confirmation}
+              />
+            </div>
           </div>
-        </div>
+        ) : null}
       </MutationConfirmationDialog>
     );
   }
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!detailsChanged && !tagsChanged) return;
+    if (!canEdit || pending || inFlight.current) return;
 
     const parsedTags = tagsChanged ? validateOctaviaTags(submittedTags) : null;
     if (parsedTags && !parsedTags.ok) {
@@ -193,7 +294,11 @@ export function LoadBalancerMutationDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Edit load balancer</DialogTitle>
@@ -207,6 +312,7 @@ export function LoadBalancerMutationDialog({
             <Input
               autoFocus
               disabled={pending}
+              readOnly={blocked}
               id="edit-load-balancer-name"
               maxLength={255}
               onChange={(event) => setName(event.target.value)}
@@ -217,6 +323,7 @@ export function LoadBalancerMutationDialog({
             <Label htmlFor="edit-load-balancer-description">Description</Label>
             <Textarea
               disabled={pending}
+              readOnly={blocked}
               id="edit-load-balancer-description"
               maxLength={255}
               onChange={(event) => setDescription(event.target.value)}
@@ -226,7 +333,7 @@ export function LoadBalancerMutationDialog({
           <div className="flex items-start gap-3 rounded-md border p-3">
             <Checkbox
               checked={adminStateUp}
-              disabled={pending}
+              disabled={pending || blocked}
               id="edit-load-balancer-admin-state"
               onCheckedChange={(value) => setAdminStateUp(value === true)}
             />
@@ -242,7 +349,7 @@ export function LoadBalancerMutationDialog({
 
           {tagUpdatesAvailable ? (
             <OctaviaTagsEditor
-              disabled={pending}
+              disabled={pending || blocked}
               idPrefix="edit-load-balancer-tag"
               onChange={setTags}
               tags={tags}
@@ -254,6 +361,9 @@ export function LoadBalancerMutationDialog({
                 : "Octavia did not return the existing tags. Refresh before editing them."}
             </MutationAlert>
           )}
+          {blockReason ? (
+            <MutationAlert variant="warning">{blockReason}</MutationAlert>
+          ) : null}
           {error ? <MutationAlert>{error}</MutationAlert> : null}
 
           <DialogFooter>
@@ -265,13 +375,21 @@ export function LoadBalancerMutationDialog({
             >
               Cancel
             </Button>
-            <Button
-              disabled={!detailsChanged && !tagsChanged}
-              loading={pending}
-              type="submit"
-            >
-              Save changes
-            </Button>
+            {blocked ? (
+              <Button
+                ref={reloadRef}
+                loading={pending}
+                onClick={check}
+                type="button"
+              >
+                <RefreshCw />
+                Reload and close
+              </Button>
+            ) : (
+              <Button disabled={!canEdit} loading={pending} type="submit">
+                Save changes
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

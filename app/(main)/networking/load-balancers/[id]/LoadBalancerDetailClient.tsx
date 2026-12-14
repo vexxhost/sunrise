@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -57,6 +57,8 @@ import {
   portQueryOptions,
   subnetQueryOptions,
 } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { loadBalancerListHref } from "@/lib/resource-detail-paths";
 import {
   canChangeOctaviaListeners,
   formatOctaviaStatus,
@@ -104,7 +106,13 @@ export function LoadBalancerDetailClient({
 }) {
   const queryClient = useQueryClient();
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const [action, setAction] = useState<LoadBalancerMutationKind | null>(null);
+  const [blocks, setBlocks] = useState<
+    Partial<Record<LoadBalancerMutationKind, string>>
+  >({});
   const [listenerAction, setListenerAction] =
     useState<ListenerDialogAction | null>(null);
   const [listenerNotice, setListenerNotice] = useState<{
@@ -233,7 +241,11 @@ export function LoadBalancerDetailClient({
         <div className="min-w-0">
           <div className="flex items-start gap-2">
             <Waypoints className="mt-1 size-5 shrink-0 text-muted-foreground" />
-            <h1 className="min-w-0 wrap-anywhere text-2xl font-semibold">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="min-w-0 wrap-anywhere text-2xl font-semibold"
+            >
               {loadBalancer.name || "Unnamed load balancer"}
             </h1>
           </div>
@@ -246,12 +258,20 @@ export function LoadBalancerDetailClient({
         </div>
         <div className="flex items-center gap-2">
           <EditActionButton
+            aria-haspopup="dialog"
             disabled={isOctaviaProvisioning(loadBalancer)}
-            onClick={() => setAction("edit")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("edit");
+            }}
           />
           <Button
+            aria-haspopup="dialog"
             disabled={isOctaviaProvisioning(loadBalancer)}
-            onClick={() => setAction("delete")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("delete");
+            }}
             tone="danger"
             variant="outline"
           >
@@ -630,21 +650,30 @@ export function LoadBalancerDetailClient({
       {action ? (
         <LoadBalancerMutationDialog
           action={action}
+          blockReason={blocks[action]}
           key={`${action}-${loadBalancer.id}`}
           loadBalancer={loadBalancer}
+          onBlockChange={(reason) =>
+            setBlocks((current) => ({ ...current, [action]: reason }))
+          }
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={async (deleted) => {
             await Promise.all([
               queryClient.invalidateQueries({
                 queryKey: loadBalancersQueryOptions(regionId, projectId)
                   .queryKey,
               }),
-              queryClient.invalidateQueries({
-                queryKey: detailsQuery.queryKey,
-                refetchType: deleted ? "none" : "active",
-              }),
+              queryClient.invalidateQueries(
+                {
+                  queryKey: detailsQuery.queryKey,
+                  refetchType: deleted ? "none" : "active",
+                },
+                { throwOnError: !deleted },
+              ),
             ]);
             if (deleted) {
-              router.replace("/networking/load-balancers");
+              skipFocusReturn();
+              router.replace(loadBalancerListHref());
             }
           }}
           onOpenChange={() => setAction(null)}

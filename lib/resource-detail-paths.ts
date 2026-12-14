@@ -41,6 +41,7 @@ export const SECURITY_SERVICE_LIST_ID = "security-service-list";
 export const USER_MESSAGE_LIST_ID = "user-message-list";
 export const IMAGE_LIST_ID = "image-list";
 export const INSTANCE_LIST_ID = "instance-list";
+export const LOAD_BALANCER_LIST_ID = "load-balancer-list";
 export const KEY_PAIR_LIST_ID = "key-pair-list";
 export const SERVER_GROUP_LIST_ID = "server-group-list";
 export const KEY_MANAGER_LIST_IDS = {
@@ -79,6 +80,10 @@ export function shareSnapshotListHref() {
 
 export function volumeListHref() {
   return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
+}
+
+export function loadBalancerListHref() {
+  return `${detailPaths["load-balancer"]}#${LOAD_BALANCER_LIST_ID}`;
 }
 
 export function snapshotListHref() {

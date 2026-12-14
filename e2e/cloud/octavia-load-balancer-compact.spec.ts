@@ -86,6 +86,7 @@ test("compact Load Balancers preserves VIP, provisioning status, and row actions
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(dialog).toBeHidden();
+    await expect(edit).toBeFocused();
     await remove.click();
     const confirmation = page.getByRole("dialog", {
       name: "Delete load balancer?",
@@ -108,6 +109,7 @@ test("compact Load Balancers preserves VIP, provisioning status, and row actions
       .getByRole("button", { name: "Cancel", exact: true })
       .click();
     await expect(confirmation).toBeHidden();
+    await expect(remove).toBeFocused();
   }
   for (const width of [320, 390, 720]) {
     await page.setViewportSize({ width, height: 900 });
@@ -136,6 +138,72 @@ test("compact Load Balancers preserves VIP, provisioning status, and row actions
         .evaluate((element) => element.scrollWidth - element.clientWidth),
     )
     .toBe(0);
+});
+
+test("the direct load balancer create link returns focus and discards the draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/networking/load-balancers?create=load-balancer");
+  const list = page.getByRole("region", {
+    name: "Load balancers list",
+    exact: true,
+  });
+  const create = list.getByRole("button", {
+    name: "Create load balancer",
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", {
+    name: "Create load balancer",
+    exact: true,
+  });
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+  await expect(dialog).toBeVisible();
+  await name.fill("Unsaved load balancer");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page).not.toHaveURL(/create=load-balancer/);
+  await expect(create).toBeFocused();
+  await create.press("Enter");
+  await expect(name).toHaveValue("");
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+});
+
+test("canceling a load balancer detail dialog restores the originating control", async ({
+  page,
+}) => {
+  const table = loadBalancerTable(page);
+  await expect(table).toBeVisible();
+  const link = table.locator('a[href^="/networking/load-balancers/"]').first();
+  test.skip(
+    !(await link.isVisible()),
+    "Requires a project with a load balancer",
+  );
+  await link.click();
+  for (const [command, title] of [
+    ["Edit", "Edit load balancer"],
+    ["Delete", "Delete load balancer?"],
+  ] as const) {
+    const control = page.getByRole("button", { name: command, exact: true });
+    await expect(control).toBeVisible();
+    test.skip(
+      await control.isDisabled(),
+      `${command} is unavailable during provisioning`,
+    );
+    await control.press("Enter");
+    const dialog = page.getByRole("dialog", { name: title, exact: true });
+    await expect(dialog).toBeVisible();
+    await dialog
+      .getByRole("button", { name: "Close", exact: true })
+      .press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(control).toBeFocused();
+  }
 });
 
 test("compact Load Balancers keeps empty and filtered states in view", async ({

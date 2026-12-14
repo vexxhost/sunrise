@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 import { Plus, Waypoints } from "lucide-react";
 
 import {
@@ -42,8 +43,11 @@ import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import {
   loadBalancerAvailabilityZonesQueryOptions,
   loadBalancerFlavorsQueryOptions,
+  loadBalancersQueryOptions,
 } from "@/hooks/queries/useLoadBalancers";
-import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { createActionIntentClearedHref } from "@/lib/create-actions";
+import { couldBeUnconfirmedOpenStackWrite } from "@/lib/mutations";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { createLoadBalancerAction } from "@/lib/openstack/octavia-actions";
 import { validateOctaviaTags } from "@/lib/openstack/octavia-tags";
@@ -53,21 +57,23 @@ const DEFAULT_FLAVOR = "cloud-default";
 
 export function LoadBalancerCreateAction({
   availabilityZoneSupport,
-  initiallyOpen = false,
   projectId,
   regionId,
   tagSupport,
 }: {
   availabilityZoneSupport: OpenStackFeatureSupport;
-  initiallyOpen?: boolean;
   projectId: string;
   regionId: string;
   tagSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
-  const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
+  const createIntent = useSearchParams().get("create") === "load-balancer";
+  const [localOpen, setOpen] = useState(false);
+  const open = createIntent || localOpen;
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
+  const doneRef = useRef<HTMLButtonElement>(null);
+  const inFlight = useRef(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [vipSubnetId, setVipSubnetId] = useState("");
@@ -77,32 +83,39 @@ export function LoadBalancerCreateAction({
   const [adminStateUp, setAdminStateUp] = useState(true);
   const [tags, setTags] = useState<OctaviaTagDraft[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<{
+    name: string;
+    vip: string;
+  }>();
   const [pending, startTransition] = useTransition();
+  useEffect(() => {
+    if (open && unconfirmed && !pending) doneRef.current?.focus();
+  }, [open, pending, unconfirmed]);
   const tagsAvailable = tagSupport.status !== "unsupported";
   const availabilityZoneLookupEnabled =
     availabilityZoneSupport.status !== "unsupported";
   const networks = useQuery({
     ...networksQueryOptions(regionId, projectId),
-    enabled: open,
+    enabled: open && !unconfirmed,
   });
   const subnets = useQuery({
     ...visibleSubnetsQueryOptions(regionId, projectId),
-    enabled: open,
+    enabled: open && !unconfirmed,
   });
   const zones = useQuery({
     ...loadBalancerAvailabilityZonesQueryOptions(regionId, projectId),
-    enabled: open && availabilityZoneLookupEnabled,
+    enabled: open && !unconfirmed && availabilityZoneLookupEnabled,
   });
   const flavors = useQuery({
     ...loadBalancerFlavorsQueryOptions(regionId, projectId),
-    enabled: open,
+    enabled: open && !unconfirmed,
   });
   const effectiveAvailabilityZoneSupport =
     zones.data?.support ?? availabilityZoneSupport;
   const availabilityZonesAvailable =
     effectiveAvailabilityZoneSupport.status !== "unsupported";
   const quota = useProjectQuotaImpact({
-    enabled: open,
+    enabled: open && !unconfirmed,
     projectId,
     regionId,
     requests: [{ metricId: "loadbalancer", requested: 1 }],
@@ -151,9 +164,12 @@ export function LoadBalancerCreateAction({
   );
   const vipError = fixedVipAddressError(vipAddress, selectedSubnet);
   const canSubmit =
+    !unconfirmed &&
     Boolean(name.trim() && selectedSubnet) &&
     !vipError &&
+    !subnets.isFetching &&
     !subnetQueryFailed &&
+    (flavorId === DEFAULT_FLAVOR || !flavors.isFetching) &&
     !selectedFlavorUnavailable &&
     quota.issues.length === 0;
   const noVisibleSubnets = subnets.isSuccess && subnetOptions.length === 0;
@@ -175,18 +191,27 @@ export function LoadBalancerCreateAction({
     setError(null);
   };
 
-  const handleOpenChange = (next: boolean) => {
-    if (pending) return;
-    setOpen(next);
-    if (!next) {
-      reset();
-      clearCreateActionIntent();
-    }
+  const close = () => {
+    setOpen(false);
+    reset();
+    const href =
+      createIntent && createActionIntentClearedHref(window.location.href);
+    if (href) window.history.replaceState(null, "", href);
   };
+
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey,
+      }),
+      queryClient.invalidateQueries({
+        queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
+      }),
+    ]);
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending || !canSubmit) return;
+    if (pending || inFlight.current || !canSubmit) return;
 
     const parsedTags = validateOctaviaTags(tagsAvailable ? submittedTags : []);
     if (!parsedTags.ok) {
@@ -194,73 +219,125 @@ export function LoadBalancerCreateAction({
       return;
     }
 
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
-      const result = await createLoadBalancerAction(
-        { projectId, regionId },
-        {
-          name,
-          description: description || undefined,
-          vipSubnetId,
-          vipAddress: vipAddress.trim() || undefined,
-          flavorId: selectedFlavor?.id,
-          availabilityZone:
-            availabilityZonesAvailable && availabilityZone
-              ? availabilityZone
-              : undefined,
-          adminStateUp,
-          tags: parsedTags.tags,
-        },
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        if (selectedFlavor && result.error.code === "validation-failed")
-          void flavors.refetch();
-        return;
-      }
-      if (result.scope.regionId) {
-        registerOperation({
-          kind: "load-balancer-create",
-          scope: {
-            regionId: result.scope.regionId,
-            projectId: result.scope.projectId,
+      try {
+        const result = await createLoadBalancerAction(
+          { projectId, regionId },
+          {
+            name,
+            description: description || undefined,
+            vipSubnetId,
+            vipAddress: vipAddress.trim() || undefined,
+            flavorId: selectedFlavor?.id,
+            availabilityZone:
+              availabilityZonesAvailable && availabilityZone
+                ? availabilityZone
+                : undefined,
+            adminStateUp,
+            tags: parsedTags.tags,
           },
-          resourceId: result.data.id.toLowerCase(),
-          name: result.data.name || name.trim(),
-          requestId: result.requestId,
-        });
+        ).catch(() => undefined);
+        if (
+          !result ||
+          (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))
+        ) {
+          setUnconfirmed({ name: name.trim(), vip: vipAddress.trim() });
+          await refresh();
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error.message);
+          if (selectedFlavor && result.error.code === "validation-failed")
+            void flavors.refetch();
+          if (
+            result.error.code === "conflict" ||
+            result.error.code === "validation-failed"
+          )
+            void subnets.refetch();
+          return;
+        }
+        if (result.scope.regionId)
+          registerOperation({
+            kind: "load-balancer-create",
+            scope: {
+              regionId: result.scope.regionId,
+              projectId: result.scope.projectId,
+            },
+            resourceId: result.data.id.toLowerCase(),
+            name: result.data.name || name.trim(),
+            requestId: result.requestId,
+          });
+        await refresh();
+        close();
+      } finally {
+        inFlight.current = false;
       }
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "octavia"],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
-        }),
-      ]);
-      handleOpenChange(false);
     });
   };
 
   return (
     <>
-      <Button size="lg" onClick={() => setOpen(true)}>
+      <Button
+        ref={triggerRef}
+        aria-haspopup="dialog"
+        size="lg"
+        onClick={() => setOpen(true)}
+      >
         <Plus className="size-4" />
         Create load balancer
       </Button>
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
-          <form className="space-y-5" onSubmit={submit}>
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Waypoints className="size-5" />
-                Create load balancer
-              </DialogTitle>
-              <DialogDescription>
-                Provision an Octavia virtual IP on a project-visible subnet.
-              </DialogDescription>
-            </DialogHeader>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next && !pending && !inFlight.current) close();
+        }}
+      >
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Waypoints className="size-5" />
+              {unconfirmed
+                ? "Creation request unconfirmed"
+                : "Create load balancer"}
+            </DialogTitle>
+            <DialogDescription>
+              {unconfirmed
+                ? unconfirmed.name
+                : "Provision an Octavia virtual IP on a project-visible subnet."}
+            </DialogDescription>
+          </DialogHeader>
 
+          {unconfirmed ? (
+            <>
+              <MutationAlert variant="warning">
+                Octavia did not confirm the creation request. Check the load
+                balancer list
+                {unconfirmed.vip ? ` for VIP ${unconfirmed.vip}` : ""}, then
+                reload this page before trying again.
+              </MutationAlert>
+              <DialogFooter>
+                <Button
+                  ref={doneRef}
+                  type="button"
+                  disabled={pending}
+                  onClick={close}
+                >
+                  Done
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+          <form
+            className="space-y-5"
+            hidden={Boolean(unconfirmed)}
+            onSubmit={submit}
+          >
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="load-balancer-name">Name</Label>
@@ -291,7 +368,10 @@ export function LoadBalancerCreateAction({
                   onValueChange={setVipSubnetId}
                   value={selectedSubnet?.id ?? ""}
                 >
-                  <SelectTrigger id="load-balancer-subnet" className="h-16 min-w-0">
+                  <SelectTrigger
+                    id="load-balancer-subnet"
+                    className="h-16 min-w-0"
+                  >
                     <SelectValue
                       placeholder={
                         subnets.isLoading
@@ -304,10 +384,16 @@ export function LoadBalancerCreateAction({
                     {subnetOptions.map((subnet) => {
                       const networkName = networkNames.get(subnet.network_id);
                       return (
-                        <SelectItem key={subnet.id} value={subnet.id}
+                        <SelectItem
+                          key={subnet.id}
+                          value={subnet.id}
                           textValue={`${networkName || subnet.network_id} / ${subnet.name || "Unnamed subnet"} (${subnet.cidr})`}
-                          className="[&>span:last-child]:min-w-0 [&>span:last-child]:w-full">
-                          <VipSubnetLabel subnet={subnet} networkName={networkName} />
+                          className="[&>span:last-child]:min-w-0 [&>span:last-child]:w-full"
+                        >
+                          <VipSubnetLabel
+                            subnet={subnet}
+                            networkName={networkName}
+                          />
                         </SelectItem>
                       );
                     })}
@@ -504,7 +590,7 @@ export function LoadBalancerCreateAction({
             <DialogFooter>
               <Button
                 disabled={pending}
-                onClick={() => handleOpenChange(false)}
+                onClick={close}
                 type="button"
                 variant="outline"
               >
