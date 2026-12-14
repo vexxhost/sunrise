@@ -32,22 +32,34 @@ import type { ManilaShareAccessRule } from "@/types/openstack";
 
 function useShareAccessNotification(shareId: string, shareName: string) {
   const { registerOperation } = useOperations();
-  return (action: "grant" | "revoke", ruleId: string | undefined, scope: MutationScope, requestId?: string) => {
+  return (
+    action: "grant" | "revoke",
+    ruleId: string | undefined,
+    scope: MutationScope,
+    requestId?: string,
+  ) => {
     if (!ruleId || !scope.regionId) return;
     registerOperation({
-      kind: "share-access-change", action, resourceId: ruleId, shareId, name: shareName,
-      scope: { projectId: scope.projectId, regionId: scope.regionId }, requestId,
+      kind: "share-access-change",
+      action,
+      resourceId: ruleId,
+      shareId,
+      name: shareName,
+      scope: { projectId: scope.projectId, regionId: scope.regionId },
+      requestId,
     });
   };
 }
 
 export function GrantShareAccessDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   shareId,
   shareName,
 }: {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
@@ -86,13 +98,17 @@ export function GrantShareAccessDialog({
       }
       trackAccess("grant", result.data?.id, result.scope, result.requestId);
       await onComplete();
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldPlus className="size-5" />
@@ -180,6 +196,7 @@ export function GrantShareAccessDialog({
 }
 
 export function RevokeShareAccessDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   rule,
@@ -187,6 +204,7 @@ export function RevokeShareAccessDialog({
   shareId,
   shareName,
 }: {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: () => void;
   rule: ManilaShareAccessRule;
@@ -199,6 +217,7 @@ export function RevokeShareAccessDialog({
   const [pending, startTransition] = useTransition();
 
   const revoke = () => {
+    if (pending) return;
     startTransition(async () => {
       setError(null);
       const result = await revokeShareAccessAction(scope, shareId, rule.id);
@@ -208,13 +227,17 @@ export function RevokeShareAccessDialog({
       }
       trackAccess("revoke", rule.id, result.scope, result.requestId);
       await onComplete();
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className="max-w-md"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldMinus className="size-5 text-destructive" />
