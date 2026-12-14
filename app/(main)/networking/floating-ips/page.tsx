@@ -4,7 +4,6 @@ import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
 import { FloatingIpsTableClient } from "../NetworkingTablesClient";
-import { isCreateActionRequested } from "@/lib/create-actions";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { isDesignateAvailable } from "@/lib/openstack/designate-server";
 import {
@@ -19,23 +18,14 @@ import {
   type NeutronTagFilterSearchParams,
 } from "@/lib/openstack/neutron-tag-filters";
 
-type FloatingIpSearchParams = NeutronTagFilterSearchParams & {
-  create?: string | string[];
-};
-
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<FloatingIpSearchParams>;
+  searchParams: Promise<NeutronTagFilterSearchParams>;
 }) {
   const session = await getSession();
   if (!session.projectId || !session.regionId) return null;
-  const pageSearchParams = await searchParams;
-  const createRequested = isCreateActionRequested(
-    pageSearchParams.create,
-    "floating-ip",
-  );
-  const parsedTagFilter = parseNeutronTagFilterSearchParams(pageSearchParams);
+  const parsedTagFilter = parseNeutronTagFilterSearchParams(await searchParams);
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const designateAvailablePromise = isDesignateAvailable(session);
   const tagFilterPromise = parsedTagFilter.filter
@@ -89,12 +79,10 @@ export default async function Page({
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <FloatingIpsTableClient
-        key={createRequested ? "create" : "idle"}
         designateAvailable={designateAvailable}
         dnsIntegrationSupport={dnsIntegrationSupport}
         regionId={session.regionId}
         projectId={session.projectId}
-        initiallyOpen={createRequested}
         qosNetworkPolicySupport={qosNetworkPolicySupport}
         qosSupport={qosSupport}
         tagFilter={tagFilter}
