@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -45,6 +45,7 @@ import {
   shareQueryOptions,
   shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   canDeleteShare,
   canEditShare,
@@ -59,6 +60,7 @@ import {
 } from "@/lib/openstack/manila-lifecycle";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { shareListHref } from "@/lib/resource-detail-paths";
 import type { ManilaShareAccessRule } from "@/types/openstack";
 
 function emptyToDash(value: unknown) {
@@ -83,6 +85,10 @@ export function ShareDetailClient({
   locksAvailable: boolean;
 }) {
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const queryClient = useQueryClient();
   const shareQuery = useMemo(
     () => shareQueryOptions(regionId, projectId, shareId),
@@ -139,6 +145,13 @@ export function ShareDetailClient({
       snapshots.filter((snapshot) => snapshot.share_id === shareId),
   });
   const [action, setAction] = useState<ShareMutationKind | null>(null);
+  function openAction(
+    action: ShareMutationKind,
+    event: MouseEvent<HTMLButtonElement>,
+  ) {
+    triggerRef.current = event.currentTarget;
+    setAction(action);
+  }
   const [granting, setGranting] = useState(false);
   const [revokeRule, setRevokeRule] = useState<ManilaShareAccessRule | null>(
     null,
@@ -162,23 +175,27 @@ export function ShareDetailClient({
       share.share_network_id,
     [networksQuery.data, share.share_network_id, share.share_network_name],
   );
-  const refreshShare = useCallback(
-    async (removed = false) => {
-      if (!removed || action === "recycle") {
-        await queryClient.invalidateQueries({ queryKey: shareQuery.queryKey });
-      }
+  async function refreshShare(removed: boolean) {
+    if (!removed || action === "recycle") {
       await queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "manila", "shares"],
+        queryKey: shareQuery.queryKey,
+        // Keep the detail view mounted until navigation after recycling.
+        refetchType: removed ? "none" : "active",
       });
-      if (action === "recycle") {
-        await queryClient.invalidateQueries({
-          queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
-        });
-      }
-      if (removed) router.replace("/shared-file-systems/shares");
-    },
-    [action, projectId, queryClient, regionId, router, shareQuery.queryKey],
-  );
+    }
+    await queryClient.invalidateQueries({
+      queryKey: [regionId, projectId, "manila", "shares"],
+    });
+    if (action === "recycle") {
+      await queryClient.invalidateQueries({
+        queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
+      });
+    }
+    if (removed) {
+      skipFocusReturn();
+      router.replace(shareListHref());
+    }
+  }
   const refreshAccess = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({
@@ -219,7 +236,11 @@ export function ShareDetailClient({
       />
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-2xl font-semibold">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="truncate text-2xl font-semibold"
+          >
             {share.name || "Unnamed share"}
           </h1>
           <p className="truncate font-mono text-sm text-muted-foreground">
@@ -231,6 +252,7 @@ export function ShareDetailClient({
         </div>
         <div className="flex flex-wrap gap-2">
           <ShareSnapshotActions
+            getFocusFallback={() => headingRef.current}
             initialShareId={share.id}
             projectId={projectId}
             regionId={regionId}
@@ -245,15 +267,17 @@ export function ShareDetailClient({
           </Button>
           <EditActionButton
             label="Edit share"
+            aria-haspopup="dialog"
             disabled={!scope || !canEditShare(share)}
-            onClick={() => setAction("edit")}
+            onClick={(event) => openAction("edit", event)}
           />
           <Button
             size="icon"
             variant="outline"
             title="Resize share"
+            aria-haspopup="dialog"
             disabled={!scope || !canResizeShare(share)}
-            onClick={() => setAction("resize")}
+            onClick={(event) => openAction("resize", event)}
           >
             <Scaling className="size-4" />
             <span className="sr-only">Resize share</span>
@@ -263,10 +287,11 @@ export function ShareDetailClient({
               size="icon"
               variant="outline"
               title={deletionLocked ? "Deletion locked" : "Move to recycle bin"}
+              aria-haspopup="dialog"
               disabled={
                 !scope || checkingLocks || deletionLocked || !canRecycleShare(share)
               }
-              onClick={() => setAction("recycle")}
+              onClick={(event) => openAction("recycle", event)}
             >
               <Archive />
               <span className="sr-only">Move to recycle bin</span>
@@ -276,10 +301,11 @@ export function ShareDetailClient({
             size="icon"
             variant="outline"
             title={deletionLocked ? "Deletion locked" : "Delete share"}
+            aria-haspopup="dialog"
             disabled={
               !scope || checkingLocks || deletionLocked || !canDeleteShare(share)
             }
-            onClick={() => setAction("delete")}
+            onClick={(event) => openAction("delete", event)}
             tone="danger"
           >
             <Trash2 className="size-4" />
@@ -596,6 +622,7 @@ export function ShareDetailClient({
 
       {action && scope ? (
         <ShareMutationDialog
+          onCloseAutoFocus={onCloseAutoFocus}
           key={action}
           action={action}
           onComplete={refreshShare}

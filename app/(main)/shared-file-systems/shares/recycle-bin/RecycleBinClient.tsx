@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Archive, ArchiveRestore, RefreshCw } from "lucide-react";
@@ -18,8 +18,12 @@ import {
   shareQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { canRestoreShare } from "@/lib/openstack/manila-lifecycle";
-import { formatUtcTimestamp, normalizeOpenStackTimestamp } from "@/lib/openstack/time";
+import {
+  formatUtcTimestamp,
+  normalizeOpenStackTimestamp,
+} from "@/lib/openstack/time";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { ManilaRecycledShare } from "@/types/openstack";
 
@@ -74,7 +78,9 @@ const columns: ColumnDef<ManilaRecycledShare>[] = [
         >
           {formatUtcTimestamp(timestamp)}
         </time>
-      ) : "-";
+      ) : (
+        "-"
+      );
     },
     meta: { fieldType: "string", visible: true },
   },
@@ -90,6 +96,10 @@ export function RecycleBinClient({
   const list = recycledSharesQueryOptions(regionId, projectId);
   const { data, isError, isFetching, isPending, refetch } = useQuery(list);
   const queryClient = useQueryClient();
+  const listRef = useRef<HTMLElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const [target, setTarget] = useState<ManilaRecycledShare | null>(null);
 
   if (isPending) {
@@ -105,7 +115,7 @@ export function RecycleBinClient({
   }
 
   return (
-    <>
+    <section ref={listRef} tabIndex={-1} aria-label="Recycled shares list">
       {isError ? (
         <div className="flex flex-wrap items-center gap-2">
           <MutationAlert>Could not load the share recycle bin.</MutationAlert>
@@ -132,7 +142,10 @@ export function RecycleBinClient({
             {
               label: "Restore",
               icon: ArchiveRestore,
-              onClick: (shares) => setTarget(shares[0]),
+              onClick: (shares, trigger) => {
+                triggerRef.current = trigger;
+                setTarget(shares[0]);
+              },
               isDisabled: (shares) =>
                 shares.length !== 1 || !canRestoreShare(shares[0]),
             },
@@ -143,7 +156,9 @@ export function RecycleBinClient({
         <ShareMutationDialog
           key={target.id}
           action="restore"
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={async () => {
+            triggerRef.current = null;
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: list.queryKey }),
               queryClient.invalidateQueries({
@@ -160,6 +175,6 @@ export function RecycleBinClient({
           share={target}
         />
       ) : null}
-    </>
+    </section>
   );
 }

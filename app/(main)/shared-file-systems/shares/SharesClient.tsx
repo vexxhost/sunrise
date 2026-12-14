@@ -7,9 +7,16 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, FolderTree, Lock, Pencil, Scaling, Trash2 } from "lucide-react";
+import {
+  Archive,
+  FolderTree,
+  Lock,
+  Pencil,
+  Scaling,
+  Trash2,
+} from "lucide-react";
 
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -25,6 +32,8 @@ import {
   shareNetworksQueryOptions,
   sharesQueryOptions,
 } from "@/hooks/queries/useManila";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import {
   canDeleteShare,
   canEditShare,
@@ -32,7 +41,7 @@ import {
   canResizeShare,
   isShareTransitioning,
 } from "@/lib/openstack/manila-lifecycle";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, SHARE_LIST_ID } from "@/lib/resource-detail-paths";
 import type { ManilaShare } from "@/types/openstack";
 
 type ShareRow = ManilaShare & { deletionLocked: boolean };
@@ -120,7 +129,10 @@ const columns: ColumnDef<ShareRow>[] = [
     cell: ({ row }) =>
       row.original.share_network_id ? (
         <ResourceLink
-          href={resourceDetailHref("share-network", row.original.share_network_id)}
+          href={resourceDetailHref(
+            "share-network",
+            row.original.share_network_id,
+          )}
           prefetch={false}
           title={row.original.share_network_id}
         >
@@ -162,6 +174,10 @@ export function SharesClient({
   locksAvailable: boolean;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(SHARE_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const listQuery = useMemo(
     () => sharesQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -208,42 +224,59 @@ export function SharesClient({
     [projectId, regionId],
   );
   const openAction = useCallback(
-    (nextAction: ShareMutationKind, shares: ShareRow[]) => {
+    (
+      nextAction: ShareMutationKind,
+      shares: ShareRow[],
+      trigger: HTMLButtonElement | null,
+    ) => {
+      triggerRef.current = trigger;
       setTarget(shares[0] ?? null);
       setAction(nextAction);
     },
-    [],
+    [triggerRef],
   );
   const closeAction = useCallback(() => {
     setAction(null);
     setTarget(null);
   }, []);
-  const refreshAfterAction = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
-    if (action === "recycle") {
-      await queryClient.invalidateQueries({
-        queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
-      });
-    }
-    if (target) {
-      await queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "manila", "share", target.id],
-      });
-    }
-  }, [action, listQuery.queryKey, projectId, queryClient, regionId, target]);
-  const rowActions = useMemo(
+  const refreshAfterAction = useCallback(
+    async (removed: boolean) => {
+      if (removed) triggerRef.current = null;
+      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      if (action === "recycle") {
+        await queryClient.invalidateQueries({
+          queryKey: recycledSharesQueryOptions(regionId, projectId).queryKey,
+        });
+      }
+      if (target) {
+        await queryClient.invalidateQueries({
+          queryKey: [regionId, projectId, "manila", "share", target.id],
+        });
+      }
+    },
+    [
+      action,
+      listQuery.queryKey,
+      projectId,
+      queryClient,
+      regionId,
+      target,
+      triggerRef,
+    ],
+  );
+  const rowActions = useMemo<DataTableRowAction<ShareRow>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: ShareRow[]) => openAction("edit", rows),
+        onClick: (rows, trigger) => openAction("edit", rows, trigger),
         isDisabled: (rows: ShareRow[]) =>
           rows.length !== 1 || !canEditShare(rows[0]),
       },
       {
         label: "Resize",
         icon: Scaling,
-        onClick: (rows: ShareRow[]) => openAction("resize", rows),
+        onClick: (rows, trigger) => openAction("resize", rows, trigger),
         isDisabled: (rows: ShareRow[]) =>
           rows.length !== 1 || !canResizeShare(rows[0]),
       },
@@ -252,7 +285,8 @@ export function SharesClient({
             {
               label: "Move to recycle bin",
               icon: Archive,
-              onClick: (rows: ShareRow[]) => openAction("recycle", rows),
+              onClick: (rows: ShareRow[], trigger: HTMLButtonElement | null) =>
+                openAction("recycle", rows, trigger),
               isDisabled: (rows: ShareRow[]) =>
                 checkingLocks ||
                 rows.length !== 1 ||
@@ -265,7 +299,7 @@ export function SharesClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: ShareRow[]) => openAction("delete", rows),
+        onClick: (rows, trigger) => openAction("delete", rows, trigger),
         isDisabled: (rows: ShareRow[]) =>
           checkingLocks ||
           rows.length !== 1 ||
@@ -277,14 +311,22 @@ export function SharesClient({
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={SHARE_LIST_ID}
+      tabIndex={-1}
+      aria-label="Shares list"
+      className="scroll-mt-24"
+    >
       <DataTable
         compactLayout={COMPACT_SHARE_LAYOUT}
         columns={columns}
         data={tableData}
         emptyIcon={FolderTree}
         getRowId={(share) => share.id}
-        isRefetching={isRefetching || (locksAvailable && locksQuery.isRefetching)}
+        isRefetching={
+          isRefetching || (locksAvailable && locksQuery.isRefetching)
+        }
         refetch={() => {
           void refetch();
           if (locksAvailable) void locksQuery.refetch();
@@ -296,12 +338,13 @@ export function SharesClient({
         <ShareMutationDialog
           key={`${action}-${target.id}`}
           action={action}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterAction}
           onOpenChange={closeAction}
           scope={scope}
           share={target}
         />
       ) : null}
-    </>
+    </section>
   );
 }
