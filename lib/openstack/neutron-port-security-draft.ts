@@ -23,6 +23,19 @@ export function unresolvedPortSecurityGroupIds(
   });
 }
 
+export function portSecurityGroupSelectionIssue(
+  selection: readonly string[] | undefined,
+  catalog: readonly { id: string }[],
+  { loading, failed }: { loading: boolean; failed: boolean },
+) {
+  if (!selection?.length) return undefined;
+  if (failed) return "lookup-failed";
+  if (loading) return "lookup-pending";
+  if (unresolvedPortSecurityGroupIds(catalog, selection).length) {
+    return "not-in-catalog";
+  }
+}
+
 export function togglePortSecurityGroupId(
   selection: string[],
   id: string,

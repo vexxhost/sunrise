@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   portSecurityAttachmentDraft,
   portSecurityGroupIdsPatch,
+  portSecurityGroupSelectionIssue,
   togglePortSecurityGroupId,
   unresolvedPortSecurityGroupIds,
 } from "./neutron-port-security-draft";
@@ -63,6 +64,47 @@ describe("port security group drafts", () => {
     });
     expect(portSecurityGroupIdsPatch([], selection)).toBeUndefined();
     expect(portSecurityGroupIdsPatch([unresolved], selection)).toBeUndefined();
+  });
+});
+
+describe("new port security group submission", () => {
+  const catalog = [{ id: attached }];
+
+  it("does not require a catalog when no groups will be sent", () => {
+    expect(
+      portSecurityGroupSelectionIssue(undefined, [], {
+        loading: true,
+        failed: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      portSecurityGroupSelectionIssue([], [], { loading: false, failed: true }),
+    ).toBeUndefined();
+  });
+
+  it("does not submit selected groups from a failed or pending lookup", () => {
+    expect(
+      portSecurityGroupSelectionIssue([attached], catalog, {
+        loading: false,
+        failed: true,
+      }),
+    ).toBe("lookup-failed");
+    expect(
+      portSecurityGroupSelectionIssue([attached], [], {
+        loading: true,
+        failed: false,
+      }),
+    ).toBe("lookup-pending");
+  });
+
+  it("accepts verified group IDs, but not a group that left the catalog", () => {
+    const ready = { loading: false, failed: false };
+    expect(
+      portSecurityGroupSelectionIssue([attached.toUpperCase()], catalog, ready),
+    ).toBeUndefined();
+    expect(
+      portSecurityGroupSelectionIssue([attached, unresolved], catalog, ready),
+    ).toBe("not-in-catalog");
   });
 });
 

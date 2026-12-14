@@ -17,7 +17,8 @@ import {
   type AllowedAddressPairInput,
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
-import { NetworkPickerLabel, NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import { PortSecurityGroupPicker } from "@/components/Network/PortSecurityGroupPicker";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
   QOS_POLICY_CLOUD_DEFAULT,
@@ -73,6 +74,10 @@ import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
+import {
+  portSecurityGroupSelectionIssue,
+  togglePortSecurityGroupId,
+} from "@/lib/openstack/neutron-port-security-draft";
 import type { ExtraDhcpOptionInput } from "@/lib/openstack/neutron-extra-dhcp-options";
 import { routerCapabilityBooleanInput } from "@/lib/openstack/neutron-router-gateways";
 import {
@@ -832,9 +837,20 @@ export function CreatePortAction({
   const securityGroupsAvailable = securityGroupSupport.status !== "unsupported";
   const allowedAddressPairsAvailable =
     allowedAddressPairsSupport.status !== "unsupported";
+  const attachmentSecurityEnabled =
+    !portSecurityAvailable || portSecurityEnabled;
+  const activeSecurityGroupIds = securityGroupsAvailable
+    ? attachmentSecurityEnabled
+      ? securityGroupIds
+      : []
+    : undefined;
+  const activeAddressPairs =
+    allowedAddressPairsAvailable && attachmentSecurityEnabled
+      ? allowedAddressPairs
+      : [];
   const hasRejectedMulticastPair =
     rejectMulticastAddressPairs &&
-    hasRejectedMulticastAllowedAddressPair(allowedAddressPairs);
+    hasRejectedMulticastAllowedAddressPair(activeAddressPairs);
   const extraDhcpOptionsAvailable =
     extraDhcpOptionsSupport.status !== "unsupported";
   const qosAvailable = qosSupport.status !== "unsupported";
@@ -871,8 +887,13 @@ export function CreatePortAction({
   });
   const groups = useQuery({
     ...portSecurityGroupChoicesQueryOptions(regionId, projectId),
-    enabled: open && securityGroupsAvailable,
+    enabled: open && securityGroupsAvailable && attachmentSecurityEnabled,
   });
+  const groupSelectionIssue = portSecurityGroupSelectionIssue(
+    activeSecurityGroupIds,
+    groups.data ?? [],
+    { loading: groups.isPending, failed: groups.isError },
+  );
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled: open && qosAvailable,
@@ -891,6 +912,7 @@ export function CreatePortAction({
   };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (groupSelectionIssue || hasRejectedMulticastPair) return;
     startTransition(async () => {
       const result = await createPortAction(
         { projectId, regionId },
@@ -931,15 +953,10 @@ export function CreatePortAction({
           portSecurityEnabled: portSecurityAvailable
             ? portSecurityEnabled
             : undefined,
-          securityGroupIds: securityGroupsAvailable
-            ? portSecurityAvailable && !portSecurityEnabled
-              ? []
-              : securityGroupIds
+          securityGroupIds: activeSecurityGroupIds,
+          allowedAddressPairs: activeAddressPairs.length
+            ? activeAddressPairs
             : undefined,
-          allowedAddressPairs:
-            allowedAddressPairsAvailable && allowedAddressPairs.length
-              ? allowedAddressPairs
-              : undefined,
           extraDhcpOptions:
             extraDhcpOptionsAvailable && extraDhcpOptions.length
               ? extraDhcpOptions
@@ -1217,65 +1234,34 @@ export function CreatePortAction({
                   description="Enable anti-spoofing and security groups."
                   checked={portSecurityEnabled}
                   disabled={pending}
-                  onCheckedChange={(checked) => {
-                    setPortSecurityEnabled(checked);
-                    if (!checked) {
-                      setSecurityGroupIds([]);
-                      setAllowedAddressPairs([]);
-                    }
-                  }}
+                  onCheckedChange={setPortSecurityEnabled}
                 />
               ) : null}
-              {securityGroupsAvailable &&
-              (!portSecurityAvailable || portSecurityEnabled) ? (
-                <div className="min-w-0 space-y-2 sm:col-span-2">
-                  <Label>Security groups</Label>
-                  <div className="grid max-h-36 grid-cols-1 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
-                    {(groups.data ?? []).map((group) => (
-                      <label
-                        key={group.id}
-                          className="flex min-w-0 items-center gap-2 text-sm"
-                      >
-                        <Checkbox
-                          checked={securityGroupIds.includes(group.id)}
-                          disabled={pending || groups.isError}
-                          onCheckedChange={(checked) =>
-                            setSecurityGroupIds((current) =>
-                              checked === true
-                                ? [...current, group.id]
-                                : current.filter((id) => id !== group.id),
-                            )
-                          }
-                        />
-                        <NetworkPickerLabel network={group} unnamed="Unnamed security group" />
-                      </label>
-                    ))}
-                    {groups.isError ? (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        Could not load security groups.
-                      </p>
-                    ) : groups.isLoading ? (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        Loading security groups...
-                      </p>
-                    ) : !groups.data?.length ? (
-                      <p className="text-sm text-muted-foreground">
-                        No security groups available.
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
+              {securityGroupsAvailable && attachmentSecurityEnabled ? (
+                <PortSecurityGroupPicker
+                  groups={groups.data ?? []}
+                  selection={securityGroupIds}
+                  disabled={pending}
+                  loading={groups.isLoading}
+                  failed={groups.isError}
+                  retrying={groups.isFetching}
+                  allowRemovingUnavailableSelections
+                  onRetry={() => void groups.refetch()}
+                  onChange={(id, checked) =>
+                    setSecurityGroupIds((current) =>
+                      togglePortSecurityGroupId(current, id, checked),
+                    )
+                  }
+                />
               ) : null}
               {allowedAddressPairsAvailable ? (
                 <AllowedAddressPairsFields
                   disabled={pending}
                   idPrefix="create-port"
                   onValueChange={setAllowedAddressPairs}
-                  portSecurityEnabled={
-                    !portSecurityAvailable || portSecurityEnabled
-                  }
+                  portSecurityEnabled={attachmentSecurityEnabled}
                   rejectMulticast={rejectMulticastAddressPairs}
-                  value={allowedAddressPairs}
+                  value={activeAddressPairs}
                 />
               ) : null}
               {extraDhcpOptionsAvailable ? (
@@ -1345,6 +1331,18 @@ export function CreatePortAction({
               unavailableMessage={quota.unavailableMessage}
             />
             <FormError error={error} />
+            {groupSelectionIssue && (
+              <MutationAlert
+                variant="info"
+                title="Security group selections unavailable"
+              >
+                {groupSelectionIssue === "not-in-catalog"
+                  ? "Remove groups that are no longer in the catalog before creating this port."
+                  : groupSelectionIssue === "lookup-failed"
+                    ? "Retry the lookup or remove the selected groups before creating this port."
+                    : "Wait for the lookup or remove the selected groups before creating this port."}
+              </MutationAlert>
+            )}
             {quota.issues.length ? (
               <MutationAlert>{quota.issues.join(" ")}</MutationAlert>
             ) : null}
@@ -1363,6 +1361,7 @@ export function CreatePortAction({
                   pending ||
                   !name.trim() ||
                   !networkId ||
+                  Boolean(groupSelectionIssue) ||
                   hasRejectedMulticastPair ||
                   quota.issues.length > 0
                 }
