@@ -8,7 +8,7 @@ test("Floating IP association restores focus and discards a cancelled port choic
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const table = page.getByRole("table", { name: "floating IPs", exact: true });
+  const table = page.getByRole("table", { name: /^floating IPs$/i });
   await expect(table).toBeVisible();
   const link = table.locator(`tbody a[href^="${path}/"]`).first();
   test.skip(
