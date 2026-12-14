@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -58,6 +58,7 @@ import {
   subnetQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { loadBalancerListHref } from "@/lib/resource-detail-paths";
 import {
   canChangeOctaviaListeners,
@@ -109,6 +110,11 @@ export function LoadBalancerDetailClient({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
     useDialogFocusReturn(() => headingRef.current);
+  const listenerSectionRef = useFocusOnFragment<HTMLElement>("listeners");
+  const {
+    triggerRef: listenerTriggerRef,
+    onCloseAutoFocus: onListenerCloseAutoFocus,
+  } = useDialogFocusReturn(() => listenerSectionRef.current);
   const [action, setAction] = useState<LoadBalancerMutationKind | null>(null);
   const [blocks, setBlocks] = useState<
     Partial<Record<LoadBalancerMutationKind, string>>
@@ -186,18 +192,22 @@ export function LoadBalancerDetailClient({
     setMemberAction(target);
   };
   const refreshTopology = () => {
-    void queryClient.invalidateQueries({ queryKey: detailsQuery.queryKey });
     void queryClient.invalidateQueries({
       queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey,
     });
     void queryClient.invalidateQueries({
       queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
     });
+    return queryClient.invalidateQueries({ queryKey: detailsQuery.queryKey });
   };
-  const openListenerAction = (target: ListenerDialogAction) => {
-    setListenerNotice(null);
-    setListenerAction(target);
-  };
+  const openListenerAction = useCallback(
+    (target: ListenerDialogAction, trigger: HTMLButtonElement) => {
+      listenerTriggerRef.current = trigger;
+      setListenerNotice(null);
+      setListenerAction(target);
+    },
+    [listenerTriggerRef],
+  );
   const neutronLookupAvailable = Boolean(
     neutronAvailable && regionId && projectId,
   );
@@ -446,19 +456,33 @@ export function LoadBalancerDetailClient({
 
       {data.stats ? <TrafficStatistics stats={data.stats} /> : null}
 
-      <section id="listeners" className="space-y-3">
+      <section
+        ref={listenerSectionRef}
+        id="listeners"
+        aria-labelledby="load-balancer-listeners-heading"
+        tabIndex={-1}
+        className="scroll-mt-24 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Network className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">Listeners</h2>
+            <h2
+              id="load-balancer-listeners-heading"
+              className="text-sm font-semibold"
+            >
+              Listeners
+            </h2>
             <Badge variant="outline">{data.listeners.length}</Badge>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
+            aria-haspopup="dialog"
             disabled={!listenerChangesAvailable}
-            onClick={() => openListenerAction({ action: "create" })}
+            onClick={(event) =>
+              openListenerAction({ action: "create" }, event.currentTarget)
+            }
           >
             <Plus className="size-4" />
             Create listener
@@ -571,10 +595,19 @@ export function LoadBalancerDetailClient({
           capabilities={octaviaCapabilities}
           scope={{ projectId, regionId }}
           onClose={() => setListenerAction(null)}
-          onSuccess={(message) => {
+          onCloseAutoFocus={onListenerCloseAutoFocus}
+          onReload={() =>
+            queryClient.invalidateQueries(
+              { queryKey: detailsQuery.queryKey, exact: true },
+              { throwOnError: true },
+            )
+          }
+          onSuccess={async (message) => {
+            if (listenerAction.action === "delete")
+              listenerTriggerRef.current = null;
             setListenerNotice({ message, at: Date.now() });
+            await refreshTopology();
             setListenerAction(null);
-            refreshTopology();
           }}
         />
       ) : null}

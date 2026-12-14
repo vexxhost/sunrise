@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -30,6 +30,7 @@ import {
   loadBalancerPoolChoicesQueryOptions,
 } from "@/hooks/queries/useLoadBalancers";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   canChangeOctaviaListener,
   canChangeOctaviaListeners,
@@ -65,6 +66,9 @@ export function ListenerDetailClient({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const [action, setAction] = useState<Exclude<
     ListenerDialogAction,
     { action: "create" }
@@ -161,13 +165,14 @@ export function ListenerDetailClient({
     canChangeOctaviaListeners(loadBalancer) &&
     canChangeOctaviaListener(listener);
 
-  const openAction = (kind: "edit" | "delete") => {
+  const openAction = (kind: "edit" | "delete", trigger: HTMLButtonElement) => {
+    triggerRef.current = trigger;
     setNotice(null);
     setAction({ action: kind, listener });
   };
 
   const refreshTopology = (deleted = false) => {
-    void queryClient.invalidateQueries({
+    return queryClient.invalidateQueries({
       queryKey: loadBalancerDetailsQueryOptions(
         regionId,
         projectId,
@@ -181,17 +186,19 @@ export function ListenerDetailClient({
       queryKey: [regionId, projectId, "project-quotas", "load-balancing"],
     });
   };
-  const onSuccess = (message: string) => {
+  const onSuccess = async (message: string) => {
     const deleted = action?.action === "delete";
-    setAction(null);
-    refreshTopology(deleted);
     if (deleted) {
+      skipFocusReturn();
+      void refreshTopology(true);
       setDeletionNotice(message);
       refreshQuota();
       router.replace(parentHref);
     } else {
       setNotice({ message, at: Date.now() });
+      await refreshTopology();
     }
+    setAction(null);
   };
 
   if (deletionNotice) {
@@ -209,7 +216,11 @@ export function ListenerDetailClient({
         <div className="min-w-0 space-y-2">
           <div className="flex items-center gap-2">
             <Network className="size-5 shrink-0 text-muted-foreground" />
-            <h1 className="wrap-anywhere text-2xl font-semibold">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="wrap-anywhere text-2xl font-semibold"
+            >
               {listener.name || "Unnamed listener"}
             </h1>
           </div>
@@ -232,8 +243,9 @@ export function ListenerDetailClient({
           <Button
             type="button"
             variant="outline"
+            aria-haspopup="dialog"
             disabled={!canChange}
-            onClick={() => openAction("edit")}
+            onClick={(event) => openAction("edit", event.currentTarget)}
           >
             <Pencil className="size-4" />
             Edit listener
@@ -242,8 +254,9 @@ export function ListenerDetailClient({
             type="button"
             variant="outline"
             tone="danger"
+            aria-haspopup="dialog"
             disabled={!canChange}
-            onClick={() => openAction("delete")}
+            onClick={(event) => openAction("delete", event.currentTarget)}
           >
             <Trash2 className="size-4" />
             Delete listener
@@ -482,6 +495,13 @@ export function ListenerDetailClient({
           capabilities={capabilities}
           scope={{ projectId, regionId }}
           onClose={() => setAction(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onReload={() =>
+            queryClient.invalidateQueries(
+              { queryKey: query.queryKey, exact: true },
+              { throwOnError: true },
+            )
+          }
           onSuccess={onSuccess}
         />
       ) : null}

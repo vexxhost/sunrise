@@ -2078,6 +2078,17 @@ describe("Octavia listener actions", () => {
     mocks.getSecret.mockResolvedValue(tlsSecret);
   });
 
+  it("leaves a failed Barbican preflight retryable without attempting listener creation", async () => {
+    mocks.getSecret.mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    await expect(
+      mutateLoadBalancerListenerAction(scope, loadBalancerId, createTls),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", requestAttempted: false, retryable: true },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("creates terminated HTTPS with a fresh Barbican metadata reference only", async () => {
     await mutateLoadBalancerListenerAction(scope, loadBalancerId, createTls);
     expect(mocks.getSecret).toHaveBeenCalledExactlyOnceWith(secretId);

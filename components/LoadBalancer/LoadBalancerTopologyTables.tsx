@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useMemo, type MouseEventHandler, type ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Network, Trash2, UserPlus, Users, Waypoints } from "lucide-react";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
@@ -150,10 +150,12 @@ function RemoveButton({
   label,
   disabled,
   onClick,
+  opensDialog,
 }: {
   label: string;
   disabled: boolean;
-  onClick: () => void;
+  onClick: MouseEventHandler<HTMLButtonElement>;
+  opensDialog?: boolean;
 }) {
   return (
     <Button
@@ -162,6 +164,7 @@ function RemoveButton({
       variant="ghost"
       tone="danger"
       aria-label={label}
+      aria-haspopup={opensDialog ? "dialog" : undefined}
       title={label}
       disabled={disabled}
       onClick={onClick}
@@ -182,8 +185,73 @@ export function ListenerTopologyTable({
   poolById: ReadonlyMap<string, OctaviaPool>;
   loadBalancerId: string;
   busy: boolean;
-  onAction: (action: ListenerDialogAction) => void;
+  onAction: (action: ListenerDialogAction, trigger: HTMLButtonElement) => void;
 }) {
+  const columns = useMemo<ColumnDef<OctaviaListener>[]>(
+    () => [
+      {
+        id: "name",
+        header: "Name",
+        cell: ({ row: { original: listener } }) => (
+          <TopologyName
+            resource={listener}
+            href={loadBalancerListenerPath(loadBalancerId, listener.id)}
+          />
+        ),
+      },
+      { accessorKey: "protocol", header: "Protocol" },
+      { accessorKey: "protocol_port", header: "Port" },
+      {
+        id: "default_pool",
+        header: "Default pool",
+        cell: ({ row }) => {
+          const id = row.original.default_pool_id;
+          if (!id) return "-";
+          const pool = poolById.get(id);
+          return pool ? (
+            <ResourceNameCell
+              href={loadBalancerPoolPath(loadBalancerId, id)}
+              value={topologyName(pool)}
+            />
+          ) : (
+            id
+          );
+        },
+      },
+      ...statusColumns<OctaviaListener>(),
+      {
+        id: "actions",
+        header: "Actions",
+        cell: ({ row: { original: listener } }) => {
+          const disabled = busy || !canChangeOctaviaListener(listener);
+          const name = topologyName(listener);
+          return (
+            <ActionButtons>
+              <EditActionButton
+                type="button"
+                compact
+                aria-haspopup="dialog"
+                label={`Edit listener ${name}`}
+                disabled={disabled}
+                onClick={(event) =>
+                  onAction({ action: "edit", listener }, event.currentTarget)
+                }
+              />
+              <RemoveButton
+                label={`Delete listener ${name}`}
+                opensDialog
+                disabled={disabled}
+                onClick={(event) =>
+                  onAction({ action: "delete", listener }, event.currentTarget)
+                }
+              />
+            </ActionButtons>
+          );
+        },
+      },
+    ],
+    [busy, loadBalancerId, onAction, poolById],
+  );
   return (
     <RelatedResourcesTable
       data={listeners}
@@ -191,62 +259,7 @@ export function ListenerTopologyTable({
       emptyMessage="No listeners are configured."
       layout={listenerLayout}
       resourceName="listener"
-      columns={[
-        {
-          id: "name",
-          header: "Name",
-          cell: ({ row: { original: listener } }) => (
-            <TopologyName
-              resource={listener}
-              href={loadBalancerListenerPath(loadBalancerId, listener.id)}
-            />
-          ),
-        },
-        { accessorKey: "protocol", header: "Protocol" },
-        { accessorKey: "protocol_port", header: "Port" },
-        {
-          id: "default_pool",
-          header: "Default pool",
-          cell: ({ row }) => {
-            const id = row.original.default_pool_id;
-            if (!id) return "-";
-            const pool = poolById.get(id);
-            return pool ? (
-              <ResourceNameCell
-                href={loadBalancerPoolPath(loadBalancerId, id)}
-                value={topologyName(pool)}
-              />
-            ) : (
-              id
-            );
-          },
-        },
-        ...statusColumns<OctaviaListener>(),
-        {
-          id: "actions",
-          header: "Actions",
-          cell: ({ row: { original: listener } }) => {
-            const disabled = busy || !canChangeOctaviaListener(listener);
-            const name = topologyName(listener);
-            return (
-              <ActionButtons>
-                <EditActionButton
-                  type="button"
-                  compact
-                  label={`Edit listener ${name}`}
-                  disabled={disabled}
-                  onClick={() => onAction({ action: "edit", listener })}
-                />
-                <RemoveButton
-                  label={`Delete listener ${name}`}
-                  disabled={disabled}
-                  onClick={() => onAction({ action: "delete", listener })}
-                />
-              </ActionButtons>
-            );
-          },
-        },
-      ]}
+      columns={columns}
     />
   );
 }
