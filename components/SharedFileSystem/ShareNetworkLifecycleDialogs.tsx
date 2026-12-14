@@ -47,7 +47,11 @@ import type {
   ManilaShareNetworkSubnet,
 } from "@/types/openstack";
 
-type Complete = () => Promise<void> | void;
+type LifecycleDialogCallbacks = {
+  onCloseAutoFocus: (event: Event) => void;
+  onComplete: () => Promise<void> | void;
+  onOpenChange: () => void;
+};
 
 const COMPATIBILITY_CHECK_ATTEMPTS = 15;
 const COMPATIBILITY_CHECK_INTERVAL_MS = 2_000;
@@ -61,14 +65,13 @@ function waitForCompatibilityCheck() {
 export function ShareNetworkSubnetCreateDialog({
   existingSubnets,
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
-}: {
+}: LifecycleDialogCallbacks & {
   existingSubnets: ManilaShareNetworkSubnet[];
   network: ManilaShareNetwork;
-  onComplete: Complete;
-  onOpenChange: () => void;
   scope: MutationScope;
 }) {
   const [networkId, setNetworkId] = useState("");
@@ -121,13 +124,17 @@ export function ShareNetworkSubnetCreateDialog({
         return;
       }
       await onComplete();
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-xl">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Network className="size-5" />
@@ -219,7 +226,7 @@ export function ShareNetworkSubnetCreateDialog({
           <Button variant="outline" onClick={onOpenChange} disabled={pending}>
             Cancel
           </Button>
-          <Button onClick={create} disabled={invalid}>
+          <Button onClick={create} disabled={invalid} loading={pending}>
             {pending ? "Adding" : "Add subnet"}
           </Button>
         </DialogFooter>
@@ -230,39 +237,40 @@ export function ShareNetworkSubnetCreateDialog({
 
 export function ShareNetworkSubnetDeleteDialog({
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   subnet,
-}: {
+}: LifecycleDialogCallbacks & {
   network: ManilaShareNetwork;
-  onComplete: Complete;
-  onOpenChange: () => void;
   scope: MutationScope;
   subnet: ManilaShareNetworkSubnet;
 }) {
-  const [pending, setPending] = useState(false);
+  const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const remove = async () => {
-    setPending(true);
-    setError(null);
-    const result = await deleteShareNetworkSubnetAction(
-      scope,
-      network.id,
-      subnet.id,
-    );
-    setPending(false);
-    if (!result.ok) {
-      setError(result.error.message);
-      return;
-    }
-    await onComplete();
-    onOpenChange();
+  const remove = () => {
+    if (pending) return;
+    startTransition(async () => {
+      setError(null);
+      const result = await deleteShareNetworkSubnetAction(
+        scope,
+        network.id,
+        subnet.id,
+      );
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      await onComplete();
+      startTransition(onOpenChange);
+    });
   };
 
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => !open && !pending && onOpenChange()}
       onConfirm={remove}
       pending={pending}
@@ -290,16 +298,15 @@ export function ShareNetworkSecurityServiceAttachDialog({
   attachedServices,
   availableServices,
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
-}: {
+}: LifecycleDialogCallbacks & {
   apiVersion: string;
   attachedServices: ManilaSecurityService[];
   availableServices: ManilaSecurityService[];
   network: ManilaShareNetwork;
-  onComplete: Complete;
-  onOpenChange: () => void;
   scope: MutationScope;
 }) {
   const attachedIds = new Set(attachedServices.map(({ id }) => id));
@@ -363,13 +370,16 @@ export function ShareNetworkSecurityServiceAttachDialog({
         return;
       }
       await onComplete();
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent>
+      <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Link2 className="size-5" />
@@ -426,39 +436,40 @@ export function ShareNetworkSecurityServiceAttachDialog({
 
 export function ShareNetworkSecurityServiceDetachDialog({
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   service,
-}: {
+}: LifecycleDialogCallbacks & {
   network: ManilaShareNetwork;
-  onComplete: Complete;
-  onOpenChange: () => void;
   scope: MutationScope;
   service: ManilaSecurityService;
 }) {
-  const [pending, setPending] = useState(false);
+  const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const detach = async () => {
-    setPending(true);
-    setError(null);
-    const result = await detachShareNetworkSecurityServiceAction(
-      scope,
-      network.id,
-      service.id,
-    );
-    setPending(false);
-    if (!result.ok) {
-      setError(result.error.message);
-      return;
-    }
-    await onComplete();
-    onOpenChange();
+  const detach = () => {
+    if (pending) return;
+    startTransition(async () => {
+      setError(null);
+      const result = await detachShareNetworkSecurityServiceAction(
+        scope,
+        network.id,
+        service.id,
+      );
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      await onComplete();
+      startTransition(onOpenChange);
+    });
   };
 
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => !open && !pending && onOpenChange()}
       onConfirm={detach}
       pending={pending}
@@ -479,36 +490,36 @@ export function ShareNetworkSecurityServiceDetachDialog({
 
 export function ShareNetworkDeleteDialog({
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
-}: {
+}: LifecycleDialogCallbacks & {
   network: ManilaShareNetwork;
-  onComplete: Complete;
-  onOpenChange: () => void;
   scope: MutationScope;
 }) {
   const confirmationName = network.name || network.id;
   const [confirmation, setConfirmation] = useState("");
-  const [pending, setPending] = useState(false);
+  const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const remove = async () => {
-    if (confirmation !== confirmationName) return;
-    setPending(true);
-    setError(null);
-    const result = await deleteShareNetworkAction(scope, network.id);
-    setPending(false);
-    if (!result.ok) {
-      setError(result.error.message);
-      return;
-    }
-    await onComplete();
-    onOpenChange();
+  const remove = () => {
+    if (pending || confirmation !== confirmationName) return;
+    startTransition(async () => {
+      setError(null);
+      const result = await deleteShareNetworkAction(scope, network.id);
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      await onComplete();
+      startTransition(onOpenChange);
+    });
   };
 
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => !open && !pending && onOpenChange()}
       onConfirm={remove}
       pending={pending}

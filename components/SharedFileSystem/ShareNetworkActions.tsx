@@ -29,6 +29,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { SHARE_NETWORK_LIST_ID } from "@/lib/resource-detail-paths";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import {
   projectNetworksQueryOptions,
@@ -68,6 +70,9 @@ export function ShareNetworkActions({
 }) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(SHARE_NETWORK_LIST_ID),
+  );
   const [open, setOpen] = useState(initiallyOpen);
   const [step, setStep] = useState<Step>("details");
   const [form, setForm] = useState(initialForm);
@@ -143,7 +148,6 @@ export function ShareNetworkActions({
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (pending) return;
     setOpen(nextOpen);
     setError(null);
     if (!nextOpen) {
@@ -154,7 +158,13 @@ export function ShareNetworkActions({
   };
 
   const create = () => {
-    if (step !== "review" || !projectId || !regionId || reviewIssues.length > 0)
+    if (
+      pending ||
+      step !== "review" ||
+      !projectId ||
+      !regionId ||
+      reviewIssues.length > 0
+    )
       return;
     startTransition(async () => {
       setError(null);
@@ -182,7 +192,7 @@ export function ShareNetworkActions({
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "project-quotas", "shared-file-system"],
       });
-      handleOpenChange(false);
+      startTransition(() => handleOpenChange(false));
     });
   };
 
@@ -190,15 +200,26 @@ export function ShareNetworkActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          handleOpenChange(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" aria-hidden="true" />
         Create share network
       </Button>
 
-      <WizardDialog open={open} onOpenChange={handleOpenChange}>
-        <WizardDialogContent className="sm:max-w-3xl">
+      <WizardDialog
+        open={open}
+        onOpenChange={(next) => !pending && handleOpenChange(next)}
+      >
+        <WizardDialogContent
+          className="sm:max-w-3xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <WizardDialogHeader>
             <WizardDialogTitle className="flex items-center gap-2">
               <Share2 className="size-5" aria-hidden="true" />

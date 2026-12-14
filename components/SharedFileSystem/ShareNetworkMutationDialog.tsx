@@ -46,12 +46,14 @@ function securityServiceType(type: ManilaSecurityService["type"]) {
 
 export function ShareNetworkMutationDialog({
   network,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   securityServices,
 }: {
   network: ManilaShareNetwork;
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
@@ -79,7 +81,7 @@ export function ShareNetworkMutationDialog({
         return;
       }
       await onComplete();
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
@@ -110,7 +112,11 @@ export function ShareNetworkMutationDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className={securityServices ? "sm:max-w-2xl" : "max-w-lg"}>
+      <DialogContent
+        className={`max-h-[calc(100dvh-2rem)] overflow-y-auto ${securityServices ? "sm:max-w-2xl" : "sm:max-w-lg"}`}
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Pencil className="size-5" aria-hidden="true" />

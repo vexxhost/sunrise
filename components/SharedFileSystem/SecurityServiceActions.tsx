@@ -28,6 +28,8 @@ import {
   WizardReviewStatus,
 } from "@/components/ui/wizard-dialog";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { SECURITY_SERVICE_LIST_ID } from "@/lib/resource-detail-paths";
 import { createSecurityServiceAction } from "@/lib/openstack/manila-actions";
 import type { ManilaSecurityServiceType } from "@/types/openstack";
 
@@ -63,6 +65,9 @@ export function SecurityServiceActions({
 }) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(SECURITY_SERVICE_LIST_ID),
+  );
   const [open, setOpen] = useState(initiallyOpen);
   const [step, setStep] = useState<Step>("details");
   const [form, setForm] = useState(initialForm);
@@ -78,7 +83,6 @@ export function SecurityServiceActions({
   ) => setForm((current) => ({ ...current, [key]: value }));
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (pending) return;
     setOpen(nextOpen);
     setError(null);
     if (!nextOpen) {
@@ -89,7 +93,13 @@ export function SecurityServiceActions({
   };
 
   const create = () => {
-    if (step !== "review" || !projectId || !regionId || reviewIssues.length)
+    if (
+      pending ||
+      step !== "review" ||
+      !projectId ||
+      !regionId ||
+      reviewIssues.length > 0
+    )
       return;
     startTransition(async () => {
       setError(null);
@@ -104,7 +114,7 @@ export function SecurityServiceActions({
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "security-services"],
       });
-      handleOpenChange(false);
+      startTransition(() => handleOpenChange(false));
     });
   };
 
@@ -112,15 +122,26 @@ export function SecurityServiceActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          handleOpenChange(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" aria-hidden="true" />
         Create security service
       </Button>
 
-      <WizardDialog open={open} onOpenChange={handleOpenChange}>
-        <WizardDialogContent className="sm:max-w-3xl">
+      <WizardDialog
+        open={open}
+        onOpenChange={(next) => !pending && handleOpenChange(next)}
+      >
+        <WizardDialogContent
+          className="sm:max-w-3xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <WizardDialogHeader>
             <WizardDialogTitle className="flex items-center gap-2">
               <ShieldCheck className="size-5" aria-hidden="true" />

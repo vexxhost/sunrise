@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   useQuery,
@@ -23,6 +23,8 @@ import {
   securityServicesQueryOptions,
 } from "@/hooks/queries/useManila";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { securityServiceListHref } from "@/lib/resource-detail-paths";
 
 function emptyToDash(value: unknown) {
   return value === null || value === undefined || value === ""
@@ -40,6 +42,9 @@ export function SecurityServiceDetailClient({
   serviceId: string;
 }) {
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const queryClient = useQueryClient();
   const query = useMemo(
     () => securityServiceQueryOptions(regionId, projectId, serviceId),
@@ -73,8 +78,8 @@ export function SecurityServiceDetailClient({
       queryKey: securityServicesQueryOptions(regionId, projectId).queryKey,
     });
     if (deleted) {
-      router.replace("/shared-file-systems/security-services");
-      router.refresh();
+      skipFocusReturn();
+      router.replace(securityServiceListHref());
       return;
     }
     await queryClient.invalidateQueries({ queryKey: query.queryKey });
@@ -85,7 +90,13 @@ export function SecurityServiceDetailClient({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-2xl font-semibold">{displayName}</h1>
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="truncate text-2xl font-semibold"
+            >
+              {displayName}
+            </h1>
             <Badge variant="outline">{typeLabel}</Badge>
             <Badge
               variant={service.status === "active" ? "secondary" : "outline"}
@@ -100,15 +111,23 @@ export function SecurityServiceDetailClient({
         <div className="flex gap-2">
           <EditActionButton
             label="Edit security service"
+            aria-haspopup="dialog"
             disabled={!scope}
-            onClick={() => setAction("edit")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("edit");
+            }}
           />
           <Button
             size="icon"
             variant="outline"
             title="Delete security service"
+            aria-haspopup="dialog"
             disabled={!scope}
-            onClick={() => setAction("delete")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("delete");
+            }}
             tone="danger"
           >
             <Trash2 className="size-4" />
@@ -186,6 +205,7 @@ export function SecurityServiceDetailClient({
           service={service}
           scope={scope}
           onComplete={refresh}
+          onCloseAutoFocus={onCloseAutoFocus}
           onOpenChange={() => setAction(null)}
         />
       ) : null}

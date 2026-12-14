@@ -27,12 +27,14 @@ export type SecurityServiceMutationKind = "edit" | "delete";
 
 export function SecurityServiceMutationDialog({
   action,
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   scope,
   service,
 }: {
   action: SecurityServiceMutationKind;
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: (deleted: boolean) => Promise<void> | void;
   onOpenChange: () => void;
   scope: MutationScope;
@@ -77,13 +79,17 @@ export function SecurityServiceMutationDialog({
         return;
       }
       await onComplete(action === "delete");
-      onOpenChange();
+      startTransition(onOpenChange);
     });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onOpenChange()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {action === "edit" ? <Pencil className="size-5" /> : null}
