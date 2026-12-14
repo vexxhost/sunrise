@@ -16,6 +16,7 @@ import {
   networkProjectSharesQueryOptions,
   neutronResourceProjectSharesQueryOptions,
 } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   networkShareProjectId,
@@ -48,6 +49,8 @@ export function NeutronProjectSharing({
   const { projects } = useCloudContext();
   const queryClient = useQueryClient();
   const field = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [dialog, setDialog] = useState<"grant" | NetworkProjectShare | null>(null);
   const [selection, setSelection] = useState("");
   const [manualId, setManualId] = useState("");
@@ -94,6 +97,18 @@ export function NeutronProjectSharing({
     setError("");
   }
 
+  function open(next: NonNullable<typeof dialog>, trigger: HTMLButtonElement) {
+    triggerRef.current = trigger;
+    show(next);
+  }
+
+  function focusSharingHeading(event: Event) {
+    const heading = headingRef.current;
+    if (!heading) return;
+    heading.focus();
+    if (heading.ownerDocument.activeElement === heading) event.preventDefault();
+  }
+
   function submit() {
     if (!dialog || !canManage || inFlight.current) return;
     let change: NetworkProjectShareChange;
@@ -113,8 +128,9 @@ export function NeutronProjectSharing({
       try {
         const result = await changeNeutronProjectShare(scope, resourceId, change, access, resource);
         if (result.ok) {
-          show(null);
+          if (change.kind === "revoke") triggerRef.current = null;
           await invalidateNeutronGrantQueries(queryClient, scope.regionId, resource, resourceId, access);
+          start(() => show(null));
         } else {
           setError(result.error.message);
           await query.refetch();
@@ -153,7 +169,7 @@ export function NeutronProjectSharing({
   return (
     <section aria-labelledby={`${field}-heading`} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id={`${field}-heading`} className="text-sm font-semibold">{title}</h3>
+        <h3 ref={headingRef} id={`${field}-heading`} tabIndex={-1} className="text-sm font-semibold">{title}</h3>
         <div className="flex gap-2">
           <Button
             type="button"
@@ -173,7 +189,7 @@ export function NeutronProjectSharing({
               variant="outline"
               size="sm"
               disabled={!query.isSuccess || pending}
-              onClick={() => show("grant")}
+              onClick={(event) => open("grant", event.currentTarget)}
             >
               {gateway ? <Router /> : <Share2 />} {grantLabel}
             </Button>
@@ -212,6 +228,7 @@ export function NeutronProjectSharing({
               {canRevoke && resource !== "network" ? (
                 <NeutronRbacPolicyActions
                   access="shared"
+                  onRevokeCloseAutoFocus={focusSharingHeading}
                   scope={scope}
                   policy={{
                     id: share.id,
@@ -233,7 +250,7 @@ export function NeutronProjectSharing({
                   title={revokeLabel}
                   aria-label={`${revokeLabel} for ${name || targetProjectId}`}
                   disabled={pending}
-                  onClick={() => show(share)}
+                  onClick={(event) => open(share, event.currentTarget)}
                 >
                   <Unlink2 />
                 </Button>
@@ -250,6 +267,10 @@ export function NeutronProjectSharing({
           variant={dialog === "grant" ? "default" : "destructive"}
           open
           pending={pending}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus(event);
+            if (!event.defaultPrevented) focusSharingHeading(event);
+          }}
           confirmDisabled={dialog === "grant" && (!target.success || !!targetError || !query.isSuccess)}
           error={error || (dialog === "grant" ? targetError : "")}
           onConfirm={submit}

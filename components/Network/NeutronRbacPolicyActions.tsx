@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { changeNeutronProjectShare } from "@/lib/openstack/neutron-rbac-sharing-actions";
 import {
@@ -35,10 +36,12 @@ import {
 
 export function NeutronRbacPolicyActions({
   access,
+  onRevokeCloseAutoFocus,
   policy,
   scope,
 }: {
   access: NetworkProjectAccess;
+  onRevokeCloseAutoFocus?: (event: Event) => void;
   policy: NeutronRbacPolicy;
   scope: NetworkSharingScope;
 }) {
@@ -54,7 +57,8 @@ export function NeutronRbacPolicyActions({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
-  const actionTrigger = useRef<HTMLButtonElement>(null);
+  const { triggerRef: actionTrigger, onCloseAutoFocus } = useDialogFocusReturn();
+  const revoked = useRef(false);
 
   const normalize = normalizeMutationProjectId;
   const active = normalize(scope.projectId);
@@ -103,6 +107,7 @@ export function NeutronRbacPolicyActions({
   const accessNoun = gateway ? "gateway access" : `${resourceNoun} sharing`;
 
   function show(next: "retarget" | "revoke" | null) {
+    if (next) revoked.current = false;
     setDialog(next && { kind: next, policy, access });
     setSelection("");
     setManualId("");
@@ -131,8 +136,9 @@ export function NeutronRbacPolicyActions({
       try {
         const result = await changeNeutronProjectShare(scope, dialog.policy.objectId, change, dialog.access, resource);
         if (result.ok) {
-          show(null);
+          revoked.current = change.kind === "revoke";
           await invalidateNeutronGrantQueries(queryClient, scope.regionId, resource, dialog.policy.objectId, dialog.access);
+          start(() => show(null));
         } else {
           setError(result.error.message);
         }
@@ -183,10 +189,10 @@ export function NeutronRbacPolicyActions({
         <MutationConfirmationDialog
           open
           onCloseAutoFocus={(event) => {
-            const trigger = actionTrigger.current;
-            if (trigger?.getClientRects().length) {
-              event.preventDefault();
-              trigger.focus({ preventScroll: true });
+            if (revoked.current && onRevokeCloseAutoFocus) {
+              onRevokeCloseAutoFocus(event);
+            } else {
+              onCloseAutoFocus(event);
             }
           }}
           title={retarget ? "Change target project" : revokeLabel}
