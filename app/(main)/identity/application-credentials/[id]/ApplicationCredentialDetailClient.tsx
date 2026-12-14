@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { KeyRound, Trash2 } from "lucide-react";
+import { ApplicationCredentialAccessRulesTable } from "@/components/Identity/ApplicationCredentialAccessRulesTable";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Badge } from "@/components/ui/badge";
@@ -10,14 +11,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { deleteApplicationCredentialAction } from "@/lib/openstack/application-credential-actions";
-import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
+import {
+  formatUtcTimestamp,
+  normalizeOpenStackTimestamp,
+} from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
 import type { ApplicationCredential } from "@/types/openstack";
 
 function timestamp(value: string | null) {
-  if (!value) return "Does not expire";
-  const date = new Date(normalizeOpenStackTimestamp(value));
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  if (value === null) return "Never";
+  return Number.isNaN(Date.parse(normalizeOpenStackTimestamp(value)))
+    ? "Unknown"
+    : formatUtcTimestamp(value);
 }
 
 export function ApplicationCredentialDetailClient({
@@ -34,6 +39,7 @@ export function ApplicationCredentialDetailClient({
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const scope: MutationScope = { projectId, regionId };
 
   const remove = () => {
@@ -62,7 +68,7 @@ export function ApplicationCredentialDetailClient({
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-2xl font-semibold tracking-tight">
+              <h1 className="min-w-0 wrap-anywhere text-2xl font-semibold">
                 {credential.name}
               </h1>
               {credential.unrestricted ? (
@@ -77,6 +83,7 @@ export function ApplicationCredentialDetailClient({
           </div>
         </div>
         <Button
+          ref={deleteTrigger}
           type="button"
           variant="destructive"
           onClick={() => setDeleteOpen(true)}
@@ -109,7 +116,12 @@ export function ApplicationCredentialDetailClient({
         <DetailSection title="Effective roles">
           {credential.roles.length ? (
             credential.roles.map((role) => (
-              <DetailField key={role.id} label={role.name} className="font-mono text-xs">
+              <DetailField
+                key={role.id}
+                label={role.name}
+                wrapLabel
+                className="font-mono text-xs"
+              >
                 {role.id}
               </DetailField>
             ))
@@ -119,42 +131,12 @@ export function ApplicationCredentialDetailClient({
         </DetailSection>
       </div>
 
-      <DetailSection title="Access rules">
-        {credential.access_rules.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[42rem] text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs text-muted-foreground">
-                  <th className="px-3 py-2 font-medium">Service type</th>
-                  <th className="px-3 py-2 font-medium">Method</th>
-                  <th className="px-3 py-2 font-medium">Path</th>
-                  <th className="px-3 py-2 font-medium">Rule ID</th>
-                </tr>
-              </thead>
-              <tbody>
-                {credential.access_rules.map((rule, index) => (
-                  <tr key={rule.id ?? index} className="border-b last:border-b-0">
-                    <td className="px-3 py-2">{rule.service ?? "-"}</td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {rule.method ?? "-"}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {rule.path ?? "-"}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {rule.id ?? "-"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="px-3 py-3 text-sm text-muted-foreground">
-            No API access rules restrict this credential.
-          </p>
-        )}
-      </DetailSection>
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold">Access rules</h2>
+        <ApplicationCredentialAccessRulesTable
+          rules={credential.access_rules}
+        />
+      </section>
 
       <MutationConfirmationDialog
         open={deleteOpen}
@@ -166,6 +148,11 @@ export function ApplicationCredentialDetailClient({
           }
         }}
         onConfirm={remove}
+        onCloseAutoFocus={(event) => {
+          if (!deleteTrigger.current) return;
+          event.preventDefault();
+          deleteTrigger.current.focus();
+        }}
         pending={pending}
         title="Delete application credential?"
         description="Workloads using this credential will immediately lose access. This cannot be undone."
@@ -176,9 +163,11 @@ export function ApplicationCredentialDetailClient({
         variant="destructive"
       >
         <div className="space-y-2">
-          <Label htmlFor="delete-application-credential-detail-confirmation">
-            Type <span className="font-mono">{credential.name}</span> to
-            confirm
+          <Label
+            className="block leading-normal wrap-anywhere"
+            htmlFor="delete-application-credential-detail-confirmation"
+          >
+            Type <span className="font-mono">{credential.name}</span> to confirm
           </Label>
           <Input
             id="delete-application-credential-detail-confirmation"

@@ -156,11 +156,22 @@ export function ApplicationCredentialCreateSheet({
           className="flex min-h-0 flex-1 flex-col"
         >
           <div className="border-b px-5 py-3">
-            <TabsList className="grid w-full grid-cols-4">
-              <TabsTrigger value="details">Details</TabsTrigger>
-              <TabsTrigger value="roles">Roles</TabsTrigger>
-              <TabsTrigger value="access">Access rules</TabsTrigger>
-              <TabsTrigger value="review">Review</TabsTrigger>
+            <TabsList className="grid h-auto min-h-10 w-full grid-cols-4">
+              <TabsTrigger value="details" className="px-1 sm:px-3">
+                Details
+              </TabsTrigger>
+              <TabsTrigger value="roles" className="px-1 sm:px-3">
+                Roles
+              </TabsTrigger>
+              <TabsTrigger
+                value="access"
+                className="whitespace-normal px-1 text-center leading-tight sm:px-3"
+              >
+                Access rules
+              </TabsTrigger>
+              <TabsTrigger value="review" className="px-1 sm:px-3">
+                Review
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -419,7 +430,7 @@ export function ApplicationCredentialCreateSheet({
         </Tabs>
 
         <WizardDialogFooter>
-          <div className="flex w-full items-center justify-between gap-3">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:gap-3">
             <Button
               type="button"
               variant="outline"
@@ -434,7 +445,7 @@ export function ApplicationCredentialCreateSheet({
                 disabled={pending}
                 onClick={() => setStep("review")}
               >
-                Review application credential
+                Review credential
               </Button>
             ) : (
               <Button
@@ -444,7 +455,7 @@ export function ApplicationCredentialCreateSheet({
                 loading={pending}
               >
                 <KeyRound className="size-4" />
-                {pending ? "Creating" : "Create application credential"}
+                {pending ? "Creating" : "Create credential"}
               </Button>
             )}
           </div>
