@@ -5,7 +5,7 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Camera, Pencil, Trash2 } from "lucide-react";
 
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
@@ -15,12 +15,17 @@ import {
 import { ShareSnapshotSourceLink } from "@/components/SharedFileSystem/ShareSnapshotSourceLink";
 import { ShareStatusBadge } from "@/components/SharedFileSystem/ShareStatusBadge";
 import { shareSnapshotsQueryOptions } from "@/hooks/queries/useManila";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import {
   canDeleteShareSnapshot,
   canEditShareSnapshot,
   isShareSnapshotTransitioning,
 } from "@/lib/openstack/manila-lifecycle";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  resourceDetailHref,
+  SHARE_SNAPSHOT_LIST_ID,
+} from "@/lib/resource-detail-paths";
 import type { ManilaShareSnapshot } from "@/types/openstack";
 
 const COMPACT_SHARE_SNAPSHOT_LAYOUT: CompactTableLayout<ManilaShareSnapshot> = {
@@ -99,6 +104,10 @@ export function ShareSnapshotsClient({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(SHARE_SNAPSHOT_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const listQuery = useMemo(
     () => shareSnapshotsQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -120,30 +129,42 @@ export function ShareSnapshotsClient({
     (
       nextAction: ShareSnapshotMutationKind,
       snapshots: ManilaShareSnapshot[],
+      trigger: HTMLButtonElement | null,
     ) => {
+      triggerRef.current = trigger;
       setTarget(snapshots[0] ?? null);
       setAction(nextAction);
     },
-    [],
+    [triggerRef],
   );
   const closeAction = useCallback(() => {
     setAction(null);
     setTarget(null);
   }, []);
-  const refreshAfterAction = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
-    if (target) {
-      await queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "manila", "share-snapshot", target.id],
-      });
-    }
-  }, [listQuery.queryKey, projectId, queryClient, regionId, target]);
-  const rowActions = useMemo(
+  const refreshAfterAction = useCallback(
+    async (deleted: boolean) => {
+      if (deleted) triggerRef.current = null;
+      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      if (target) {
+        await queryClient.invalidateQueries({
+          queryKey: [
+            regionId,
+            projectId,
+            "manila",
+            "share-snapshot",
+            target.id,
+          ],
+        });
+      }
+    },
+    [listQuery.queryKey, projectId, queryClient, regionId, target, triggerRef],
+  );
+  const rowActions = useMemo<DataTableRowAction<ManilaShareSnapshot>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: ManilaShareSnapshot[]) => openAction("edit", rows),
+        onClick: (rows, trigger) => openAction("edit", rows, trigger),
         isDisabled: (rows: ManilaShareSnapshot[]) =>
           rows.length !== 1 || !canEditShareSnapshot(rows[0]),
       },
@@ -151,7 +172,7 @@ export function ShareSnapshotsClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: ManilaShareSnapshot[]) => openAction("delete", rows),
+        onClick: (rows, trigger) => openAction("delete", rows, trigger),
         isDisabled: (rows: ManilaShareSnapshot[]) =>
           rows.length !== 1 || !canDeleteShareSnapshot(rows[0]),
       },
@@ -160,7 +181,13 @@ export function ShareSnapshotsClient({
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={SHARE_SNAPSHOT_LIST_ID}
+      tabIndex={-1}
+      aria-label="Share snapshots list"
+      className="scroll-mt-24"
+    >
       <DataTable
         compactLayout={COMPACT_SHARE_SNAPSHOT_LAYOUT}
         columns={columns}
@@ -176,12 +203,13 @@ export function ShareSnapshotsClient({
         <ShareSnapshotMutationDialog
           key={`${action}-${target.id}`}
           action={action}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterAction}
           onOpenChange={closeAction}
           scope={scope}
           snapshot={target}
         />
       ) : null}
-    </>
+    </section>
   );
 }

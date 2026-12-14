@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Plus } from "lucide-react";
 
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import { sharesQueryOptions } from "@/hooks/queries/useManila";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -31,21 +32,27 @@ import { Textarea } from "@/components/ui/textarea";
 import { createShareSnapshotAction } from "@/lib/openstack/manila-actions";
 import { canCreateShareSnapshot } from "@/lib/openstack/manila-lifecycle";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { SHARE_SNAPSHOT_LIST_ID } from "@/lib/resource-detail-paths";
 
 export function ShareSnapshotActions({
   initiallyOpen = false,
   initialShareId = "",
+  getFocusFallback,
   projectId,
   regionId,
 }: {
   initiallyOpen?: boolean;
   initialShareId?: string;
+  getFocusFallback?: () => HTMLElement | null;
   projectId?: string;
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
   const registerSnapshot = useRegisterStorageSnapshot();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    getFocusFallback ?? (() => document.getElementById(SHARE_SNAPSHOT_LIST_ID)),
+  );
   const [open, setOpen] = useState(initiallyOpen);
   const [shareId, setShareId] = useState(initialShareId);
   const [name, setName] = useState("");
@@ -117,7 +124,7 @@ export function ShareSnapshotActions({
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "project-quotas", "shared-file-system"],
       });
-      setDialogOpen(false);
+      startTransition(() => setDialogOpen(false));
     });
   };
 
@@ -125,7 +132,11 @@ export function ShareSnapshotActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setDialogOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          setDialogOpen(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" aria-hidden="true" />
@@ -136,7 +147,11 @@ export function ShareSnapshotActions({
         open={open}
         onOpenChange={(next) => !pending && setDialogOpen(next)}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <form className="space-y-5" onSubmit={submit}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
