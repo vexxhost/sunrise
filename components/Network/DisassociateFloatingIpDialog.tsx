@@ -18,6 +18,7 @@ export function DisassociateFloatingIpDialog({
   attachment,
   onChange,
   onClose,
+  onCloseAutoFocus,
   onSuccess,
 }: {
   projectId: string;
@@ -28,6 +29,7 @@ export function DisassociateFloatingIpDialog({
   attachment: React.ReactNode;
   onChange: (release: boolean) => Promise<MutationResult<null>>;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   onSuccess: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -93,6 +95,7 @@ export function DisassociateFloatingIpDialog({
     <MutationConfirmationDialog
       open
       onOpenChange={(open) => !open && close()}
+      onCloseAutoFocus={onCloseAutoFocus}
       title="Disassociate Floating IP?"
       description={
         <>

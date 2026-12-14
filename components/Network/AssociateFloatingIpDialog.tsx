@@ -56,6 +56,7 @@ export function AssociateFloatingIpDialog({
   existing,
   onAllocate,
   onClose,
+  onCloseAutoFocus,
   onSuccess,
 }: {
   projectId: string;
@@ -72,6 +73,7 @@ export function AssociateFloatingIpDialog({
     target: PortTarget,
   ) => Promise<MutationResult<{ address: string }>>;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   onSuccess: (message: string) => void;
 } & (
   | { fixedTarget: PortTarget; portChoices?: never }
@@ -217,6 +219,7 @@ export function AssociateFloatingIpDialog({
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={!pending}
       >
         <DialogHeader>

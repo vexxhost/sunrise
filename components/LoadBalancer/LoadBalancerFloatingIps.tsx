@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link2, Unlink2 } from "lucide-react";
 
@@ -11,6 +11,7 @@ import { DisassociateFloatingIpDialog } from "@/components/Network/DisassociateF
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { loadBalancerFloatingIpsQueryOptions } from "@/hooks/queries/useLoadBalancers";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { detectIpVersion } from "@/lib/network-address";
 import type { NeutronFloatingIpReference } from "@/lib/openstack/neutron-floating-ip-server";
 import {
@@ -55,6 +56,13 @@ export function LoadBalancerFloatingIps({
   const { id, vip_port_id: vipPortId, vip_address: vipAddress } = loadBalancer;
   const [target, setTarget] = useState<Target | null>(null);
   const [notice, setNotice] = useState("");
+  const group = useRef<HTMLDivElement>(null);
+  const associate = useRef<HTMLButtonElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    associate.current && !associate.current.disabled
+      ? associate.current
+      : group.current,
+  );
   const attached = useQuery({
     ...loadBalancerFloatingIpsQueryOptions(
       neutronAvailable ? regionId : undefined,
@@ -73,8 +81,9 @@ export function LoadBalancerFloatingIps({
   const primaryAssociated = attached.data?.some(
     (floatingIp) => floatingIp.fixed_ip_address === vipAddress,
   );
-  const open = (intent: FloatingIpIntent) => {
+  const open = (intent: FloatingIpIntent, trigger: HTMLButtonElement) => {
     if (!vipPortId || !vipAddress) return;
+    triggerRef.current = trigger;
     setNotice("");
     const base = {
       loadBalancerId: id,
@@ -87,7 +96,13 @@ export function LoadBalancerFloatingIps({
   };
   return (
     <DetailField label="Floating IPs">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div
+        ref={group}
+        tabIndex={-1}
+        role="group"
+        aria-label="Floating IPs"
+        className="flex flex-wrap items-center gap-x-3 gap-y-2"
+      >
         {!vipPortId ? (
           "-"
         ) : !neutronAvailable || attached.isError ? (
@@ -115,7 +130,12 @@ export function LoadBalancerFloatingIps({
                     aria-label={`Disassociate ${floatingIp.floating_ip_address}`}
                     title="Disassociate floating IP"
                     disabled={!canChangeOctaviaListener(loadBalancer)}
-                    onClick={() => open({ action: "disassociate", floatingIp })}
+                    onClick={(event) =>
+                      open(
+                        { action: "disassociate", floatingIp },
+                        event.currentTarget,
+                      )
+                    }
                   >
                     <Unlink2 className="size-4" />
                   </Button>
@@ -128,12 +148,15 @@ export function LoadBalancerFloatingIps({
         )}
         {supportsVip && attached.isSuccess && !primaryAssociated ? (
           <Button
+            ref={associate}
             type="button"
             variant="outline"
             size="sm"
             className="h-auto min-h-8 max-w-full whitespace-normal"
             disabled={!canChangeOctaviaListeners(loadBalancer)}
-            onClick={() => open({ action: "associate" })}
+            onClick={(event) =>
+              open({ action: "associate" }, event.currentTarget)
+            }
           >
             <Link2 className="size-4" />
             Associate Floating IP
@@ -190,6 +213,7 @@ export function LoadBalancerFloatingIps({
             )
           }
           onClose={() => setTarget(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onSuccess={(message) => {
             setNotice(message);
             setTarget(null);
@@ -225,7 +249,9 @@ export function LoadBalancerFloatingIps({
             )
           }
           onClose={() => setTarget(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onSuccess={(message) => {
+            triggerRef.current = null;
             setNotice(message);
             setTarget(null);
           }}

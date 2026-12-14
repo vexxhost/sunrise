@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { Link2, Unlink2 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -21,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { detectIpVersion } from "@/lib/network-address";
 import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
@@ -71,6 +72,13 @@ export function InstanceFloatingIps({
   const [notice, setNotice] = useState("");
   const [selectedDnsKey, setSelectedDnsKey] = useState<string>();
   const dnsPanelId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const associate = useRef<HTMLButtonElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    associate.current && !associate.current.disabled
+      ? associate.current
+      : heading.current,
+  );
   const eligiblePorts = ports.filter(
     (port) =>
       port.device_id.toLowerCase() === serverId.toLowerCase() &&
@@ -153,13 +161,17 @@ export function InstanceFloatingIps({
   return (
     <section className="space-y-3" aria-label="Floating IPs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Floating IPs</h2>
+        <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold">
+          Floating IPs
+        </h2>
         <Button
+          ref={associate}
           type="button"
           variant="outline"
           size="sm"
           disabled={!canModify || !portChoices.length}
-          onClick={() => {
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
             setNotice("");
             setDialog("associate");
           }}
@@ -241,7 +253,8 @@ export function InstanceFloatingIps({
                       disabled={!canModify}
                       aria-label={`Disassociate ${row.address} from ${row.label} (${row.fixedIpAddress})`}
                       title="Disassociate Floating IP"
-                      onClick={() => {
+                      onClick={(event) => {
+                        triggerRef.current = event.currentTarget;
                         setNotice("");
                         setDialog(row);
                       }}
@@ -313,6 +326,7 @@ export function InstanceFloatingIps({
             })
           }
           onClose={() => setDialog(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onSuccess={onSuccess}
         />
       ) : dialog ? (
@@ -353,7 +367,9 @@ export function InstanceFloatingIps({
             })
           }
           onClose={() => setDialog(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onSuccess={(message) => {
+            triggerRef.current = null;
             setSelectedDnsKey(undefined);
             onSuccess(message);
           }}
