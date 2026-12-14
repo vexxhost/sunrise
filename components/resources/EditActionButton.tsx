@@ -18,12 +18,14 @@ type EditActionButtonProps = Omit<
   compact?: boolean;
   iconOnlyOnMobile?: boolean;
   label?: string;
+  showTooltip?: boolean;
 };
 
 export function EditActionButton({
   compact = false,
   iconOnlyOnMobile = false,
   label = "Edit",
+  showTooltip = true,
   className,
   ...props
 }: EditActionButtonProps) {
@@ -55,7 +57,7 @@ export function EditActionButton({
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      {showTooltip ? <TooltipContent>{label}</TooltipContent> : null}
     </Tooltip>
   );
 }

@@ -17,6 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { changeQosPolicyRule } from "@/lib/openstack/neutron-qos-policy-actions";
 import {
@@ -75,6 +76,8 @@ export function QosPolicyRules({
 }) {
   const field = useId();
   const router = useRouter();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [dialog, setDialog] = useState<RuleDialog | null>(null);
   const [type, setType] = useState<QosRuleType | "">("");
   const [direction, setDirection] = useState<QosRuleDirection>("egress");
@@ -98,7 +101,7 @@ export function QosPolicyRules({
     setError("");
   }
 
-  function show(next: RuleDialog | null) {
+  function show(next: RuleDialog | null, trigger?: HTMLButtonElement) {
     if (inFlight.current) return;
     if (next && next.kind !== "delete") {
       const option = next.kind === "create"
@@ -107,8 +110,17 @@ export function QosPolicyRules({
       if (!option) return;
       choose(option, next.kind === "create" ? undefined : next.rule);
     }
+    if (trigger) triggerRef.current = trigger;
     setError("");
     setDialog(next);
+  }
+
+  function restoreFocus(event: Event) {
+    onCloseAutoFocus(event);
+    const target = heading.current;
+    if (event.defaultPrevented || !target) return;
+    target.focus();
+    if (target.ownerDocument.activeElement === target) event.preventDefault();
   }
 
   let input: QosRuleInput | null = null;
@@ -153,6 +165,7 @@ export function QosPolicyRules({
           setError(result.error.message);
           return;
         }
+        if (change.kind === "delete") triggerRef.current = null;
         setDialog(null);
         router.refresh();
       } catch {
@@ -169,11 +182,11 @@ export function QosPolicyRules({
     <section aria-labelledby={`${field}-heading`} className="space-y-3">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 id={`${field}-heading`} className="text-sm font-semibold">Rules</h2>
+          <h2 ref={heading} id={`${field}-heading`} tabIndex={-1} className="text-sm font-semibold">Rules</h2>
           {rules ? <Badge variant="outline">{rules.length}</Badge> : null}
         </div>
         {canManage && rules && options?.length ? (
-          <Button type="button" variant="outline" size="sm" onClick={() => show({ kind: "create" })}>
+          <Button type="button" variant="outline" size="sm" onClick={(event) => show({ kind: "create" }, event.currentTarget)}>
             <Plus /> Add rule
           </Button>
         ) : null}
@@ -200,15 +213,17 @@ export function QosPolicyRules({
                 </div>
                 {canManage && isManagedQosRuleType(rule.type) ? (
                   <div className="flex shrink-0 items-center gap-1">
-                    {editable ? <EditActionButton compact label={`Edit ${label} rule`} onClick={() => show({ kind: "update", rule })} /> : null}
+                    {/* A tooltip fading out can still consume Escape. */}
+                    {editable ? <EditActionButton compact label={`Edit ${label} rule`} showTooltip={!dialog}
+                      onClick={(event) => show({ kind: "update", rule }, event.currentTarget)} /> : null}
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button type="button" size="icon-sm" variant="ghost" tone="danger" aria-label={`Delete ${label} rule`}
-                          onClick={() => show({ kind: "delete", rule })}>
+                          onClick={(event) => show({ kind: "delete", rule }, event.currentTarget)}>
                           <Trash2 />
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>Delete rule</TooltipContent>
+                      {!dialog ? <TooltipContent>Delete rule</TooltipContent> : null}
                     </Tooltip>
                   </div>
                 ) : null}
@@ -223,7 +238,7 @@ export function QosPolicyRules({
       )}
       {dialog && dialog.kind !== "delete" ? (
         <Dialog open onOpenChange={(open) => { if (!open) show(null); }}>
-          <DialogContent showCloseButton={!pending}>
+          <DialogContent onCloseAutoFocus={restoreFocus} showCloseButton={!pending}>
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
               <DialogDescription>{ruleImpact}</DialogDescription>
@@ -282,7 +297,7 @@ export function QosPolicyRules({
                 <div className="space-y-1.5">
                   <Label htmlFor={`${field}-mark`}>DSCP value</Label>
                   <Select value={mark} onValueChange={setMark} disabled={pending}>
-                    <SelectTrigger id={`${field}-mark`} className="w-full"><SelectValue placeholder="Select DSCP value" /></SelectTrigger>
+                    <SelectTrigger id={`${field}-mark`} className="w-full"><SelectValue placeholder="Select DSCP value">{mark}</SelectValue></SelectTrigger>
                     <SelectContent>
                       {selected.marks.map((value) => <SelectItem key={value} value={String(value)}>{value}</SelectItem>)}
                     </SelectContent>
@@ -300,6 +315,7 @@ export function QosPolicyRules({
       ) : dialog?.kind === "delete" ? (
         <MutationConfirmationDialog
           open
+          onCloseAutoFocus={restoreFocus}
           title="Delete QoS rule?"
           description={<>Remove this {ruleLabel(dialog.rule).toLowerCase()} rule. {ruleImpact}</>}
           confirmLabel="Delete rule"
