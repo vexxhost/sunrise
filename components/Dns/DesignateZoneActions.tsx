@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import { mutateDesignateZoneAction } from "@/lib/openstack/designate-actions";
 import type { DesignateZone } from "@/lib/openstack/designate-server";
@@ -49,7 +50,10 @@ import {
   secondaryZonePrimaryServersSchema,
   type ZoneMutation,
 } from "@/lib/openstack/designate-zone-input";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  dnsZoneListHref,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 
 type Scope = { regionId: string; projectId: string };
 const requestFailed =
@@ -67,11 +71,15 @@ function zoneFormFields(zone?: DesignateZone) {
 export function DesignateZoneEditor({
   scope,
   zone,
+  getFocusFallback,
 }: {
   scope: Scope;
   zone?: DesignateZone;
+  getFocusFallback?: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
 
   return (
     <DesignateZoneEditorDialog
@@ -79,9 +87,11 @@ export function DesignateZoneEditor({
       zone={zone}
       open={open}
       onOpenChange={setOpen}
+      onCloseAutoFocus={zone ? onCloseAutoFocus : undefined}
       trigger={
         zone ? (
           <EditActionButton
+            ref={triggerRef}
             label="Edit DNS zone"
             disabled={!canChangePrimaryZone(zone, "update")}
           />
@@ -101,12 +111,14 @@ export function DesignateZoneEditorDialog({
   zone,
   open,
   onOpenChange,
+  onCloseAutoFocus,
   trigger,
 }: {
   scope: Scope;
   zone?: DesignateZone;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   trigger?: ReactNode;
 }) {
   const router = useRouter();
@@ -208,17 +220,26 @@ export function DesignateZoneEditorDialog({
             requestId: result.requestId,
           });
         }
-        onOpenChange(false);
         const key = [scope.regionId, scope.projectId, "designate", "zones"];
-        void queryClient.invalidateQueries({ queryKey: key, exact: true });
+        const refreshZones = queryClient.invalidateQueries({
+          queryKey: key,
+          exact: true,
+        });
         void queryClient.invalidateQueries({
           queryKey: globalSearchIndexKey(scope.regionId, scope.projectId),
           exact: true,
         });
         if (result.data) {
+          onOpenChange(false);
           router.push(resourceDetailHref("dns-zone", result.data.id));
         } else if (zone) {
-          void queryClient.invalidateQueries({ queryKey: [...key, zone.id] });
+          await Promise.all([
+            refreshZones,
+            queryClient.invalidateQueries({ queryKey: [...key, zone.id] }),
+          ]);
+          startTransition(() => onOpenChange(false));
+        } else {
+          onOpenChange(false);
         }
       } catch {
         setError(requestFailed);
@@ -231,6 +252,7 @@ export function DesignateZoneEditorDialog({
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] max-w-xl grid-cols-1 overflow-y-auto"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={!pending}
       >
         <form className="space-y-5" onSubmit={submit}>
@@ -386,6 +408,10 @@ export function DesignateZoneDetailActions({
   zone: DesignateZone;
 }) {
   const router = useRouter();
+  const actionsGroup = useRef<HTMLDivElement>(null);
+  const getFocusFallback = () => actionsGroup.current;
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const provisioning = zone.status === "PENDING";
 
@@ -400,13 +426,25 @@ export function DesignateZoneDetailActions({
   if (zone.type !== "PRIMARY" && zone.type !== "SECONDARY") return null;
 
   return (
-    <div className="flex flex-wrap gap-2">
+    <div
+      ref={actionsGroup}
+      role="group"
+      aria-label="DNS zone actions"
+      tabIndex={-1}
+      className="flex flex-wrap gap-2"
+    >
       {zone.type === "PRIMARY" && (
-        <DesignateZoneEditor scope={scope} zone={zone} />
+        <DesignateZoneEditor
+          scope={scope}
+          zone={zone}
+          getFocusFallback={getFocusFallback}
+        />
       )}
       <Button
+        ref={triggerRef}
         variant="outline"
         tone="danger"
+        aria-haspopup="dialog"
         disabled={!canDeleteZone(zone)}
         onClick={() => setDeleteOpen(true)}
       >
@@ -417,7 +455,11 @@ export function DesignateZoneDetailActions({
           scope={scope}
           zone={zone}
           onClose={() => setDeleteOpen(false)}
-          onDeleted={() => router.replace("/dns/zones")}
+          onCloseAutoFocus={(event, deleted) => {
+            if (deleted) event.preventDefault();
+            else onCloseAutoFocus(event);
+          }}
+          onDeleted={() => router.replace(dnsZoneListHref())}
         />
       )}
     </div>
@@ -521,11 +563,13 @@ export function DesignateZoneDeleteDialog({
   scope,
   zone,
   onClose,
+  onCloseAutoFocus,
   onDeleted,
 }: {
   scope: Scope;
   zone: DesignateZone;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event, deleted: boolean) => void;
   onDeleted?: () => void;
 }) {
   const { registerOperation } = useOperations();
@@ -535,6 +579,7 @@ export function DesignateZoneDeleteDialog({
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
+  const deleted = useRef(false);
   const canDelete = confirmation === zone.name && canDeleteZone(zone);
 
   function confirmDelete() {
@@ -556,13 +601,21 @@ export function DesignateZoneDeleteDialog({
           }
           return;
         }
-        if (result.status === "success" && result.data && result.scope.regionId) {
+        deleted.current = true;
+        if (
+          result.status === "success" &&
+          result.data &&
+          result.scope.regionId
+        ) {
           registerOperation({
             kind: "dns-zone-delete",
             resourceId: result.data.id,
             name: result.data.name,
             requestId: result.requestId,
-            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+            scope: {
+              projectId: result.scope.projectId,
+              regionId: result.scope.regionId,
+            },
           });
         }
         void queryClient.invalidateQueries({
@@ -585,6 +638,7 @@ export function DesignateZoneDeleteDialog({
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={(event) => onCloseAutoFocus?.(event, deleted.current)}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

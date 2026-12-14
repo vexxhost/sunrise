@@ -71,7 +71,7 @@ export interface DataTableRowAction<TData> {
   label: string;
   variant?:
     "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
-  onClick: (rows: TData[]) => void;
+  onClick: (rows: TData[], trigger: HTMLButtonElement | null) => void;
   icon?: React.ComponentType<{ className?: string }>;
   isDisabled?: (rows: TData[]) => boolean;
 }

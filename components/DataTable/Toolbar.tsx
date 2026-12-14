@@ -55,6 +55,7 @@ export function DataTableToolbar<TData>({
   const isHydrated = useIsHydrated();
   const showRefetching = isHydrated && isRefetching;
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const rowActionsTrigger = useRef<HTMLButtonElement>(null);
   const filterControls =
     hasTable &&
     (serverPageNavigation === undefined || filterLabel !== undefined) &&
@@ -95,6 +96,7 @@ export function DataTableToolbar<TData>({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
+                  ref={rowActionsTrigger}
                   variant="outline"
                   size="lg"
                   disabled={
@@ -126,7 +128,10 @@ export function DataTableToolbar<TData>({
                       disabled={action.isDisabled?.(selectedRows) ?? false}
                       onClick={() => {
                         if (hasTable) {
-                          action.onClick(selectedRows);
+                          action.onClick(
+                            selectedRows,
+                            rowActionsTrigger.current,
+                          );
                         }
                       }}
                       className="gap-2 cursor-pointer"

@@ -12,8 +12,12 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
+  createContext,
+  type ComponentProps,
   type ReactNode,
   useCallback,
+  useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -38,6 +42,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   listDesignateRecordsetsAction,
   listDesignateZoneNameserversAction,
@@ -61,6 +66,7 @@ import {
   canDeleteZone,
 } from "@/lib/openstack/designate-zone-input";
 import {
+  DNS_ZONE_LIST_ID,
   resourceDetailHref,
   sharedDnsZoneHref,
   zoneRecordsetsHref,
@@ -68,6 +74,12 @@ import {
 
 type Scope = { regionId: string; projectId: string };
 type ZoneAction = "update" | "delete";
+const ZoneDialogOpen = createContext(false);
+
+function ZoneRowEditAction(props: ComponentProps<typeof EditActionButton>) {
+  const dialogOpen = useContext(ZoneDialogOpen);
+  return <EditActionButton {...props} showTooltip={!dialogOpen} />;
+}
 
 const COMPACT_RECORDSET_LAYOUT: CompactTableLayout<DesignateRecordset> = {
   primary: { id: "name", label: "Name", includeInDetails: true },
@@ -303,6 +315,10 @@ export function DesignateProjectRecordsetsTable({
 }
 
 export function DesignateZonesTable({ regionId, projectId }: Scope) {
+  const zoneList = useRef<HTMLElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => zoneList.current,
+  );
   const query = useQuery({
     queryKey: [regionId, projectId, "designate", "zones"],
     queryFn: () => listDesignateZonesAction(regionId, projectId),
@@ -313,14 +329,27 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
     action: ZoneAction;
     zoneId: string;
   } | null>(null);
-  const openAction = useCallback((action: ZoneAction, zone: DesignateZone) => {
-    if (
-      action === "delete"
-        ? canDeleteZone(zone)
-        : canChangePrimaryZone(zone, "update")
-    )
-      setTarget({ action, zoneId: zone.id });
+  useEffect(() => {
+    if (window.location.hash === `#${DNS_ZONE_LIST_ID}`)
+      zoneList.current?.focus({ preventScroll: true });
   }, []);
+  const openAction = useCallback(
+    (
+      action: ZoneAction,
+      zone: DesignateZone,
+      trigger: HTMLButtonElement | null,
+    ) => {
+      if (
+        action === "delete"
+          ? canDeleteZone(zone)
+          : canChangePrimaryZone(zone, "update")
+      ) {
+        triggerRef.current = trigger;
+        setTarget({ action, zoneId: zone.id });
+      }
+    },
+    [triggerRef],
+  );
   const columns = useMemo<ColumnDef<DesignateZone>[]>(
     () => [
       ...zoneColumns,
@@ -331,20 +360,26 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
         enableSorting: false,
         cell: ({ row: { original: zone } }) => (
           <div className="flex items-center gap-1">
-            <EditActionButton
+            <ZoneRowEditAction
               compact
               label={`Edit ${zone.name}`}
+              aria-haspopup="dialog"
               disabled={!canChangePrimaryZone(zone, "update")}
-              onClick={() => openAction("update", zone)}
+              onClick={(event) =>
+                openAction("update", zone, event.currentTarget)
+              }
             />
             <Button
               aria-label={`Delete ${zone.name}`}
+              aria-haspopup="dialog"
               title={`Delete ${zone.name}`}
               size="icon-sm"
               variant="ghost"
               tone="danger"
               disabled={!canDeleteZone(zone)}
-              onClick={() => openAction("delete", zone)}
+              onClick={(event) =>
+                openAction("delete", zone, event.currentTarget)
+              }
             >
               <Trash2 className="size-4" />
             </Button>
@@ -361,8 +396,8 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
         icon: Pencil,
         isDisabled: (rows) =>
           rows.length !== 1 || !canChangePrimaryZone(rows[0], "update"),
-        onClick: (rows) => {
-          if (rows.length === 1) openAction("update", rows[0]);
+        onClick: (rows, trigger) => {
+          if (rows.length === 1) openAction("update", rows[0], trigger);
         },
       },
       {
@@ -370,41 +405,51 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
         icon: Trash2,
         variant: "destructive",
         isDisabled: (rows) => rows.length !== 1 || !canDeleteZone(rows[0]),
-        onClick: (rows) => {
-          if (rows.length === 1) openAction("delete", rows[0]);
+        onClick: (rows, trigger) => {
+          if (rows.length === 1) openAction("delete", rows[0], trigger);
         },
       },
     ],
     [openAction],
   );
-  if (!query.data || query.isError)
-    return (
-      <DnsLoadState
-        pending={query.isPending}
-        message="Could not load DNS zones in this project."
-        retry={() => void query.refetch()}
-      />
-    );
-  const zone = query.data.find(({ id }) => id === target?.zoneId);
+  const zone =
+    query.isSuccess && query.data.find(({ id }) => id === target?.zoneId);
   const scope = { regionId, projectId };
   return (
-    <>
-      <DataTable
-        columns={columns}
-        data={query.data}
-        resourceName="DNS zone"
-        emptyIcon={Globe}
-        getRowId={({ id }) => id}
-        isRefetching={query.isRefetching}
-        refetch={() => void query.refetch()}
-        rowActions={rowActions}
-      />
+    <section
+      ref={zoneList}
+      id={DNS_ZONE_LIST_ID}
+      tabIndex={-1}
+      aria-label="DNS zones list"
+      className="scroll-mt-24"
+    >
+      {query.isSuccess ? (
+        <ZoneDialogOpen value={target !== null}>
+          <DataTable
+            columns={columns}
+            data={query.data}
+            resourceName="DNS zone"
+            emptyIcon={Globe}
+            getRowId={({ id }) => id}
+            isRefetching={query.isRefetching}
+            refetch={() => void query.refetch()}
+            rowActions={rowActions}
+          />
+        </ZoneDialogOpen>
+      ) : (
+        <DnsLoadState
+          pending={query.isPending}
+          message="Could not load DNS zones in this project."
+          retry={() => void query.refetch()}
+        />
+      )}
       {zone && target?.action === "update" && (
         <DesignateZoneEditorDialog
           key={zone.id}
           scope={scope}
           zone={zone}
           open
+          onCloseAutoFocus={onCloseAutoFocus}
           onOpenChange={(open) => {
             if (!open) setTarget(null);
           }}
@@ -416,9 +461,13 @@ export function DesignateZonesTable({ regionId, projectId }: Scope) {
           scope={scope}
           zone={zone}
           onClose={() => setTarget(null)}
+          onCloseAutoFocus={(event, deleted) => {
+            if (deleted) triggerRef.current = null;
+            onCloseAutoFocus(event);
+          }}
         />
       )}
-    </>
+    </section>
   );
 }
 
