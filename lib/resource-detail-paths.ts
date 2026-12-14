@@ -31,6 +31,7 @@ const detailPaths = {
 
 export type ResourceDetailKind = keyof typeof detailPaths;
 export const DNS_ZONE_LIST_ID = "dns-zone-list";
+export const DNS_ZONE_HEADING_ID = "dns-zone-heading";
 
 export function dnsZoneListHref() {
   return `${detailPaths["dns-zone"]}#${DNS_ZONE_LIST_ID}`;
