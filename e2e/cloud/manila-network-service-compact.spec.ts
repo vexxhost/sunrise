@@ -6,6 +6,7 @@ const tables = [
   {
     name: "share networks",
     resource: "share network",
+    intent: "share-network",
     path: "share-networks",
     secondary: "Subnets",
     detailField: "Description",
@@ -14,6 +15,7 @@ const tables = [
   {
     name: "security services",
     resource: "security service",
+    intent: "security-service",
     path: "security-services",
     secondary: "Status",
     detailField: "Type",
@@ -80,6 +82,104 @@ for (const config of tables) {
         .click();
       await expect(empty).toBeHidden();
     });
+
+    test("returns focus and discards a create draft", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const label = `Create ${config.resource}`;
+      const trigger = page.getByRole("button", { name: label, exact: true });
+      const dialog = page.getByRole("dialog", { name: label, exact: true });
+      const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+
+      for (const action of ["Escape", "Cancel", "Close"]) {
+        await trigger.press("Enter");
+        await expect(name).toHaveValue("");
+        await name.fill("unsaved-manila-network-draft");
+        if (action === "Escape") await page.keyboard.press("Escape");
+        else
+          await dialog
+            .getByRole("button", { name: action, exact: true })
+            .press("Enter");
+        await expect(dialog).toBeHidden();
+        await expect(trigger).toBeFocused();
+      }
+
+      await page.goto(`${path}?create=${config.intent}`);
+      await expect(name).toHaveValue("");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(
+        (url) => url.pathname === path && !url.searchParams.has("create"),
+      );
+      const list =
+        config.resource === "share network"
+          ? "Share networks list"
+          : "Security services list";
+      await expect(
+        page.getByRole("region", { name: list, exact: true }),
+      ).toBeFocused();
+    });
+
+    if (config.intent === "share-network") {
+      test("hands focus from the network editor to the attach dialog", async ({
+        page,
+      }) => {
+        const table = page.getByRole("table", {
+          name: config.name,
+          exact: true,
+        });
+        await expect(table).toBeVisible();
+        const network = table.locator(`tbody a[href^="${path}/"]`).first();
+        test.skip(!(await network.isVisible()), "Requires a share network");
+        await network.click();
+
+        const edit = page.getByRole("button", {
+          name: "Edit share network",
+          exact: true,
+        });
+        await edit.press("Enter");
+        const editor = page.getByRole("dialog", {
+          name: "Edit share network",
+          exact: true,
+        });
+        await editor
+          .getByRole("tab", { name: "Security services", exact: true })
+          .click();
+        const attach = editor.getByRole("button", {
+          name: "Attach service",
+          exact: true,
+        });
+        const unavailable = editor.getByText(
+          /before changing security services|already in progress|does not support security-service updates/,
+        );
+        await expect(attach).toBeVisible();
+        test.skip(
+          await unavailable.isVisible(),
+          "Requires a network that permits service changes",
+        );
+        await expect(attach).toBeEnabled();
+        await attach.press("Enter");
+
+        const dialog = page.getByRole("dialog", {
+          name: "Attach security service",
+          exact: true,
+        });
+        await expect(editor).toBeHidden();
+        await expect(dialog).toBeVisible();
+        await expect
+          .poll(() =>
+            dialog.evaluate((element) =>
+              element.contains(document.activeElement),
+            ),
+          )
+          .toBe(true);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+        await expect(
+          page.getByRole("heading", { name: "Security Services", exact: true }),
+        ).toBeFocused();
+      });
+    }
 
     test("preserves details, selection and single-row actions", async ({
       page,
@@ -195,6 +295,19 @@ for (const config of tables) {
         .toBe(0);
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toBeHidden();
+      await expect(actions).toBeFocused();
+
+      await actions.press("Enter");
+      await edit.press("Enter");
+      const editor = page.getByRole("dialog", {
+        name: `Edit ${config.resource}`,
+        exact: true,
+      });
+      const draft = editor.getByRole("textbox", { name: "Name", exact: true });
+      await draft.fill("unsaved-rename");
+      await page.keyboard.press("Escape");
+      await expect(editor).toBeHidden();
+      await expect(actions).toBeFocused();
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await expect(nameHeader).toHaveAttribute("aria-sort", "ascending");

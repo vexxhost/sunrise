@@ -5,13 +5,18 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Pencil, Share2, Trash2 } from "lucide-react";
 
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { ShareNetworkDeleteDialog } from "@/components/SharedFileSystem/ShareNetworkLifecycleDialogs";
 import { ShareNetworkMutationDialog } from "@/components/SharedFileSystem/ShareNetworkMutationDialog";
 import { shareNetworksQueryOptions } from "@/hooks/queries/useManila";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import {
+  resourceDetailHref,
+  SHARE_NETWORK_LIST_ID,
+} from "@/lib/resource-detail-paths";
 import type { ManilaShareNetwork } from "@/types/openstack";
 
 type ShareNetworkAction = "edit" | "delete";
@@ -74,6 +79,10 @@ export function ShareNetworksClient({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(SHARE_NETWORK_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const query = useMemo(
     () => shareNetworksQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -86,19 +95,29 @@ export function ShareNetworksClient({
     [projectId, regionId],
   );
   const refreshAfterMutation = useCallback(async () => {
+    if (action === "delete") triggerRef.current = null;
     await queryClient.invalidateQueries({ queryKey: query.queryKey });
     if (target) {
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "manila", "share-network", target.id],
       });
     }
-  }, [projectId, query.queryKey, queryClient, regionId, target]);
-  const rowActions = useMemo(
+  }, [
+    action,
+    projectId,
+    query.queryKey,
+    queryClient,
+    regionId,
+    target,
+    triggerRef,
+  ]);
+  const rowActions = useMemo<DataTableRowAction<ManilaShareNetwork>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: ManilaShareNetwork[]) => {
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
           setTarget(rows[0] ?? null);
           setAction("edit");
         },
@@ -108,14 +127,15 @@ export function ShareNetworksClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: ManilaShareNetwork[]) => {
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
           setTarget(rows[0] ?? null);
           setAction("delete");
         },
         isDisabled: (rows: ManilaShareNetwork[]) => rows.length !== 1,
       },
     ],
-    [],
+    [triggerRef],
   );
   const closeDialog = () => {
     setTarget(null);
@@ -123,7 +143,13 @@ export function ShareNetworksClient({
   };
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={SHARE_NETWORK_LIST_ID}
+      tabIndex={-1}
+      aria-label="Share networks list"
+      className="scroll-mt-24"
+    >
       <DataTable
         columns={columns}
         compactLayout={compactLayout}
@@ -139,6 +165,7 @@ export function ShareNetworksClient({
         <ShareNetworkMutationDialog
           key={`${target.id}:edit`}
           network={target}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterMutation}
           onOpenChange={closeDialog}
           scope={scope}
@@ -148,11 +175,12 @@ export function ShareNetworksClient({
         <ShareNetworkDeleteDialog
           key={`${target.id}:delete`}
           network={target}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterMutation}
           onOpenChange={closeDialog}
           scope={scope}
         />
       ) : null}
-    </>
+    </section>
   );
 }

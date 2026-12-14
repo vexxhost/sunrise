@@ -5,7 +5,7 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Pencil, ShieldCheck, Trash2 } from "lucide-react";
 
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
@@ -14,7 +14,12 @@ import {
 } from "@/components/SharedFileSystem/SecurityServiceMutationDialog";
 import { Badge } from "@/components/ui/badge";
 import { securityServicesQueryOptions } from "@/hooks/queries/useManila";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import {
+  resourceDetailHref,
+  SECURITY_SERVICE_LIST_ID,
+} from "@/lib/resource-detail-paths";
 import type { ManilaSecurityService } from "@/types/openstack";
 
 function typeLabel(type: ManilaSecurityService["type"]) {
@@ -56,7 +61,7 @@ const columns: ColumnDef<ManilaSecurityService>[] = [
       fieldType: "string",
       visible: true,
       monospace: true,
-        idResourceKind: "security-service",
+      idResourceKind: "security-service",
     },
   },
   {
@@ -109,6 +114,10 @@ export function SecurityServicesClient({
   regionId?: string;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(SECURITY_SERVICE_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const query = useMemo(
     () => securityServicesQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -122,12 +131,13 @@ export function SecurityServicesClient({
     () => (projectId ? { projectId, regionId } : null),
     [projectId, regionId],
   );
-  const rowActions = useMemo(
+  const rowActions = useMemo<DataTableRowAction<ManilaSecurityService>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: ManilaSecurityService[]) => {
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
           setTarget(rows[0] ?? null);
           setAction("edit");
         },
@@ -137,14 +147,15 @@ export function SecurityServicesClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: ManilaSecurityService[]) => {
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
           setTarget(rows[0] ?? null);
           setAction("delete");
         },
         isDisabled: (rows: ManilaSecurityService[]) => rows.length !== 1,
       },
     ],
-    [],
+    [triggerRef],
   );
   const closeDialog = () => {
     setTarget(null);
@@ -152,7 +163,13 @@ export function SecurityServicesClient({
   };
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={SECURITY_SERVICE_LIST_ID}
+      tabIndex={-1}
+      aria-label="Security services list"
+      className="scroll-mt-24"
+    >
       <DataTable
         columns={columns}
         compactLayout={compactLayout}
@@ -168,14 +185,16 @@ export function SecurityServicesClient({
         <SecurityServiceMutationDialog
           key={`${target.id}:${action}`}
           action={action}
+          onCloseAutoFocus={onCloseAutoFocus}
           service={target}
           scope={scope}
           onOpenChange={closeDialog}
-          onComplete={async () => {
+          onComplete={async (deleted) => {
+            if (deleted) triggerRef.current = null;
             await queryClient.invalidateQueries({ queryKey: query.queryKey });
           }}
         />
       ) : null}
-    </>
+    </section>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   useQuery,
@@ -40,9 +40,11 @@ import {
   networksQueryOptions,
   visibleSubnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { compareMicroversions } from "@/lib/openstack/capabilities";
 import { MANILA_SECURITY_SERVICE_UPDATE_MICROVERSION } from "@/lib/openstack/manila-microversions";
+import { shareNetworkListHref } from "@/lib/resource-detail-paths";
 import type {
   ManilaSecurityService,
   ManilaShareNetworkSubnet,
@@ -79,6 +81,20 @@ export function ShareNetworkDetailClient({
   regionId?: string;
 }) {
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const subnetsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const servicesHeadingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
+  const {
+    triggerRef: subnetTriggerRef,
+    onCloseAutoFocus: onSubnetCloseAutoFocus,
+  } = useDialogFocusReturn(() => subnetsHeadingRef.current);
+  const {
+    triggerRef: serviceTriggerRef,
+    onCloseAutoFocus: onServiceCloseAutoFocus,
+  } = useDialogFocusReturn(() => servicesHeadingRef.current);
   const queryClient = useQueryClient();
   const query = useMemo(
     () => shareNetworkQueryOptions(regionId, projectId, networkId, apiVersion),
@@ -202,15 +218,19 @@ export function ShareNetworkDetailClient({
     await queryClient.invalidateQueries({
       queryKey: [regionId, projectId, "manila", "share-networks"],
     });
-    router.replace("/shared-file-systems/share-networks");
-    router.refresh();
+    skipFocusReturn();
+    router.replace(shareNetworkListHref());
   };
 
   return (
     <div className="max-w-screen-xl space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-2xl font-semibold">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="truncate text-2xl font-semibold"
+          >
             {network.name || "Unnamed share network"}
           </h1>
           <p className="truncate font-mono text-sm text-muted-foreground">
@@ -220,15 +240,23 @@ export function ShareNetworkDetailClient({
         <div className="flex flex-wrap gap-2">
           <EditActionButton
             label="Edit share network"
+            aria-haspopup="dialog"
             disabled={!scope}
-            onClick={() => setEditing(true)}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setEditing(true);
+            }}
           />
           <Button
             size="icon"
             variant="outline"
             title="Delete share network"
+            aria-haspopup="dialog"
             disabled={!scope}
-            onClick={() => setDeleting(true)}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setDeleting(true);
+            }}
             tone="danger"
           >
             <Trash2 className="size-4" />
@@ -276,7 +304,9 @@ export function ShareNetworkDetailClient({
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">Network Subnets</h2>
+            <h2 ref={subnetsHeadingRef} tabIndex={-1} className="text-base font-semibold">
+              Network Subnets
+            </h2>
             <p className="text-sm text-muted-foreground">
               Neutron placements used by Manila share servers in each storage
               availability zone.
@@ -285,8 +315,12 @@ export function ShareNetworkDetailClient({
           <Button
             size="sm"
             variant="outline"
+            aria-haspopup="dialog"
             disabled={!scope || addSubnetUnavailable}
-            onClick={() => setAddingSubnet(true)}
+            onClick={(event) => {
+              subnetTriggerRef.current = event.currentTarget;
+              setAddingSubnet(true);
+            }}
           >
             <Plus className="size-4" />
             Add subnet
@@ -387,7 +421,11 @@ export function ShareNetworkDetailClient({
                           variant="ghost"
                           title="Delete network subnet"
                           disabled={!scope}
-                          onClick={() => setDeletingSubnet(subnet)}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            subnetTriggerRef.current = event.currentTarget;
+                            setDeletingSubnet(subnet);
+                          }}
                           tone="danger"
                         >
                           <Trash2 className="size-4" />
@@ -412,7 +450,9 @@ export function ShareNetworkDetailClient({
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">Security Services</h2>
+            <h2 ref={servicesHeadingRef} tabIndex={-1} className="text-base font-semibold">
+              Security Services
+            </h2>
             <p className="text-sm text-muted-foreground">
               Directory and authentication settings available to share servers
               on this network.
@@ -426,7 +466,11 @@ export function ShareNetworkDetailClient({
               securityServicesQuery.isLoading ||
               attachSecurityServiceUnavailable
             }
-            onClick={() => setAttachingService(true)}
+            aria-haspopup="dialog"
+            onClick={(event) => {
+              serviceTriggerRef.current = event.currentTarget;
+              setAttachingService(true);
+            }}
           >
             <Link2 className="size-4" />
             Attach service
@@ -481,7 +525,11 @@ export function ShareNetworkDetailClient({
                         variant="ghost"
                         title="Detach security service"
                         disabled={!scope}
-                        onClick={() => setDetachingService(service)}
+                        aria-haspopup="dialog"
+                        onClick={(event) => {
+                          serviceTriggerRef.current = event.currentTarget;
+                          setDetachingService(service);
+                        }}
                         tone="danger"
                       >
                         <Unlink className="size-4" />
@@ -505,6 +553,7 @@ export function ShareNetworkDetailClient({
       {editing && scope ? (
         <ShareNetworkMutationDialog
           network={network}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshNetwork}
           onOpenChange={() => setEditing(false)}
           scope={scope}
@@ -518,10 +567,14 @@ export function ShareNetworkDetailClient({
               securityServicesQuery.isLoading ||
               attachedServicesQuery.isLoading,
             onAttach: () => {
+              skipFocusReturn();
+              serviceTriggerRef.current = null;
               setEditing(false);
               setAttachingService(true);
             },
             onDetach: (service) => {
+              skipFocusReturn();
+              serviceTriggerRef.current = null;
               setEditing(false);
               setDetachingService(service);
             },
@@ -532,6 +585,7 @@ export function ShareNetworkDetailClient({
         <ShareNetworkSubnetCreateDialog
           existingSubnets={subnets}
           network={network}
+          onCloseAutoFocus={onSubnetCloseAutoFocus}
           onComplete={refreshNetwork}
           onOpenChange={() => setAddingSubnet(false)}
           scope={scope}
@@ -541,7 +595,11 @@ export function ShareNetworkDetailClient({
         <ShareNetworkSubnetDeleteDialog
           network={network}
           subnet={deletingSubnet}
-          onComplete={refreshNetwork}
+          onCloseAutoFocus={onSubnetCloseAutoFocus}
+          onComplete={() => {
+            subnetTriggerRef.current = null;
+            return refreshNetwork();
+          }}
           onOpenChange={() => setDeletingSubnet(null)}
           scope={scope}
         />
@@ -552,6 +610,7 @@ export function ShareNetworkDetailClient({
           attachedServices={attachedServices}
           availableServices={securityServicesQuery.data ?? []}
           network={network}
+          onCloseAutoFocus={onServiceCloseAutoFocus}
           onComplete={refreshNetwork}
           onOpenChange={() => setAttachingService(false)}
           scope={scope}
@@ -561,7 +620,11 @@ export function ShareNetworkDetailClient({
         <ShareNetworkSecurityServiceDetachDialog
           network={network}
           service={detachingService}
-          onComplete={refreshNetwork}
+          onCloseAutoFocus={onServiceCloseAutoFocus}
+          onComplete={() => {
+            serviceTriggerRef.current = null;
+            return refreshNetwork();
+          }}
           onOpenChange={() => setDetachingService(null)}
           scope={scope}
         />
@@ -569,6 +632,7 @@ export function ShareNetworkDetailClient({
       {deleting && scope ? (
         <ShareNetworkDeleteDialog
           network={network}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={finishDelete}
           onOpenChange={() => setDeleting(false)}
           scope={scope}
