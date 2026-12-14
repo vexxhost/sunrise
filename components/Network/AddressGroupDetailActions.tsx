@@ -49,6 +49,10 @@ export function AddressGroupDetailActions({
   const queryClient = useQueryClient();
   const { triggerRef: addTrigger, onCloseAutoFocus: restoreAddFocus } =
     useDialogFocusReturn();
+  const {
+    triggerRef: deleteTrigger,
+    onCloseAutoFocus: restoreDeleteFocus,
+  } = useDialogFocusReturn();
   const [dialog, setDialog] = useState<DialogName>(null);
   const [name, setName] = useState(group.name);
   const [description, setDescription] = useState(group.description);
@@ -116,10 +120,7 @@ export function AddressGroupDetailActions({
       );
       if (!result.ok) {
         setError(result.error.message);
-        return;
       }
-      setDialog(null);
-      router.replace("/networking/address-groups");
     });
   };
 
@@ -142,6 +143,7 @@ export function AddressGroupDetailActions({
             <EditActionButton label="Edit address group" />
           </DialogTrigger>
           <Button
+            ref={deleteTrigger}
             variant="outline"
             tone="danger"
             onClick={() => {
@@ -261,6 +263,7 @@ export function AddressGroupDetailActions({
       <MutationConfirmationDialog
         open={dialog === "delete"}
         onOpenChange={(next) => !next && setDialog(null)}
+        onCloseAutoFocus={restoreDeleteFocus}
         title="Delete address group?"
         description="Neutron rejects deletion while a security group rule still references this group."
         confirmLabel="Delete address group"
