@@ -30,8 +30,9 @@ import {
 } from "@/components/ui/select";
 import { createImageAction } from "@/lib/openstack/glance-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { SUNRISE_REQUEST_ID_HEADER } from "@/lib/request-correlation";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { IMAGE_LIST_ID, resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { DiskFormat, ImageVisibility } from "@/types/openstack";
 
 interface ImageActionsProps {
@@ -157,6 +158,9 @@ export function ImageActions({
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(IMAGE_LIST_ID),
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
@@ -297,7 +301,11 @@ export function ImageActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setDialogOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          setDialogOpen(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" />
@@ -310,6 +318,7 @@ export function ImageActions({
       >
         <DialogContent
           className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden p-0 sm:max-w-2xl"
+          onCloseAutoFocus={onCloseAutoFocus}
           showCloseButton={!isPending}
         >
           <form className="flex min-h-0 flex-col" onSubmit={handleSubmit}>

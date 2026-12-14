@@ -18,6 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   glanceIncomingSharesKey,
@@ -38,11 +39,13 @@ type SharingDialog =
   | { kind: "respond"; status: "accepted" | "rejected" };
 
 export function ImageSharing({
+  getFocusFallback,
   imageId,
   isOwner,
   projectId,
   regionId,
 }: {
+  getFocusFallback: () => HTMLElement | null;
   imageId: string;
   isOwner: boolean;
   projectId: string;
@@ -51,6 +54,10 @@ export function ImageSharing({
   const { projects } = useCloudContext();
   const queryClient = useQueryClient();
   const fieldId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => headingRef.current ?? getFocusFallback(),
+  );
   const scope = { projectId, regionId };
   const query = useQuery({
     queryKey: [regionId, projectId, "image-sharing", imageId],
@@ -67,7 +74,7 @@ export function ImageSharing({
   const sharing = query.data;
   const owner = sharing?.kind === "owner" ? sharing : null;
   const recipient = sharing?.kind === "recipient" ? sharing.member : null;
-  if (!isOwner && !recipient) return null;
+  if (!isOwner && !recipient && !dialog) return null;
 
   const projectKey = normalizeMutationProjectId(projectId);
   const granted = new Set(
@@ -102,8 +109,17 @@ export function ImageSharing({
     setError("");
   }
 
+  function open(next: SharingDialog, trigger: HTMLButtonElement) {
+    triggerRef.current = trigger;
+    show(next);
+  }
+
   function submit() {
-    if (!dialog || inFlight.current) return;
+    if (
+      !dialog ||
+      inFlight.current ||
+      (dialog.kind === "respond" && !recipient)
+    ) return;
     let change: GlanceImageSharingChange;
     if (dialog.kind === "grant") {
       if (!target.success || inputError) return;
@@ -124,12 +140,13 @@ export function ImageSharing({
           ]);
           return;
         }
+        if (dialog.kind !== "grant") triggerRef.current = null;
         await Promise.all([
           query.refetch(),
           queryClient.invalidateQueries({ queryKey: [regionId, projectId, "images"] }),
           queryClient.invalidateQueries({ queryKey: glanceIncomingSharesKey(regionId, projectId) }),
         ]);
-        show(null);
+        startTransition(() => show(null));
       } catch {
         setError("Could not confirm the sharing change. Check the current membership before retrying.");
         await query.refetch();
@@ -155,6 +172,7 @@ export function ImageSharing({
   return (
     <DetailSection
       title={isOwner ? "Image sharing" : "Shared with this project"}
+      headingRef={headingRef}
       actions={
         isOwner ? (
           <div className="flex items-center gap-2">
@@ -174,7 +192,8 @@ export function ImageSharing({
               size="sm"
               variant="outline"
               disabled={!owner || query.isError || pending}
-              onClick={() => show({ kind: "grant" })}
+              aria-haspopup="dialog"
+              onClick={(event) => open({ kind: "grant" }, event.currentTarget)}
             >
               <Share2 />
               Share image
@@ -193,7 +212,13 @@ export function ImageSharing({
                 size="sm"
                 variant="outline"
                 disabled={query.isError || pending}
-                onClick={() => show({ kind: "respond", status: "accepted" })}
+                aria-haspopup="dialog"
+                onClick={(event) =>
+                  open(
+                    { kind: "respond", status: "accepted" },
+                    event.currentTarget,
+                  )
+                }
               >
                 <Check />
                 Accept image
@@ -205,7 +230,13 @@ export function ImageSharing({
                 size="sm"
                 variant="outline"
                 disabled={query.isError || pending}
-                onClick={() => show({ kind: "respond", status: "rejected" })}
+                aria-haspopup="dialog"
+                onClick={(event) =>
+                  open(
+                    { kind: "respond", status: "rejected" },
+                    event.currentTarget,
+                  )
+                }
               >
                 <X />
                 Decline image
@@ -241,9 +272,15 @@ export function ImageSharing({
                     variant="ghost"
                     tone="danger"
                     title="Revoke image sharing"
+                    aria-haspopup="dialog"
                     aria-label={`Revoke image sharing for ${name}`}
                     disabled={query.isError || pending}
-                    onClick={() => show({ kind: "revoke", projectId: member.projectId })}
+                    onClick={(event) =>
+                      open(
+                        { kind: "revoke", projectId: member.projectId },
+                        event.currentTarget,
+                      )
+                    }
                   >
                     <Unlink2 />
                   </Button>
@@ -265,10 +302,14 @@ export function ImageSharing({
         <MutationConfirmationDialog
           title={command}
           confirmLabel={command}
-          confirmDisabled={dialog.kind === "grant" && (!target.success || !!inputError)}
+          confirmDisabled={
+            (dialog.kind === "grant" && (!target.success || !!inputError)) ||
+            (dialog.kind === "respond" && !recipient)
+          }
           description={description}
           open
           pending={pending}
+          onCloseAutoFocus={onCloseAutoFocus}
           error={error || (dialog.kind === "grant" ? inputError : "")}
           variant={dialog.kind === "revoke" ? "destructive" : "default"}
           onConfirm={submit}
