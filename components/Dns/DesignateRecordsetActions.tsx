@@ -16,7 +16,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   hasDesignateServiceBindingRevisionAction,
   mutateDesignateRecordsetAction,
@@ -81,6 +81,7 @@ export function DesignateRecordsetActions({
   zoneReady,
   recordset,
   onChanged,
+  getFocusFallback,
   mutate,
   allowDelegation = false,
 }: {
@@ -90,13 +91,15 @@ export function DesignateRecordsetActions({
   zoneName: string;
   zoneReady: boolean;
   recordset?: DesignateRecordset;
-  onChanged: () => void;
+  onChanged: () => Promise<unknown>;
+  getFocusFallback: () => HTMLElement | null;
   allowDelegation?: boolean;
   mutate?: (
     input: RecordsetMutation,
   ) => ReturnType<typeof mutateDesignateRecordsetAction>;
 }) {
   const formId = useId();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [dialog, setDialog] = useState<"editor" | "delete" | null>(null);
   const [initial, setInitial] = useState(() => formValues(recordset));
   const [form, setForm] = useState(initial);
@@ -138,14 +141,24 @@ export function DesignateRecordsetActions({
         (!isServiceBindingRecordsetType(form.type) ||
           serviceBindingRevision.data === true));
 
-  function open(next: "editor" | "delete") {
+  function open(next: "editor" | "delete", trigger: HTMLButtonElement) {
     if (pending) return;
+    triggerRef.current = trigger;
     const snapshot = formValues(recordset);
     setInitial(snapshot);
     setForm(snapshot);
     setVersion(recordset?.version);
     setError(undefined);
     setDialog(next);
+  }
+
+  function restoreFocus(event: Event) {
+    onCloseAutoFocus(event);
+    if (event.defaultPrevented) return;
+    const target = getFocusFallback();
+    target?.focus();
+    if (target && target.ownerDocument.activeElement === target)
+      event.preventDefault();
   }
 
   const trackRecordset = useRecordsetOperation();
@@ -162,12 +175,13 @@ export function DesignateRecordsetActions({
             ));
         if (!result.ok) {
           setError(result.error.message);
-          if (result.error.code === "conflict") onChanged();
+          if (result.error.code === "conflict") void onChanged();
           return;
         }
         trackRecordset(result);
-        setDialog(null);
-        onChanged();
+        if (input.operation === "delete") triggerRef.current = null;
+        await onChanged();
+        startTransition(() => setDialog(null));
       } catch {
         setError(
           "Could not confirm the recordset change. Refresh before trying again.",
@@ -216,29 +230,33 @@ export function DesignateRecordsetActions({
     : "";
   return (
     <div className="flex items-center justify-end gap-1 in-data-[layout=compact]:justify-start">
+      {recordset ? (
+        <EditActionButton
+          compact
+          label={`Edit ${target}`}
+          aria-haspopup="dialog"
+          disabled={!canEdit}
+          showTooltip={dialog === null}
+          onClick={(event) => open("editor", event.currentTarget)}
+        />
+      ) : (
+        <Button
+          aria-haspopup="dialog"
+          disabled={!canEdit}
+          onClick={(event) => open("editor", event.currentTarget)}
+        >
+          <Plus /> Add recordset
+        </Button>
+      )}
       <Dialog
         open={dialog === "editor"}
         onOpenChange={(next) => {
-          if (pending) return;
-          if (next) open("editor");
-          else setDialog(null);
+          if (!pending && !next) setDialog(null);
         }}
       >
-        <DialogTrigger asChild>
-          {recordset ? (
-            <EditActionButton
-              compact
-              label={`Edit ${target}`}
-              disabled={!canEdit}
-            />
-          ) : (
-            <Button disabled={!canEdit}>
-              <Plus /> Add recordset
-            </Button>
-          )}
-        </DialogTrigger>
         <DialogContent
           className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-xl"
+          onCloseAutoFocus={restoreFocus}
           showCloseButton={!pending}
         >
           <form className="min-w-0 space-y-4" onSubmit={submit}>
@@ -404,14 +422,16 @@ export function DesignateRecordsetActions({
             tone="danger"
             size="icon-sm"
             aria-label={`Delete ${target}`}
+            aria-haspopup="dialog"
             title={`Delete ${target}`}
             disabled={!canDelete}
-            onClick={() => open("delete")}
+            onClick={(event) => open("delete", event.currentTarget)}
           >
             <Trash2 />
           </Button>
           <MutationConfirmationDialog
             open={dialog === "delete"}
+            onCloseAutoFocus={restoreFocus}
             onOpenChange={(next) => {
               if (!next) setDialog(null);
             }}
