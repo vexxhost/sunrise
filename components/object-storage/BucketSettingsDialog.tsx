@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Plus, Settings2, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { JsonEditor } from "@/components/JsonEditor";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +26,7 @@ import {
   validateBucketPolicyJson,
 } from "@/lib/json-document";
 import {
+  getBucketSetting,
   getBucketSettings,
   removeBucketCors,
   removeBucketLifecycle,
@@ -35,10 +37,16 @@ import {
   updateBucketVersioning,
   type BucketCorsRule,
   type BucketSetting,
+  type BucketSettingsSection,
   type BucketSettingsResult,
   type BucketVersioningState,
 } from "@/lib/s3/bucket-actions";
-import type { MutationResult, MutationScope } from "@/lib/mutations";
+import {
+  couldBeUnconfirmedWrite,
+  type MutationResult,
+  type MutationScope,
+} from "@/lib/mutations";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 
 const CORS_METHODS = ["GET", "PUT", "POST", "DELETE", "HEAD"] as const;
@@ -52,7 +60,44 @@ type EditableCorsRule = {
   maxAgeSeconds: string;
 };
 
-type PendingAction = "cors" | "lifecycle" | "policy" | "versioning" | null;
+type SettingsSnapshot = Extract<BucketSettingsResult, { ok: true }>;
+type RemovalSection = Exclude<BucketSettingsSection, "versioning">;
+type Recovery = Partial<Record<BucketSettingsSection, "unconfirmed" | "stale">>;
+
+const sectionLabels = {
+  policy: "policy",
+  cors: "CORS configuration",
+  lifecycle: "lifecycle configuration",
+  versioning: "versioning state",
+};
+
+const removalDetails = {
+  policy: {
+    title: "Remove bucket policy?",
+    description:
+      "Requests will fall back to IAM permissions and any remaining bucket ACLs.",
+    label: "Remove policy",
+    pending: "Removing policy",
+  },
+  cors: {
+    title: "Remove CORS configuration?",
+    description:
+      "Browser requests from other origins will no longer be authorized by this bucket configuration.",
+    label: "Remove CORS",
+    pending: "Removing CORS",
+  },
+  lifecycle: {
+    title: "Remove lifecycle configuration?",
+    description:
+      "Automatic expiration, transition, and incomplete-upload cleanup rules will stop running for this bucket.",
+    label: "Remove lifecycle",
+    pending: "Removing lifecycle",
+  },
+};
+
+function isReadable(setting: BucketSetting<unknown>) {
+  return setting.status === "loaded" || setting.status === "not-configured";
+}
 
 function policyTemplate(bucketArn: string) {
   return JSON.stringify(
@@ -170,9 +215,13 @@ export function BucketSettingsDialog({
   scope: MutationScope;
 }) {
   const [open, setOpen] = useState(false);
-  const [settings, setSettings] = useState<BucketSettingsResult | null>(null);
+  const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
-  const [pending, setPending] = useState<PendingAction>(null);
+  const [pending, setPending] = useState<
+    BucketSettingsSection | "reload" | null
+  >(null);
+  const [tab, setTab] = useState<BucketSettingsSection>("versioning");
+  const [recovery, setRecovery] = useState<Recovery>({});
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [policy, setPolicy] = useState("");
@@ -180,158 +229,208 @@ export function BucketSettingsDialog({
   const [corsRules, setCorsRules] = useState<EditableCorsRule[]>([]);
   const [versioning, setVersioning] =
     useState<BucketVersioningState>("Unversioned");
-  const [removePolicyOpen, setRemovePolicyOpen] = useState(false);
-  const [removeCorsOpen, setRemoveCorsOpen] = useState(false);
-  const [removeLifecycleOpen, setRemoveLifecycleOpen] = useState(false);
+  const [removal, setRemoval] = useState<RemovalSection | null>(null);
+  const inFlight = useRef(false);
+  const loadGeneration = useRef(0);
+  const tabRef = useRef<HTMLButtonElement>(null);
+  const reloadRef = useRef<HTMLButtonElement>(null);
+  const actionFocus = useRef<HTMLButtonElement | null>(null);
+  const {
+    triggerRef: removeTriggerRef,
+    onCloseAutoFocus: onRemoveCloseAutoFocus,
+  } = useDialogFocusReturn(() => reloadRef.current ?? tabRef.current);
+  const busy = pending !== null;
 
   const applySettings = (
-    result: Extract<BucketSettingsResult, { ok: true }>,
+    result: SettingsSnapshot,
+    section?: BucketSettingsSection,
   ) => {
     setSettings(result);
-    setPolicy(
-      result.policy.status === "loaded"
-        ? result.policy.value
-        : policyTemplate(result.bucketArn),
-    );
-    setLifecycle(
-      result.lifecycle.status === "loaded"
-        ? result.lifecycle.value
-        : lifecycleTemplate(),
-    );
-    setCorsRules(
-      result.cors.status === "loaded" && result.cors.value.length > 0
-        ? result.cors.value.map(editableCorsRule)
-        : [newCorsRule(0)],
-    );
-    setVersioning(
-      result.versioning.status === "loaded"
-        ? result.versioning.value
-        : "Unversioned",
-    );
+    // A readback of one section must not replace drafts in the other tabs.
+    if (!section || section === "policy")
+      setPolicy(
+        result.policy.status === "loaded"
+          ? result.policy.value
+          : policyTemplate(result.bucketArn),
+      );
+    if (!section || section === "lifecycle")
+      setLifecycle(
+        result.lifecycle.status === "loaded"
+          ? result.lifecycle.value
+          : lifecycleTemplate(),
+      );
+    if (!section || section === "cors")
+      setCorsRules(
+        result.cors.status === "loaded" && result.cors.value.length > 0
+          ? result.cors.value.map(editableCorsRule)
+          : [newCorsRule(0)],
+      );
+    if (!section || section === "versioning")
+      setVersioning(
+        result.versioning.status === "loaded"
+          ? result.versioning.value
+          : "Unversioned",
+      );
   };
 
   const loadSettings = async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     setError(null);
-    const result = await getBucketSettings(scope, bucket);
+    const result = await getBucketSettings(scope, bucket).catch(
+      () => undefined,
+    );
+    if (generation !== loadGeneration.current) return;
     setLoading(false);
+    if (!result) {
+      setError("Could not load bucket settings. Try again.");
+      return;
+    }
     if (!result.ok) {
       if (result.needsAuth) {
         startObjectStorageCredentialRefresh();
         return;
       }
-      setSettings(result);
       setError(result.error);
       return;
     }
     applySettings(result);
+    setRecovery((current) => {
+      const next = { ...current };
+      for (const section of Object.keys(
+        sectionLabels,
+      ) as BucketSettingsSection[]) {
+        if (isReadable(result[section])) delete next[section];
+      }
+      return next;
+    });
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (pending) return;
+    if (inFlight.current) return;
     setOpen(nextOpen);
     if (nextOpen) {
+      setTab("versioning");
+      setSettings(null);
       setMessage(null);
       setError(null);
       void loadSettings();
+    } else {
+      loadGeneration.current++;
     }
   };
 
-  const applyMutationResult = async <T,>(
-    result: MutationResult<T>,
-    action: Exclude<PendingAction, null>,
-  ) => {
-    setPending(null);
-    if (!result.ok) {
-      if (result.error.code === "authentication-required") {
-        startObjectStorageCredentialRefresh();
-        return false;
-      }
-      setError(result.error.message);
+  const refreshSection = async (section: BucketSettingsSection) => {
+    const result = await getBucketSetting(scope, bucket, section).catch(
+      () => undefined,
+    );
+    if (!result) {
+      setError(`Could not reload the ${sectionLabels[section]}. Try again.`);
       return false;
     }
-    setMessage(result.message);
-    setError(null);
-    setPending(action);
-    await loadSettings();
-    setPending(null);
+    if (!result.ok) {
+      if (result.needsAuth) {
+        startObjectStorageCredentialRefresh();
+      } else {
+        setError(result.error);
+      }
+      return false;
+    }
+    if (!isReadable(result.setting)) {
+      setError(
+        "message" in result.setting
+          ? result.setting.message
+          : "The current setting could not be verified.",
+      );
+      return false;
+    }
+    if (settings)
+      applySettings({ ...settings, [section]: result.setting }, section);
     return true;
   };
 
-  const savePolicy = async () => {
-    setPending("policy");
+  const runMutation = async (
+    section: BucketSettingsSection,
+    mutate: () => Promise<MutationResult<unknown>>,
+    trigger?: HTMLButtonElement,
+  ) => {
+    if (inFlight.current || recovery[section]) return;
+    inFlight.current = true;
+    if (trigger) actionFocus.current = trigger;
+    setPending(section);
     setMessage(null);
     setError(null);
-    await applyMutationResult(
-      await saveBucketPolicy(scope, bucket, policy),
-      "policy",
-    );
+    try {
+      const result = await mutate().catch(() => undefined);
+      if (!result || (!result.ok && couldBeUnconfirmedWrite(result.error))) {
+        setRecovery((current) => ({ ...current, [section]: "unconfirmed" }));
+        setRemoval(null);
+        return;
+      }
+      if (!result.ok) {
+        if (result.error.code === "authentication-required")
+          startObjectStorageCredentialRefresh();
+        else setError(result.error.message);
+        return;
+      }
+      setMessage(result.message);
+      if (!(await refreshSection(section))) {
+        setRecovery((current) => ({ ...current, [section]: "stale" }));
+      }
+      setRemoval(null);
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
   };
 
-  const removePolicy = async () => {
-    setPending("policy");
+  const reloadSection = async (
+    section: BucketSettingsSection,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    actionFocus.current = trigger;
+    setPending("reload");
+    setError(null);
+    try {
+      if (await refreshSection(section)) {
+        setRecovery((current) => ({ ...current, [section]: undefined }));
+        setMessage(`Current ${sectionLabels[section]} loaded.`);
+      }
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
+  };
+
+  useEffect(() => {
+    if (pending || !actionFocus.current) return;
+    const previous = actionFocus.current;
+    actionFocus.current = null;
+    if (document.activeElement !== document.body) return;
+    for (const target of [previous, reloadRef.current, tabRef.current]) {
+      if (target?.isConnected && !target.matches(":disabled")) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) break;
+      }
+    }
+  }, [pending]);
+
+  const openRemoval = (section: RemovalSection, trigger: HTMLButtonElement) => {
+    removeTriggerRef.current = trigger;
     setMessage(null);
     setError(null);
-    const succeeded = await applyMutationResult(
-      await removeBucketPolicy(scope, bucket),
-      "policy",
-    );
-    if (succeeded) setRemovePolicyOpen(false);
+    setRemoval(section);
   };
-
-  const saveCors = async () => {
-    setPending("cors");
-    setMessage(null);
-    setError(null);
-    await applyMutationResult(
-      await saveBucketCors(scope, bucket, corsRules.map(corsRuleValue)),
-      "cors",
-    );
+  const removeActions = {
+    policy: removeBucketPolicy,
+    cors: removeBucketCors,
+    lifecycle: removeBucketLifecycle,
   };
+  const confirmation = removal ? removalDetails[removal] : null;
 
-  const removeCors = async () => {
-    setPending("cors");
-    setMessage(null);
-    setError(null);
-    const succeeded = await applyMutationResult(
-      await removeBucketCors(scope, bucket),
-      "cors",
-    );
-    if (succeeded) setRemoveCorsOpen(false);
-  };
-
-  const saveVersioning = async (status: "Enabled" | "Suspended") => {
-    setPending("versioning");
-    setMessage(null);
-    setError(null);
-    await applyMutationResult(
-      await updateBucketVersioning(scope, bucket, status),
-      "versioning",
-    );
-  };
-
-  const saveLifecycle = async () => {
-    setPending("lifecycle");
-    setMessage(null);
-    setError(null);
-    await applyMutationResult(
-      await saveBucketLifecycle(scope, bucket, lifecycle),
-      "lifecycle",
-    );
-  };
-
-  const removeLifecycle = async () => {
-    setPending("lifecycle");
-    setMessage(null);
-    setError(null);
-    const succeeded = await applyMutationResult(
-      await removeBucketLifecycle(scope, bucket),
-      "lifecycle",
-    );
-    if (succeeded) setRemoveLifecycleOpen(false);
-  };
-
-  const loadedSettings = settings?.ok ? settings : null;
+  const loadedSettings = settings;
   const policyEditable =
     loadedSettings?.policy.status === "loaded" ||
     loadedSettings?.policy.status === "not-configured";
@@ -347,18 +446,17 @@ export function BucketSettingsDialog({
 
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => handleOpenChange(true)}
-      >
-        <Settings2 className="size-4" />
-        Bucket settings
-      </Button>
-
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-4xl">
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline" size="sm">
+            <Settings2 className="size-4" />
+            Bucket settings
+          </Button>
+        </DialogTrigger>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-4xl"
+          showCloseButton={!busy}
+        >
           <DialogHeader>
             <DialogTitle>Bucket settings</DialogTitle>
             <DialogDescription className="font-mono break-all">
@@ -373,22 +471,74 @@ export function BucketSettingsDialog({
             </div>
           ) : null}
 
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {error && !removal ? <MutationAlert>{error}</MutationAlert> : null}
           {message ? (
             <MutationAlert variant="success">{message}</MutationAlert>
           ) : null}
+          {loadedSettings && recovery[tab] ? (
+            <MutationAlert variant="warning">
+              <p>
+                {recovery[tab] === "unconfirmed"
+                  ? "Object Storage did not confirm the change."
+                  : "The latest setting could not be loaded."}{" "}
+                Reload the current setting before making another change.
+              </p>
+              <Button
+                ref={reloadRef}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                disabled={busy && pending !== "reload"}
+                loading={pending === "reload"}
+                onClick={(event) =>
+                  void reloadSection(tab, event.currentTarget)
+                }
+              >
+                <RefreshCw /> Reload current setting
+              </Button>
+            </MutationAlert>
+          ) : null}
+          {!loadedSettings && !loading && error ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadSettings()}
+            >
+              <RefreshCw /> Retry loading settings
+            </Button>
+          ) : null}
 
           {loadedSettings ? (
-            <Tabs defaultValue="properties" className="min-h-0">
-              <TabsList className="w-full justify-start">
-                <TabsTrigger value="properties">Properties</TabsTrigger>
-                <TabsTrigger value="policy">Policy</TabsTrigger>
-                <TabsTrigger value="cors">CORS</TabsTrigger>
-                <TabsTrigger value="lifecycle">Lifecycle</TabsTrigger>
+            <Tabs
+              value={tab}
+              onValueChange={(value) => setTab(value as BucketSettingsSection)}
+              className="min-w-0"
+            >
+              <TabsList className="grid h-auto w-full grid-cols-4">
+                {(
+                  [
+                    ["versioning", "Properties"],
+                    ["policy", "Policy"],
+                    ["cors", "CORS"],
+                    ["lifecycle", "Lifecycle"],
+                  ] as const
+                ).map(([value, name]) => (
+                  <TabsTrigger
+                    key={value}
+                    ref={value === tab ? tabRef : undefined}
+                    value={value}
+                    disabled={busy}
+                    className="px-1 text-xs sm:text-sm"
+                  >
+                    {name}
+                  </TabsTrigger>
+                ))}
               </TabsList>
 
-              <div className="max-h-[60vh] overflow-y-auto pr-1">
-                <TabsContent value="properties" className="space-y-4 pt-3">
+              <div className="min-w-0">
+                <TabsContent value="versioning" className="space-y-4 pt-3">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-1 border-b pb-3">
                       <div className="text-xs font-medium text-muted-foreground">
@@ -433,8 +583,24 @@ export function BucketSettingsDialog({
                           variant={
                             versioning === "Enabled" ? "default" : "outline"
                           }
-                          disabled={pending === "versioning"}
-                          onClick={() => void saveVersioning("Enabled")}
+                          disabled={
+                            busy ||
+                            !!recovery.versioning ||
+                            versioning === "Enabled"
+                          }
+                          aria-pressed={versioning === "Enabled"}
+                          onClick={(event) =>
+                            void runMutation(
+                              "versioning",
+                              () =>
+                                updateBucketVersioning(
+                                  scope,
+                                  bucket,
+                                  "Enabled",
+                                ),
+                              event.currentTarget,
+                            )
+                          }
                         >
                           {versioning === "Enabled" ? (
                             <Check className="size-4" />
@@ -447,8 +613,24 @@ export function BucketSettingsDialog({
                           variant={
                             versioning === "Suspended" ? "default" : "outline"
                           }
-                          disabled={pending === "versioning"}
-                          onClick={() => void saveVersioning("Suspended")}
+                          disabled={
+                            busy ||
+                            !!recovery.versioning ||
+                            versioning === "Suspended"
+                          }
+                          aria-pressed={versioning === "Suspended"}
+                          onClick={(event) =>
+                            void runMutation(
+                              "versioning",
+                              () =>
+                                updateBucketVersioning(
+                                  scope,
+                                  bucket,
+                                  "Suspended",
+                                ),
+                              event.currentTarget,
+                            )
+                          }
                         >
                           {versioning === "Suspended" ? (
                             <Check className="size-4" />
@@ -478,6 +660,7 @@ export function BucketSettingsDialog({
                         label="Bucket policy JSON"
                         value={policy}
                         onChange={setPolicy}
+                        readOnly={busy || !!recovery.policy}
                         errors={
                           policyValidation.ok ? [] : policyValidation.errors
                         }
@@ -488,10 +671,13 @@ export function BucketSettingsDialog({
                           variant="destructive"
                           size="sm"
                           disabled={
-                            pending === "policy" ||
+                            busy ||
+                            !!recovery.policy ||
                             loadedSettings.policy.status === "not-configured"
                           }
-                          onClick={() => setRemovePolicyOpen(true)}
+                          onClick={(event) =>
+                            openRemoval("policy", event.currentTarget)
+                          }
                         >
                           <Trash2 className="size-4" />
                           Remove policy
@@ -500,10 +686,16 @@ export function BucketSettingsDialog({
                           type="button"
                           size="sm"
                           disabled={
-                            pending === "policy" || !policyValidation.ok
+                            busy || !!recovery.policy || !policyValidation.ok
                           }
-                          onClick={() => void savePolicy()}
-                          loading={pending === "policy"}
+                          onClick={(event) =>
+                            void runMutation(
+                              "policy",
+                              () => saveBucketPolicy(scope, bucket, policy),
+                              event.currentTarget,
+                            )
+                          }
+                          loading={pending === "policy" && !removal}
                         >
                           Save policy
                         </Button>
@@ -519,7 +711,10 @@ export function BucketSettingsDialog({
 
                 <TabsContent value="cors" className="space-y-3 pt-3">
                   {corsEditable ? (
-                    <>
+                    <fieldset
+                      disabled={busy || !!recovery.cors}
+                      className="min-w-0 space-y-3"
+                    >
                       {loadedSettings.cors.status === "not-configured" ? (
                         <MutationAlert variant="warning">
                           No CORS configuration is active for this bucket.
@@ -735,10 +930,11 @@ export function BucketSettingsDialog({
                             variant="destructive"
                             size="sm"
                             disabled={
-                              pending === "cors" ||
                               loadedSettings.cors.status === "not-configured"
                             }
-                            onClick={() => setRemoveCorsOpen(true)}
+                            onClick={(event) =>
+                              openRemoval("cors", event.currentTarget)
+                            }
                           >
                             <Trash2 className="size-4" />
                             Remove CORS
@@ -747,13 +943,24 @@ export function BucketSettingsDialog({
                         <Button
                           type="button"
                           size="sm"
-                          onClick={() => void saveCors()}
-                          loading={pending === "cors"}
+                          onClick={(event) =>
+                            void runMutation(
+                              "cors",
+                              () =>
+                                saveBucketCors(
+                                  scope,
+                                  bucket,
+                                  corsRules.map(corsRuleValue),
+                                ),
+                              event.currentTarget,
+                            )
+                          }
+                          loading={pending === "cors" && !removal}
                         >
                           Save CORS
                         </Button>
                       </div>
-                    </>
+                    </fieldset>
                   ) : (
                     settingMessage({
                       label: "CORS",
@@ -781,6 +988,7 @@ export function BucketSettingsDialog({
                         label="Bucket lifecycle configuration JSON"
                         value={lifecycle}
                         onChange={setLifecycle}
+                        readOnly={busy || !!recovery.lifecycle}
                         errors={
                           lifecycleValidation.ok
                             ? []
@@ -793,10 +1001,13 @@ export function BucketSettingsDialog({
                           variant="destructive"
                           size="sm"
                           disabled={
-                            pending === "lifecycle" ||
+                            busy ||
+                            !!recovery.lifecycle ||
                             loadedSettings.lifecycle.status === "not-configured"
                           }
-                          onClick={() => setRemoveLifecycleOpen(true)}
+                          onClick={(event) =>
+                            openRemoval("lifecycle", event.currentTarget)
+                          }
                         >
                           <Trash2 className="size-4" />
                           Remove lifecycle
@@ -805,10 +1016,19 @@ export function BucketSettingsDialog({
                           type="button"
                           size="sm"
                           disabled={
-                            pending === "lifecycle" || !lifecycleValidation.ok
+                            busy ||
+                            !!recovery.lifecycle ||
+                            !lifecycleValidation.ok
                           }
-                          onClick={() => void saveLifecycle()}
-                          loading={pending === "lifecycle"}
+                          onClick={(event) =>
+                            void runMutation(
+                              "lifecycle",
+                              () =>
+                                saveBucketLifecycle(scope, bucket, lifecycle),
+                              event.currentTarget,
+                            )
+                          }
+                          loading={pending === "lifecycle" && !removal}
                         >
                           Save lifecycle
                         </Button>
@@ -829,8 +1049,8 @@ export function BucketSettingsDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={pending !== null}
-              onClick={() => setOpen(false)}
+              disabled={busy}
+              onClick={() => handleOpenChange(false)}
             >
               Close
             </Button>
@@ -838,44 +1058,28 @@ export function BucketSettingsDialog({
         </DialogContent>
       </Dialog>
 
-      <MutationConfirmationDialog
-        open={removePolicyOpen}
-        onOpenChange={setRemovePolicyOpen}
-        onConfirm={removePolicy}
-        pending={pending === "policy"}
-        title="Remove bucket policy?"
-        description="Requests will fall back to IAM permissions and any remaining bucket ACLs."
-        confirmLabel="Remove policy"
-        pendingLabel="Removing policy"
-        error={error}
-        variant="destructive"
-      />
-
-      <MutationConfirmationDialog
-        open={removeCorsOpen}
-        onOpenChange={setRemoveCorsOpen}
-        onConfirm={removeCors}
-        pending={pending === "cors"}
-        title="Remove CORS configuration?"
-        description="Browser requests from other origins will no longer be authorized by this bucket configuration."
-        confirmLabel="Remove CORS"
-        pendingLabel="Removing CORS"
-        error={error}
-        variant="destructive"
-      />
-
-      <MutationConfirmationDialog
-        open={removeLifecycleOpen}
-        onOpenChange={setRemoveLifecycleOpen}
-        onConfirm={removeLifecycle}
-        pending={pending === "lifecycle"}
-        title="Remove lifecycle configuration?"
-        description="Automatic expiration, transition, and incomplete-upload cleanup rules will stop running for this bucket."
-        confirmLabel="Remove lifecycle"
-        pendingLabel="Removing lifecycle"
-        error={error}
-        variant="destructive"
-      />
+      {removal && confirmation ? (
+        <MutationConfirmationDialog
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !inFlight.current) {
+              setRemoval(null);
+              setError(null);
+            }
+          }}
+          onCloseAutoFocus={onRemoveCloseAutoFocus}
+          onConfirm={() =>
+            runMutation(removal, () => removeActions[removal](scope, bucket))
+          }
+          pending={busy}
+          title={confirmation.title}
+          description={confirmation.description}
+          confirmLabel={confirmation.label}
+          pendingLabel={confirmation.pending}
+          error={error}
+          variant="destructive"
+        />
+      ) : null}
     </>
   );
 }

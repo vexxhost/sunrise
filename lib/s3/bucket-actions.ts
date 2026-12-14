@@ -60,19 +60,23 @@ export type BucketSetting<T> =
   | { status: 'permission-denied'; message: string }
   | { status: 'error'; message: string; requestId?: string };
 
-export type BucketSettingsResult =
-  | {
-      ok: true;
-      bucket: string;
-      bucketArn: string;
-      location: BucketSetting<string | null>;
-      versioning: BucketSetting<BucketVersioningState>;
-      policy: BucketSetting<string>;
-      cors: BucketSetting<BucketCorsRule[]>;
-      lifecycle: BucketSetting<string>;
-    }
+type BucketSettingsReadError =
   | { ok: false; needsAuth: true }
   | { ok: false; needsAuth: false; error: string };
+
+type BucketSettingsSnapshot = {
+  location: BucketSetting<string | null>;
+  versioning: BucketSetting<BucketVersioningState>;
+  policy: BucketSetting<string>;
+  cors: BucketSetting<BucketCorsRule[]>;
+  lifecycle: BucketSetting<string>;
+};
+
+export type BucketSettingsResult =
+  | ({ ok: true; bucket: string; bucketArn: string } & BucketSettingsSnapshot)
+  | BucketSettingsReadError;
+
+export type BucketSettingsSection = Exclude<keyof BucketSettingsSnapshot, 'location'>;
 
 type PreparedMutation =
   | { ok: true; client: S3Client; scope: MutationScope }
@@ -166,10 +170,10 @@ function toCorsRules(
   }));
 }
 
-export async function getBucketSettings(
+async function prepareSettingsRead(
   expectedScope: MutationScope,
   bucket: string,
-): Promise<BucketSettingsResult> {
+): Promise<{ ok: true; client: S3Client; bucket: string } | BucketSettingsReadError> {
   const guarded = await guardMutationContext(expectedScope, {
     requireProjectToken: false,
   });
@@ -188,9 +192,9 @@ export async function getBucketSettings(
     return { ok: false, needsAuth: false, error: 'Missing bucket name.' };
   }
 
-  let client: S3Client;
   try {
-    client = await getS3Client({ allowCredentialRefresh: true });
+    const client = await getS3Client({ allowCredentialRefresh: true });
+    return { ok: true, client, bucket: normalizedBucket };
   } catch (error) {
     if (error instanceof S3AuthRequiredError) {
       return { ok: false, needsAuth: true };
@@ -201,51 +205,59 @@ export async function getBucketSettings(
       error: 'Object Storage could not be reached. Try again shortly.',
     };
   }
+}
 
-  const [location, versioning, policy, cors, lifecycle] = await Promise.all([
+const bucketSettingReaders: {
+  [K in keyof BucketSettingsSnapshot]: (client: S3Client, bucket: string) => Promise<BucketSettingsSnapshot[K]>;
+} = {
+  location: (client, bucket) =>
     loadSetting(
       async () => {
         const result = await client.send(
-          new GetBucketLocationCommand({ Bucket: normalizedBucket }),
+          new GetBucketLocationCommand({ Bucket: bucket }),
         );
         return result.LocationConstraint ?? null;
       },
       'bucket location',
     ),
+  versioning: (client, bucket) =>
     loadSetting(
       async () => {
         const result = await client.send(
-          new GetBucketVersioningCommand({ Bucket: normalizedBucket }),
+          new GetBucketVersioningCommand({ Bucket: bucket }),
         );
         return (result.Status ?? 'Unversioned') as BucketVersioningState;
       },
       'bucket versioning',
     ),
+  policy: (client, bucket) =>
     loadSetting(
       async () => {
         const result = await client.send(
-          new GetBucketPolicyCommand({ Bucket: normalizedBucket }),
+          new GetBucketPolicyCommand({ Bucket: bucket }),
         );
         return prettyPolicy(result.Policy ?? '{}');
       },
       'the bucket policy',
       ['NoSuchBucketPolicy'],
     ),
+  cors: (client, bucket) =>
     loadSetting(
       async () => {
         const result = await client.send(
-          new GetBucketCorsCommand({ Bucket: normalizedBucket }),
+          new GetBucketCorsCommand({ Bucket: bucket }),
         );
         return toCorsRules(result.CORSRules);
       },
       'the CORS configuration',
       ['NoSuchCORSConfiguration', 'NoSuchCORSConfig'],
     ),
+  lifecycle: (client, bucket) =>
     loadSetting(
       async () => {
         const result = await client.send(
           new GetBucketLifecycleConfigurationCommand({
-            Bucket: normalizedBucket,
+            Bucket: bucket,
           }),
         );
         return JSON.stringify(
@@ -265,18 +277,48 @@ export async function getBucketSettings(
       'the lifecycle configuration',
       ['NoSuchLifecycleConfiguration'],
     ),
-  ]);
+};
 
-  return {
-    ok: true,
-    bucket: normalizedBucket,
-    bucketArn: bucketArn(normalizedBucket),
-    location,
-    versioning,
-    policy,
-    cors,
-    lifecycle,
-  };
+export async function getBucketSettings(
+  expectedScope: MutationScope,
+  name: string,
+): Promise<BucketSettingsResult> {
+  const prepared = await prepareSettingsRead(expectedScope, name);
+  if (!prepared.ok) return prepared;
+  const { client, bucket } = prepared;
+  try {
+    const [location, versioning, policy, cors, lifecycle] = await Promise.all([
+      bucketSettingReaders.location(client, bucket),
+      bucketSettingReaders.versioning(client, bucket),
+      bucketSettingReaders.policy(client, bucket),
+      bucketSettingReaders.cors(client, bucket),
+      bucketSettingReaders.lifecycle(client, bucket),
+    ]);
+    return {
+      ok: true, bucket, bucketArn: bucketArn(bucket),
+      location, versioning, policy, cors, lifecycle,
+    };
+  } finally {
+    client.destroy();
+  }
+}
+
+export async function getBucketSetting<K extends BucketSettingsSection>(
+  expectedScope: MutationScope,
+  name: string,
+  section: K,
+): Promise<{ ok: true; setting: BucketSettingsSnapshot[K] } | BucketSettingsReadError> {
+  if (section !== 'versioning' && section !== 'policy' && section !== 'cors' && section !== 'lifecycle') {
+    return { ok: false, needsAuth: false, error: 'Invalid bucket setting.' };
+  }
+  const prepared = await prepareSettingsRead(expectedScope, name);
+  if (!prepared.ok) return prepared;
+  try {
+    const setting = await bucketSettingReaders[section](prepared.client, prepared.bucket);
+    return { ok: true, setting };
+  } finally {
+    prepared.client.destroy();
+  }
 }
 
 async function prepareMutation(
@@ -290,7 +332,8 @@ async function prepareMutation(
   try {
     return {
       ok: true,
-      client: await getS3Client({ allowCredentialRefresh: true }),
+      // An uncertain response needs readback, not a second write from the SDK.
+      client: await getS3Client({ allowCredentialRefresh: true, maxAttempts: 1 }),
       scope: guarded.context.scope,
     };
   } catch (error) {
@@ -305,6 +348,7 @@ async function prepareMutation(
             code: 'network-error',
             message: 'Object Storage could not be reached. Try again shortly.',
             retryable: true,
+            requestAttempted: false,
           };
     return {
       ok: false,
@@ -339,7 +383,7 @@ function s3MutationError(
     };
   }
 
-  if (status) {
+  if (status && status !== 408) {
     return mutationErrorForStatus(status, actionLabel, requestId);
   }
 

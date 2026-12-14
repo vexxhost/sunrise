@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
   guardMutationContext: vi.fn(),
   revalidatePath: vi.fn(),
+  destroy: vi.fn(),
   removeSavedResourcePreferences: vi.fn(),
   send: vi.fn(),
 }));
@@ -35,6 +36,7 @@ vi.mock('@/lib/resource-preference-store', () => ({
 import {
   createBucket,
   deleteBucket,
+  getBucketSetting,
   getBucketSettings,
   saveBucketCors,
   saveBucketLifecycle,
@@ -55,7 +57,7 @@ describe('S3 bucket lifecycle actions', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    mocks.getS3Client.mockResolvedValue({ send: mocks.send });
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
     mocks.guardMutationContext.mockResolvedValue({
       ok: true,
       context: { scope },
@@ -76,6 +78,10 @@ describe('S3 bucket lifecycle actions', () => {
       scope,
     });
     expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.getS3Client).toHaveBeenCalledWith({
+      allowCredentialRefresh: true,
+      maxAttempts: 1,
+    });
     expect(mocks.send.mock.calls[0][0]).toBeInstanceOf(CreateBucketCommand);
     expect(mocks.send.mock.calls[0][0].input).toEqual({
       Bucket: 'project-artifacts',
@@ -110,6 +116,46 @@ describe('S3 bucket lifecycle actions', () => {
     });
     expect(mocks.getS3Client).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a client preparation failure from an uncertain attempted write', async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new Error('Endpoint unavailable'));
+    mocks.send.mockRejectedValueOnce(s3Error('RequestTimeout', 408));
+    await expect(createBucket(scope, 'project-artifacts')).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'network-error', requestAttempted: false },
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    const timeout = await createBucket(scope, 'project-artifacts');
+    expect(timeout).toMatchObject({ ok: false, error: { code: 'network-error' } });
+    if (!timeout.ok) expect(timeout.error.requestAttempted).toBeUndefined();
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it('reloads only the requested setting and keeps read retries unchanged', async () => {
+    mocks.send.mockResolvedValueOnce({ Status: 'Enabled' });
+    await expect(getBucketSetting(scope, 'project-artifacts', 'versioning')).resolves.toEqual({
+      ok: true,
+      setting: { status: 'loaded', value: 'Enabled' },
+    });
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.any(GetBucketVersioningCommand));
+    expect(mocks.getS3Client).toHaveBeenCalledExactlyOnceWith({ allowCredentialRefresh: true });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes an absent setting from one the role cannot read', async () => {
+    mocks.send.mockRejectedValueOnce(s3Error('NoSuchBucketPolicy', 404));
+    mocks.send.mockRejectedValueOnce(s3Error('AccessDenied', 403));
+    await expect(getBucketSetting(scope, 'project-artifacts', 'policy')).resolves.toEqual({
+      ok: true,
+      setting: { status: 'not-configured' },
+    });
+    await expect(getBucketSetting(scope, 'project-artifacts', 'policy')).resolves.toMatchObject({
+      ok: true,
+      setting: { status: 'permission-denied' },
+    });
+    expect(mocks.send.mock.calls.every(([command]) => command instanceof GetBucketPolicyCommand)).toBe(true);
   });
 
   it('explains that object versions must be removed from a non-empty bucket', async () => {

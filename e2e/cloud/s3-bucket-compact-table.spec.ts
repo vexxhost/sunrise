@@ -47,6 +47,27 @@ async function expectCompactFit(table: Locator) {
     .toBe(0);
 }
 
+test("bucket creation can be canceled by keyboard from the list and a deep link", async ({
+  page,
+}) => {
+  await openBuckets(page);
+  await page.setViewportSize({ width: 320, height: 900 });
+  const launch = page.getByRole("button", { name: "Create bucket", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Create bucket", exact: true });
+  await launch.press("Enter");
+  await expect(dialog.getByRole("textbox", { name: "Bucket name" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(launch).toBeFocused();
+
+  await page.goto("/object-storage/buckets?create=bucket");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/object-storage\/buckets$/);
+  await expect(dialog).toBeHidden();
+  await expect(launch).toBeFocused();
+});
+
 test("compact Buckets preserves sorting, filters, navigation, and access to delete confirmation", async ({
   page,
 }) => {
@@ -134,4 +155,12 @@ test("compact Buckets preserves sorting, filters, navigation, and access to dele
       ),
     )
     .toBe(true);
+
+  const settings = page.getByRole("button", { name: "Bucket settings", exact: true });
+  await settings.press("Enter");
+  const settingsDialog = page.getByRole("dialog", { name: "Bucket settings" });
+  await expect(settingsDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settingsDialog).toBeHidden();
+  await expect(settings).toBeFocused();
 });

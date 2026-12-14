@@ -30,7 +30,7 @@ export type MutationError = {
   status?: number;
 };
 
-export function couldBeUnconfirmedOpenStackWrite(error: MutationError) {
+export function couldBeUnconfirmedWrite(error: MutationError) {
   return (
     error.requestAttempted !== false &&
     (error.code === "network-error" ||
@@ -38,6 +38,8 @@ export function couldBeUnconfirmedOpenStackWrite(error: MutationError) {
       error.code === "service-error")
   );
 }
+
+export const couldBeUnconfirmedOpenStackWrite = couldBeUnconfirmedWrite;
 
 export type MutationIssue = {
   message: string;

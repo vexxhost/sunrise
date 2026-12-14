@@ -579,6 +579,7 @@ export function ObjectsClient({
         </div>
 
         <BucketSettingsDialog
+          key={JSON.stringify([activeProjectId, activeRegionId, bucket])}
           bucket={bucket}
           scope={{ projectId: activeProjectId, regionId: activeRegionId }}
         />
