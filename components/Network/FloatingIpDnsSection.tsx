@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { z } from "zod";
@@ -96,27 +96,36 @@ export function FloatingIpDnsSection({
   lookup: ReturnType<typeof useFloatingIpDns>["query"];
 }) {
   const queryClient = useQueryClient();
+  const sectionHeading = useRef<HTMLHeadingElement>(null);
   const heading = instance ? `DNS records for ${address}` : "DNS records";
   const normalizedAllocationName = allocationRecordName?.toLowerCase();
-  function onChanged(zoneId: string) {
-    void queryClient.invalidateQueries({
-      queryKey: [scope.regionId, scope.projectId, "floating-ip-dns"],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: [
-        scope.regionId,
-        scope.projectId,
-        "designate",
-        "zones",
-        zoneId,
-        "recordsets",
-      ],
-    });
+  async function onChanged(zoneId: string) {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: [scope.regionId, scope.projectId, "floating-ip-dns"],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: [
+          scope.regionId,
+          scope.projectId,
+          "designate",
+          "zones",
+          zoneId,
+          "recordsets",
+        ],
+      }),
+    ]);
   }
   return (
     <section className="space-y-3" aria-label={heading}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{heading}</h3>
+        <h3
+          ref={sectionHeading}
+          tabIndex={-1}
+          className="text-sm font-semibold"
+        >
+          {heading}
+        </h3>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -194,6 +203,7 @@ export function FloatingIpDnsSection({
                           : undefined
                       }
                       onChanged={() => onChanged(recordset.zone_id)}
+                      getFocusFallback={() => sectionHeading.current}
                     />
                   ) : (
                     <span className="text-muted-foreground">

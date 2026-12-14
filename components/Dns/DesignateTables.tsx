@@ -15,6 +15,7 @@ import {
   type ReactNode,
   useCallback,
   useMemo,
+  useRef,
   useState,
   useTransition,
 } from "react";
@@ -455,6 +456,8 @@ export function DesignateRecordsetsTable({
   shared?: boolean;
 }) {
   const { id: zoneId } = initialZone;
+  const recordsetsHeading = useRef<HTMLHeadingElement>(null);
+  const getFocusFallback = useCallback(() => recordsetsHeading.current, []);
   const query = useQuery({
     queryKey: [
       regionId,
@@ -531,7 +534,8 @@ export function DesignateRecordsetsTable({
                     zoneReady={zoneReady}
                     recordset={row.original}
                     mutate={shared ? mutateShared : undefined}
-                    onChanged={() => void refetch()}
+                    onChanged={refetch}
+                    getFocusFallback={getFocusFallback}
                   />
                 ) : (
                   <DesignateRecordsetReadOnly
@@ -544,6 +548,7 @@ export function DesignateRecordsetsTable({
           ]
         : recordsetColumns,
     [
+      getFocusFallback,
       mutateShared,
       primary,
       projectId,
@@ -558,7 +563,12 @@ export function DesignateRecordsetsTable({
   const table = (
     <section className="space-y-3" aria-labelledby="zone-recordsets">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="zone-recordsets" className="scroll-mt-28 text-sm font-semibold">
+        <h2
+          ref={recordsetsHeading}
+          id="zone-recordsets"
+          tabIndex={-1}
+          className="scroll-mt-28 text-sm font-semibold"
+        >
           Recordsets
         </h2>
         {focusId ? (
@@ -583,7 +593,8 @@ export function DesignateRecordsetsTable({
               zoneReady={zoneReady}
               allowDelegation={!shared}
               mutate={shared ? mutateShared : undefined}
-              onChanged={() => void refetch()}
+              onChanged={refetch}
+              getFocusFallback={getFocusFallback}
             />
           )
         )}
