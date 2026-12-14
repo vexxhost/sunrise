@@ -413,6 +413,7 @@ describe("OpenStack mutation executor", () => {
         message:
           "Cloud service discovery is temporarily unavailable. Try again shortly.",
         retryable: true,
+        requestAttempted: false,
       },
     });
     expect(fetchMock).not.toHaveBeenCalled();

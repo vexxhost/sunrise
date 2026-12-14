@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { couldBeUnconfirmedNovaWrite } from "./nova-mutation-outcome";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -340,9 +341,7 @@ export async function createInstanceSnapshotAction(
   if (
     !result.ok &&
     ((bootVolumeId && result.error.status !== undefined) ||
-      ["network-error", "invalid-response", "service-error"].includes(
-        result.error.code,
-      ))
+      couldBeUnconfirmedNovaWrite(result.error))
   ) {
     // Nova can fail after Cinder has accepted a snapshot but before Glance creates the image.
     return mutationFailure(

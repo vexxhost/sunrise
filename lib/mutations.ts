@@ -24,6 +24,8 @@ export type MutationError = {
   code: MutationErrorCode;
   message: string;
   retryable: boolean;
+  // False when execution stopped before attempting the write.
+  requestAttempted?: false;
   requestId?: string;
   status?: number;
 };

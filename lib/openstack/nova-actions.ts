@@ -43,6 +43,10 @@ import {
 } from "./nova-image-source";
 import { readNovaRebuildTarget } from "./nova-rebuild-target";
 import {
+  couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaRebuildMessage,
+} from "./nova-mutation-outcome";
+import {
   interfaceFixedIpSchema,
   interfaceNetworkSchema,
   isInstanceAttachmentNetwork,
@@ -1198,7 +1202,7 @@ export async function rebuildServerAction(
     );
   }
 
-  return executeOpenStackMutation({
+  const result = await executeOpenStackMutation({
     actionLabel: "rebuild this instance",
     scope: target.scope,
     serviceType: SERVICE_TYPE,
@@ -1231,6 +1235,13 @@ export async function rebuildServerAction(
       return server;
     },
   });
+  if (!result.ok && couldBeUnconfirmedNovaWrite(result.error)) {
+    return mutationFailure(
+      { ...result.error, message: unconfirmedNovaRebuildMessage, retryable: false },
+      target.scope,
+    );
+  }
+  return result;
 }
 
 export async function replaceServerMetadataAction(

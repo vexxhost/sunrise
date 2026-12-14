@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Camera, RefreshCw } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -28,6 +28,7 @@ import {
   unconfirmedVolumeBackedSnapshotMessage,
 } from "@/lib/openstack/nova-instance-snapshot";
 import { NOVA_INSTANCE_IDENTITY_LIMIT } from "@/lib/openstack/nova-instance-identity";
+import { couldBeUnconfirmedNovaWrite } from "@/lib/openstack/nova-mutation-outcome";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { Server } from "@/types/openstack";
 
@@ -36,6 +37,7 @@ export function InstanceSnapshotDialog({
   projectId,
   regionId,
   open,
+  onCloseAutoFocus,
   onOpenChange,
   onRequested,
 }: {
@@ -43,6 +45,7 @@ export function InstanceSnapshotDialog({
   projectId: string;
   regionId: string;
   open: boolean;
+  onCloseAutoFocus: (event: Event) => void;
   onOpenChange: (open: boolean) => void;
   onRequested: () => void;
 }) {
@@ -58,6 +61,8 @@ export function InstanceSnapshotDialog({
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [pending, startTransition] = useTransition();
   const inFlight = useRef(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
   const scope = { projectId, regionId };
   const blocker = instanceSnapshotBlocker(server);
   const volumeBacked = server.image === "";
@@ -78,10 +83,12 @@ export function InstanceSnapshotDialog({
   const verifiedBootSnapshot =
     bootSnapshot && "id" in bootSnapshot ? bootSnapshot : undefined;
   const operation = messages.find(
-    (message) => message.kind === "instance-snapshot-create" &&
+    (message) =>
+      message.kind === "instance-snapshot-create" &&
       message.resourceId === snapshot?.imageId,
   );
-  const pollingPaused = progress === "pending" && operation?.state === "unverified";
+  const pollingPaused =
+    progress === "pending" && operation?.state === "unverified";
   const imageHref =
     snapshot && status && status.imageStatus !== "deleted"
       ? resourceDetailHref("image", snapshot.imageId)
@@ -96,13 +103,25 @@ export function InstanceSnapshotDialog({
           ? "The boot volume snapshot could not be verified."
           : undefined;
   const canSubmit = !snapshot && !blocker && !unconfirmed && parsedName.success;
+  const submitting = pending && !snapshot && !unconfirmed;
+
+  useEffect(() => {
+    if (!open || submitting) return;
+    (nameRef.current ?? titleRef.current)?.focus({ preventScroll: true });
+  }, [open, submitting, snapshot, blocker, unconfirmed]);
+
   const close = () => {
-    if (!inFlight.current) onOpenChange(false);
+    if (submitting || inFlight.current) return;
+    if (!snapshot && !unconfirmed) {
+      setName("");
+      setError(undefined);
+    }
+    onOpenChange(false);
   };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSubmit || inFlight.current) return;
+    if (pending || !canSubmit || inFlight.current) return;
     inFlight.current = true;
     setError(undefined);
     startTransition(async () => {
@@ -115,9 +134,7 @@ export function InstanceSnapshotDialog({
         if (!result.ok) {
           setUnconfirmed(
             !result.error.retryable &&
-              ["network-error", "invalid-response", "service-error"].includes(
-                result.error.code,
-              ),
+              couldBeUnconfirmedNovaWrite(result.error),
           );
           setError(result.error.message);
           return;
@@ -133,7 +150,10 @@ export function InstanceSnapshotDialog({
             instanceId: server.id,
             bootVolumeId: result.data.bootVolumeId,
             name: parsedName.data,
-            scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+            scope: {
+              regionId: result.scope.regionId,
+              projectId: result.scope.projectId,
+            },
             requestId: result.requestId,
           });
         }
@@ -154,11 +174,17 @@ export function InstanceSnapshotDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
-      <DialogContent>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!submitting}
+      >
         {snapshot ? (
           <>
             <DialogHeader>
-              <DialogTitle>Instance snapshot</DialogTitle>
+              <DialogTitle ref={titleRef} tabIndex={-1}>
+                Instance snapshot
+              </DialogTitle>
               <DialogDescription className="break-all">
                 {snapshot.name}
               </DialogDescription>
@@ -258,18 +284,25 @@ export function InstanceSnapshotDialog({
         ) : (
           <form className="space-y-4" onSubmit={submit}>
             <DialogHeader>
-              <DialogTitle>Create instance snapshot</DialogTitle>
+              <DialogTitle ref={titleRef} tabIndex={-1}>
+                {unconfirmed
+                  ? "Snapshot request unconfirmed"
+                  : "Create instance snapshot"}
+              </DialogTitle>
               <DialogDescription>
-                {blocker ??
-                  (volumeBacked
-                    ? "Create a boot volume snapshot and a private image that points to it. The image does not contain disk data."
-                    : "Create a private image from the instance's boot disk. Memory and attached volumes are not captured.")}
+                {unconfirmed
+                  ? name
+                  : (blocker ??
+                    (volumeBacked
+                      ? "Create a boot volume snapshot and a private image that points to it. The image does not contain disk data."
+                      : "Create a private image from the instance's boot disk. Memory and attached volumes are not captured."))}
               </DialogDescription>
             </DialogHeader>
             {!blocker && !unconfirmed ? (
               <div className="space-y-1.5">
                 <Label htmlFor={fieldId}>Snapshot name</Label>
                 <Input
+                  ref={nameRef}
                   id={fieldId}
                   value={name}
                   onChange={(event) => setName(event.target.value)}

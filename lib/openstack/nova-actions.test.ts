@@ -870,6 +870,58 @@ describe("Nova mutation actions", () => {
     );
   });
 
+  it.each(["network-error", "invalid-response", "service-error"] as const)(
+    "does not allow blind rebuild retry after an unconfirmed %s write",
+    async (code) => {
+      mocks.executeOpenStackMutation.mockResolvedValueOnce({
+        ok: false,
+        error: { code, message: "Synthetic response failure", retryable: true },
+      });
+      await expect(
+        rebuildServerAction(scope, serverId, { imageRef: imageId }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: {
+          code,
+          message: expect.stringContaining("Check instance Activity"),
+          retryable: false,
+        },
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps a failed preflight retryable without submitting a rebuild", async () => {
+    mocks.getGlanceImageChoice.mockRejectedValueOnce(
+      new OpenStackRequestError(503, "Unavailable"),
+    );
+    await expect(
+      rebuildServerAction(scope, serverId, { imageRef: imageId }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", retryable: true },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("keeps catalog discovery retryable when it fails before the rebuild write", async () => {
+    const failure = {
+      ok: false,
+      error: {
+        code: "service-error",
+        message: "Cloud service discovery is temporarily unavailable.",
+        retryable: true,
+        requestAttempted: false,
+      },
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+    await expect(
+      rebuildServerAction(scope, serverId, { imageRef: imageId }),
+    ).resolves.toEqual(failure);
+    expect(mocks.rebuildTarget).toHaveBeenCalledTimes(1);
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+  });
+
   it("does not submit a write for a stale selection or forbidden Glance read", async () => {
     mocks.getGlanceImageChoice
       .mockResolvedValueOnce(null)

@@ -140,6 +140,7 @@ export async function executeOpenStackMutation<T = null>({
           message:
             "Cloud service discovery is temporarily unavailable. Try again shortly.",
           retryable: true,
+          requestAttempted: false,
         },
         activeScope,
       );
