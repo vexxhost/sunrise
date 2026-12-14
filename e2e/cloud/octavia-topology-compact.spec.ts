@@ -108,3 +108,42 @@ test("Octavia topology fits on narrow screens and retains its desktop columns", 
     ).toBeVisible();
   }
 });
+
+test("an Octavia rule deep link reveals its policy on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openTopology(page);
+
+  const policies = page.getByRole("table", {
+    name: "L7 policies",
+    exact: true,
+  });
+  const rule = policies.locator('[id^="l7-rule-"]').first();
+  test.skip(
+    !(await rule.count()),
+    "Requires an L7 policy with a readable rule",
+  );
+  const ruleId = (await rule.getAttribute("id"))!;
+  const row = rule.locator("xpath=ancestor::tr[1]");
+  const policyId = (await row.getAttribute("id"))!;
+  const listener = row.locator('a[href*="/listeners/"]').first();
+  test.skip(!(await listener.count()), "Requires a readable listener link");
+  const listenerHref = (await listener.getAttribute("href"))!;
+
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(`${listenerHref}#${ruleId}`);
+  const mobileRule = policies.locator(`[id="compact-${ruleId}"]`);
+  await expect(mobileRule).toBeInViewport();
+  await expectCompactFit(policies);
+  const toggle = policies
+    .locator(`[id="compact-${policyId}"]`)
+    .getByRole("button", { name: /^Details for / });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.press("Space");
+  await expect(mobileRule).toBeHidden();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await expect(policies.locator(`[id="${ruleId}"]`)).toBeInViewport();
+});

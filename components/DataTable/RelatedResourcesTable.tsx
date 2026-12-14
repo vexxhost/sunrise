@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentType } from "react";
+import { createContext, useContext, type ComponentType } from "react";
 import {
   flexRender,
   getCoreRowModel,
@@ -18,10 +18,21 @@ import {
 } from "@/components/ui/table";
 import {
   CompactTable,
+  compactTableAnchor,
   FULL_TABLE_ONLY,
   type CompactTableLayout,
 } from "./CompactTable";
 import { DataTableCellValue } from "./ColumnPresentation";
+
+const CompactPresentation = createContext(false);
+
+export function RelatedResourceAnchor({
+  id,
+  ...props
+}: React.ComponentProps<"div"> & { id: string }) {
+  const compact = useContext(CompactPresentation);
+  return <div id={compact ? compactTableAnchor(id) : id} {...props} />;
+}
 
 export function RelatedResourcesTable<T extends { id: string }>({
   columns,
@@ -59,14 +70,16 @@ export function RelatedResourcesTable<T extends { id: string }>({
   }
   return (
     <div className="@container/data-table rounded-md border">
-      <CompactTable
-        emptyIcon={emptyIcon}
-        emptyMessage={emptyMessage}
-        layout={layout}
-        resourceName={resourceName}
-        rows={rows}
-        table={table}
-      />
+      <CompactPresentation.Provider value>
+        <CompactTable
+          emptyIcon={emptyIcon}
+          emptyMessage={emptyMessage}
+          layout={layout}
+          resourceName={resourceName}
+          rows={rows}
+          table={table}
+        />
+      </CompactPresentation.Provider>
       <Table aria-label={pluralize(resourceName)} className={FULL_TABLE_ONLY}>
         <TableHeader>
           {table.getHeaderGroups().map((group) => (
@@ -88,7 +101,11 @@ export function RelatedResourcesTable<T extends { id: string }>({
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id}>
+            <TableRow
+              key={row.id}
+              id={layout.getRowAnchor?.(row.original)}
+              className={layout.getRowAnchor ? "scroll-mt-24" : undefined}
+            >
               {row.getVisibleCells().map((cell) => (
                 <TableCell
                   key={cell.id}

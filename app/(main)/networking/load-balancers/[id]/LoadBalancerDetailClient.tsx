@@ -521,6 +521,7 @@ export function LoadBalancerDetailClient({
             </MutationAlert>
           ) : null}
           <HealthMonitorTable
+            loadBalancerId={loadBalancer.id}
             pools={data.pools}
             monitors={data.healthMonitors}
             supportsChanges={poolChangesSupported}
