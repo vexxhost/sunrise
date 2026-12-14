@@ -257,19 +257,19 @@ export function InstanceDetailClient({
               Loading instance interfaces...
             </p>
           ) : null}
-          {interfaces.complete || networkPorts.length > 0 ? (
-            <div className="rounded-md border">
-              <Interfaces
-                canModify={canModifyNetworking}
-                networkPorts={networkPorts}
-                networks={networks}
-                projectId={projectId}
-                regionId={regionId}
-                serverId={server.id}
-                serverName={server.name || server.id}
-              />
-            </div>
-          ) : null}
+          <div className="rounded-md border">
+            <Interfaces
+              key={`${regionId}:${projectId}:${server.id}`}
+              canModify={canModifyNetworking}
+              networkPorts={networkPorts}
+              networks={networks}
+              projectId={projectId}
+              regionId={regionId}
+              serverId={server.id}
+              serverName={server.name || server.id}
+              showTable={interfaces.complete || networkPorts.length > 0}
+            />
+          </div>
           {interfaces.complete && regionId && projectId ? (
             <InterfaceDns
               designateAvailable={designateAvailable}

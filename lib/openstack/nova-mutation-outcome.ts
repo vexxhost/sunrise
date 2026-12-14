@@ -11,3 +11,6 @@ export function couldBeUnconfirmedNovaWrite(error: MutationError) {
 
 export const unconfirmedNovaRebuildMessage =
   "Nova did not confirm the rebuild request. Check instance Activity before submitting it again.";
+
+export const unconfirmedNovaInterfaceAttachmentMessage =
+  "Nova did not confirm the attachment request. Check the instance interfaces before submitting it again.";
