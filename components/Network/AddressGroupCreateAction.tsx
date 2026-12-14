@@ -13,6 +13,7 @@ import {
   WizardDialogFooter,
   WizardDialogHeader,
   WizardDialogTitle,
+  WizardDialogTrigger,
   WizardReviewRow,
   WizardReviewStatus,
 } from "@/components/ui/wizard-dialog";
@@ -20,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCreateDialogIntent } from "@/hooks/useCreateDialogIntent";
 import { detectIpVersion, getCidrPrefixLength } from "@/lib/network-address";
 import { createAddressGroupAction } from "@/lib/openstack/neutron-actions";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
@@ -61,24 +63,31 @@ export function addressListIssues(addresses: string[]) {
 }
 
 export function AddressGroupCreateAction({
-  initiallyOpen = false,
   projectId,
   regionId,
   support,
 }: {
-  initiallyOpen?: boolean;
   projectId: string;
   regionId: string;
   support: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(initiallyOpen);
   const [step, setStep] = useState<Step>("details");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [addressText, setAddressText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "address-group",
+    () => {
+      setError(null);
+      setStep("details");
+      setName("");
+      setDescription("");
+      setAddressText("");
+    },
+  );
   const addresses = useMemo(
     () => addressesFromText(addressText),
     [addressText],
@@ -91,16 +100,6 @@ export function AddressGroupCreateAction({
     [addresses, name],
   );
 
-  const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    setError(null);
-    if (next) {
-      setStep("details");
-      setName("");
-      setDescription("");
-      setAddressText("");
-    }
-  };
   const submit = () => {
     startTransition(async () => {
       const result = await createAddressGroupAction(
@@ -111,18 +110,20 @@ export function AddressGroupCreateAction({
         setError(result.error.message);
         return;
       }
-      setOpen(false);
+      setDialogOpen(false);
       await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
     });
   };
 
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" />
-        Create address group
-      </Button>
       <WizardDialog open={open} onOpenChange={setDialogOpen}>
+        <WizardDialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" />
+            Create address group
+          </Button>
+        </WizardDialogTrigger>
         <WizardDialogContent className="sm:max-w-2xl">
           <WizardDialogHeader>
             <WizardDialogTitle className="flex items-center gap-2">
@@ -214,7 +215,7 @@ export function AddressGroupCreateAction({
               type="button"
               variant="outline"
               disabled={pending}
-              onClick={() => setOpen(false)}
+              onClick={() => setDialogOpen(false)}
             >
               Cancel
             </Button>

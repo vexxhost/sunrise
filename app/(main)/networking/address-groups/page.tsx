@@ -3,7 +3,6 @@ import {
   addressGroupsQueryOptions,
   projectAddressGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
-import { isCreateActionRequested } from "@/lib/create-actions";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { neutronAddressGroupRbacSupported } from "@/lib/openstack/neutron-address-group-rbac-support";
 import {
@@ -15,11 +14,7 @@ import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
 import { AddressGroupsClient } from "./AddressGroupsClient";
 
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ create?: string | string[] }>;
-}) {
+export default async function Page() {
   const session = await getSession();
   if (!session.projectId || !session.regionId) return null;
   const capabilities = await discoverNetworkCapabilities(session.regionId);
@@ -46,10 +41,6 @@ export default async function Page({
     );
   }
 
-  const createRequested = isCreateActionRequested(
-    (await searchParams).create,
-    "address-group",
-  );
   const queryClient = makeQueryClient();
   await Promise.all([
     queryClient.prefetchQuery(
@@ -68,8 +59,6 @@ export default async function Page({
   return (
     <QueryHydrationBoundary key={cacheIdentity} state={state}>
       <AddressGroupsClient
-        key={createRequested ? "create" : "idle"}
-        initiallyOpen={createRequested}
         projectId={session.projectId}
         rbacSharingSupported={rbacSharingSupported}
         regionId={session.regionId}

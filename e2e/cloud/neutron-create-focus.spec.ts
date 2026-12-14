@@ -16,6 +16,8 @@ const dialogs = [
   { resource: "network", label: "Create network", field: "Name" },
   { resource: "port", label: "Create port", field: "Name" },
   { resource: "router", label: "Create router", field: "Name" },
+  { resource: "security-group", label: "Create security group", field: "Name" },
+  { resource: "address-group", label: "Create address group", field: "Name" },
   {
     resource: "floating-ip",
     label: "Allocate floating IP",
@@ -29,6 +31,20 @@ for (const { resource, label, field } of dialogs) {
 
   test.describe(label, () => {
     test.use({ cloudReturnTo: path });
+
+    if (resource === "address-group") {
+      test.beforeEach(async ({ page }) => {
+        const { trigger } = createDialog(page, label, field);
+        const unavailable = page.getByRole("heading", {
+          name: "Address groups are unavailable",
+        });
+        await expect(trigger.or(unavailable)).toBeVisible();
+        test.skip(
+          await unavailable.isVisible(),
+          "Address groups are unavailable",
+        );
+      });
+    }
 
     test("returns keyboard focus after Escape, Cancel, and Close", async ({
       page,
@@ -108,7 +124,21 @@ for (const { resource, label, field } of dialogs) {
         await expect(initialFocus).toBeFocused();
         await expect(draft).toHaveValue("");
         await draft.fill("discarded draft");
-        await draft.press("Escape");
+        if (resource === "address-group") {
+          await dialog
+            .getByRole("tab", { name: "Addresses", exact: true })
+            .click();
+          const addresses = dialog.getByRole("textbox", {
+            name: "IPv4 and IPv6 CIDRs",
+            exact: true,
+          });
+          await expect(addresses).toHaveValue("");
+          await addresses.fill("192.0.2.0/24\n2001:db8::/64");
+          await dialog
+            .getByRole("button", { name: "Review address group" })
+            .press("Enter");
+        }
+        await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
         await expect(page).toHaveURL(path);
         await expect(trigger).toBeFocused();
