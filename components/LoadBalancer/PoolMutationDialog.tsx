@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Save } from "lucide-react";
 
 import { OctaviaBarbicanReference } from "@/components/LoadBalancer/OctaviaBarbicanReference";
+import { OctaviaMutationReloadDialog } from "@/components/LoadBalancer/OctaviaMutationReloadDialog";
 import { OctaviaTlsReferenceField } from "@/components/LoadBalancer/OctaviaTlsReferenceField";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -33,14 +34,22 @@ import { Textarea } from "@/components/ui/textarea";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
-import type { MutationScope } from "@/lib/mutations";
+import { useOctaviaMutationRecovery } from "@/hooks/useOctaviaMutationRecovery";
+import {
+  couldBeUnconfirmedOpenStackWrite,
+  type MutationScope,
+} from "@/lib/mutations";
 import type { OpenStackServiceCapabilities } from "@/lib/openstack/capabilities";
 import {
   listOctaviaTlsSecretsAction,
   mutateLoadBalancerPoolAction,
   type OctaviaPoolMutation,
 } from "@/lib/openstack/octavia-actions";
-import { isOctaviaAmphoraProvider } from "@/lib/openstack/octavia";
+import { getOctaviaComponentStatus } from "@/lib/openstack/octavia-component-status-actions";
+import {
+  canChangeOctaviaListener,
+  isOctaviaAmphoraProvider,
+} from "@/lib/openstack/octavia";
 import { octaviaTlsSecretId } from "@/lib/openstack/octavia-listener-settings";
 import {
   availablePoolPersistenceModes,
@@ -52,7 +61,6 @@ import {
   formatPoolPersistence,
   OCTAVIA_POOL_ALGORITHMS,
   octaviaPoolDeletionBlock,
-  poolMutationRecovery,
   poolPersistenceError,
   poolTlsEditBlock,
   poolTlsReadApiVersion,
@@ -107,18 +115,24 @@ export function PoolMutationDialog({
   loadBalancerId,
   creation,
   backendTlsSupported,
+  changesAvailable,
   l7Policies,
   scope,
   onClose,
+  onCloseAutoFocus,
   onRefresh,
   onSuccess,
 }: {
   loadBalancerId: string;
   backendTlsSupported?: boolean;
+  changesAvailable: boolean;
   scope: MutationScope;
   onClose: () => void;
-  onRefresh: () => void;
-  onSuccess: (message: string) => void;
+  onCloseAutoFocus?: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
+  onRefresh: () => Promise<void>;
+  onSuccess: (message: string) => Promise<void> | void;
 } & PoolDialogOperations) {
   const creating = target.action === "create";
   const registerComponent = useRegisterOctaviaComponent();
@@ -157,12 +171,24 @@ export function PoolMutationDialog({
   );
   const [cookieName, setCookieName] = useState(initialCookieName);
   const [error, setError] = useState<string | null>(null);
-  const [requiresReopen, setRequiresReopen] = useState(false);
   const [submission] = useState(() => ({ scope, loadBalancerId }));
+  const { recovery, setRecovery } = useOctaviaMutationRecovery(
+    submission.scope,
+    "pool",
+    submission.loadBalancerId,
+    target.action,
+    pool?.id,
+  );
   const [pending, startTransition] = useTransition();
   const inFlight = useRef(false);
+  const recoveryFocus = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (recovery && !pending) recoveryFocus.current?.focus();
+  }, [recovery, pending]);
+  const canChange =
+    changesAvailable && (!pool || canChangeOctaviaListener(pool));
   const quota = useProjectQuotaImpact({
-    enabled: creating,
+    enabled: creating && !recovery,
     projectId: scope.projectId,
     regionId: scope.regionId,
     requests: [{ metricId: "pool", requested: 1 }],
@@ -198,7 +224,7 @@ export function PoolMutationDialog({
   const barbicanNames = useOctaviaBarbicanNames(
     submission.scope.regionId,
     submission.scope.projectId,
-    showBackendTls && initial.tls
+    !recovery && showBackendTls && initial.tls
       ? [initial.tls.caRef, initial.tls.clientRef, initial.tls.crlRef]
       : [],
   );
@@ -214,17 +240,17 @@ export function PoolMutationDialog({
       "tls-secrets",
     ],
     queryFn: () => listOctaviaTlsSecretsAction(submission.scope),
-    enabled: Boolean(
-      showTlsReferences || (showBackendTls && !tlsBlock && tlsEnabled),
-    ),
+    enabled:
+      !recovery &&
+      Boolean(showTlsReferences || (showBackendTls && !tlsBlock && tlsEnabled)),
     staleTime: 0,
     retry: false,
   });
   const close = () => {
-    if (!inFlight.current) onClose();
+    if (!pending && !inFlight.current) onClose();
   };
   const run = (input: OctaviaPoolMutation) => {
-    if (inFlight.current || requiresReopen) return;
+    if (pending || inFlight.current || recovery || !canChange) return;
     inFlight.current = true;
     setError(null);
     startTransition(async () => {
@@ -233,47 +259,123 @@ export function PoolMutationDialog({
           submission.scope,
           submission.loadBalancerId,
           input,
-        );
+        ).catch(() => undefined);
+        if (
+          !result ||
+          (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))
+        ) {
+          setRecovery({
+            kind: "unconfirmed",
+            message:
+              input.action === "create"
+                ? "Octavia did not confirm pool creation. Check the pools, then reload this page before trying again."
+                : input.action === "delete"
+                  ? "Octavia did not confirm the deletion request. Check the deletion status before continuing."
+                  : "Octavia did not confirm the update. Reload the current pool before editing again.",
+          });
+          return;
+        }
         if (result.ok) {
           if (input.action === "create") {
             registerComponent(
-              { kind: "octavia-pool-create", loadBalancerId: submission.loadBalancerId },
+              {
+                kind: "octavia-pool-create",
+                loadBalancerId: submission.loadBalancerId,
+              },
               result,
               input.name ?? "",
             );
           } else if (input.action === "delete" && target.action === "delete") {
             registerComponent(
-              { kind: "octavia-pool-delete", loadBalancerId: submission.loadBalancerId },
+              {
+                kind: "octavia-pool-delete",
+                loadBalancerId: submission.loadBalancerId,
+              },
               result,
               target.pool.name ?? "",
             );
           }
-          onSuccess(result.message);
+          await onSuccess(result.message);
           return;
         }
         const { code, message } = result.error;
-        const { needsRefresh, needsReopen } = poolMutationRecovery(
-          code,
-          creating,
-        );
-        if (needsRefresh) onRefresh();
-        if (needsReopen) setRequiresReopen(true);
-        setError(
-          needsReopen
-            ? `${message} Close this dialog to check the pool before retrying.`
-            : message,
-        );
-      } catch {
-        setRequiresReopen(true);
-        onRefresh();
-        setError(
-          "The result could not be confirmed. Close this dialog to check the load balancer before retrying.",
-        );
+        if (
+          code === "context-changed" ||
+          (!creating && (code === "conflict" || code === "not-found"))
+        ) {
+          setRecovery({ kind: "stale", message });
+          return;
+        }
+        setError(message);
+        if (
+          creating &&
+          (code === "conflict" ||
+            code === "validation-failed" ||
+            code === "not-found")
+        ) {
+          await onRefresh().catch(() => undefined);
+        }
       } finally {
         inFlight.current = false;
       }
     });
   };
+
+  const check = () => {
+    if (!recovery || pending || inFlight.current) return;
+    inFlight.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        if (target.action === "delete" && recovery.kind === "unconfirmed") {
+          const result = await getOctaviaComponentStatus(submission.scope, {
+            kind: "octavia-pool-delete",
+            id: target.pool.id,
+            loadBalancerId: submission.loadBalancerId,
+          });
+          if (!result.ok || result.data !== "succeeded") {
+            setError(
+              !result.ok
+                ? result.error.message
+                : "The pool has not been confirmed deleted.",
+            );
+            return;
+          }
+          await onSuccess("Pool deletion confirmed.");
+          setRecovery(null);
+          return;
+        }
+        await onRefresh();
+        if (!creating || recovery.kind === "stale") setRecovery(null);
+        onClose();
+      } catch {
+        setError("Could not verify the current pool state. Try again.");
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  };
+
+  if (
+    recovery &&
+    !(target.action === "delete" && recovery.kind === "unconfirmed")
+  ) {
+    const creationUnknown = creating && recovery.kind === "unconfirmed";
+    return (
+      <OctaviaMutationReloadDialog
+        title={
+          creationUnknown ? "Pool creation unconfirmed" : "Reload pool details"
+        }
+        reason={recovery.message}
+        confirmLabel={creationUnknown ? "Refresh and close" : undefined}
+        error={error}
+        pending={pending}
+        onClose={close}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onReload={check}
+      />
+    );
+  }
 
   if (target.action === "delete") {
     const dependencyBlock = octaviaPoolDeletionBlock(
@@ -292,33 +394,45 @@ export function PoolMutationDialog({
       <MutationConfirmationDialog
         open
         onOpenChange={(open) => !open && close()}
-        title="Delete pool?"
+        onCloseAutoFocus={onCloseAutoFocus}
+        title={recovery ? "Pool deletion unconfirmed" : "Delete pool?"}
         description={
-          <>
-            <span className="wrap-anywhere font-medium">
-              {target.pool.name || target.pool.id}
-            </span>{" "}
-            will be permanently deleted.
-            {target.pool.listeners?.length
-              ? " Listeners using this as their default pool will lose that default route."
-              : ""}
-          </>
+          recovery ? (
+            <span ref={recoveryFocus} tabIndex={-1}>
+              {recovery.message}
+            </span>
+          ) : (
+            <>
+              <span className="wrap-anywhere font-medium">
+                {target.pool.name || target.pool.id}
+              </span>{" "}
+              will be permanently deleted.
+              {target.pool.listeners?.length
+                ? " Listeners using this as their default pool will lose that default route."
+                : ""}
+            </>
+          )
         }
-        confirmLabel="Delete pool"
-        variant="destructive"
+        confirmLabel={recovery ? "Check deletion status" : "Delete pool"}
+        pendingLabel={recovery ? "Checking deletion status" : "Deleting pool"}
+        variant={recovery ? "default" : "destructive"}
         pending={pending}
         error={error}
-        confirmDisabled={requiresReopen || Boolean(blocked)}
-        onConfirm={() => {
-          if (!blocked)
-            run({
-              action: "delete",
-              id: target.pool.id,
-              listenerIds: target.pool.listeners!.map(({ id }) => id),
-            });
-        }}
+        confirmDisabled={!recovery && (!canChange || Boolean(blocked))}
+        onConfirm={
+          recovery
+            ? check
+            : () => {
+                if (!blocked)
+                  run({
+                    action: "delete",
+                    id: target.pool.id,
+                    listenerIds: target.pool.listeners!.map(({ id }) => id),
+                  });
+              }
+        }
       >
-        {blocked ? (
+        {blocked && !recovery ? (
           <MutationAlert variant={checking ? "info" : "warning"}>
             {blocked}
           </MutationAlert>
@@ -384,7 +498,7 @@ export function PoolMutationDialog({
     !tlsChanged &&
     !referenceChange;
   const disabled =
-    requiresReopen ||
+    !canChange ||
     Boolean(persistenceError) ||
     Boolean(tlsError) ||
     Boolean(tlsUnavailable) ||
@@ -397,7 +511,11 @@ export function PoolMutationDialog({
       : unchanged);
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <DialogHeader>
           <DialogTitle>{creating ? "Create pool" : "Edit pool"}</DialogTitle>
           <DialogDescription>

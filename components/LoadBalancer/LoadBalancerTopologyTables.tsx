@@ -280,108 +280,125 @@ export function PoolTopologyTable({
   loadBalancerId: string;
   busy: boolean;
   supportsChanges: boolean;
-  onPoolAction: (action: PoolDialogAction) => void;
+  onPoolAction: (action: PoolDialogAction, trigger: HTMLButtonElement) => void;
   onMemberAction: (action: MemberDialogAction) => void;
 }) {
-  const listenerById = new Map(
-    listeners.map((listener) => [listener.id, listener]),
-  );
-  const memberCount = new Map<string, number>();
-  for (const { pool_id: id } of members) {
-    memberCount.set(id, (memberCount.get(id) ?? 0) + 1);
-  }
-  const columns: ColumnDef<OctaviaPool>[] = [
-    {
-      id: "name",
-      header: "Pool",
-      cell: ({ row: { original: pool } }) => (
-        <TopologyName
-          resource={pool}
-          href={loadBalancerPoolPath(loadBalancerId, pool.id)}
-        />
-      ),
-    },
-    { accessorKey: "protocol", header: "Protocol" },
-    {
-      id: "algorithm",
-      header: "Algorithm",
-      cell: ({ row }) => formatPoolAlgorithm(row.original.lb_algorithm),
-    },
-    {
-      id: "persistence",
-      header: "Session persistence",
-      cell: ({ row }) =>
-        describePoolPersistence(row.original.session_persistence),
-    },
-    {
-      id: "listeners",
-      header: "Listener",
-      cell: ({ row: { original: pool } }) =>
-        pool.listeners?.length ? (
-          <div className="space-y-1">
-            {pool.listeners.map(({ id }) => {
-              const listener = listenerById.get(id);
-              return listener ? (
-                <ResourceNameCell
-                  key={id}
-                  href={loadBalancerListenerPath(loadBalancerId, id)}
-                  value={topologyName(listener)}
-                />
-              ) : (
-                <span key={id} className="block">
-                  {id}
-                </span>
-              );
-            })}
-          </div>
-        ) : (
-          "-"
+  const columns = useMemo<ColumnDef<OctaviaPool>[]>(() => {
+    const listenerById = new Map(
+      listeners.map((listener) => [listener.id, listener]),
+    );
+    const memberCount = new Map<string, number>();
+    for (const { pool_id: id } of members) {
+      memberCount.set(id, (memberCount.get(id) ?? 0) + 1);
+    }
+    const columns: ColumnDef<OctaviaPool>[] = [
+      {
+        id: "name",
+        header: "Pool",
+        cell: ({ row: { original: pool } }) => (
+          <TopologyName
+            resource={pool}
+            href={loadBalancerPoolPath(loadBalancerId, pool.id)}
+          />
         ),
-    },
-    {
-      id: "members",
-      header: "Members",
-      cell: ({ row }) => memberCount.get(row.original.id) ?? 0,
-    },
-    ...statusColumns<OctaviaPool>(),
-  ];
-  if (supportsChanges) {
-    columns.push({
-      id: "actions",
-      header: "Actions",
-      cell: ({ row: { original: pool } }) => {
-        const disabled = busy || !canChangeOctaviaListener(pool);
-        const name = topologyName(pool);
-        return (
-          <ActionButtons>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Add member to ${name}`}
-              title="Add pool member"
-              disabled={busy || !canChangeOctaviaPoolMembers(pool)}
-              onClick={() => onMemberAction({ action: "create", pool })}
-            >
-              <UserPlus className="size-4" />
-            </Button>
-            <EditActionButton
-              type="button"
-              compact
-              label={`Edit pool ${name}`}
-              disabled={disabled}
-              onClick={() => onPoolAction({ action: "edit", pool })}
-            />
-            <RemoveButton
-              label={`Delete pool ${name}`}
-              disabled={disabled}
-              onClick={() => onPoolAction({ action: "delete", pool })}
-            />
-          </ActionButtons>
-        );
       },
-    });
-  }
+      { accessorKey: "protocol", header: "Protocol" },
+      {
+        id: "algorithm",
+        header: "Algorithm",
+        cell: ({ row }) => formatPoolAlgorithm(row.original.lb_algorithm),
+      },
+      {
+        id: "persistence",
+        header: "Session persistence",
+        cell: ({ row }) =>
+          describePoolPersistence(row.original.session_persistence),
+      },
+      {
+        id: "listeners",
+        header: "Listener",
+        cell: ({ row: { original: pool } }) =>
+          pool.listeners?.length ? (
+            <div className="space-y-1">
+              {pool.listeners.map(({ id }) => {
+                const listener = listenerById.get(id);
+                return listener ? (
+                  <ResourceNameCell
+                    key={id}
+                    href={loadBalancerListenerPath(loadBalancerId, id)}
+                    value={topologyName(listener)}
+                  />
+                ) : (
+                  <span key={id} className="block">
+                    {id}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            "-"
+          ),
+      },
+      {
+        id: "members",
+        header: "Members",
+        cell: ({ row }) => memberCount.get(row.original.id) ?? 0,
+      },
+      ...statusColumns<OctaviaPool>(),
+    ];
+    if (supportsChanges) {
+      columns.push({
+        id: "actions",
+        header: "Actions",
+        cell: ({ row: { original: pool } }) => {
+          const disabled = busy || !canChangeOctaviaListener(pool);
+          const name = topologyName(pool);
+          return (
+            <ActionButtons>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Add member to ${name}`}
+                title="Add pool member"
+                disabled={busy || !canChangeOctaviaPoolMembers(pool)}
+                onClick={() => onMemberAction({ action: "create", pool })}
+              >
+                <UserPlus className="size-4" />
+              </Button>
+              <EditActionButton
+                type="button"
+                compact
+                label={`Edit pool ${name}`}
+                aria-haspopup="dialog"
+                disabled={disabled}
+                onClick={(event) =>
+                  onPoolAction({ action: "edit", pool }, event.currentTarget)
+                }
+              />
+              <RemoveButton
+                label={`Delete pool ${name}`}
+                opensDialog
+                disabled={disabled}
+                onClick={(event) =>
+                  onPoolAction({ action: "delete", pool }, event.currentTarget)
+                }
+              />
+            </ActionButtons>
+          );
+        },
+      });
+    }
+    return columns;
+  }, [
+    busy,
+    listeners,
+    loadBalancerId,
+    members,
+    onMemberAction,
+    onPoolAction,
+    supportsChanges,
+  ]);
   return (
     <RelatedResourcesTable
       columns={columns}

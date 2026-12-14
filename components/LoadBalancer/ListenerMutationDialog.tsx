@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Plus, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 
 import { OctaviaBarbicanReference } from "@/components/LoadBalancer/OctaviaBarbicanReference";
+import { OctaviaMutationReloadDialog } from "@/components/LoadBalancer/OctaviaMutationReloadDialog";
 import { OctaviaTlsReferenceField } from "@/components/LoadBalancer/OctaviaTlsReferenceField";
-import { getAppQueryClient } from "@/components/Providers/Client";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -34,6 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { loadBalancerPoolChoicesQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import { useOctaviaBarbicanNames } from "@/hooks/queries/useOctaviaBarbicanNames";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useOctaviaMutationRecovery } from "@/hooks/useOctaviaMutationRecovery";
 import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
 import {
   couldBeUnconfirmedOpenStackWrite,
@@ -135,30 +136,14 @@ export function ListenerMutationDialog({
     sniRefs: readOctaviaSniRefs(listener?.sni_container_refs),
     clientAuth: listener ? readListenerClientAuth(listener) : null,
   }));
-  const queryClient = getAppQueryClient();
-  // Keep the unresolved result available from both the topology and detail routes.
-  const recoveryKey = [
-    initial.scope.regionId,
-    initial.scope.projectId,
-    "octavia-listener-recovery",
-  ];
-  const recoveryId = `${initial.loadBalancerId}:${target.action}:${initial.listener?.id ?? ""}`;
-  const { data: blockReason } = useQuery(
-    {
-      queryKey: recoveryKey,
-      queryFn: skipToken,
-      select: (blocked: Record<string, string>) => blocked[recoveryId],
-      gcTime: Infinity,
-    },
-    queryClient,
+  const { recovery, setRecovery } = useOctaviaMutationRecovery(
+    initial.scope,
+    "listener",
+    initial.loadBalancerId,
+    target.action,
+    initial.listener?.id,
   );
-  const block = (reason: string | null) =>
-    queryClient.setQueryData<Record<string, string>>(recoveryKey, (current) => {
-      const next = { ...current };
-      if (reason) next[recoveryId] = reason;
-      else delete next[recoveryId];
-      return next;
-    });
+  const blockReason = recovery?.message;
   const [name, setName] = useState(initial.name);
   const [description, setDescription] = useState(initial.description);
   const [adminStateUp, setAdminStateUp] = useState(initial.adminStateUp);
@@ -293,18 +278,20 @@ export function ListenerMutationDialog({
           !result ||
           (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))
         ) {
-          block(
-            input.action === "create"
-              ? `Octavia did not confirm the creation request for ${input.protocol} port ${input.port}. Check the listeners, then reload this page before trying again.`
-              : input.action === "delete"
-                ? "Octavia did not confirm the deletion request. Check the deletion status before continuing."
-                : "Octavia did not confirm the update. Reload the current listener before editing again.",
-          );
+          setRecovery({
+            kind: "unconfirmed",
+            message:
+              input.action === "create"
+                ? `Octavia did not confirm the creation request for ${input.protocol} port ${input.port}. Check the listeners, then reload this page before trying again.`
+                : input.action === "delete"
+                  ? "Octavia did not confirm the deletion request. Check the deletion status before continuing."
+                  : "Octavia did not confirm the update. Reload the current listener before editing again.",
+          });
           return;
         }
         if (!result.ok) {
           if (input.action === "edit" && result.error.code === "conflict")
-            block(result.error.message);
+            setRecovery({ kind: "stale", message: result.error.message });
           else setError(result.error.message);
           return;
         }
@@ -356,11 +343,11 @@ export function ListenerMutationDialog({
             return;
           }
           await onSuccess("Listener deletion confirmed.");
-          block(null);
+          setRecovery(null);
           return;
         }
         await onReload();
-        if (target.action === "edit") block(null);
+        if (target.action === "edit") setRecovery(null);
         onClose();
       } catch {
         setError("Could not verify the current listener state. Try again.");
@@ -420,40 +407,18 @@ export function ListenerMutationDialog({
 
   if (blockReason) {
     return (
-      <Dialog open onOpenChange={(open) => !open && close()}>
-        <DialogContent
-          onCloseAutoFocus={onCloseAutoFocus}
-          showCloseButton={!pending}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {creating
-                ? "Listener creation unconfirmed"
-                : "Reload listener details"}
-            </DialogTitle>
-            <DialogDescription>
-              <span ref={recoveryFocus} tabIndex={-1}>
-                {blockReason}
-              </span>
-            </DialogDescription>
-          </DialogHeader>
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={close}
-            >
-              Close dialog
-            </Button>
-            <Button type="button" loading={pending} onClick={check}>
-              <RefreshCw />
-              {creating ? "Refresh and close" : "Reload and close"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <OctaviaMutationReloadDialog
+        title={
+          creating ? "Listener creation unconfirmed" : "Reload listener details"
+        }
+        reason={blockReason}
+        confirmLabel={creating ? "Refresh and close" : undefined}
+        error={error}
+        pending={pending}
+        onClose={close}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onReload={check}
+      />
     );
   }
 

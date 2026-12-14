@@ -115,6 +115,9 @@ export function LoadBalancerDetailClient({
     triggerRef: listenerTriggerRef,
     onCloseAutoFocus: onListenerCloseAutoFocus,
   } = useDialogFocusReturn(() => listenerSectionRef.current);
+  const poolSectionRef = useFocusOnFragment<HTMLElement>("pools");
+  const { triggerRef: poolTriggerRef, onCloseAutoFocus: onPoolCloseAutoFocus } =
+    useDialogFocusReturn(() => poolSectionRef.current);
   const [action, setAction] = useState<LoadBalancerMutationKind | null>(null);
   const [blocks, setBlocks] = useState<
     Partial<Record<LoadBalancerMutationKind, string>>
@@ -183,14 +186,18 @@ export function LoadBalancerDetailClient({
       )
       .map(({ id }) => id),
   );
-  const openPoolAction = (target: PoolDialogAction) => {
-    setPoolNotice(null);
-    setPoolAction(target);
-  };
-  const openMemberAction = (target: MemberDialogAction) => {
+  const openPoolAction = useCallback(
+    (target: PoolDialogAction, trigger: HTMLButtonElement) => {
+      poolTriggerRef.current = trigger;
+      setPoolNotice(null);
+      setPoolAction(target);
+    },
+    [poolTriggerRef],
+  );
+  const openMemberAction = useCallback((target: MemberDialogAction) => {
     setMemberNotice(null);
     setMemberAction(target);
-  };
+  }, []);
   const refreshTopology = () => {
     void queryClient.invalidateQueries({
       queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey,
@@ -502,11 +509,22 @@ export function LoadBalancerDetailClient({
         />
       </section>
 
-      <section className="space-y-3" id="pools">
+      <section
+        ref={poolSectionRef}
+        id="pools"
+        aria-labelledby="load-balancer-pools-heading"
+        tabIndex={-1}
+        className="scroll-mt-24 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Waypoints className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">Pools and members</h2>
+            <h2
+              id="load-balancer-pools-heading"
+              className="text-sm font-semibold"
+            >
+              Pools and members
+            </h2>
             <Badge variant="outline">{data.pools.length}</Badge>
           </div>
           {poolChangesSupported ? (
@@ -514,8 +532,11 @@ export function LoadBalancerDetailClient({
               type="button"
               variant="outline"
               size="sm"
+              aria-haspopup="dialog"
               disabled={!listenerChangesAvailable}
-              onClick={() => openPoolAction({ action: "create" })}
+              onClick={(event) =>
+                openPoolAction({ action: "create" }, event.currentTarget)
+              }
             >
               <Plus className="size-4" />
               Create pool
@@ -631,12 +652,20 @@ export function LoadBalancerDetailClient({
             poolTlsReadApiVersion(octaviaCapabilities),
           )}
           scope={{ projectId, regionId }}
+          changesAvailable={poolChangesSupported && listenerChangesAvailable}
           onClose={() => setPoolAction(null)}
-          onRefresh={refreshTopology}
-          onSuccess={(message) => {
+          onCloseAutoFocus={onPoolCloseAutoFocus}
+          onRefresh={() =>
+            queryClient.invalidateQueries(
+              { queryKey: detailsQuery.queryKey, exact: true },
+              { throwOnError: true },
+            )
+          }
+          onSuccess={async (message) => {
+            if (poolAction.action === "delete") poolTriggerRef.current = null;
             setPoolNotice({ message, at: Date.now() });
+            await refreshTopology();
             setPoolAction(null);
-            refreshTopology();
           }}
         />
       ) : null}
