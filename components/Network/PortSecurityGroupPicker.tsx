@@ -19,6 +19,7 @@ export function PortSecurityGroupPicker({
   failed,
   retrying,
   disabled,
+  allowRemovingUnavailableSelections = false,
   onChange,
   onRetry,
 }: {
@@ -28,6 +29,7 @@ export function PortSecurityGroupPicker({
   failed: boolean;
   retrying: boolean;
   disabled: boolean;
+  allowRemovingUnavailableSelections?: boolean;
   onChange: (id: string, checked: boolean) => void;
   onRetry: () => void;
 }) {
@@ -35,6 +37,10 @@ export function PortSecurityGroupPicker({
   const selected = new Set(selection.map(portSecurityGroupKey));
   const unresolved = unresolvedPortSecurityGroupIds(groups, selection);
   const unavailable = loading || failed;
+  const removeUnavailableSelection = (id: string) => {
+    legend.current?.focus({ preventScroll: true });
+    onChange(id, false);
+  };
   const status = failed
     ? "Could not load security groups."
     : loading
@@ -80,9 +86,10 @@ export function PortSecurityGroupPicker({
             >
               <Checkbox
                 checked
-                disabled
+                disabled={disabled || !allowRemovingUnavailableSelections}
                 className="mt-1"
                 aria-label={`Unresolved selected security group ${id}`}
+                onCheckedChange={() => removeUnavailableSelection(id)}
               />
               <span className="min-w-0">
                 <span className="block font-mono text-xs wrap-anywhere">
@@ -98,25 +105,35 @@ export function PortSecurityGroupPicker({
               </span>
             </label>
           ))}
-          {groups.map((group) => (
-            <label
-              key={portSecurityGroupKey(group.id)}
-              className="flex min-w-0 items-start gap-2 text-sm"
-            >
-              <Checkbox
-                checked={selected.has(portSecurityGroupKey(group.id))}
-                disabled={disabled || unavailable}
-                className="mt-1"
-                onCheckedChange={(checked) =>
-                  onChange(group.id, checked === true)
-                }
-              />
-              <NetworkPickerLabel
-                network={group}
-                unnamed="Unnamed security group"
-              />
-            </label>
-          ))}
+          {groups.map((group) => {
+            const key = portSecurityGroupKey(group.id);
+            const checked = selected.has(key);
+            return (
+              <label
+                key={key}
+                className="flex min-w-0 items-start gap-2 text-sm"
+              >
+                <Checkbox
+                  checked={checked}
+                  disabled={
+                    disabled ||
+                    (unavailable &&
+                      !(allowRemovingUnavailableSelections && checked))
+                  }
+                  className="mt-1"
+                  onCheckedChange={(value) =>
+                    unavailable && value === false
+                      ? removeUnavailableSelection(group.id)
+                      : onChange(group.id, value === true)
+                  }
+                />
+                <NetworkPickerLabel
+                  network={group}
+                  unnamed="Unnamed security group"
+                />
+              </label>
+            );
+          })}
         </div>
       )}
     </fieldset>

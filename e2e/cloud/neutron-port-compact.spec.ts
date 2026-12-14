@@ -480,6 +480,47 @@ test("Edit port preserves attached groups and the draft during catalog loading",
   }
 });
 
+test("Create port preserves security drafts when temporarily disabled", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.getByRole("button", { name: "Create port", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create port", exact: true });
+  const security = dialog.getByRole("checkbox", { name: /^Port security/ });
+  test.skip(!(await security.isVisible()), "Requires Neutron port security");
+  const picker = dialog.getByRole("group", {
+    name: "Security groups",
+    exact: true,
+  });
+  const addPair = dialog.getByRole("button", { name: "Add pair", exact: true });
+  test.skip(
+    !(await picker.isVisible()) || !(await addPair.isVisible()),
+    "Requires security groups and allowed address pairs",
+  );
+  const choice = picker.getByRole("checkbox").first();
+  const unavailable = picker.getByText(
+    /^(Could not load security groups\.|No security groups available\.)$/,
+  );
+  await expect(choice.or(unavailable)).toBeVisible();
+  test.skip(await unavailable.isVisible(), "Requires a group available to add");
+  await choice.press("Space");
+  await expect(choice).toBeChecked();
+  await addPair.press("Enter");
+  const ip = dialog.getByRole("textbox", {
+    name: "IP address or CIDR",
+    exact: true,
+  });
+  await ip.fill("192.0.2.31");
+  await security.press("Space");
+  await expect(picker).toBeHidden();
+  await expect(addPair).toBeDisabled();
+  await expect(ip).toBeHidden();
+  await security.press("Space");
+  await expect(choice).toBeChecked();
+  await expect(ip).toHaveValue("192.0.2.31");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+});
+
 for (const mode of ["Create port", "Edit port"]) {
   test(`${mode} fits repeatable fields and preserves keyboard focus on phones`, async ({
     page,
