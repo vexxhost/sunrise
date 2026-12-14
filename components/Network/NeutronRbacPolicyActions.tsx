@@ -36,12 +36,16 @@ import {
 
 export function NeutronRbacPolicyActions({
   access,
-  onRevokeCloseAutoFocus,
+  onMutationFocusFallback,
   policy,
   scope,
 }: {
   access: NetworkProjectAccess;
-  onRevokeCloseAutoFocus?: (event: Event) => void;
+  onMutationFocusFallback?: (
+    event: Event,
+    kind: "retarget" | "revoke",
+    policyId: string,
+  ) => void;
   policy: NeutronRbacPolicy;
   scope: NetworkSharingScope;
 }) {
@@ -58,7 +62,7 @@ export function NeutronRbacPolicyActions({
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
   const { triggerRef: actionTrigger, onCloseAutoFocus } = useDialogFocusReturn();
-  const revoked = useRef(false);
+  const completed = useRef<"retarget" | "revoke" | null>(null);
 
   const normalize = normalizeMutationProjectId;
   const active = normalize(scope.projectId);
@@ -107,7 +111,7 @@ export function NeutronRbacPolicyActions({
   const accessNoun = gateway ? "gateway access" : `${resourceNoun} sharing`;
 
   function show(next: "retarget" | "revoke" | null) {
-    if (next) revoked.current = false;
+    if (next) completed.current = null;
     setDialog(next && { kind: next, policy, access });
     setSelection("");
     setManualId("");
@@ -136,7 +140,7 @@ export function NeutronRbacPolicyActions({
       try {
         const result = await changeNeutronProjectShare(scope, dialog.policy.objectId, change, dialog.access, resource);
         if (result.ok) {
-          revoked.current = change.kind === "revoke";
+          completed.current = change.kind;
           await invalidateNeutronGrantQueries(queryClient, scope.regionId, resource, dialog.policy.objectId, dialog.access);
           start(() => show(null));
         } else {
@@ -163,6 +167,7 @@ export function NeutronRbacPolicyActions({
             variant="ghost"
             title="Policy actions"
             aria-label={`${accessLabel} actions for ${resourceName}: ${currentName}`}
+            data-rbac-policy-action={policy.id}
             disabled={pending}
           >
             <Ellipsis />
@@ -189,10 +194,11 @@ export function NeutronRbacPolicyActions({
         <MutationConfirmationDialog
           open
           onCloseAutoFocus={(event) => {
-            if (revoked.current && onRevokeCloseAutoFocus) {
-              onRevokeCloseAutoFocus(event);
-            } else {
+            if (completed.current !== "revoke" || !onMutationFocusFallback) {
               onCloseAutoFocus(event);
+            }
+            if (completed.current && !event.defaultPrevented) {
+              onMutationFocusFallback?.(event, completed.current, policy.id);
             }
           }}
           title={retarget ? "Change target project" : revokeLabel}

@@ -56,11 +56,12 @@ export default async function RbacPoliciesPage() {
     );
   }
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
+  const headingId = "rbac-policies-heading";
 
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">RBAC Policies</h1>
+        <h1 id={headingId} tabIndex={-1} className="text-2xl font-semibold">RBAC Policies</h1>
         {support.status === "supported" &&
         hasNeutronNetworkSharingRole(keystoneProjectRoles) ? (
           <CreateNeutronRbacGrant
@@ -82,6 +83,7 @@ export default async function RbacPoliciesPage() {
         <QueryHydrationBoundary key={cacheIdentity} state={state}>
           <RbacPoliciesClient
             key={`${regionId}:${projectId}`}
+            headingId={headingId}
             supportedResources={supportedResources}
             regionId={regionId}
             projectId={projectId}

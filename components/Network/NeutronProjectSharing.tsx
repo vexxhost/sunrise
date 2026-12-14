@@ -228,7 +228,7 @@ export function NeutronProjectSharing({
               {canRevoke && resource !== "network" ? (
                 <NeutronRbacPolicyActions
                   access="shared"
-                  onRevokeCloseAutoFocus={focusSharingHeading}
+                  onMutationFocusFallback={focusSharingHeading}
                   scope={scope}
                   policy={{
                     id: share.id,
