@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { unstable_rethrow, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { createQosPolicy, deleteQosPolicy, updateQosPolicy, type QosPolicyDetails } from "@/lib/openstack/neutron-qos-policy-actions";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
@@ -32,6 +33,7 @@ function QosPolicyFormAction({ scope, policy }: { scope: NetworkSharingScope; po
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn();
   const [open, setOpen] = useState(false);
   const [original, setOriginal] = useState(policy);
   const [name, setName] = useState("");
@@ -68,6 +70,7 @@ function QosPolicyFormAction({ scope, policy }: { scope: NetworkSharingScope; po
           setError(result.error.message);
           return;
         }
+        if (!original) skipFocusReturn();
         setOpen(false);
         void invalidateNeutronGrantQueries(queryClient, scope.regionId, "qos_policy", result.data.id, "shared");
         if (original) router.refresh();
@@ -83,11 +86,11 @@ function QosPolicyFormAction({ scope, policy }: { scope: NetworkSharingScope; po
 
   return (
     <>
-      <Button type="button" variant={policy ? "outline" : "default"} onClick={() => show(true)}>
+      <Button ref={triggerRef} type="button" variant={policy ? "outline" : "default"} onClick={() => show(true)}>
         {policy ? <><Pencil /> Edit</> : <><Plus /> Create QoS policy</>}
       </Button>
       <Dialog open={open} onOpenChange={show}>
-        <DialogContent showCloseButton={!pending}>
+        <DialogContent onCloseAutoFocus={onCloseAutoFocus} showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>{policy ? "Rules, sharing, and resource bindings stay unchanged."
@@ -130,8 +133,7 @@ export function QosPolicyDeleteAction({
   policy: { id: string; name: string };
 }) {
   const field = useId();
-  const router = useRouter();
-  const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
@@ -155,12 +157,9 @@ export function QosPolicyDeleteAction({
         const result = await deleteQosPolicy(scope, policy.id, confirmation);
         if (!result.ok) {
           setError(result.error.message);
-          return;
         }
-        setOpen(false);
-        void invalidateNeutronGrantQueries(queryClient, scope.regionId, "qos_policy", policy.id, "shared");
-        router.replace("/networking/qos-policies");
-      } catch {
+      } catch (error) {
+        unstable_rethrow(error);
         setError("Could not confirm deletion. Refresh before trying again.");
       } finally {
         inFlight.current = false;
@@ -170,12 +169,13 @@ export function QosPolicyDeleteAction({
 
   return (
     <>
-      <Button type="button" variant="outline" tone="danger" onClick={() => show(true)}>
+      <Button ref={triggerRef} type="button" variant="outline" tone="danger" onClick={() => show(true)}>
         <Trash2 /> Delete
       </Button>
       <MutationConfirmationDialog
         open={open}
         onOpenChange={show}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={confirm}
         title="Delete QoS policy?"
         description={<>This removes the policy, its rules, and its grants. Type <strong className="[overflow-wrap:anywhere]">{name}</strong> to confirm.</>}

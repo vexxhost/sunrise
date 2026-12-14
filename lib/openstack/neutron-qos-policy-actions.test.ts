@@ -184,6 +184,16 @@ describe("Neutron QoS policies", () => {
     }));
   });
 
+  it("returns directly to the policy list after deletion succeeds", async () => {
+    await expect(deleteQosPolicy(scope, policy.id, policy.name)).rejects.toThrow(
+      "NEXT_REDIRECT",
+    );
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "DELETE", path: `/v2.0/qos/policies/${policy.id}`,
+      invalidates: ["/networking/qos-policies", "/networking/rbac-policies"],
+    }));
+  });
+
   it("creates a bandwidth limit with the native body without sending direction to a legacy API", async () => {
     await expect(changeQosPolicyRule(scope, policy.id, { kind: "create", rule: bandwidth })).resolves.toMatchObject({ ok: true });
     expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
