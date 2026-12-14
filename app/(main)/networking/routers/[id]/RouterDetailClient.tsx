@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Cable, Route, Router as RouterIcon } from "lucide-react";
+import { Cable, Router as RouterIcon } from "lucide-react";
 
 import { AttachedNetworkAddressScopes } from "@/components/Network/AttachedNetworkAddressScopes";
 import {
@@ -12,10 +12,7 @@ import {
 import { RouterSubnetInterfaces } from "@/components/Network/RouterSubnetInterfaces";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
-import {
-  AddRouterRouteAction,
-  RouterRouteRowActions,
-} from "@/components/Network/RouterRouteActions";
+import { RouterStaticRoutes } from "@/components/Network/RouterStaticRoutes";
 import { RouterConntrackHelperSection } from "@/components/Network/RouterConntrackHelperSection";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -33,7 +30,6 @@ import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
 import { neutronPrimaryGatewayQos } from "@/lib/openstack/neutron-gateway-qos";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
-import { MutationAlert } from "@/components/mutations/MutationAlert";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import {
   canRemoveRouterExternalGateway,
@@ -394,64 +390,14 @@ export function RouterDetailClient({
         routerId={router.data.id}
         support={conntrackHelperSupport}
       />
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Route className="size-4 text-muted-foreground" />
-            <h3 className="text-sm font-semibold">Static routes</h3>
-            <Badge variant="outline">{routes.length}</Badge>
-          </div>
-          {owned && routeSupport.status !== "unsupported" ? (
-            <AddRouterRouteAction
-              projectId={projectId}
-              regionId={regionId}
-              routerId={router.data.id}
-              routes={routes}
-            />
-          ) : null}
-        </div>
-        {routeSupport.status === "unsupported" ? (
-          <MutationAlert
-            variant="info"
-            title="Static route changes unavailable"
-          >
-            {routeSupport.message}
-          </MutationAlert>
-        ) : null}
-        {routes.length ? (
-          <div className="overflow-hidden rounded-md border">
-            <div className="grid grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_5rem] border-b bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground">
-              <span>Destination</span>
-              <span>Next hop</span>
-              <span />
-            </div>
-            {routes.map((route) => (
-              <div
-                key={`${route.destination}-${route.nexthop}`}
-                className="grid grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_5rem] items-center px-3 py-2.5 text-sm not-last:border-b"
-              >
-                <span className="font-mono text-xs">{route.destination}</span>
-                <span className="font-mono text-xs">{route.nexthop}</span>
-                <span>
-                  {owned && routeSupport.status !== "unsupported" ? (
-                    <RouterRouteRowActions
-                      projectId={projectId}
-                      regionId={regionId}
-                      route={route}
-                      routerId={router.data.id}
-                      routes={routes}
-                    />
-                  ) : null}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-            No static routes are configured on this router.
-          </div>
-        )}
-      </section>
+      <RouterStaticRoutes
+        routes={routes}
+        owned={neutronResourceOwnedByProject(router.data, projectId)}
+        support={routeSupport}
+        projectId={projectId}
+        regionId={regionId}
+        routerId={router.data.id}
+      />
       <RouterSubnetInterfaces
         ports={interfacePorts}
         subnets={subnets.data}

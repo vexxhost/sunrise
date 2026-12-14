@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
@@ -30,6 +30,12 @@ interface RouteScopeProps {
   projectId: string;
   regionId: string;
   routerId: string;
+}
+
+function restoreButtonFocus(event: Event, button: HTMLButtonElement | null) {
+  if (!button?.getClientRects().length) return;
+  event.preventDefault();
+  button.focus({ preventScroll: true });
 }
 
 function RouteFields({
@@ -97,6 +103,7 @@ export function AddRouterRouteAction({
   routes,
 }: RouteScopeProps & { routes: HostRoute[] }) {
   const refresh = useRouteRefresh({ projectId, regionId, routerId });
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [destination, setDestination] = useState("");
   const [nexthop, setNexthop] = useState("");
@@ -136,13 +143,19 @@ export function AddRouterRouteAction({
 
   return (
     <>
-      <Button size="sm" className="h-8 gap-2" onClick={show}>
+      <Button ref={trigger} size="sm" className="h-8 gap-2" onClick={show}>
         <Plus className="size-4" />
         Add route
       </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submit}>
+      <Dialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+          showCloseButton={!pending}
+          onCloseAutoFocus={(event) =>
+            restoreButtonFocus(event, trigger.current)
+          }
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>
               <DialogTitle>Add static route</DialogTitle>
               <DialogDescription>
@@ -170,9 +183,8 @@ export function AddRouterRouteAction({
               </Button>
               <Button
                 type="submit"
-                disabled={
-                  pending || duplicate || !destination.trim() || !nexthop.trim()
-                }
+                disabled={duplicate || !destination.trim() || !nexthop.trim()}
+                loading={pending}
               >
                 {pending ? "Adding" : "Add route"}
               </Button>
@@ -192,6 +204,10 @@ export function RouterRouteRowActions({
   routes,
 }: RouteScopeProps & { route: HostRoute; routes: HostRoute[] }) {
   const refresh = useRouteRefresh({ projectId, regionId, routerId });
+  const editTrigger = useRef<HTMLButtonElement>(null);
+  const removeTrigger = useRef<HTMLButtonElement>(null);
+  const fieldsId = useId();
+  const routeLabel = `${route.destination} via ${route.nexthop}`;
   const [dialog, setDialog] = useState<"delete" | "edit" | null>(null);
   const [destination, setDestination] = useState(route.destination);
   const [nexthop, setNexthop] = useState(route.nexthop);
@@ -252,27 +268,41 @@ export function RouterRouteRowActions({
 
   return (
     <>
-      <div className="flex items-center justify-end">
-        <EditActionButton compact label="Edit route" onClick={openEdit} />
+      <div className="flex items-center gap-1">
+        <EditActionButton
+          ref={editTrigger}
+          compact
+          label="Edit route"
+          aria-label={`Edit route ${routeLabel}`}
+          onClick={openEdit}
+        />
         <Button
+          ref={removeTrigger}
           size="icon-sm"
           variant="ghost"
+          tone="danger"
           title="Remove route"
+          aria-label={`Remove route ${routeLabel}`}
           onClick={() => {
             setError(null);
             setDialog("delete");
           }}
         >
-          <Trash2 className="size-4" />
-          <span className="sr-only">Remove route</span>
+          <Trash2 className="size-4" aria-hidden="true" />
         </Button>
       </div>
       <Dialog
         open={dialog === "edit"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submitEdit}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+          showCloseButton={!pending}
+          onCloseAutoFocus={(event) =>
+            restoreButtonFocus(event, editTrigger.current)
+          }
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submitEdit}>
             <DialogHeader>
               <DialogTitle>Edit static route</DialogTitle>
               <DialogDescription>
@@ -281,7 +311,7 @@ export function RouterRouteRowActions({
               </DialogDescription>
             </DialogHeader>
             <RouteFields
-              idPrefix={`edit-router-route-${route.destination}`}
+              idPrefix={fieldsId}
               destination={destination}
               disabled={pending}
               nexthop={nexthop}
@@ -301,12 +331,12 @@ export function RouterRouteRowActions({
               <Button
                 type="submit"
                 disabled={
-                  pending ||
                   unchanged ||
                   duplicate ||
                   !destination.trim() ||
                   !nexthop.trim()
                 }
+                loading={pending}
               >
                 {pending ? "Saving" : "Save changes"}
               </Button>
@@ -317,6 +347,9 @@ export function RouterRouteRowActions({
       <MutationConfirmationDialog
         open={dialog === "delete"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onCloseAutoFocus={(event) =>
+          restoreButtonFocus(event, removeTrigger.current)
+        }
         title="Remove static route?"
         description="Traffic to this destination will no longer use the configured next hop."
         confirmLabel="Remove route"
@@ -326,7 +359,7 @@ export function RouterRouteRowActions({
         variant="destructive"
         onConfirm={confirmDelete}
       >
-        <div className="grid gap-1 rounded-md border px-3 py-2 text-sm sm:grid-cols-2">
+        <div className="grid min-w-0 gap-1 rounded-md border px-3 py-2 text-sm wrap-anywhere sm:grid-cols-2">
           <span className="font-mono text-xs">{route.destination}</span>
           <span className="font-mono text-xs text-muted-foreground">
             via {route.nexthop}
