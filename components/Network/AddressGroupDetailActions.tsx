@@ -20,6 +20,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -121,29 +122,35 @@ export function AddressGroupDetailActions({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button onClick={openAdd}>
-          <Plus className="size-4" />
-          Add addresses
-        </Button>
-        <EditActionButton label="Edit address group" onClick={openEdit} />
-        <Button
-          variant="outline"
-          tone="danger"
-          onClick={() => {
-            setError(null);
-            setDialog("delete");
-          }}
-        >
-          <Trash2 className="size-4" />
-          Delete
-        </Button>
-      </div>
       <Dialog
         open={dialog === "edit"}
-        onOpenChange={(next) => !next && setDialog(null)}
+        onOpenChange={(next) => {
+          if (pending) return;
+          if (next) openEdit();
+          else setDialog(null);
+        }}
       >
-        <DialogContent className="max-w-xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={openAdd}>
+            <Plus className="size-4" />
+            Add addresses
+          </Button>
+          <DialogTrigger asChild>
+            <EditActionButton label="Edit address group" />
+          </DialogTrigger>
+          <Button
+            variant="outline"
+            tone="danger"
+            onClick={() => {
+              setError(null);
+              setDialog("delete");
+            }}
+          >
+            <Trash2 className="size-4" />
+            Delete
+          </Button>
+        </div>
+        <DialogContent className="max-w-xl" showCloseButton={!pending}>
           <form className="space-y-5" onSubmit={submitEdit}>
             <DialogHeader>
               <DialogTitle>Edit address group</DialogTitle>
