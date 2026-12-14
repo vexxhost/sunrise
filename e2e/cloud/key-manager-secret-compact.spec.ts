@@ -102,6 +102,25 @@ test("compact secrets show metadata without requesting payloads", async ({
     await expect(reveal).toBeFocused();
     expect(payloadRequests).toHaveLength(1);
   } else {
+    const upload = page.getByRole("button", {
+      name: "Add payload",
+      exact: true,
+    });
+    const dialog = page.getByRole("dialog", {
+      name: "Add secret payload",
+      exact: true,
+    });
+    const payload = dialog.getByRole("textbox", {
+      name: "Payload",
+      exact: true,
+    });
+    await upload.press("Enter");
+    await payload.fill("Synthetic unsent payload draft");
+    await page.keyboard.press("Escape");
+    await expect(upload).toBeFocused();
+    await upload.press("Enter");
+    await expect(payload).toHaveValue("");
+    await page.keyboard.press("Escape");
     expect(payloadRequests).toEqual([]);
   }
 });

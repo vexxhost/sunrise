@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, ScrollText, Trash2 } from "lucide-react";
@@ -22,6 +22,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { ordersQueryOptions } from "@/hooks/queries/useBarbican";
 import {
   getOrderResultIds,
@@ -29,7 +31,10 @@ import {
   orderStatusDetail,
 } from "@/lib/openstack/barbican-presentation";
 import type { MutationScope } from "@/lib/mutations";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  KEY_MANAGER_LIST_IDS,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 import type { BarbicanOrder, BarbicanPage } from "@/types/openstack";
 
 const compactOrderLayout: CompactTableLayout<BarbicanOrder> = {
@@ -107,8 +112,15 @@ export function OrdersClient({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
-  const createTrigger = useRef<HTMLButtonElement>(null);
+  const headingId = KEY_MANAGER_LIST_IDS["secret-order"];
+  const headingRef = useFocusOnFragment<HTMLHeadingElement>(headingId);
+  const { triggerRef: deleteTriggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
+  const {
+    triggerRef: createTriggerRef,
+    onCloseAutoFocus: onCreateCloseAutoFocus,
+  } = useDialogFocusReturn(() => headingRef.current);
   const scope: MutationScope = { projectId, regionId };
   const columns = useMemo<ColumnDef<BarbicanOrder>[]>(
     () => [
@@ -200,9 +212,10 @@ export function OrdersClient({
             type="button"
             size="icon-sm"
             variant="ghost"
+            aria-haspopup="dialog"
             title={`Delete ${orderDisplayName(row.original)}`}
             onClick={(event) => {
-              deleteTrigger.current = event.currentTarget;
+              deleteTriggerRef.current = event.currentTarget;
               setConfirmation("");
               setError(null);
               setDeleteTarget(row.original);
@@ -216,7 +229,7 @@ export function OrdersClient({
         meta: { fieldType: "string", visible: true },
       },
     ],
-    [],
+    [deleteTriggerRef],
   );
   const remove = async () => {
     if (
@@ -229,27 +242,41 @@ export function OrdersClient({
     setError(null);
     setMessage(null);
     const result = await deleteOrder(scope, deleteTarget.id);
-    setPending(false);
     if (!result.ok) {
       setError(result.error.message);
+      setPending(false);
       return;
     }
-    deleteTrigger.current = null;
+    deleteTriggerRef.current = null;
+    await query.refetch();
     setDeleteTarget(null);
     setConfirmation("");
     if (!recordRemoval(result, confirmation)) setMessage(result.message);
-    await query.refetch();
+    setPending(false);
   };
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Key Orders</h1>
+          <h1
+            ref={headingRef}
+            id={headingId}
+            tabIndex={-1}
+            className="text-2xl font-semibold"
+          >
+            Key Orders
+          </h1>
           <p className="text-sm text-muted-foreground">
             Server-side symmetric and asymmetric key generation requests.
           </p>
         </div>
-        <Button ref={createTrigger} onClick={() => setCreateOpen(true)}>
+        <Button
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            createTriggerRef.current = event.currentTarget;
+            setCreateOpen(true);
+          }}
+        >
           <Plus className="size-4" />
           Generate key
         </Button>
@@ -269,6 +296,7 @@ export function OrdersClient({
       />
       <OrderCreateSheet
         open={createOpen}
+        onCloseAutoFocus={onCreateCloseAutoFocus}
         onOpenChange={(open) => {
           setCreateOpen(open);
           if (!open) clearCreateIntent();
@@ -288,13 +316,7 @@ export function OrdersClient({
             setError(null);
           }
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          const trigger = deleteTrigger.current;
-          if (trigger?.getClientRects().length) trigger.focus();
-          else createTrigger.current?.focus();
-          deleteTrigger.current = null;
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={remove}
         pending={pending}
         title="Delete key order?"
@@ -319,6 +341,7 @@ export function OrdersClient({
             <Input
               id="delete-order-confirmation"
               value={confirmation}
+              disabled={pending}
               onChange={(event) => setConfirmation(event.target.value)}
             />
           </div>

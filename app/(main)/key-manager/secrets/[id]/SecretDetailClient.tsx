@@ -27,6 +27,8 @@ import {
   secretQueryOptions,
   secretsQueryOptions,
 } from "@/hooks/queries/useBarbican";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { keyManagerListHref } from "@/lib/resource-detail-paths";
 import { removeBarbicanPageItem } from "@/lib/openstack/barbican-cache";
 import {
   addSecretConsumerAction,
@@ -97,7 +99,12 @@ export function SecretDetailClient({
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: deleteTrigger,
+    onCloseAutoFocus,
+    skipFocusReturn,
+  } = useDialogFocusReturn(() => headingRef.current);
   const displayName = secretDisplayName(secret);
   const confirmationValue = secret.name || secret.id;
   const hasPayload = Object.keys(secret.content_types).length > 0;
@@ -183,8 +190,8 @@ export function SecretDetailClient({
     setPending("delete");
     setError(null);
     const result = await deleteSecretAction(scope, secret.id);
-    setPending(null);
     if (!result.ok) {
+      setPending(null);
       setError(result.error.message);
       return;
     }
@@ -192,8 +199,8 @@ export function SecretDetailClient({
       secretsQueryOptions(regionId, projectId).queryKey,
       (page) => removeBarbicanPageItem(page, secret.id),
     );
-    router.replace("/key-manager/secrets");
-    router.refresh();
+    skipFocusReturn();
+    router.replace(keyManagerListHref("secret"));
   };
 
   return (
@@ -206,7 +213,11 @@ export function SecretDetailClient({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="min-w-0 text-2xl font-semibold wrap-anywhere"
+              >
                 {displayName}
               </h1>
               <BarbicanStatus status={secret.status} />
@@ -241,6 +252,7 @@ export function SecretDetailClient({
             </>
           ) : (
             <SecretPayloadUploadSheet
+              getFocusFallback={() => headingRef.current}
               secretId={secret.id}
               projectId={projectId}
               regionId={regionId}
@@ -250,6 +262,8 @@ export function SecretDetailClient({
           <Button
             ref={deleteTrigger}
             variant="destructive"
+            aria-haspopup="dialog"
+            disabled={pending !== null}
             onClick={() => setDeleteOpen(true)}
           >
             <Trash2 className="size-4" />
@@ -426,10 +440,7 @@ export function SecretDetailClient({
             setError(null);
           }
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          deleteTrigger.current?.focus();
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={remove}
         pending={pending === "delete"}
         title="Delete secret?"
@@ -448,6 +459,7 @@ export function SecretDetailClient({
           </Label>
           <Input
             id="delete-secret-detail-confirmation"
+            disabled={pending === "delete"}
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
           />

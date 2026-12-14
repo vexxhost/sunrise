@@ -44,11 +44,13 @@ function ReviewRow({ label, value }: { label: string; value: string }) {
 }
 
 export function SecretCreateSheet({
+  onCloseAutoFocus,
   onCreated,
   onOpenChange,
   open,
   scope,
 }: {
+  onCloseAutoFocus: (event: Event) => void;
   onCreated: (message: string) => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -140,7 +142,6 @@ export function SecretCreateSheet({
   };
 
   const changeOpen = (nextOpen: boolean) => {
-    if (pending) return;
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
   };
@@ -187,8 +188,14 @@ export function SecretCreateSheet({
   };
 
   return (
-    <WizardDialog open={open} onOpenChange={changeOpen}>
-      <WizardDialogContent>
+    <WizardDialog
+      open={open}
+      onOpenChange={(next) => !pending && changeOpen(next)}
+    >
+      <WizardDialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <WizardDialogHeader>
           <WizardDialogTitle>Create secret</WizardDialogTitle>
           <WizardDialogDescription>

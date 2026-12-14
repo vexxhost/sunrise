@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { orderQueryOptions } from "@/hooks/queries/useBarbican";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   getOrderResultIds,
   orderDisplayName,
@@ -26,7 +27,10 @@ import {
 } from "@/lib/openstack/barbican-presentation";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  keyManagerListHref,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 
 export function OrderDetailClient({
   orderId,
@@ -45,7 +49,10 @@ export function OrderDetailClient({
   });
   const order = query.data;
   const name = orderDisplayName(order);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef: deleteTrigger, onCloseAutoFocus } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const scope: MutationScope = { projectId, regionId };
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
@@ -63,7 +70,7 @@ export function OrderDetailClient({
     }
     recordRemoval(result, name);
     // Load the list from Barbican instead of restoring prefetched order rows.
-    window.location.replace("/key-manager/orders");
+    window.location.replace(keyManagerListHref("secret-order"));
   };
   const { secretId, containerId } = getOrderResultIds(order);
   return (
@@ -76,7 +83,11 @@ export function OrderDetailClient({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="min-w-0 text-2xl font-semibold wrap-anywhere"
+              >
                 {name}
               </h1>
               <Badge variant="outline">{order.type}</Badge>
@@ -90,6 +101,7 @@ export function OrderDetailClient({
         <Button
           ref={deleteTrigger}
           variant="destructive"
+          aria-haspopup="dialog"
           onClick={() => setDeleteOpen(true)}
         >
           <Trash2 className="size-4" />
@@ -164,10 +176,7 @@ export function OrderDetailClient({
             setError(null);
           }
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          deleteTrigger.current?.focus();
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={remove}
         pending={pending}
         title="Delete key order?"
@@ -185,6 +194,7 @@ export function OrderDetailClient({
           </Label>
           <Input
             id="delete-order-detail-confirmation"
+            disabled={pending}
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
           />

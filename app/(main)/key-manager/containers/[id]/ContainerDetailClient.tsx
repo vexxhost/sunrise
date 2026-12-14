@@ -22,6 +22,7 @@ import {
   containerQueryOptions,
   containersQueryOptions,
 } from "@/hooks/queries/useBarbican";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { removeBarbicanPageItem } from "@/lib/openstack/barbican-cache";
 import { containerDisplayName } from "@/lib/openstack/barbican-presentation";
 import {
@@ -34,7 +35,10 @@ import {
 } from "@/lib/openstack/barbican-actions";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  keyManagerListHref,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 import type {
   BarbicanContainer,
   BarbicanContainerConsumer,
@@ -72,7 +76,12 @@ export function ContainerDetailClient({
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: deleteTrigger,
+    onCloseAutoFocus,
+    skipFocusReturn,
+  } = useDialogFocusReturn(() => headingRef.current);
   const displayName = containerDisplayName(container);
   const confirmationValue = container.name || container.id;
   const refresh = async () => {
@@ -171,8 +180,8 @@ export function ContainerDetailClient({
     setPending("delete");
     setError(null);
     const result = await deleteContainerAction(scope, container.id);
-    setPending(null);
     if (!result.ok) {
+      setPending(null);
       setError(result.error.message);
       return;
     }
@@ -180,8 +189,8 @@ export function ContainerDetailClient({
       containersQueryOptions(regionId, projectId).queryKey,
       (page) => removeBarbicanPageItem(page, container.id),
     );
-    router.replace("/key-manager/containers");
-    router.refresh();
+    skipFocusReturn();
+    router.replace(keyManagerListHref("secret-container"));
   };
 
   return (
@@ -198,7 +207,11 @@ export function ContainerDetailClient({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="min-w-0 text-2xl font-semibold wrap-anywhere"
+              >
                 {displayName}
               </h1>
               <Badge variant="outline">{container.type}</Badge>
@@ -212,6 +225,7 @@ export function ContainerDetailClient({
         <Button
           ref={deleteTrigger}
           variant="destructive"
+          aria-haspopup="dialog"
           disabled={pending !== null}
           onClick={() => setDeleteOpen(true)}
         >
@@ -429,10 +443,7 @@ export function ContainerDetailClient({
             setError(null);
           }
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          deleteTrigger.current?.focus();
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
         onConfirm={remove}
         pending={pending === "delete"}
         title="Delete secret container?"
@@ -451,6 +462,7 @@ export function ContainerDetailClient({
           </Label>
           <Input
             id="delete-container-detail-confirmation"
+            disabled={pending === "delete"}
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
           />

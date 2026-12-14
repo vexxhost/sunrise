@@ -33,11 +33,13 @@ import type { MutationScope } from "@/lib/mutations";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 
 export function OrderCreateSheet({
+  onCloseAutoFocus,
   onCreated,
   onOpenChange,
   open,
   scope,
 }: {
+  onCloseAutoFocus: (event: Event) => void;
   onCreated: (message: string) => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -104,7 +106,6 @@ export function OrderCreateSheet({
     setError(null);
   };
   const changeOpen = (nextOpen: boolean) => {
-    if (pending) return;
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
   };
@@ -125,9 +126,9 @@ export function OrderCreateSheet({
     setPending(true);
     setError(null);
     const result = await createOrderAction(scope, validation.data);
-    setPending(false);
     if (!result.ok) {
       setError(result.error.message);
+      setPending(false);
       return;
     }
     if (result.scope.regionId) {
@@ -136,7 +137,10 @@ export function OrderCreateSheet({
         orderType: validation.data.type,
         resourceId: result.data.orderId,
         name: validation.data.name,
-        scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+        scope: {
+          regionId: result.scope.regionId,
+          projectId: result.scope.projectId,
+        },
         requestId: result.requestId,
       });
     }
@@ -150,11 +154,19 @@ export function OrderCreateSheet({
       ],
     });
     changeOpen(false);
+    setPending(false);
   };
 
   return (
-    <WizardDialog open={open} onOpenChange={changeOpen}>
-      <WizardDialogContent className="sm:max-w-2xl">
+    <WizardDialog
+      open={open}
+      onOpenChange={(next) => !pending && changeOpen(next)}
+    >
+      <WizardDialogContent
+        className="sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <WizardDialogHeader>
           <WizardDialogTitle>Generate key material</WizardDialogTitle>
           <WizardDialogDescription>
