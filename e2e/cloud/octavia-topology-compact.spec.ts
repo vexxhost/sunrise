@@ -43,6 +43,107 @@ async function expectCompactFit(table: Locator) {
     .toBe(0);
 }
 
+test("pool member and monitor dialogs restore their topology controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+
+  const member = page
+    .getByRole("table", { name: "pools", exact: true })
+    .getByRole("button", { name: /^Add member to / })
+    .first();
+  test.skip(
+    !(await member.isVisible()) || (await member.isDisabled()),
+    "Requires a pool that allows member changes",
+  );
+  await member.press("Enter");
+  const memberDialog = page.getByRole("dialog", {
+    name: "Add pool member",
+    exact: true,
+  });
+  await expect(memberDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(memberDialog).toBeHidden();
+  await expect(member).toBeFocused();
+
+  const monitors = page.getByRole("region", {
+    name: "Health monitors",
+    exact: true,
+  });
+  const monitor = monitors
+    .getByRole("button", {
+      name: /^(Add health monitor to |Edit health monitor )/,
+    })
+    .first();
+  test.skip(
+    !(await monitor.isVisible()) || (await monitor.isDisabled()),
+    "Requires a pool that allows monitor changes",
+  );
+  await monitor.press("Enter");
+  const monitorDialog = page.getByRole("dialog", {
+    name: /^(Add|Edit) health monitor$/,
+  });
+  await expect(monitorDialog).toBeVisible();
+  await monitorDialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(monitorDialog).toBeHidden();
+  await expect(monitor).toBeFocused();
+});
+
+test("pool detail cancels member and monitor dialogs without losing focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTopology(page);
+  const pool = page
+    .getByRole("table", { name: "pools", exact: true })
+    .locator('a[href*="/pools/"]')
+    .first();
+  test.skip(
+    !(await pool.isVisible()),
+    "Requires a pool in the selected load balancer",
+  );
+  await pool.click();
+
+  const member = page.getByRole("button", { name: "Add member", exact: true });
+  await expect(
+    page.getByRole("heading", { name: "Members", exact: true }),
+  ).toBeVisible();
+  test.skip(
+    !(await member.isVisible()) || (await member.isDisabled()),
+    "Requires a pool that allows member changes",
+  );
+  await member.press("Enter");
+  const memberDialog = page.getByRole("dialog", {
+    name: "Add pool member",
+    exact: true,
+  });
+  await memberDialog
+    .getByRole("button", { name: "Close", exact: true })
+    .press("Enter");
+  await expect(memberDialog).toBeHidden();
+  await expect(member).toBeFocused();
+
+  const monitor = page.getByRole("button", {
+    name: /^(Add|Edit) health monitor$/,
+  });
+  test.skip(
+    !(await monitor.isVisible()) || (await monitor.isDisabled()),
+    "Requires a pool that allows monitor changes",
+  );
+  await monitor.press("Enter");
+  const monitorDialog = page.getByRole("dialog", {
+    name: /^(Add|Edit) health monitor$/,
+  });
+  await page.keyboard.press("Escape");
+  await expect(monitorDialog).toBeHidden();
+  await expect(monitor).toBeFocused();
+});
+
 test("listener creation returns focus and discards a canceled draft", async ({
   page,
 }) => {

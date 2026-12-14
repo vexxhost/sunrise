@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Save, UserPlus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { OctaviaPoolChildRecoveryDialog } from "@/components/LoadBalancer/OctaviaPoolChildRecoveryDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,7 +29,7 @@ import {
 } from "@/components/ui/select";
 import { visibleSubnetsQueryOptions } from "@/hooks/queries/useNetworks";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
-import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
+import { useOctaviaPoolChildMutation } from "@/hooks/useOctaviaPoolChildMutation";
 import type { MutationScope } from "@/lib/mutations";
 import { detectIpVersion } from "@/lib/network-address";
 import {
@@ -39,7 +40,6 @@ import {
   formatOctaviaMemberAddress,
   octaviaMemberIpSchema,
   octaviaMemberPortSchema,
-  poolMutationRecovery,
 } from "@/lib/openstack/octavia-pool-settings";
 import type { OctaviaMember, OctaviaPool } from "@/types/openstack";
 
@@ -55,7 +55,9 @@ export function MemberMutationDialog({
   scope,
   neutronAvailable,
   backupMembersSupported,
+  changesAvailable,
   onClose,
+  onCloseAutoFocus,
   onRefresh,
   onSuccess,
 }: {
@@ -64,12 +66,15 @@ export function MemberMutationDialog({
   scope: MutationScope;
   neutronAvailable: boolean;
   backupMembersSupported: boolean;
+  changesAvailable: boolean;
   onClose: () => void;
-  onRefresh: () => void;
-  onSuccess: (message: string) => void;
+  onCloseAutoFocus?: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
+  onRefresh: () => Promise<void>;
+  onSuccess: (message: string) => Promise<void> | void;
 }) {
   const creating = target.action === "create";
-  const registerComponent = useRegisterOctaviaComponent();
   const member = creating ? undefined : target.member;
   const [initial] = useState(() => ({
     parentId: loadBalancerId,
@@ -106,10 +111,6 @@ export function MemberMutationDialog({
     String(initial.monitorPort ?? ""),
   );
   const [subnetId, setSubnetId] = useState(VIP_SUBNET);
-  const [error, setError] = useState<string | null>(null);
-  const [requiresReopen, setRequiresReopen] = useState(false);
-  const [pending, startTransition] = useTransition();
-  const inFlight = useRef(false);
   const quota = useProjectQuotaImpact({
     enabled: creating,
     projectId: scope.projectId,
@@ -124,67 +125,58 @@ export function MemberMutationDialog({
   });
   const subnetOptions = subnets.isError ? [] : (subnets.data ?? []);
   const selectedSubnet = subnetOptions.find(({ id }) => id === subnetId);
-  const close = () => {
-    if (!inFlight.current && !pending) onClose();
-  };
-  const run = (input: OctaviaMemberMutation) => {
-    if (inFlight.current || requiresReopen) return;
-    inFlight.current = true;
-    setError(null);
-    startTransition(async () => {
-      try {
-        const result = await mutateOctaviaPoolMemberAction(
+  const { recovery, error, pending, close, run, check } =
+    useOctaviaPoolChildMutation<OctaviaMemberMutation>({
+      resource: "member",
+      scope: initial.scope,
+      loadBalancerId: initial.parentId,
+      poolId: initial.poolId,
+      action: target.action,
+      resourceId: member?.id,
+      changesAvailable,
+      mutate: (input) =>
+        mutateOctaviaPoolMemberAction(
           initial.scope,
           initial.parentId,
           initial.poolId,
           input,
-        );
-        if (result.ok) {
-          if (input.action === "create") {
-            registerComponent(
-              { kind: "octavia-member-create", loadBalancerId: initial.parentId, poolId: initial.poolId },
-              result,
-              input.name ?? "",
-            );
-          } else if (input.action === "delete" && target.action === "delete") {
-            registerComponent(
-              { kind: "octavia-member-delete", loadBalancerId: initial.parentId, poolId: initial.poolId },
-              result,
-              target.member.name || formatOctaviaMemberAddress(target.member),
-            );
-          }
-          onSuccess(result.message);
-          return;
+        ),
+      onClose,
+      onRefresh,
+      onSuccess,
+      onRejected: async ({ code }) => {
+        if (
+          creating &&
+          neutronAvailable &&
+          subnetId !== VIP_SUBNET &&
+          (code === "not-found" || code === "validation-failed")
+        ) {
+          await subnets.refetch();
         }
-        const { code, message } = result.error;
-        const { needsRefresh, needsReopen } = poolMutationRecovery(
-          code,
-          creating,
-        );
-        if (needsRefresh) onRefresh();
-        if (needsReopen) setRequiresReopen(true);
-        setError(
-          needsReopen
-            ? `${message} Close this dialog to check the pool before retrying.`
-            : message,
-        );
-      } catch {
-        setRequiresReopen(true);
-        onRefresh();
-        setError(
-          "The result could not be confirmed. Close this dialog to check the pool before retrying.",
-        );
-      } finally {
-        inFlight.current = false;
-      }
+      },
     });
-  };
+
+  if (recovery) {
+    return (
+      <OctaviaPoolChildRecoveryDialog
+        label="Pool member"
+        action={target.action}
+        recovery={recovery}
+        error={error}
+        pending={pending}
+        onClose={close}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onCheck={check}
+      />
+    );
+  }
 
   if (target.action === "delete") {
     return (
       <MutationConfirmationDialog
         open
         onOpenChange={(open) => !open && close()}
+        onCloseAutoFocus={onCloseAutoFocus}
         title="Remove pool member?"
         description={
           <>
@@ -197,10 +189,15 @@ export function MemberMutationDialog({
         }
         confirmLabel="Remove member"
         variant="destructive"
-        confirmDisabled={requiresReopen}
+        confirmDisabled={!changesAvailable}
         pending={pending}
         error={error}
-        onConfirm={() => run({ action: "delete", id: target.member.id })}
+        onConfirm={() =>
+          run(
+            { action: "delete", id: target.member.id },
+            target.member.name || formatOctaviaMemberAddress(target.member),
+          )
+        }
       />
     );
   }
@@ -245,14 +242,15 @@ export function MemberMutationDialog({
     ...(monitorPortChanged ? { monitorPort: parsedMonitorPort.data } : {}),
   };
   const canSubmit =
-    !requiresReopen &&
+    changesAvailable &&
     validWeight &&
     parsedMonitorAddress.success &&
     parsedMonitorPort.success &&
     (creating
       ? validAddress &&
         validPort &&
-        (subnetId === VIP_SUBNET || Boolean(selectedSubnet)) &&
+        (subnetId === VIP_SUBNET ||
+          (Boolean(selectedSubnet) && !subnets.isFetching)) &&
         quota.issues.length === 0
       : name !== initial.name ||
         adminStateUp !== initial.adminStateUp ||
@@ -263,8 +261,9 @@ export function MemberMutationDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
-        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
         showCloseButton={!pending}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>
@@ -280,17 +279,20 @@ export function MemberMutationDialog({
             event.preventDefault();
             if (pending || !canSubmit) return;
             if (target.action === "create") {
-              run({
-                action: "create",
+              run(
+                {
+                  action: "create",
+                  name,
+                  adminStateUp,
+                  address: address.trim(),
+                  port: portNumber,
+                  weight: weightNumber,
+                  ...(backupChanged ? { backup } : {}),
+                  ...monitorChanges,
+                  subnetId: selectedSubnet?.id,
+                },
                 name,
-                adminStateUp,
-                address: address.trim(),
-                port: portNumber,
-                weight: weightNumber,
-                ...(backupChanged ? { backup } : {}),
-                ...monitorChanges,
-                subnetId: selectedSubnet?.id,
-              });
+              );
             } else if (target.action === "edit") {
               run({
                 action: "edit",

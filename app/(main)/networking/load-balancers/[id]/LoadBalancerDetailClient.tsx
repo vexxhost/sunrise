@@ -61,6 +61,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { loadBalancerListHref } from "@/lib/resource-detail-paths";
 import {
+  canChangeOctaviaListener,
   canChangeOctaviaListeners,
   formatOctaviaStatus,
   isOctaviaAmphoraProvider,
@@ -68,11 +69,15 @@ import {
   octaviaStatusVariant,
 } from "@/lib/openstack/octavia";
 import {
+  canChangeOctaviaPoolMembers,
   memberBackupMicroversion,
   poolTlsReadApiVersion,
 } from "@/lib/openstack/octavia-pool-settings";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-import { healthMonitorHttpOptionsMicroversion } from "@/lib/openstack/octavia-health-monitor-settings";
+import {
+  canChangeHealthMonitor,
+  healthMonitorHttpOptionsMicroversion,
+} from "@/lib/openstack/octavia-health-monitor-settings";
 import type {
   OpenStackFeatureSupport,
   OpenStackServiceCapabilities,
@@ -118,6 +123,20 @@ export function LoadBalancerDetailClient({
   const poolSectionRef = useFocusOnFragment<HTMLElement>("pools");
   const { triggerRef: poolTriggerRef, onCloseAutoFocus: onPoolCloseAutoFocus } =
     useDialogFocusReturn(() => poolSectionRef.current);
+  const memberHeadingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: memberTriggerRef,
+    onCloseAutoFocus: onMemberCloseAutoFocus,
+  } = useDialogFocusReturn(
+    () => memberHeadingRef.current ?? poolSectionRef.current,
+  );
+  const monitorSectionRef = useRef<HTMLElement>(null);
+  const {
+    triggerRef: monitorTriggerRef,
+    onCloseAutoFocus: onMonitorCloseAutoFocus,
+  } = useDialogFocusReturn(
+    () => monitorSectionRef.current ?? poolSectionRef.current,
+  );
   const [action, setAction] = useState<LoadBalancerMutationKind | null>(null);
   const [blocks, setBlocks] = useState<
     Partial<Record<LoadBalancerMutationKind, string>>
@@ -175,16 +194,20 @@ export function LoadBalancerDetailClient({
   const { loadBalancer } = data;
   const listenerChangesAvailable = canChangeOctaviaListeners(loadBalancer);
   const poolChangesSupported = isOctaviaAmphoraProvider(loadBalancer.provider);
-  const backupPoolIds = new Set(
-    data.pools
-      .filter((pool) =>
-        memberBackupMicroversion(
-          octaviaCapabilities,
-          loadBalancer.provider,
-          pool.protocol,
-        ),
-      )
-      .map(({ id }) => id),
+  const backupPoolIds = useMemo(
+    () =>
+      new Set(
+        data.pools
+          .filter((pool) =>
+            memberBackupMicroversion(
+              octaviaCapabilities,
+              loadBalancer.provider,
+              pool.protocol,
+            ),
+          )
+          .map(({ id }) => id),
+      ),
+    [data.pools, loadBalancer.provider, octaviaCapabilities],
   );
   const openPoolAction = useCallback(
     (target: PoolDialogAction, trigger: HTMLButtonElement) => {
@@ -194,10 +217,22 @@ export function LoadBalancerDetailClient({
     },
     [poolTriggerRef],
   );
-  const openMemberAction = useCallback((target: MemberDialogAction) => {
-    setMemberNotice(null);
-    setMemberAction(target);
-  }, []);
+  const openMemberAction = useCallback(
+    (target: MemberDialogAction, trigger: HTMLButtonElement) => {
+      memberTriggerRef.current = trigger;
+      setMemberNotice(null);
+      setMemberAction(target);
+    },
+    [memberTriggerRef],
+  );
+  const openMonitorAction = useCallback(
+    (target: HealthMonitorDialogAction, trigger: HTMLButtonElement) => {
+      monitorTriggerRef.current = trigger;
+      setMonitorNotice(null);
+      setMonitorAction(target);
+    },
+    [monitorTriggerRef],
+  );
   const refreshTopology = () => {
     void queryClient.invalidateQueries({
       queryKey: loadBalancersQueryOptions(regionId, projectId).queryKey,
@@ -246,6 +281,25 @@ export function LoadBalancerDetailClient({
     () => new Map(data.pools.map((pool) => [pool.id, pool])),
     [data.pools],
   );
+  const memberTableScope = useMemo(
+    () => ({ poolById, backupPoolIds }),
+    [poolById, backupPoolIds],
+  );
+  const memberPool = memberAction && poolById.get(memberAction.pool.id);
+  const monitorPool = monitorAction && poolById.get(monitorAction.pool.id);
+  const editableMember =
+    memberAction && memberAction.action !== "create"
+      ? data.members.find(({ id }) => id === memberAction.member.id)
+      : undefined;
+  const editableMonitor =
+    monitorAction && monitorAction.action !== "create"
+      ? data.healthMonitors.find(({ id }) => id === monitorAction.monitor.id)
+      : undefined;
+  const reloadTopology = () =>
+    queryClient.invalidateQueries(
+      { queryKey: detailsQuery.queryKey, exact: true },
+      { throwOnError: true },
+    );
   return (
     <div className="max-w-screen-xl space-y-6">
       <RecentResourceTracker
@@ -563,7 +617,13 @@ export function LoadBalancerDetailClient({
           </MutationAlert>
         ) : null}
         {data.pools.length ? (
-          <h3 className="text-sm font-semibold">Pool members</h3>
+          <h3
+            ref={memberHeadingRef}
+            tabIndex={-1}
+            className="text-sm font-semibold"
+          >
+            Pool members
+          </h3>
         ) : null}
         {data.pools.length ? (
           <MemberTopologyTable
@@ -571,14 +631,19 @@ export function LoadBalancerDetailClient({
             loadBalancerId={loadBalancer.id}
             members={data.members}
             onAction={openMemberAction}
-            scope={{ poolById, backupPoolIds }}
+            scope={memberTableScope}
             supportsChanges={poolChangesSupported}
           />
         ) : null}
       </section>
 
       {data.pools.length ? (
-        <section className="space-y-3">
+        <section
+          ref={monitorSectionRef}
+          tabIndex={-1}
+          aria-label="Health monitors"
+          className="space-y-3"
+        >
           {monitorNotice ? (
             <MutationAlert variant="success">
               {monitorNotice.message}
@@ -590,10 +655,7 @@ export function LoadBalancerDetailClient({
             monitors={data.healthMonitors}
             supportsChanges={poolChangesSupported}
             busy={!listenerChangesAvailable}
-            onAction={(target) => {
-              setMonitorNotice(null);
-              setMonitorAction(target);
-            }}
+            onAction={openMonitorAction}
           />
         </section>
       ) : null}
@@ -677,12 +739,23 @@ export function LoadBalancerDetailClient({
           scope={{ projectId, regionId }}
           neutronAvailable={neutronLookupAvailable}
           backupMembersSupported={backupPoolIds.has(memberAction.pool.id)}
+          changesAvailable={Boolean(
+            poolChangesSupported &&
+            listenerChangesAvailable &&
+            memberPool &&
+            canChangeOctaviaPoolMembers(memberPool) &&
+            (memberAction.action === "create" ||
+              (editableMember && canChangeOctaviaListener(editableMember))),
+          )}
           onClose={() => setMemberAction(null)}
-          onRefresh={refreshTopology}
-          onSuccess={(message) => {
+          onCloseAutoFocus={onMemberCloseAutoFocus}
+          onRefresh={reloadTopology}
+          onSuccess={async (message) => {
+            if (memberAction.action === "delete")
+              memberTriggerRef.current = null;
             setMemberNotice({ message, at: Date.now() });
+            await refreshTopology();
             setMemberAction(null);
-            refreshTopology();
           }}
         />
       ) : null}
@@ -699,12 +772,28 @@ export function LoadBalancerDetailClient({
           )}
           loadBalancerId={loadBalancer.id}
           scope={{ projectId, regionId }}
+          changesAvailable={Boolean(
+            poolChangesSupported &&
+            listenerChangesAvailable &&
+            monitorPool &&
+            (monitorAction.action === "create"
+              ? canChangeHealthMonitor(monitorPool)
+              : editableMonitor &&
+                canChangeHealthMonitor(
+                  monitorPool,
+                  editableMonitor,
+                  monitorAction.action === "delete",
+                )),
+          )}
           onClose={() => setMonitorAction(null)}
-          onRefresh={refreshTopology}
-          onSuccess={(message) => {
+          onCloseAutoFocus={onMonitorCloseAutoFocus}
+          onRefresh={reloadTopology}
+          onSuccess={async (message) => {
+            if (monitorAction.action === "delete")
+              monitorTriggerRef.current = null;
             setMonitorNotice({ message, at: Date.now() });
+            await refreshTopology();
             setMonitorAction(null);
-            refreshTopology();
           }}
         />
       ) : null}

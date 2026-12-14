@@ -151,11 +151,13 @@ function RemoveButton({
   disabled,
   onClick,
   opensDialog,
+  focusKey,
 }: {
   label: string;
   disabled: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
   opensDialog?: boolean;
+  focusKey?: string;
 }) {
   return (
     <Button
@@ -165,6 +167,7 @@ function RemoveButton({
       tone="danger"
       aria-label={label}
       aria-haspopup={opensDialog ? "dialog" : undefined}
+      data-dialog-focus-key={focusKey}
       title={label}
       disabled={disabled}
       onClick={onClick}
@@ -281,7 +284,10 @@ export function PoolTopologyTable({
   busy: boolean;
   supportsChanges: boolean;
   onPoolAction: (action: PoolDialogAction, trigger: HTMLButtonElement) => void;
-  onMemberAction: (action: MemberDialogAction) => void;
+  onMemberAction: (
+    action: MemberDialogAction,
+    trigger: HTMLButtonElement,
+  ) => void;
 }) {
   const columns = useMemo<ColumnDef<OctaviaPool>[]>(() => {
     const listenerById = new Map(
@@ -360,9 +366,16 @@ export function PoolTopologyTable({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Add member to ${name}`}
+                aria-haspopup="dialog"
+                data-dialog-focus-key={`octavia-add-member:${pool.id}`}
                 title="Add pool member"
                 disabled={busy || !canChangeOctaviaPoolMembers(pool)}
-                onClick={() => onMemberAction({ action: "create", pool })}
+                onClick={(event) =>
+                  onMemberAction(
+                    { action: "create", pool },
+                    event.currentTarget,
+                  )
+                }
               >
                 <UserPlus className="size-4" />
               </Button>
@@ -433,104 +446,129 @@ export function MemberTopologyTable({
   loadBalancerId: string;
   busy: boolean;
   supportsChanges: boolean;
-  onAction: (action: MemberDialogAction) => void;
+  onAction: (action: MemberDialogAction, trigger: HTMLButtonElement) => void;
 }) {
   const poolScoped = "pool" in scope;
   const hasBackupColumn = poolScoped
     ? scope.backupMembersSupported
     : scope.backupPoolIds.size > 0;
-  const columns: ColumnDef<OctaviaMember>[] = [
-    {
-      id: "name",
-      header: "Member",
-      cell: ({ row }) => <TopologyName resource={row.original} />,
-    },
-    ...(!poolScoped
-      ? [
-          {
-            id: "pool",
-            header: "Pool",
-            cell: ({ row }) => {
-              const id = row.original.pool_id;
-              const pool = scope.poolById.get(id);
-              return pool ? (
-                <ResourceNameCell
-                  href={loadBalancerPoolPath(loadBalancerId, id)}
-                  value={topologyName(pool)}
-                />
-              ) : (
-                id
-              );
-            },
-          } satisfies ColumnDef<OctaviaMember>,
-        ]
-      : []),
-    {
-      id: "address",
-      header: "Address",
-      cell: ({ row }) => <MemberEndpoint member={row.original} />,
-    },
-    {
-      id: "weight",
-      header: "Weight",
-      cell: ({ row }) => row.original.weight ?? "-",
-    },
-    ...(hasBackupColumn
-      ? [
-          {
-            id: "role",
-            header: "Role",
-            cell: ({ row }) =>
-              formatOctaviaMemberRole(
-                poolScoped || scope.backupPoolIds.has(row.original.pool_id)
-                  ? row.original.backup
-                  : undefined,
-              ),
-          } satisfies ColumnDef<OctaviaMember>,
-        ]
-      : []),
-    {
-      id: "admin_state",
-      header: "Admin state",
-      cell: ({ row }) => (row.original.admin_state_up ? "Up" : "Down"),
-    },
-    ...statusColumns<OctaviaMember>(),
-  ];
-  if (supportsChanges) {
-    columns.push({
-      id: "actions",
-      header: "Actions",
-      cell: ({ row: { original: member } }) => {
-        const pool = poolScoped
-          ? scope.pool
-          : scope.poolById.get(member.pool_id);
-        const disabled =
-          busy ||
-          !pool ||
-          !canChangeOctaviaPoolMembers(pool) ||
-          !canChangeOctaviaListener(member);
-        const name = topologyName(member);
-        return (
-          <ActionButtons>
-            <EditActionButton
-              type="button"
-              compact
-              label={`Edit member ${name}`}
-              disabled={disabled}
-              onClick={() => pool && onAction({ action: "edit", member, pool })}
-            />
-            <RemoveButton
-              label={`Remove member ${name}`}
-              disabled={disabled}
-              onClick={() =>
-                pool && onAction({ action: "delete", member, pool })
-              }
-            />
-          </ActionButtons>
-        );
+  const columns = useMemo<ColumnDef<OctaviaMember>[]>(() => {
+    const columns: ColumnDef<OctaviaMember>[] = [
+      {
+        id: "name",
+        header: "Member",
+        cell: ({ row }) => <TopologyName resource={row.original} />,
       },
-    });
-  }
+      ...(!poolScoped
+        ? [
+            {
+              id: "pool",
+              header: "Pool",
+              cell: ({ row }) => {
+                const id = row.original.pool_id;
+                const pool = scope.poolById.get(id);
+                return pool ? (
+                  <ResourceNameCell
+                    href={loadBalancerPoolPath(loadBalancerId, id)}
+                    value={topologyName(pool)}
+                  />
+                ) : (
+                  id
+                );
+              },
+            } satisfies ColumnDef<OctaviaMember>,
+          ]
+        : []),
+      {
+        id: "address",
+        header: "Address",
+        cell: ({ row }) => <MemberEndpoint member={row.original} />,
+      },
+      {
+        id: "weight",
+        header: "Weight",
+        cell: ({ row }) => row.original.weight ?? "-",
+      },
+      ...(hasBackupColumn
+        ? [
+            {
+              id: "role",
+              header: "Role",
+              cell: ({ row }) =>
+                formatOctaviaMemberRole(
+                  poolScoped || scope.backupPoolIds.has(row.original.pool_id)
+                    ? row.original.backup
+                    : undefined,
+                ),
+            } satisfies ColumnDef<OctaviaMember>,
+          ]
+        : []),
+      {
+        id: "admin_state",
+        header: "Admin state",
+        cell: ({ row }) => (row.original.admin_state_up ? "Up" : "Down"),
+      },
+      ...statusColumns<OctaviaMember>(),
+    ];
+    if (supportsChanges) {
+      columns.push({
+        id: "actions",
+        header: "Actions",
+        cell: ({ row: { original: member } }) => {
+          const pool = poolScoped
+            ? scope.pool
+            : scope.poolById.get(member.pool_id);
+          const disabled =
+            busy ||
+            !pool ||
+            !canChangeOctaviaPoolMembers(pool) ||
+            !canChangeOctaviaListener(member);
+          const name = topologyName(member);
+          return (
+            <ActionButtons>
+              <EditActionButton
+                type="button"
+                compact
+                label={`Edit member ${name}`}
+                aria-haspopup="dialog"
+              data-dialog-focus-key={`octavia-edit-member:${member.id}`}
+                disabled={disabled}
+                onClick={(event) =>
+                  pool &&
+                  onAction(
+                    { action: "edit", member, pool },
+                    event.currentTarget,
+                  )
+                }
+              />
+              <RemoveButton
+                label={`Remove member ${name}`}
+                opensDialog
+              focusKey={`octavia-delete-member:${member.id}`}
+                disabled={disabled}
+                onClick={(event) =>
+                  pool &&
+                  onAction(
+                    { action: "delete", member, pool },
+                    event.currentTarget,
+                  )
+                }
+              />
+            </ActionButtons>
+          );
+        },
+      });
+    }
+    return columns;
+  }, [
+    busy,
+    hasBackupColumn,
+    loadBalancerId,
+    onAction,
+    poolScoped,
+    scope,
+    supportsChanges,
+  ]);
   return (
     <RelatedResourcesTable
       columns={columns}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -103,6 +103,20 @@ export function PoolDetailClient({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
     useDialogFocusReturn(() => headingRef.current);
+  const memberHeadingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: memberTriggerRef,
+    onCloseAutoFocus: onMemberCloseAutoFocus,
+  } = useDialogFocusReturn(
+    () => memberHeadingRef.current ?? headingRef.current,
+  );
+  const monitorHeadingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: monitorTriggerRef,
+    onCloseAutoFocus: onMonitorCloseAutoFocus,
+  } = useDialogFocusReturn(
+    () => monitorHeadingRef.current ?? headingRef.current,
+  );
   const [action, setAction] = useState<PoolDetailAction | null>(null);
   const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
@@ -148,6 +162,10 @@ export function PoolDetailClient({
     tableKey: memberTableKey,
   } = useRelatedResourceAnchor(
     (fragment) => members?.find(({ id }) => fragment === `member-${id}`)?.id,
+  );
+  const memberTableScope = useMemo(
+    () => ({ pool, backupMembersSupported, focusedMemberId }),
+    [pool, backupMembersSupported, focusedMemberId],
   );
   const persistence = readPoolPersistence(pool.session_persistence);
   const showBackendTls = pool.protocol === "HTTP" || pool.tls_enabled === true;
@@ -212,6 +230,11 @@ export function PoolDetailClient({
     });
   };
   const refreshPoolData = () => invalidatePoolData();
+  const reloadPool = () =>
+    queryClient.invalidateQueries(
+      { queryKey: poolQuery.queryKey, exact: true },
+      { throwOnError: true },
+    );
   const openAction = (next: PoolDetailAction) => {
     setNotice(null);
     if (
@@ -223,17 +246,38 @@ export function PoolDetailClient({
     }
     setAction(next);
   };
-  const openMemberAction = (target: MemberDialogAction) => {
-    openAction({ kind: "member", target });
+  const openMemberAction = useCallback(
+    (target: MemberDialogAction, trigger: HTMLButtonElement) => {
+      memberTriggerRef.current = trigger;
+      setNotice(null);
+      setAction({ kind: "member", target });
+    },
+    [memberTriggerRef],
+  );
+  const openMonitorAction = (
+    target: HealthMonitorDialogAction,
+    trigger: HTMLButtonElement,
+  ) => {
+    monitorTriggerRef.current = trigger;
+    setNotice(null);
+    setAction({ kind: "monitor", target });
   };
-  const openMonitorAction = (target: HealthMonitorDialogAction) => {
-    openAction({ kind: "monitor", target });
-  };
-  const onSuccess = (message: string) => {
-    setAction(null);
+  const onSuccess = async (message: string) => {
+    if (action?.target.action === "delete") {
+      if (action.kind === "member") memberTriggerRef.current = null;
+      if (action.kind === "monitor") monitorTriggerRef.current = null;
+    }
     setNotice({ message, at: Date.now() });
-    refreshPoolData();
+    await refreshPoolData();
+    setAction(null);
   };
+  const memberId =
+    action?.kind === "member" && action.target.action !== "create"
+      ? action.target.member.id
+      : undefined;
+  const editableMember = memberId
+    ? members?.find(({ id }) => id === memberId)
+    : undefined;
 
   if (deletionNotice) {
     return (
@@ -433,6 +477,7 @@ export function PoolDetailClient({
         <DetailSection
           id="health-monitor"
           title="Health monitor"
+          headingRef={monitorHeadingRef}
           actions={
             writesSupported && monitorType ? (
               healthMonitor ? (
@@ -443,19 +488,24 @@ export function PoolDetailClient({
                       type="button"
                       compact
                       label="Edit health monitor"
+                      aria-haspopup="dialog"
+                      data-dialog-focus-key={`octavia-edit-monitor:${healthMonitor.id}`}
                       disabled={
                         !canChangePoolChildren ||
                         !monitorSource ||
                         !canChangeHealthMonitor(pool, healthMonitor)
                       }
-                      onClick={() => {
+                      onClick={(event) => {
                         if (monitorSource)
-                          openMonitorAction({
-                            action: "edit",
-                            pool,
-                            monitor: healthMonitor,
-                            source: monitorSource,
-                          });
+                          openMonitorAction(
+                            {
+                              action: "edit",
+                              pool,
+                              monitor: healthMonitor,
+                              source: monitorSource,
+                            },
+                            event.currentTarget,
+                          );
                       }}
                     />
                     <Button
@@ -464,17 +514,22 @@ export function PoolDetailClient({
                       tone="danger"
                       size="icon-sm"
                       aria-label="Delete health monitor"
+                      aria-haspopup="dialog"
+                      data-dialog-focus-key={`octavia-delete-monitor:${healthMonitor.id}`}
                       title="Delete health monitor"
                       disabled={
                         !canChangePoolChildren ||
                         !canChangeHealthMonitor(pool, healthMonitor, true)
                       }
-                      onClick={() =>
-                        openMonitorAction({
-                          action: "delete",
-                          pool,
-                          monitor: healthMonitor,
-                        })
+                      onClick={(event) =>
+                        openMonitorAction(
+                          {
+                            action: "delete",
+                            pool,
+                            monitor: healthMonitor,
+                          },
+                          event.currentTarget,
+                        )
                       }
                     >
                       <Trash2 className="size-4" />
@@ -486,15 +541,20 @@ export function PoolDetailClient({
                   type="button"
                   variant="outline"
                   size="sm"
+                  aria-haspopup="dialog"
+                  data-dialog-focus-key={`octavia-add-monitor:${pool.id}`}
                   disabled={
                     !canChangePoolChildren || !canChangeHealthMonitor(pool)
                   }
-                  onClick={() =>
-                    openMonitorAction({
-                      action: "create",
-                      pool,
-                      type: monitorType,
-                    })
+                  onClick={(event) =>
+                    openMonitorAction(
+                      {
+                        action: "create",
+                        pool,
+                        type: monitorType,
+                      },
+                      event.currentTarget,
+                    )
                   }
                 >
                   <Plus className="size-4" /> Add health monitor
@@ -604,14 +664,27 @@ export function PoolDetailClient({
         className="scroll-mt-24 space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Members</h2>
+          <h2
+            ref={memberHeadingRef}
+            tabIndex={-1}
+            className="text-sm font-semibold"
+          >
+            Members
+          </h2>
           {writesSupported ? (
             <Button
               type="button"
               size="sm"
               variant="outline"
+              aria-haspopup="dialog"
+              data-dialog-focus-key={`octavia-add-member:${pool.id}`}
               disabled={!canChangeMembers}
-              onClick={() => openMemberAction({ action: "create", pool })}
+              onClick={(event) =>
+                openMemberAction(
+                  { action: "create", pool },
+                  event.currentTarget,
+                )
+              }
             >
               <UserPlus className="size-4" /> Add member
             </Button>
@@ -621,7 +694,7 @@ export function PoolDetailClient({
           <MemberTopologyTable
             key={memberTableKey}
             members={members}
-            scope={{ pool, backupMembersSupported, focusedMemberId }}
+            scope={memberTableScope}
             loadBalancerId={loadBalancer.id}
             busy={!canChangeMembers}
             supportsChanges={writesSupported}
@@ -646,12 +719,7 @@ export function PoolDetailClient({
           changesAvailable={Boolean(canChangePool)}
           onClose={() => setAction(null)}
           onCloseAutoFocus={onCloseAutoFocus}
-          onRefresh={() =>
-            queryClient.invalidateQueries(
-              { queryKey: poolQuery.queryKey, exact: true },
-              { throwOnError: true },
-            )
-          }
+          onRefresh={reloadPool}
           onSuccess={async (message) => {
             if (action.target.action === "edit") {
               setNotice({ message, at: Date.now() });
@@ -674,8 +742,14 @@ export function PoolDetailClient({
           scope={{ projectId, regionId }}
           neutronAvailable={neutronAvailable}
           backupMembersSupported={backupMembersSupported}
+          changesAvailable={Boolean(
+            canChangeMembers &&
+            (action.target.action === "create" ||
+              (editableMember && canChangeOctaviaListener(editableMember))),
+          )}
           onClose={() => setAction(null)}
-          onRefresh={refreshPoolData}
+          onCloseAutoFocus={onMemberCloseAutoFocus}
+          onRefresh={reloadPool}
           onSuccess={onSuccess}
         />
       ) : null}
@@ -685,8 +759,21 @@ export function PoolDetailClient({
           httpOptionsSupported={httpMonitorOptionsSupported}
           loadBalancerId={loadBalancerId}
           scope={{ projectId, regionId }}
+          changesAvailable={Boolean(
+            canChangePoolChildren &&
+            (action.target.action === "create"
+              ? canChangeHealthMonitor(pool)
+              : healthMonitor &&
+                healthMonitor.id === action.target.monitor.id &&
+                canChangeHealthMonitor(
+                  pool,
+                  healthMonitor,
+                  action.target.action === "delete",
+                )),
+          )}
           onClose={() => setAction(null)}
-          onRefresh={refreshPoolData}
+          onCloseAutoFocus={onMonitorCloseAutoFocus}
+          onRefresh={reloadPool}
           onSuccess={onSuccess}
         />
       ) : null}

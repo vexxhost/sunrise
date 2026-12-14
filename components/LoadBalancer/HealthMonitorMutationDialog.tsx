@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useState } from "react";
 import { Plus, Save } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { OctaviaPoolChildRecoveryDialog } from "@/components/LoadBalancer/OctaviaPoolChildRecoveryDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,7 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
-import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
+import { useOctaviaPoolChildMutation } from "@/hooks/useOctaviaPoolChildMutation";
 import type { MutationScope } from "@/lib/mutations";
 import {
   mutateOctaviaHealthMonitorAction,
@@ -43,7 +44,6 @@ import {
   healthMonitorSettingsSchema,
   type HealthMonitorSettings,
 } from "@/lib/openstack/octavia-health-monitor-settings";
-import { poolMutationRecovery } from "@/lib/openstack/octavia-pool-settings";
 import type { OctaviaHealthMonitor, OctaviaPool } from "@/types/openstack";
 
 export type HealthMonitorDialogAction =
@@ -106,7 +106,9 @@ export function HealthMonitorMutationDialog({
   loadBalancerId,
   scope,
   httpOptionsSupported,
+  changesAvailable,
   onClose,
+  onCloseAutoFocus,
   onRefresh,
   onSuccess,
 }: {
@@ -114,12 +116,15 @@ export function HealthMonitorMutationDialog({
   loadBalancerId: string;
   scope: MutationScope;
   httpOptionsSupported: boolean;
+  changesAvailable: boolean;
   onClose: () => void;
-  onRefresh: () => void;
-  onSuccess: (message: string) => void;
+  onCloseAutoFocus?: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
+  onRefresh: () => Promise<void>;
+  onSuccess: (message: string) => Promise<void> | void;
 }) {
   const creating = target.action === "create";
-  const registerComponent = useRegisterOctaviaComponent();
   const [original] = useState(() => ({
     scope,
     loadBalancerId,
@@ -137,11 +142,7 @@ export function HealthMonitorMutationDialog({
     max_retries: String(fields.max_retries),
     max_retries_down: String(fields.max_retries_down),
   }));
-  const [error, setError] = useState<string | null>(null);
-  const [requiresReopen, setRequiresReopen] = useState(false);
   const [attempted, setAttempted] = useState(false);
-  const [pending, startTransition] = useTransition();
-  const inFlight = useRef(false);
   const quota = useProjectQuotaImpact({
     enabled: creating,
     projectId: scope.projectId,
@@ -149,65 +150,50 @@ export function HealthMonitorMutationDialog({
     requests: [{ metricId: "healthmonitor", requested: 1 }],
     serviceId: "load-balancing",
   });
-  const close = () => {
-    if (!inFlight.current && !pending) onClose();
-  };
-  const run = (input: OctaviaHealthMonitorMutation) => {
-    if (inFlight.current || requiresReopen) return;
-    inFlight.current = true;
-    setError(null);
-    startTransition(async () => {
-      try {
-        const result = await mutateOctaviaHealthMonitorAction(
+  const { recovery, error, pending, close, run, check } =
+    useOctaviaPoolChildMutation<OctaviaHealthMonitorMutation>({
+      resource: "health-monitor",
+      scope: original.scope,
+      loadBalancerId: original.loadBalancerId,
+      poolId: original.target.pool.id,
+      action: original.target.action,
+      resourceId:
+        original.target.action === "create"
+          ? undefined
+          : original.target.monitor.id,
+      changesAvailable,
+      mutate: (input) =>
+        mutateOctaviaHealthMonitorAction(
           original.scope,
           original.loadBalancerId,
           original.target.pool.id,
           input,
-        );
-        if (result.ok) {
-          if (input.action === "create") {
-            registerComponent(
-              { kind: "octavia-health-monitor-create", loadBalancerId: original.loadBalancerId, poolId: original.target.pool.id },
-              result,
-              input.settings.name?.trim() || `${input.settings.type} monitor`,
-            );
-          } else if (input.action === "delete" && original.target.action === "delete") {
-            const { monitor, pool } = original.target;
-            registerComponent(
-              { kind: "octavia-health-monitor-delete", loadBalancerId: original.loadBalancerId, poolId: pool.id },
-              result,
-              monitor.name?.trim() || `${monitor.type} monitor`,
-            );
-          }
-          onSuccess(result.message);
-          return;
-        }
-        const { code, message } = result.error;
-        const { needsRefresh, needsReopen } = poolMutationRecovery(code);
-        if (needsRefresh) onRefresh();
-        if (needsReopen) setRequiresReopen(true);
-        setError(
-          needsReopen
-            ? `${message} Close this dialog to check the pool before retrying.`
-            : message,
-        );
-      } catch {
-        setRequiresReopen(true);
-        onRefresh();
-        setError(
-          "The result could not be confirmed. Close this dialog to check the pool before retrying.",
-        );
-      } finally {
-        inFlight.current = false;
-      }
+        ),
+      onClose,
+      onRefresh,
+      onSuccess,
     });
-  };
+  if (recovery) {
+    return (
+      <OctaviaPoolChildRecoveryDialog
+        label="Health monitor"
+        action={original.target.action}
+        recovery={recovery}
+        error={error}
+        pending={pending}
+        onClose={close}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onCheck={check}
+      />
+    );
+  }
   if (original.target.action === "delete") {
     const { monitor, pool } = original.target;
     return (
       <MutationConfirmationDialog
         open
         onOpenChange={(open) => !open && close()}
+        onCloseAutoFocus={onCloseAutoFocus}
         title="Delete health monitor?"
         description={
           <>
@@ -219,11 +205,16 @@ export function HealthMonitorMutationDialog({
           </>
         }
         confirmLabel="Delete health monitor"
-        confirmDisabled={requiresReopen}
+        confirmDisabled={!changesAvailable}
         pending={pending}
         variant="destructive"
         error={error}
-        onConfirm={() => run({ action: "delete", id: monitor.id })}
+        onConfirm={() =>
+          run(
+            { action: "delete", id: monitor.id },
+            monitor.name?.trim() || `${monitor.type} monitor`,
+          )
+        }
       />
     );
   }
@@ -261,8 +252,9 @@ export function HealthMonitorMutationDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
-        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
         showCloseButton={!pending}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>
@@ -279,7 +271,7 @@ export function HealthMonitorMutationDialog({
             setAttempted(true);
             if (
               pending ||
-              requiresReopen ||
+              !changesAvailable ||
               !hasChanges ||
               !validated.success ||
               quota.issues.length
@@ -287,7 +279,10 @@ export function HealthMonitorMutationDialog({
               return;
             const target = original.target;
             if (target.action === "create")
-              run({ action: "create", settings: validated.data });
+              run(
+                { action: "create", settings: validated.data },
+                validated.data.name?.trim() || `${validated.data.type} monitor`,
+              );
             if (target.action === "edit")
               run({
                 action: "edit",
@@ -501,7 +496,7 @@ export function HealthMonitorMutationDialog({
               type="submit"
               loading={pending}
               disabled={
-                requiresReopen || !hasChanges || quota.issues.length > 0
+                !changesAvailable || !hasChanges || quota.issues.length > 0
               }
             >
               {creating ? <Plus /> : <Save />}
