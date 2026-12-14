@@ -138,6 +138,71 @@ test("compact Routers keeps empty and filtered states in view", async ({
   await expect(empty).toBeHidden();
 });
 
+test("Routers keeps gateway links, filters, and drafts while names load", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const reads = Promise.withResolvers<void>();
+  const pending: Promise<unknown>[] = [];
+  const path = new URL(page.url()).pathname;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && request.headers()["next-action"]) {
+        pending.push(request.response());
+        await reads.promise;
+      }
+      await route.fallback();
+    },
+  );
+  try {
+    await page.reload();
+    const table = page.getByRole("table", { name: "routers", exact: true });
+    const router = table.locator('a[href^="/networking/routers/"]').first();
+    const empty = table.getByText("No routers found.", { exact: true });
+    await expect(router.or(empty)).toBeVisible();
+    test.skip(await empty.isVisible(), "Requires a project with a router");
+    const link = table.locator('a[href^="/networking/networks/"]').first();
+    test.skip(!(await link.isVisible()), "Requires a visible external gateway");
+    const href = (await link.getAttribute("href"))!;
+    const networkId = href.split("/").at(-1)!;
+    await expect(link).toHaveText(networkId);
+    await page.getByRole("combobox", { name: "Filter", exact: true }).click();
+    await page
+      .getByRole("option", { name: "External gateway", exact: true })
+      .click();
+    await page.getByRole("option", { name: "Equals", exact: true }).click();
+    await page.getByPlaceholder("Type value...").fill(networkId);
+    await page.getByRole("option", { name: networkId, exact: true }).click();
+    const filteredLink = table.locator(`a[href="${href}"]`).first();
+    await expect(filteredLink).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Create router", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Create router",
+      exact: true,
+    });
+    const name = dialog.getByLabel("Name", { exact: true });
+    await name.fill("draft survives a late gateway lookup");
+    reads.resolve();
+    await Promise.all(pending);
+    await expect(name).toHaveValue("draft survives a late gateway lookup");
+    await expect(name).toBeFocused();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(filteredLink).toBeVisible();
+    await expect(
+      page.getByRole("button", {
+        name: /^Remove filter: External gateway Equals /,
+      }),
+    ).toBeVisible();
+  } finally {
+    reads.resolve();
+  }
+});
+
 test("compact Subnet interfaces keeps its port links and disconnect actions", async ({
   page,
 }) => {

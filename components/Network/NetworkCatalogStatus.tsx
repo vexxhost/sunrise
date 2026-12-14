@@ -6,18 +6,18 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Network } from "@/types/openstack";
 
-export type PortNetworkCatalog = Pick<
+export type NetworkCatalog = Pick<
   UseQueryResult<Network[]>,
   "data" | "isError" | "isFetching" | "isPending" | "refetch"
 >;
 
-export function PortNetworkCatalogStatus({
+export function NetworkCatalogStatus({
   catalog,
   forPicker = false,
   disabled,
   onRetryFocus,
 }: {
-  catalog: PortNetworkCatalog;
+  catalog: NetworkCatalog;
   forPicker?: boolean;
   disabled?: boolean;
   onRetryFocus: () => void;

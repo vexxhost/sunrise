@@ -23,7 +23,7 @@ import {
   CreateSecurityGroupAction,
 } from "@/components/Network/NetworkingCreateActions";
 import { NetworkViewNav } from "@/components/Network/NetworkViewNav";
-import { PortNetworkCatalogStatus } from "@/components/Network/PortNetworkCatalogStatus";
+import { NetworkCatalogStatus } from "@/components/Network/NetworkCatalogStatus";
 import {
   COMPACT_NETWORK_LAYOUT,
   NetworkTableStatus,
@@ -32,11 +32,11 @@ import {
 } from "@/components/Network/NetworkTableCells";
 import { Badge } from "@/components/ui/badge";
 import {
-  externalNetworksQueryOptions,
   floatingIpsQueryOptions,
   portNetworkCatalogQueryOptions,
   portsQueryOptions,
   projectNetworksQueryOptions,
+  routerGatewayCatalogQueryOptions,
   routersQueryOptions,
   securityGroupsQueryOptions,
   subnetsQueryOptions,
@@ -332,7 +332,11 @@ export function NetworksTableClient({
   );
 }
 
-const compactRouterLayout: CompactTableLayout<Router> = {
+type RouterListRow = Router & {
+  gateways: { networkId: string; label: string; snat: boolean }[];
+};
+
+const compactRouterLayout: CompactTableLayout<RouterListRow> = {
   ...COMPACT_NETWORK_LAYOUT,
   fullWidthDetails: ["gateway", "description", "tags"],
 };
@@ -357,15 +361,27 @@ export function RoutersTableClient({
   const routers = useSuspenseQuery(
     routersQueryOptions(regionId, projectId, tagFilter),
   );
-  const externalNetworks = useSuspenseQuery(
-    externalNetworksQueryOptions(regionId, projectId),
+  const externalNetworks = useQuery(
+    routerGatewayCatalogQueryOptions(regionId, projectId),
   );
-  const externalById = useMemo(
-    () =>
-      new Map(externalNetworks.data.map((network) => [network.id, network])),
-    [externalNetworks.data],
-  );
-  const columns = useMemo<ColumnDef<Router>[]>(
+  const intro = useRef<HTMLSpanElement>(null);
+  const routerRows = useMemo<RouterListRow[]>(() => {
+    const names = new Map(
+      externalNetworks.data?.map((network) => [
+        network.id.toLowerCase(),
+        network.name?.trim(),
+      ]),
+    );
+    return routers.data.map((router) => ({
+      ...router,
+      gateways: routerExternalGateways(router).map((gateway) => ({
+        networkId: gateway.network_id,
+        label: names.get(gateway.network_id.toLowerCase()) || gateway.network_id,
+        snat: Boolean(gateway.enable_snat),
+      })),
+    }));
+  }, [externalNetworks.data, routers.data]);
+  const columns = useMemo<ColumnDef<RouterListRow>[]>(
     () => [
       {
         accessorKey: "name",
@@ -391,25 +407,19 @@ export function RoutersTableClient({
       },
       {
         id: "gateway",
-        accessorFn: (router) => {
-          const gateways = routerExternalGateways(router);
-          const primary = gateways[0];
-          return primary
-            ? `${externalById.get(primary.network_id)?.name?.trim() || primary.network_id} ${gateways.length}`
-            : "";
-        },
+        accessorFn: ({ gateways }) =>
+          gateways.length ? `${gateways[0].label} ${gateways.length}` : "",
         header: "External gateway",
         cell: ({ row }) => {
-          const gateways = routerExternalGateways(row.original);
+          const { gateways } = row.original;
           const primary = gateways[0];
           if (!primary)
             return <span className="text-muted-foreground">Not connected</span>;
-          const gatewayNetwork = externalById.get(primary.network_id);
           return (
             <span className="flex flex-wrap items-center gap-2">
               <ResourceNameCell
-                href={resourceDetailHref("network", primary.network_id)}
-                value={gatewayNetwork?.name?.trim() || primary.network_id}
+                href={resourceDetailHref("network", primary.networkId)}
+                value={primary.label}
               />
               {gateways.length > 1 ? (
                 <Badge variant="outline">
@@ -423,17 +433,19 @@ export function RoutersTableClient({
             </span>
           );
         },
-        meta: { fieldType: "string", visible: true },
+        meta: {
+          fieldType: "string",
+          visible: true,
+          filterValue: ({ gateways }) =>
+            gateways.flatMap(({ label, networkId }) => [label, networkId]),
+        },
       },
       {
         id: "snat",
-        accessorFn: (router) =>
-          Boolean(routerExternalGateways(router)[0]?.enable_snat),
+        accessorFn: ({ gateways }) => gateways[0]?.snat ?? false,
         header: "SNAT",
         cell: ({ row }) =>
-          routerExternalGateways(row.original)[0]?.enable_snat
-            ? "Enabled"
-            : "Disabled",
+          row.original.gateways[0]?.snat ? "Enabled" : "Disabled",
         meta: { fieldType: "boolean", visible: true },
       },
       {
@@ -449,9 +461,9 @@ export function RoutersTableClient({
       },
       ...(tagSupport.status === "unsupported"
         ? []
-        : [neutronTagColumn<Router>("router", tagSupport)]),
+        : [neutronTagColumn<RouterListRow>("router", tagSupport)]),
     ],
-    [externalById, tagSupport],
+    [tagSupport],
   );
 
   return (
@@ -469,8 +481,18 @@ export function RoutersTableClient({
           />
         }
       >
-        Layer 3 routing, subnet interfaces, and external gateways.
+        <span ref={intro} tabIndex={-1}>
+          Layer 3 routing, subnet interfaces, and external gateways.
+        </span>
       </TableIntro>
+      {externalNetworks.isError && (
+        <div className="mb-3">
+          <NetworkCatalogStatus
+            catalog={externalNetworks}
+            onRetryFocus={() => intro.current?.focus({ preventScroll: true })}
+          />
+        </div>
+      )}
       <DataTable
         additionalFilters={
           <NeutronTagFilterControl
@@ -481,13 +503,14 @@ export function RoutersTableClient({
         }
         columns={columns}
         compactLayout={compactRouterLayout}
-        data={routers.data}
+        data={routerRows}
         emptyIcon={RouterIcon}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
         getRowId={(router) => router.id}
         isRefetching={routers.isRefetching || externalNetworks.isRefetching}
+        paginationResetKey={String(routers.dataUpdatedAt)}
         refetch={() => {
           void Promise.all([routers.refetch(), externalNetworks.refetch()]);
         }}
@@ -807,7 +830,7 @@ export function PortsTableClient({
       </TableIntro>
       {networks.isError && (
         <div className="mb-3">
-          <PortNetworkCatalogStatus
+          <NetworkCatalogStatus
             catalog={networks}
             onRetryFocus={() => intro.current?.focus({ preventScroll: true })}
           />

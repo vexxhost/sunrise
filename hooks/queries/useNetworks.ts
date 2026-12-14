@@ -312,12 +312,18 @@ export function networksQueryOptions(
   });
 }
 
-function fetchNetworkCatalog(regionId: string) {
+function fetchNetworkCatalog(
+  regionId: string,
+  kind: "all" | "external" = "all",
+) {
   return openstack<{ networks: Network[] }>({
     regionId,
     serviceType: "network",
     serviceName: "neutron",
-    path: "/v2.0/networks",
+    path:
+      kind === "external"
+        ? withQuery("/v2.0/networks", { "router:external": "true" })
+        : "/v2.0/networks",
   });
 }
 
@@ -325,11 +331,34 @@ export function portNetworkCatalogQueryOptions(
   regionId: string,
   projectId: string,
 ) {
+  return requiredNetworkCatalogQueryOptions(regionId, projectId, "port");
+}
+
+export function routerGatewayCatalogQueryOptions(
+  regionId: string,
+  projectId: string,
+) {
+  return requiredNetworkCatalogQueryOptions(regionId, projectId, "router");
+}
+
+function requiredNetworkCatalogQueryOptions(
+  regionId: string,
+  projectId: string,
+  resource: "port" | "router",
+) {
+  const external = resource === "router";
   return queryOptions({
-    queryKey: [regionId, projectId, "networks", "port-catalog"],
+    queryKey: [
+      regionId,
+      projectId,
+      external ? "external-networks" : "networks",
+      `${resource}-catalog`,
+    ],
     queryFn: async () => {
-      const data = await fetchNetworkCatalog(regionId);
-      if (!data) throw new Error("Could not load the port network catalog.");
+      const data = await fetchNetworkCatalog(regionId, external ? "external" : "all");
+      if (!data) {
+        throw new Error(`Could not load the ${resource} network catalog.`);
+      }
       return data.networks;
     },
     retry: false,
@@ -419,13 +448,7 @@ export function externalNetworksQueryOptions(
   return queryOptions({
     queryKey: [regionId, projectId, "external-networks"],
     queryFn: async () => {
-      const data = await openstack<{ networks: Network[] }>({
-        regionId: regionId!,
-        serviceType: "network",
-        serviceName: "neutron",
-        path: withQuery("/v2.0/networks", { "router:external": "true" }),
-      });
-
+      const data = await fetchNetworkCatalog(regionId!, "external");
       return data?.networks ?? [];
     },
     enabled: !!regionId && !!projectId,

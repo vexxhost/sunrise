@@ -30,6 +30,7 @@ import {
   neutronRbacInventoryQueryOptions,
   portNetworkCatalogQueryOptions,
   portsQueryOptions,
+  routerGatewayCatalogQueryOptions,
   projectNetworksQueryOptions,
   projectAddressGroupsQueryOptions,
 } from "@/hooks/queries/useNetworks";
@@ -202,6 +203,34 @@ describe("Neutron query options", () => {
         "Could not load the port network catalog.",
       );
       expect(client.getQueryData(catalog.queryKey)).toEqual(networks);
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("uses a separate strict external-network lookup for router gateways", async () => {
+    const client = new QueryClient();
+    const catalog = routerGatewayCatalogQueryOptions("RegionOne", "project-a");
+    try {
+      mockedOpenstack.mockResolvedValueOnce(null);
+      await expect(client.fetchQuery(catalog)).rejects.toThrow(
+        "Could not load the router network catalog.",
+      );
+      expect(mockedOpenstack).toHaveBeenCalledTimes(1);
+      expect(mockedOpenstack).toHaveBeenCalledWith({
+        regionId: "RegionOne",
+        serviceType: "network",
+        serviceName: "neutron",
+        path: "/v2.0/networks?router%3Aexternal=true",
+      });
+      expect(catalog.queryKey).toEqual([
+        "RegionOne",
+        "project-a",
+        "external-networks",
+        "router-catalog",
+      ]);
+      mockedOpenstack.mockResolvedValueOnce({ networks: [] });
+      await expect(client.fetchQuery(catalog)).resolves.toEqual([]);
     } finally {
       client.clear();
     }
