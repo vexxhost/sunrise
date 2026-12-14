@@ -74,6 +74,7 @@ import {
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useCreateDialogIntent } from "@/hooks/useCreateDialogIntent";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
@@ -187,7 +188,6 @@ function ToggleField({
 export function CreateNetworkAction({
   availabilityZoneSupport,
   dnsIntegrationSupport,
-  initiallyOpen = false,
   mtuSupport,
   projectId,
   regionId,
@@ -203,8 +203,6 @@ export function CreateNetworkAction({
   vlanTransparencySupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
-  const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [dnsDomain, setDnsDomain] = useState("");
@@ -219,6 +217,21 @@ export function CreateNetworkAction({
   );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "network",
+    () => {
+      setError(null);
+      setName("");
+      setDescription("");
+      setDnsDomain("");
+      setMtu("");
+      setAdminStateUp(true);
+      setSelectedAvailabilityZones("");
+      setPortSecurityEnabled(true);
+      setVlanTransparent(false);
+      setQosPolicySelection(QOS_POLICY_CLOUD_DEFAULT);
+    },
+  );
   const portSecurityAvailable = portSecuritySupport.status !== "unsupported";
   const dnsIntegrationAvailable =
     dnsIntegrationSupport.status !== "unsupported";
@@ -247,23 +260,6 @@ export function CreateNetworkAction({
     requests: [{ metricId: "network", requested: 1 }],
     serviceId: "network",
   });
-
-  const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) clearCreateActionIntent();
-    setError(null);
-    if (next) {
-      setName("");
-      setDescription("");
-      setDnsDomain("");
-      setMtu("");
-      setAdminStateUp(true);
-      setSelectedAvailabilityZones("");
-      setPortSecurityEnabled(true);
-      setVlanTransparent(false);
-      setQosPolicySelection(QOS_POLICY_CLOUD_DEFAULT);
-    }
-  };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -301,10 +297,12 @@ export function CreateNetworkAction({
 
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" /> Create network
-      </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" /> Create network
+          </Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
           <form className="space-y-5" onSubmit={submit}>
             <DialogHeader>
@@ -741,7 +739,6 @@ export function CreatePortAction({
   dnsIntegrationSupport,
   extraDhcpOptionsSupport,
   hardwareOffloadSupport,
-  initiallyOpen: createRequested = false,
   networkCatalog,
   numaAffinitySupport,
   numaSocketSupport,
@@ -772,15 +769,7 @@ export function CreatePortAction({
   uplinkStatusPropagationSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
-  const clearCreateActionIntent = useClearCreateActionIntent();
   const networkLabel = useRef<HTMLLabelElement>(null);
-  const [intent, setIntent] = useState({
-    requested: createRequested,
-    dismissed: false,
-  });
-  const [manuallyOpen, setManuallyOpen] = useState(false);
-  const openFromIntent = createRequested && !intent.dismissed;
-  const open = manuallyOpen || openFromIntent;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [dnsDomain, setDnsDomain] = useState("");
@@ -826,14 +815,10 @@ export function CreatePortAction({
     setQosPolicySelection(QOS_POLICY_NONE);
   }
 
-  // Keep the trigger mounted while a new URL intent opens the dialog.
-  if (intent.requested !== createRequested) {
-    setIntent({ requested: createRequested, dismissed: false });
-    if (createRequested) {
-      setManuallyOpen(false);
-      resetPortDraft();
-    }
-  }
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "port",
+    resetPortDraft,
+  );
 
   const portSecurityAvailable = portSecuritySupport.status !== "unsupported";
   const dnsIntegrationAvailable =
@@ -900,18 +885,6 @@ export function CreatePortAction({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled: open && qosAvailable,
   });
-  const setDialogOpen = (next: boolean) => {
-    setManuallyOpen(next);
-    if (next) {
-      resetPortDraft();
-      return;
-    }
-    setError(null);
-    if (openFromIntent) {
-      setIntent({ requested: createRequested, dismissed: true });
-      clearCreateActionIntent();
-    }
-  };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (groupSelectionIssue || hasRejectedMulticastPair) return;

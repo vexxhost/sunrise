@@ -4,7 +4,6 @@ import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
 import { PortsTableClient } from "../NetworkingTablesClient";
-import { isCreateActionRequested } from "@/lib/create-actions";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import {
   discoverNetworkCapabilities,
@@ -30,23 +29,14 @@ import {
   type NeutronTagFilterSearchParams,
 } from "@/lib/openstack/neutron-tag-filters";
 
-type PortSearchParams = NeutronTagFilterSearchParams & {
-  create?: string | string[];
-};
-
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<PortSearchParams>;
+  searchParams: Promise<NeutronTagFilterSearchParams>;
 }) {
   const session = await getSession();
   if (!session.projectId || !session.regionId) return null;
-  const pageSearchParams = await searchParams;
-  const createRequested = isCreateActionRequested(
-    pageSearchParams.create,
-    "port",
-  );
-  const parsedTagFilter = parseNeutronTagFilterSearchParams(pageSearchParams);
+  const parsedTagFilter = parseNeutronTagFilterSearchParams(await searchParams);
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const tagFilterPromise = parsedTagFilter.filter
     ? capabilitiesPromise.then((capabilities) =>
@@ -163,7 +153,6 @@ export default async function Page({
         extraDhcpOptionsSupport={extraDhcpOptionsSupport}
         regionId={session.regionId}
         projectId={session.projectId}
-        initiallyOpen={createRequested}
         hardwareOffloadSupport={hardwareOffloadSupport}
         numaAffinitySupport={numaAffinitySupport}
         numaSocketSupport={numaSocketSupport}
