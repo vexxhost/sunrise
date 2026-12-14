@@ -147,3 +147,46 @@ test("an Octavia rule deep link reveals its policy on a phone", async ({
   await page.reload();
   await expect(policies.locator(`[id="${ruleId}"]`)).toBeInViewport();
 });
+
+test("an Octavia member deep link opens the dedicated pool row on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openTopology(page);
+
+  const pools = page.getByRole("table", { name: "pools", exact: true });
+  const pool = pools.locator('a[href*="/pools/"]').first();
+  test.skip(!(await pool.count()), "Requires a project with an Octavia pool");
+  const poolHref = (await pool.getAttribute("href"))!;
+  await pool.click();
+  const members = page.getByRole("table", {
+    name: "pool members",
+    exact: true,
+  });
+  const empty = page.getByText(
+    /^(No members configured\.|Member details are unavailable\.)$/,
+  );
+  await expect(members.or(empty)).toBeVisible();
+  test.skip(await empty.isVisible(), "Requires a pool with a readable member");
+  const row = members.locator('[id^="member-"]').first();
+  const memberId = (await row.getAttribute("id"))!;
+
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(`${poolHref}#${memberId}`);
+  const compactRow = members.locator(`[id="compact-${memberId}"]`);
+  const toggle = compactRow.getByRole("button", { name: /^Details for / });
+  await expect(compactRow).toBeInViewport();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const details = members.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  await expect(details.getByText("Address", { exact: true })).toBeVisible();
+  await expectCompactFit(members);
+  await toggle.press("Space");
+  await expect(toggle).toBeFocused();
+  await expect(details).toBeHidden();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await expect(members.locator(`[id="${memberId}"]`)).toBeInViewport();
+});

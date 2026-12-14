@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useState, type ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   Ellipsis,
@@ -17,15 +11,13 @@ import {
   Pause,
   Trash2,
 } from "lucide-react";
-import {
-  compactTableAnchor,
-  type CompactTableLayout,
-} from "@/components/DataTable/CompactTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import {
   RelatedResourceAnchor,
   RelatedResourcesTable,
 } from "@/components/DataTable/RelatedResourcesTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { useRelatedResourceAnchor } from "@/components/DataTable/useRelatedResourceAnchor";
 import {
   L7PolicyDialog,
   type L7DialogTarget,
@@ -92,18 +84,6 @@ function policyColumn(
   return { id, header, cell: ({ row }) => row.original[id] };
 }
 
-function subscribeToFragment(onStoreChange: () => void) {
-  window.addEventListener("hashchange", onStoreChange);
-  window.addEventListener("popstate", onStoreChange);
-  return () => {
-    window.removeEventListener("hashchange", onStoreChange);
-    window.removeEventListener("popstate", onStoreChange);
-  };
-}
-
-const readFragment = () => window.location.hash.slice(1);
-const noFragment = () => "";
-
 export function L7PolicyPanel({
   data,
   supportsChanges,
@@ -125,33 +105,16 @@ export function L7PolicyPanel({
   const [target, setTarget] = useState<L7DialogTarget | null>(null);
   const [notice, setNotice] = useState("");
   const { loadBalancer, listeners, pools, l7Policies, l7Rules } = data;
-  const section = useRef<HTMLElement>(null);
-  const fragment = useSyncExternalStore(
-    subscribeToFragment,
-    readFragment,
-    noFragment,
+  const { sectionRef, rowId, tableKey } = useRelatedResourceAnchor(
+    (fragment) => {
+      const rule = l7Rules.find((item) => fragment === `l7-rule-${item.id}`);
+      return l7Policies.find((policy) =>
+        rule
+          ? rule.l7policy_id === policy.id
+          : fragment === `l7-policy-${policy.id}`,
+      )?.id;
+    },
   );
-  const linkedRule = l7Rules.find((rule) => fragment === `l7-rule-${rule.id}`);
-  const linkedPolicy = l7Policies.find((policy) =>
-    linkedRule
-      ? linkedRule.l7policy_id === policy.id
-      : fragment === `l7-policy-${policy.id}`,
-  );
-  const linkedPolicyId = linkedPolicy?.id;
-  useEffect(() => {
-    if (!linkedPolicyId) return;
-    // The listener's routing query may render this target after the page loads.
-    const frame = window.requestAnimationFrame(() => {
-      const compact = document.getElementById(compactTableAnchor(fragment));
-      const element = compact?.getClientRects().length
-        ? compact
-        : document.getElementById(fragment);
-      if (element && section.current?.contains(element)) {
-        element.scrollIntoView({ block: "start", inline: "nearest" });
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [fragment, linkedPolicyId]);
   const listenerById = new Map(
     listeners.map((listener) => [listener.id, listener]),
   );
@@ -485,7 +448,7 @@ export function L7PolicyPanel({
     ...(supportsChanges ? [policyColumn("actions", "Actions")] : []),
   ];
   return (
-    <section ref={section} className="space-y-3">
+    <section ref={sectionRef} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">L7 policies</h2>
@@ -509,12 +472,12 @@ export function L7PolicyPanel({
         <MutationAlert variant="success">{notice}</MutationAlert>
       ) : null}
       <RelatedResourcesTable
-        key={linkedPolicyId ? fragment : "routing"}
+        key={tableKey}
         columns={columns}
         data={rows}
         emptyIcon={ListTree}
         emptyMessage="No L7 policies are configured."
-        layout={{ ...routingLayout, defaultExpandedRowId: linkedPolicyId }}
+        layout={{ ...routingLayout, defaultExpandedRowId: rowId }}
         resourceName="L7 policy"
       />
       {target ? (

@@ -502,12 +502,11 @@ export function LoadBalancerDetailClient({
         ) : null}
         {data.pools.length ? (
           <MemberTopologyTable
-            backupPoolIds={backupPoolIds}
             busy={!listenerChangesAvailable}
             loadBalancerId={loadBalancer.id}
             members={data.members}
             onAction={openMemberAction}
-            poolById={poolById}
+            scope={{ poolById, backupPoolIds }}
             supportsChanges={poolChangesSupported}
           />
         ) : null}
