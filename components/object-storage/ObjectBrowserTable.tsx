@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, type Ref } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   ChevronLeft,
@@ -37,7 +37,8 @@ type Props = {
   pageData?: S3ObjectPageCursor;
   refetch: () => void;
   rowActions: DataTableRowAction<BrowserObjectRow>[];
-  onRemove: (rows: BrowserObjectRow[]) => void;
+  onRemove: (rows: BrowserObjectRow[], trigger: HTMLButtonElement) => void;
+  regionRef: Ref<HTMLElement>;
 } & (
   | {
       mode: "direct";
@@ -59,6 +60,7 @@ export function ObjectBrowserTable({
   pageData,
   rowActions,
   onRemove,
+  regionRef,
   onDownload,
   downloadBusy,
 }: Props) {
@@ -156,7 +158,8 @@ export function ObjectBrowserTable({
               variant="ghost"
               title="Remove"
               aria-label="Remove"
-              onClick={() => onRemove([item])}
+              data-dialog-focus-key={`s3-remove:${bucket}:${item.kind}:${item.fullPath}`}
+              onClick={(event) => onRemove([item], event.currentTarget)}
               tone="danger"
             >
               <Trash2 className="size-4" />
@@ -170,7 +173,7 @@ export function ObjectBrowserTable({
 
   const next = pages.nextToken(pageData);
   return (
-    <div className="space-y-2">
+    <section ref={regionRef} tabIndex={-1} aria-label="Objects" className="space-y-2">
       <DataTable
         compactLayout={COMPACT_OBJECT_LAYOUT}
         columns={columns}
@@ -230,6 +233,6 @@ export function ObjectBrowserTable({
           may be incomplete.
         </MutationAlert>
       )}
-    </div>
+    </section>
   );
 }

@@ -379,16 +379,17 @@ describe("findBrowserUploadConflicts", () => {
 describe("removeBrowserSelection", () => {
   it("expands a selected folder and deletes its objects and marker", async () => {
     const client = clientWithSend(async (command) => {
-      if (command instanceof ListObjectsV2Command) {
-        expect(command.input.Prefix).toBe("images/");
-        return {
-          Contents: [
-            { Key: "images/", Size: 0 },
-            { Key: "images/one.txt", Size: 1 },
-            { Key: "images/two.txt", Size: 2 },
-          ],
-        };
-      }
+      expect(command).toBeInstanceOf(ListObjectsV2Command);
+      expect((command as ListObjectsV2Command).input.Prefix).toBe("images/");
+      return {
+        Contents: [
+          { Key: "images/", Size: 0 },
+          { Key: "images/one.txt", Size: 1 },
+          { Key: "images/two.txt", Size: 2 },
+        ],
+      };
+    });
+    const deletionClient = clientWithSend(async (command) => {
       expect(command).toBeInstanceOf(DeleteObjectsCommand);
       expect((command as DeleteObjectsCommand).input.Delete?.Objects).toEqual([
         { Key: "images/" },
@@ -407,7 +408,7 @@ describe("removeBrowserSelection", () => {
     await expect(
       removeBrowserSelection(client, "tadas", [
         { kind: "folder", name: "images", fullPath: "images/" },
-      ]),
+      ], deletionClient),
     ).resolves.toEqual({ deleted: 3, errors: [] });
   });
 });

@@ -140,15 +140,26 @@ test("compact Objects keeps navigation, details, selection and upload queue in r
       .getByRole("button", { name: "Download", exact: true })
       .or(details.getByRole("link", { name: "Download", exact: true })),
   ).toBeVisible();
-  await details.getByRole("button", { name: "Remove", exact: true }).click();
+  const remove = details.getByRole("button", { name: "Remove", exact: true });
+  await remove.press("Enter");
   const confirmation = page.getByRole("dialog", { name: "Remove item?" });
   await confirmation
     .getByRole("button", { name: "Cancel", exact: true })
     .click();
   await expect(confirmation).toBeHidden();
+  await expect(remove).toBeFocused();
   await expectCompactFit(objects);
 
   const actions = page.getByRole("button", { name: "Actions", exact: true });
+  await actions.press("Enter");
+  await page
+    .getByRole("menuitem", { name: "Remove selected", exact: true })
+    .press("Enter");
+  await expect(confirmation).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(actions).toBeFocused();
+  await expect(selection).toBeChecked();
   await actions.click();
   await expect(
     page.getByRole("menuitem", { name: "Download selected", exact: true }),

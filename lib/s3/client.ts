@@ -18,10 +18,12 @@ export class S3AuthRequiredError extends Error {
 
 type GetS3ClientOptions = {
   allowCredentialRefresh?: boolean;
+  maxAttempts?: number;
 };
 
 export async function getS3Client({
   allowCredentialRefresh = false,
+  maxAttempts,
 }: GetS3ClientOptions = {}): Promise<S3Client> {
   const session = await getSession();
   let creds;
@@ -46,6 +48,7 @@ export async function getS3Client({
     endpoint,
     region: S3_REGION,
     forcePathStyle: true,
+    maxAttempts,
     // RGW does not require the optional AWS SDK v3 request checksums. Keeping
     // them off also avoids aws-chunked checksum trailers for streamed uploads.
     requestChecksumCalculation: 'WHEN_REQUIRED',

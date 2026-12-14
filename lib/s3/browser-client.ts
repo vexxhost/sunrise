@@ -18,7 +18,8 @@ export function makeBrowserS3Client(
   creds: S3StsCredentials,
   endpoint: string,
   region: string,
-  refreshCredentials?: RefreshBrowserCredentials
+  refreshCredentials?: RefreshBrowserCredentials,
+  maxAttempts?: number,
 ): S3Client {
   let current = creds;
   let pendingRefresh: Promise<S3StsCredentials> | null = null;
@@ -27,6 +28,7 @@ export function makeBrowserS3Client(
     endpoint,
     region,
     forcePathStyle: true,
+    maxAttempts,
     // Automatic flexible checksums currently pass browser File bodies to a
     // ReadableStream-only encoder. Keep File uploads streaming to RGW instead
     // of buffering them into an ArrayBuffer as a workaround.

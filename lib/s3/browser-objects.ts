@@ -2,7 +2,6 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
-  DeleteObjectsCommand,
   GetBucketPolicyCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -39,6 +38,7 @@ import {
 } from "@/lib/s3/upload-batch";
 import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
 import { S3_OBJECT_PAGE_SIZE } from "@/lib/s3/object-pagination";
+import { removeS3ObjectKeys, type ObjectRemovalResult } from "@/lib/s3/object-removal";
 
 export type BrowserObjectRow =
   | { kind: "folder"; name: string; fullPath: string }
@@ -57,11 +57,6 @@ export interface BrowserSizeResult {
   objectCount: number;
   folderCount: number;
   scannedPrefixes: string[];
-}
-
-export interface BrowserRemoveResult {
-  deleted: number;
-  errors: { key: string; error: string }[];
 }
 
 export interface BrowserBucketPolicyResult {
@@ -733,32 +728,10 @@ export async function removeBrowserSelection(
   client: S3Client,
   bucket: string,
   rows: BrowserObjectRow[],
-): Promise<BrowserRemoveResult> {
+  deletionClient: S3Client,
+): Promise<ObjectRemovalResult> {
   const keys = await collectBrowserSelectionKeys(client, bucket, rows);
-  const errors: { key: string; error: string }[] = [];
-  let deleted = 0;
-
-  for (let index = 0; index < keys.length; index += 1000) {
-    const chunk = keys.slice(index, index + 1000);
-    const response = await client.send(
-      new DeleteObjectsCommand({
-        Bucket: bucket,
-        Delete: {
-          Objects: chunk.map((key) => ({ Key: key })),
-          Quiet: false,
-        },
-      }),
-    );
-    deleted += response.Deleted?.length ?? 0;
-    for (const error of response.Errors ?? []) {
-      errors.push({
-        key: error.Key ?? "",
-        error: error.Message ?? error.Code ?? "Delete failed",
-      });
-    }
-  }
-
-  return { deleted, errors };
+  return removeS3ObjectKeys(deletionClient, bucket, keys);
 }
 
 export async function getBrowserBucketPolicy(
