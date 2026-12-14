@@ -96,15 +96,19 @@ export type BarbicanQuotaName =
 export type BarbicanQuotas = Record<BarbicanQuotaName, number>;
 
 export type BarbicanQuotaUsage = {
-  secrets: number;
-  containers: number;
-  orders: number;
+  secrets: number | null;
+  containers: number | null;
+  orders: number | null;
   consumers: null;
   cas: null;
 };
 
+export type BarbicanReadResult<T> =
+  | { status: "available"; value: T }
+  | { status: "forbidden" | "unsupported" | "unavailable" };
+
 export type BarbicanQuotaSummary = {
-  limits: BarbicanQuotas;
+  limits: BarbicanReadResult<BarbicanQuotas>;
   usage: BarbicanQuotaUsage;
 };
 
