@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   CircleAlert,
@@ -16,6 +15,8 @@ import {
   Vault,
   X,
 } from "lucide-react";
+
+import { QuotaTable, quotaStateLabels } from "@/components/quotas/QuotaTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,156 +40,122 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { cn } from "@/lib/utils";
 import type {
   OverviewService,
   OverviewServiceId,
 } from "@/lib/openstack/overview";
-import { quotaPercentage, type QuotaLevel } from "@/lib/openstack/quota";
 import {
   buildQuotaRows,
   filterQuotaRows,
   isAttentionLevel,
   type QuotaStatusFilter,
 } from "@/lib/openstack/quota-view";
-import { quotaToneBarClasses } from "@/lib/ui-color-tokens";
 
-const serviceDetails = {
-  compute: {
-    icon: Server,
-    description:
-      "Nova limits the instances, VCPUs, and RAM available to this project.",
-  },
-  storage: {
-    icon: HardDrive,
-    description:
-      "Cinder limits volumes, snapshots, and provisioned block-storage capacity.",
-  },
-  network: {
-    icon: Network,
-    description:
-      "Neutron reports network resources and reservations exposed by enabled extensions.",
-  },
-  "shared-file-system": {
-    icon: FolderTree,
-    description:
-      "Manila limits shares, snapshots, networks, and their provisioned capacity.",
-  },
-  "container-infra": {
-    icon: Container,
-    description:
-      "Magnum limits the Kubernetes clusters that can run in this project.",
-  },
-  "load-balancing": {
-    icon: Waypoints,
-    description:
-      "Octavia limits logical load balancers and their configuration in this project.",
-  },
-  "key-manager": {
-    icon: Vault,
-    description:
-      "Barbican limits stored secrets, secret containers, and key-generation orders.",
-  },
-} satisfies Record<
-  OverviewServiceId,
-  { icon: typeof Server; description: string }
->;
+const serviceIcons = {
+  compute: Server,
+  storage: HardDrive,
+  network: Network,
+  "shared-file-system": FolderTree,
+  "container-infra": Container,
+  "load-balancing": Waypoints,
+  "key-manager": Vault,
+} satisfies Record<OverviewServiceId, typeof Server>;
 
-const statusOptions: Array<{ value: QuotaStatusFilter; label: string }> = [
-  { value: "all", label: "All states" },
-  { value: "attention", label: "Needs attention" },
-  { value: "critical", label: "Critical" },
-  { value: "warning", label: "Warning" },
-  { value: "normal", label: "Within limit" },
-  { value: "unlimited", label: "Unlimited" },
-];
-
-const serviceOptions: Array<{
-  value: "all" | OverviewServiceId;
-  label: string;
-}> = [
-  { value: "all", label: "All services" },
-  { value: "compute", label: "Compute" },
-  { value: "storage", label: "Block storage" },
-  { value: "network", label: "Network" },
-  { value: "shared-file-system", label: "Shared File System" },
-  { value: "container-infra", label: "Kubernetes" },
-  { value: "load-balancing", label: "Load balancing" },
-  { value: "key-manager", label: "Key Manager" },
-];
-
-const levelLabels: Record<QuotaLevel, string> = {
-  normal: "Within limit",
-  warning: "Warning",
-  critical: "Critical",
-  unlimited: "Unlimited",
+const reportingLabels: Record<OverviewService["status"], string> = {
+  available: "Available",
+  forbidden: "Permission required",
+  unavailable: "Unavailable",
+  error: "Not reporting",
 };
 
-function formatValue(value: number, unit?: string) {
-  const formatted = new Intl.NumberFormat("en", {
-    maximumFractionDigits: Number.isInteger(value) ? 0 : 1,
-  }).format(value);
-  return unit ? `${formatted} ${unit}` : formatted;
-}
+type FilterOption<Value extends string> = { value: Value; label: string };
 
-function LevelBadge({ level }: { level: QuotaLevel }) {
+const statusOptions: FilterOption<QuotaStatusFilter>[] = [
+  { value: "all", label: "All states" },
+  { value: "attention", label: "Needs attention" },
+  { value: "critical", label: quotaStateLabels.critical },
+  { value: "warning", label: quotaStateLabels.warning },
+  { value: "normal", label: quotaStateLabels.normal },
+  { value: "disabled", label: quotaStateLabels.disabled },
+  { value: "unlimited", label: quotaStateLabels.unlimited },
+];
+
+function QuotaFilter<Value extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: Value;
+  options: FilterOption<Value>[];
+  onChange: (value: Value) => void;
+}) {
+  const selectedLabel = options.find((option) => option.value === value)?.label;
   return (
-    <Badge
-      variant={level === "critical" ? "destructive" : "outline"}
-      className={cn(
-        level === "warning" &&
-          "border-status-warning-border bg-status-warning-soft text-status-warning",
-        level === "unlimited" &&
-          "border-status-success-border bg-status-success-soft text-status-success",
-      )}
-    >
-      {levelLabels[level]}
-    </Badge>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="outline"
+          aria-label={`${label}: ${selectedLabel ?? value}`}
+          className="h-auto min-h-9 w-full min-w-0 justify-between gap-1 text-left whitespace-normal wrap-anywhere has-[>svg]:px-2"
+        >
+          <span className="min-w-0">{selectedLabel ?? value}</span>
+          <ChevronDown className="size-3 text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-44">
+        <DropdownMenuLabel>{label}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => {
+            const option = options.find(
+              (candidate) => candidate.value === next,
+            );
+            if (option) onChange(option.value);
+          }}
+        >
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option.value} value={option.value}>
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 function ServiceAvailability({ service }: { service: OverviewService }) {
-  const detail = serviceDetails[service.id];
-  const Icon = detail.icon;
+  const Icon = serviceIcons[service.id];
   const available = service.status === "available";
+  const count = service.metrics.length;
 
   return (
-    <div className="min-w-0 rounded-md border bg-surface p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-            <Icon className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium">{service.label}</h3>
-            <div className="mt-0.5 text-xs text-muted-foreground">
-              {available
-                ? `${service.metrics.length} ${service.metrics.length === 1 ? "quota" : "quotas"} reported`
-                : service.message}
-            </div>
-          </div>
+    <div className="flex min-w-0 items-start gap-3 px-3 py-3">
+      <Icon
+        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <h3 className="text-sm font-medium">{service.label}</h3>
+          <Badge variant={available ? "secondary" : "outline"}>
+            {reportingLabels[service.status]}
+          </Badge>
         </div>
-        <Badge variant={available ? "secondary" : "outline"}>
-          {available ? "Available" : "Unavailable"}
-        </Badge>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {available
+            ? `${count} ${count === 1 ? "quota" : "quotas"} reported`
+            : service.message}
+        </p>
       </div>
-      <p className="mt-3 text-sm leading-6 text-muted-foreground">
-        {detail.description}
-      </p>
     </div>
   );
 }
 
 export function QuotaExplorer({ services }: { services: OverviewService[] }) {
+  const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [serviceFilter, setServiceFilter] = useState<"all" | OverviewServiceId>(
     "all",
@@ -204,50 +171,32 @@ export function QuotaExplorer({ services }: { services: OverviewService[] }) {
       }),
     [query, rows, serviceFilter, statusFilter],
   );
+  const serviceOptions: FilterOption<"all" | OverviewServiceId>[] = [
+    { value: "all", label: "All services" },
+    ...services.map(({ id, label }) => ({ value: id, label })),
+  ];
   const attentionCount = rows.filter((row) =>
     isAttentionLevel(row.level),
   ).length;
   const activeFilters =
     query.trim() !== "" || serviceFilter !== "all" || statusFilter !== "all";
-  const statusLabel =
-    statusOptions.find((option) => option.value === statusFilter)?.label ??
-    "All states";
-  const serviceLabel =
-    serviceOptions.find((option) => option.value === serviceFilter)?.label ??
-    "All services";
 
   const clearFilters = () => {
     setQuery("");
     setServiceFilter("all");
     setStatusFilter("all");
+    search.current?.focus();
   };
 
   return (
     <div className="space-y-9">
-      <section aria-labelledby="quota-services-heading" className="space-y-3">
-        <div>
-          <h2 id="quota-services-heading" className="text-sm font-semibold">
-            Reporting services
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Quota availability follows the OpenStack services enabled in this
-            region and your current permissions.
-          </p>
-        </div>
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-          {services.map((service) => (
-            <ServiceAvailability key={service.id} service={service} />
-          ))}
-        </div>
-      </section>
-
       <section aria-labelledby="quota-table-heading" className="space-y-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 id="quota-table-heading" className="text-sm font-semibold">
               Project quotas
             </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground" role="status">
               {filteredRows.length} of {rows.length} quotas shown
             </p>
           </div>
@@ -262,212 +211,59 @@ export function QuotaExplorer({ services }: { services: OverviewService[] }) {
           ) : null}
         </div>
 
-        <div className="flex flex-col gap-3 border-y bg-muted/20 p-3 lg:flex-row lg:items-center">
-          <InputGroup className="w-full bg-background lg:max-w-xs">
-            <InputGroupAddon>
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search quotas"
-              aria-label="Search quotas"
-            />
-          </InputGroup>
-
-          <div className="sm:hidden">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" className="min-w-40 justify-between">
-                  <span>{serviceLabel}</span>
-                  <ChevronDown />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-48">
-                <DropdownMenuLabel>Service</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={serviceFilter}
-                  onValueChange={(value) =>
-                    setServiceFilter(value as "all" | OverviewServiceId)
-                  }
-                >
-                  {serviceOptions.map((option) => (
-                    <DropdownMenuRadioItem
-                      key={option.value}
-                      value={option.value}
-                    >
-                      {option.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-
-          <div className="hidden min-w-0 overflow-x-auto sm:block">
-            <Tabs
+        <div className="@container/quota-filters border-y bg-muted/20 p-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-start gap-2 @min-[40rem]/quota-filters:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <InputGroup className="col-span-full w-full bg-background @min-[40rem]/quota-filters:col-span-1">
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={search}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search quotas"
+                aria-label="Search quotas"
+              />
+            </InputGroup>
+            <QuotaFilter
+              label="Service"
               value={serviceFilter}
-              onValueChange={(value) =>
-                setServiceFilter(value as "all" | OverviewServiceId)
-              }
+              options={serviceOptions}
+              onChange={setServiceFilter}
+            />
+            <QuotaFilter
+              label="Quota state"
+              value={statusFilter}
+              options={statusOptions}
+              onChange={setStatusFilter}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              disabled={!activeFilters}
+              onClick={clearFilters}
+              aria-label="Clear quota filters"
+              title="Clear quota filters"
             >
-              <TabsList className="w-max">
-                <TabsTrigger value="all">All services</TabsTrigger>
-                <TabsTrigger value="compute">Compute</TabsTrigger>
-                <TabsTrigger value="storage">Block storage</TabsTrigger>
-                <TabsTrigger value="network">Network</TabsTrigger>
-                <TabsTrigger value="shared-file-system">
-                  Shared File System
-                </TabsTrigger>
-                <TabsTrigger value="container-infra">Kubernetes</TabsTrigger>
-                <TabsTrigger value="load-balancing">Load balancing</TabsTrigger>
-                <TabsTrigger value="key-manager">Key Manager</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-
-          <div className="flex items-center gap-2 lg:ml-auto">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" className="min-w-40 justify-between">
-                  <span>{statusLabel}</span>
-                  <ChevronDown />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-48">
-                <DropdownMenuLabel>Quota state</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={statusFilter}
-                  onValueChange={(value) =>
-                    setStatusFilter(value as QuotaStatusFilter)
-                  }
-                >
-                  {statusOptions.map((option) => (
-                    <DropdownMenuRadioItem
-                      key={option.value}
-                      value={option.value}
-                    >
-                      {option.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {activeFilters ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={clearFilters}
-                aria-label="Clear quota filters"
-                title="Clear quota filters"
-              >
-                <X />
-              </Button>
-            ) : null}
+              <X />
+            </Button>
           </div>
         </div>
 
         {filteredRows.length > 0 ? (
-          <div className="overflow-hidden rounded-md border">
-            <Table className="min-w-[900px]">
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead>Resource</TableHead>
-                  <TableHead>Service</TableHead>
-                  <TableHead className="text-right">Used</TableHead>
-                  <TableHead className="text-right">Reserved</TableHead>
-                  <TableHead>Effective usage</TableHead>
-                  <TableHead>State</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredRows.map((row) => {
-                  const percentage = quotaPercentage(row);
-                  const consumed = row.used + row.reserved;
-                  const limit =
-                    row.limit < 0
-                      ? "Unlimited"
-                      : formatValue(row.limit, row.unit);
-
-                  return (
-                    <TableRow key={`${row.serviceId}-${row.id}`}>
-                      <TableCell>
-                        <Link
-                          href={row.href}
-                          className="font-medium underline-offset-4 hover:underline"
-                        >
-                          {row.label}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {row.serviceLabel}
-                      </TableCell>
-                      <TableCell className="text-right font-medium tabular-nums">
-                        {formatValue(row.used, row.unit)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {row.reserved > 0
-                          ? formatValue(row.reserved, row.unit)
-                          : "-"}
-                      </TableCell>
-                      <TableCell>
-                        <div className="w-52">
-                          <div className="flex items-baseline justify-between gap-3 text-xs">
-                            <span className="font-medium tabular-nums">
-                              {formatValue(consumed, row.unit)}
-                            </span>
-                            <span className="text-muted-foreground">
-                              {limit}
-                            </span>
-                          </div>
-                          <div
-                            className={cn(
-                              "mt-2 h-1.5 overflow-hidden rounded-full bg-muted",
-                              row.level === "unlimited" &&
-                                "border-y border-dashed border-status-success-border bg-status-success-soft",
-                            )}
-                            role={
-                              percentage === null ? undefined : "progressbar"
-                            }
-                            aria-label={`${row.label} effective quota usage`}
-                            aria-valuemin={percentage === null ? undefined : 0}
-                            aria-valuemax={
-                              percentage === null ? undefined : 100
-                            }
-                            aria-valuenow={
-                              percentage === null
-                                ? undefined
-                                : Math.round(percentage)
-                            }
-                          >
-                            <div
-                              className={cn(
-                                "h-full rounded-full",
-                                quotaToneBarClasses[row.level],
-                              )}
-                              style={{ width: `${percentage ?? 0}%` }}
-                            />
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <LevelBadge level={row.level} />
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
+          <QuotaTable rows={filteredRows} />
         ) : (
           <Empty className="min-h-72 rounded-md border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Gauge />
               </EmptyMedia>
-              <EmptyTitle>No matching quotas</EmptyTitle>
+              <EmptyTitle>
+                {rows.length === 0
+                  ? "No project quotas available"
+                  : "No matching quotas"}
+              </EmptyTitle>
               <EmptyDescription>
                 {rows.length === 0
                   ? "No quota metrics are available for the current project and region."
@@ -483,6 +279,23 @@ export function QuotaExplorer({ services }: { services: OverviewService[] }) {
             ) : null}
           </Empty>
         )}
+      </section>
+
+      <section aria-labelledby="quota-services-heading" className="space-y-3">
+        <h2 id="quota-services-heading" className="text-sm font-semibold">
+          Reporting services
+        </h2>
+        <div className="grid grid-cols-1 divide-y overflow-hidden rounded-md border md:grid-cols-2 md:divide-y-0 md:gap-px md:bg-border md:[&>*:last-child:nth-child(odd)]:col-span-full [&>*]:bg-background">
+          {services.length ? (
+            services.map((service) => (
+              <ServiceAvailability key={service.id} service={service} />
+            ))
+          ) : (
+            <p className="px-3 py-3 text-sm text-muted-foreground">
+              No services are configured to report quotas in this region.
+            </p>
+          )}
+        </div>
       </section>
     </div>
   );
