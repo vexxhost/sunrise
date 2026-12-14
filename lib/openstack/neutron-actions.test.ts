@@ -6,8 +6,16 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   listSubnetPoolChoices: vi.fn(),
   openstackRequest: vi.fn(),
+  redirect: vi.fn(),
 }));
 
+vi.mock("next/navigation", async (importOriginal) => {
+  const navigation = await importOriginal<typeof import("next/navigation")>();
+  return {
+    ...navigation,
+    redirect: mocks.redirect.mockImplementation(navigation.redirect),
+  };
+});
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/openstack/neutron-policy-resource-choices", () => ({ listSubnetPoolChoices: mocks.listSubnetPoolChoices }));
 vi.mock("@/lib/openstack/request-server", () => ({
@@ -2890,13 +2898,35 @@ describe("Neutron mutation actions", () => {
       }),
     );
 
-    await deleteAddressGroupAction(scope, "group-a");
+    await expect(deleteAddressGroupAction(scope, "group-a")).rejects.toThrow(
+      "NEXT_REDIRECT",
+    );
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "DELETE",
         path: "/v2.0/address-groups/group-a",
       }),
     );
+    expect(mocks.redirect).toHaveBeenCalledWith(
+      "/networking/address-groups",
+      "replace",
+    );
+  });
+
+  it("returns a failed address group deletion without navigating", async () => {
+    mocks.openstackRequest.mockResolvedValue({
+      address_group: { id: "group-a", project_id: scope.projectId },
+    });
+    const failure = {
+      ok: false,
+      error: { code: "conflict", message: "The address group is in use." },
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+
+    await expect(deleteAddressGroupAction(scope, "group-a")).resolves.toEqual(
+      failure,
+    );
+    expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
   it("keeps shared address group content read-only even with a scoped admin", async () => {
@@ -2915,7 +2945,9 @@ describe("Neutron mutation actions", () => {
   it("confirms address group ownership through an exact, project-filtered list when detail omits it", async () => {
     const detail = { address_group: { id: "group-a", tenant_id: "" } };
     mocks.openstackRequest.mockResolvedValueOnce(detail).mockResolvedValueOnce({ address_groups: [{ id: "group-a", project_id: scope.projectId }] });
-    await expect(deleteAddressGroupAction(scope, "group-a")).resolves.toMatchObject({ ok: true });
+    await expect(deleteAddressGroupAction(scope, "group-a")).rejects.toThrow(
+      "NEXT_REDIRECT",
+    );
     expect(mocks.openstackRequest).toHaveBeenLastCalledWith(expect.objectContaining({ path: `/v2.0/address-groups?id=group-a&project_id=${scope.projectId}` }));
 
     mocks.openstackRequest.mockResolvedValueOnce(detail).mockResolvedValueOnce({ address_groups: [{ id: "group-a", project_id: "other" }, { id: "group-b", project_id: scope.projectId }] });

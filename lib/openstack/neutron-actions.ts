@@ -1,7 +1,7 @@
 "use server";
 
 import { isIP } from "node:net";
-import { unstable_rethrow } from "next/navigation";
+import { redirect, RedirectType, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -2346,7 +2346,7 @@ export async function deleteAddressGroupAction(
   const ownershipFailure = await addressGroupOwnershipFailure(scope, parsed.value);
   if (ownershipFailure) return ownershipFailure;
 
-  return executeOpenStackMutation({
+  const result = await executeOpenStackMutation({
     actionLabel: "delete this address group",
     scope,
     ...NEUTRON_SERVICE,
@@ -2355,6 +2355,10 @@ export async function deleteAddressGroupAction(
     invalidates: addressGroupInvalidates,
     successMessage: "Address group deleted.",
   });
+  if (!result.ok) return result;
+
+  // Navigate before the action response tries to re-render the deleted group.
+  redirect("/networking/address-groups", RedirectType.replace);
 }
 
 export async function createSecurityGroupAction(

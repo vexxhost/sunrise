@@ -14,7 +14,7 @@ async function dismiss(page: Page, dialog: Locator, action: string) {
   await expect(dialog).toBeHidden();
 }
 
-test.describe("Address group address actions", () => {
+test.describe("Address group detail actions", () => {
   test.use({ cloudReturnTo: path });
 
   test.beforeEach(async ({ page }) => {
@@ -87,6 +87,31 @@ test.describe("Address group address actions", () => {
     for (const action of ["Escape", "Cancel", "Close"]) {
       await trigger.press("Enter");
       await expect(dialog).toBeVisible();
+      await dismiss(page, dialog, action);
+      await expect(trigger).toBeFocused();
+      await expect(page).toHaveURL(url);
+    }
+  });
+
+  test("cancelling group deletion restores focus to Delete", async ({
+    page,
+  }) => {
+    const trigger = page.getByRole("button", { name: "Delete", exact: true });
+    test.skip(
+      !(await trigger.isVisible()),
+      "Requires a deletable address group",
+    );
+    const dialog = page.getByRole("dialog", {
+      name: "Delete address group?",
+      exact: true,
+    });
+    const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+    const url = page.url();
+    await trigger.focus();
+
+    for (const action of ["Escape", "Cancel", "Close"]) {
+      await page.keyboard.press("Enter");
+      await expect(cancel).toBeFocused();
       await dismiss(page, dialog, action);
       await expect(trigger).toBeFocused();
       await expect(page).toHaveURL(url);
