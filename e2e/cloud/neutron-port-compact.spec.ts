@@ -126,6 +126,83 @@ test("compact Ports keeps network, fixed IPs, and attachment context accessible"
   ).toBeVisible();
 });
 
+test("Port detail keeps DNS assignments and DHCP options readable on phones", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const ports = page.getByRole("table", { name: "ports", exact: true });
+  const link = ports.getByRole("link").first();
+  const emptyList = ports.getByText("No ports found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+  await link.click();
+  await expect(
+    page.getByRole("heading", { name: "Port details", exact: true }),
+  ).toBeVisible();
+
+  const collections = [
+    {
+      name: "DNS assignments",
+      table: "DNS assignments",
+      summary: "IP address",
+      detail: "FQDN",
+      copy: "Copy FQDN",
+      empty: "No DNS assignments reported.",
+    },
+    {
+      name: "Extra DHCP options",
+      table: "extra DHCP options",
+      summary: "IP version",
+      detail: "Value",
+      copy: "Copy DHCP option value",
+      empty: "No extra DHCP options configured.",
+    },
+  ];
+  for (const collection of collections) {
+    await page.setViewportSize({ width: 320, height: 900 });
+    const section = page.getByRole("region", {
+      name: collection.name,
+      exact: true,
+    });
+    if (!(await section.isVisible())) continue;
+    const table = section.getByRole("table", {
+      name: collection.table,
+      exact: true,
+    });
+    const empty = section.getByText(collection.empty, { exact: true });
+    await expect(table.or(empty)).toBeVisible();
+    if (await empty.isVisible()) continue;
+
+    await expect(
+      table.getByRole("columnheader", {
+        name: collection.summary,
+        exact: true,
+      }),
+    ).toBeVisible();
+    const toggle = table.getByRole("button", { name: /^Details for / }).first();
+    await toggle.press("Enter");
+    const details = table.locator(
+      `[id="${await toggle.getAttribute("aria-controls")}"]`,
+    );
+    const value = details
+      .getByText(collection.detail, { exact: true })
+      .locator("..")
+      .locator("dd");
+    await expect(
+      value
+        .getByRole("button", { name: collection.copy, exact: true })
+        .or(value.getByText(/^(Not reported|Empty value)$/)),
+    ).toBeVisible();
+    for (const width of [320, 390, 720, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expectCompactFit(table);
+    }
+    await toggle.press("Space");
+    await expect(details).toBeHidden();
+    await expect(toggle).toBeFocused();
+  }
+});
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {

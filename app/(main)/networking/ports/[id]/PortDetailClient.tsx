@@ -5,6 +5,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
+import { PortDnsAssignments, PortExtraDhcpOptions } from "@/components/Network/PortDnsDhcpSections";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { portTableName } from "@/components/Network/NetworkTableCells";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
@@ -342,29 +343,7 @@ export function PortDetailClient({
 
       {dnsIntegrationSupport.status !== "unsupported" ||
       port.data.dns_assignment?.length ? (
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold">DNS assignments</h3>
-          <div className="divide-y rounded-md border">
-            {port.data.dns_assignment?.length ? (
-              port.data.dns_assignment.map((assignment) => (
-                <div
-                  key={`${assignment.ip_address}-${assignment.fqdn}`}
-                  className="grid gap-1 px-3 py-2.5 text-sm sm:grid-cols-3"
-                >
-                  <span className="font-mono">{assignment.ip_address}</span>
-                  <span>{assignment.hostname}</span>
-                  <span className="break-all text-muted-foreground">
-                    {assignment.fqdn}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                No DNS assignments reported.
-              </p>
-            )}
-          </div>
-        </section>
+        <PortDnsAssignments assignments={port.data.dns_assignment} />
       ) : null}
 
       {resourceRequestSupport.status !== "unsupported" ||
@@ -527,31 +506,7 @@ export function PortDetailClient({
         ) : null}
         {extraDhcpOptionsSupport.status !== "unsupported" ||
         port.data.extra_dhcp_opts?.length ? (
-          <section className="space-y-3">
-            <h3 className="text-sm font-semibold">Extra DHCP options</h3>
-            <div className="divide-y rounded-md border">
-              {port.data.extra_dhcp_opts?.length ? (
-                port.data.extra_dhcp_opts.map((option) => (
-                  <div
-                    key={`${option.ip_version ?? 4}-${option.opt_name}`}
-                    className="grid gap-1 px-3 py-2.5 text-sm sm:grid-cols-[5rem_minmax(0,1fr)_minmax(0,1fr)]"
-                  >
-                    <span className="text-muted-foreground">
-                      IPv{option.ip_version ?? 4}
-                    </span>
-                    <span className="font-mono text-xs">{option.opt_name}</span>
-                    <span className="break-words font-mono text-xs text-muted-foreground">
-                      {option.opt_value || "Empty value"}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                  No extra DHCP options configured.
-                </p>
-              )}
-            </div>
-          </section>
+          <PortExtraDhcpOptions options={port.data.extra_dhcp_opts} />
         ) : null}
       </div>
     </div>
