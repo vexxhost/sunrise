@@ -29,13 +29,11 @@ const compactLayout: CompactTableLayout<AddressGroup> = {
 };
 
 export function AddressGroupsClient({
-  initiallyOpen,
   projectId,
   rbacSharingSupported,
   regionId,
   support,
 }: {
-  initiallyOpen: boolean;
   projectId: string;
   rbacSharingSupported: boolean;
   regionId: string;
@@ -118,7 +116,6 @@ export function AddressGroupsClient({
           Reusable IPv4 and IPv6 address sets for security group rules.
         </p>
         <AddressGroupCreateAction
-          initiallyOpen={initiallyOpen}
           projectId={projectId}
           regionId={regionId}
           support={support}

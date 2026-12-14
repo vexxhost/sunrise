@@ -74,7 +74,6 @@ import type { NeutronTagFilter } from "@/lib/openstack/neutron-tag-filters";
 interface NetworkingTableProps {
   projectId: string;
   regionId: string;
-  initiallyOpen?: boolean;
   tagFilter?: NeutronTagFilter;
   tagFilterError?: string;
   tagSupport: OpenStackFeatureSupport;
@@ -1185,7 +1184,6 @@ const compactSecurityGroupLayout: CompactTableLayout<SecurityGroup> = {
 export function SecurityGroupsTableClient({
   projectId,
   regionId,
-  initiallyOpen = false,
   statefulSupport,
   tagFilter,
   tagFilterError,
@@ -1264,7 +1262,6 @@ export function SecurityGroupsTableClient({
           <CreateSecurityGroupAction
             projectId={projectId}
             regionId={regionId}
-            initiallyOpen={initiallyOpen}
             statefulSupport={statefulSupport}
           />
         }

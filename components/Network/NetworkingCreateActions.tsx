@@ -73,7 +73,6 @@ import {
   buildFloatingIpPortOptions,
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
-import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useCreateDialogIntent } from "@/hooks/useCreateDialogIntent";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
@@ -96,7 +95,6 @@ import {
 import { cn } from "@/lib/utils";
 
 interface ScopeProps {
-  initiallyOpen?: boolean;
   projectId: string;
   regionId: string;
 }
@@ -1643,19 +1641,25 @@ export function AllocateFloatingIpAction({
 }
 
 export function CreateSecurityGroupAction({
-  initiallyOpen = false,
   projectId,
   regionId,
   statefulSupport,
 }: ScopeProps & { statefulSupport: OpenStackFeatureSupport }) {
   const queryClient = useQueryClient();
-  const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [stateful, setStateful] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const { open, setOpen: setDialogOpen } = useCreateDialogIntent(
+    "security-group",
+    () => {
+      setError(null);
+      setName("");
+      setDescription("");
+      setStateful(true);
+    },
+  );
   const statefulnessAvailable = statefulSupport.status !== "unsupported";
   const defaultRules = useQuery({
     ...defaultSecurityGroupRulesQueryOptions(regionId, projectId),
@@ -1681,16 +1685,6 @@ export function CreateSecurityGroupAction({
     ],
     serviceId: "network",
   });
-  const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) clearCreateActionIntent();
-    setError(null);
-    if (next) {
-      setName("");
-      setDescription("");
-      setStateful(true);
-    }
-  };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     startTransition(async () => {
@@ -1712,11 +1706,13 @@ export function CreateSecurityGroupAction({
   };
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" />
-        Create security group
-      </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" />
+            Create security group
+          </Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
           <form className="space-y-5" onSubmit={submit}>
             <DialogHeader>
