@@ -9,11 +9,13 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { BARBICAN_PAYLOAD_LIMIT_BYTES } from "@/lib/openstack/barbican-input";
@@ -72,12 +74,14 @@ export function SecretPayloadRevealDialog({
       );
       if (!response.ok) {
         const result = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
         setError(
           responseError(result) ?? "The secret payload could not be revealed.",
         );
         return;
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
+      if (controller.signal.aborted) return;
       if (bytes.byteLength > BARBICAN_PAYLOAD_LIMIT_BYTES) {
         setError(
           "This payload is too large to reveal safely. Download it instead.",
@@ -90,13 +94,14 @@ export function SecretPayloadRevealDialog({
         ...presentBarbicanPayload(bytes, contentType),
         contentType,
       });
-    } catch (caught) {
-      if (caught instanceof DOMException && caught.name === "AbortError")
-        return;
-      setError("Key Manager could not be reached. Try again shortly.");
+    } catch {
+      if (!controller.signal.aborted)
+        setError("Key Manager could not be reached. Try again shortly.");
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setPending(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setPending(false);
+      }
     }
   };
 
@@ -108,11 +113,13 @@ export function SecretPayloadRevealDialog({
         if (!nextOpen) clear();
       }}
     >
-      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
-        <Eye className="size-4" />
-        View payload
-      </Button>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline">
+          <Eye className="size-4" />
+          View payload
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Secret payload</DialogTitle>
           <DialogDescription>
@@ -133,12 +140,12 @@ export function SecretPayloadRevealDialog({
               <Badge variant="outline">
                 {payload.encoding === "text" ? "Text" : "Base64"}
               </Badge>
-              <span>{payload.contentType}</span>
+              <span className="wrap-anywhere">{payload.contentType}</span>
               <span>{payload.size.toLocaleString("en")} bytes</span>
             </div>
             <Textarea
               aria-label="Revealed secret payload"
-              className="max-h-[55vh] min-h-64 resize-y font-mono text-xs"
+              className="min-h-24 max-h-[55dvh] resize-y font-mono text-xs sm:min-h-64"
               readOnly
               spellCheck={false}
               value={payload.content}
@@ -155,13 +162,11 @@ export function SecretPayloadRevealDialog({
         {error ? <MutationAlert>{error}</MutationAlert> : null}
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setOpen(false)}
-          >
-            Close
-          </Button>
+          <DialogClose asChild>
+            <Button type="button" variant="outline">
+              Close
+            </Button>
+          </DialogClose>
           {payload ? (
             <CopyButton
               value={payload.content}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Download, Plus, Save, Trash2, Vault } from "lucide-react";
@@ -8,6 +8,11 @@ import { Download, Plus, Save, Trash2, Vault } from "lucide-react";
 import { JsonEditor } from "@/components/JsonEditor";
 import { SecretPayloadRevealDialog } from "@/components/KeyManager/SecretPayloadRevealDialog";
 import { SecretPayloadUploadSheet } from "@/components/KeyManager/SecretPayloadUploadSheet";
+import {
+  SecretExpiration,
+  SecretStatus,
+  secretDisplayName,
+} from "@/components/KeyManager/SecretPresentation";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -92,7 +97,9 @@ export function SecretDetailClient({
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const displayName = secret.name || "Unnamed secret";
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const displayName = secretDisplayName(secret);
+  const confirmationValue = secret.name || secret.id;
   const hasPayload = Object.keys(secret.content_types).length > 0;
 
   const refresh = async () => {
@@ -172,7 +179,7 @@ export function SecretDetailClient({
     await refresh();
   };
   const remove = async () => {
-    if (confirmation !== displayName) return;
+    if (pending || confirmation !== confirmationValue) return;
     setPending("delete");
     setError(null);
     const result = await deleteSecretAction(scope, secret.id);
@@ -190,24 +197,27 @@ export function SecretDetailClient({
   };
 
   return (
-    <div className="max-w-screen-xl space-y-6">
+    <div className="min-w-0 max-w-screen-xl space-y-6">
       <RecentResourceTracker kind="secret" id={secret.id} name={displayName} />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 max-w-full items-start gap-3">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted/30">
             <Vault className="size-5 text-muted-foreground" />
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-2xl font-semibold">{displayName}</h1>
+              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+                {displayName}
+              </h1>
+              <SecretStatus status={secret.status} />
               <Badge
-                variant={secret.status === "ACTIVE" ? "secondary" : "outline"}
+                variant="outline"
+                className="whitespace-normal wrap-anywhere"
               >
-                {secret.status}
+                {secret.secret_type}
               </Badge>
-              <Badge variant="outline">{secret.secret_type}</Badge>
             </div>
-            <p className="mt-1 truncate font-mono text-sm text-muted-foreground">
+            <p className="mt-1 font-mono text-sm wrap-anywhere text-muted-foreground">
               {secret.id}
             </p>
           </div>
@@ -237,7 +247,11 @@ export function SecretDetailClient({
               onUploaded={refresh}
             />
           )}
-          <Button variant="destructive" onClick={() => setDeleteOpen(true)}>
+          <Button
+            ref={deleteTrigger}
+            variant="destructive"
+            onClick={() => setDeleteOpen(true)}
+          >
             <Trash2 className="size-4" />
             Delete secret
           </Button>
@@ -268,9 +282,7 @@ export function SecretDetailClient({
           <DetailField label="Bit length">{secret.bit_length}</DetailField>
           <DetailField label="Mode">{secret.mode}</DetailField>
           <DetailField label="Expires">
-            {secret.expiration
-              ? formatUtcTimestamp(secret.expiration)
-              : "Never"}
+            <SecretExpiration expiration={secret.expiration} />
           </DetailField>
         </DetailSection>
         <DetailSection title="Record properties">
@@ -342,7 +354,7 @@ export function SecretDetailClient({
           {consumers.map((consumer) => (
             <div
               key={`${consumer.service}:${consumer.resource_type}:${consumer.resource_id}`}
-              className="grid gap-2 px-3 py-3 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-center"
+              className="grid gap-2 px-3 py-3 wrap-anywhere sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-center"
             >
               <div>{consumer.service}</div>
               <div>{consumer.resource_type}</div>
@@ -414,19 +426,25 @@ export function SecretDetailClient({
             setError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          deleteTrigger.current?.focus();
+        }}
         onConfirm={remove}
         pending={pending === "delete"}
         title="Delete secret?"
         description="This permanently removes the secret payload and metadata. Registered consumers must be removed first."
         confirmLabel="Delete secret"
         pendingLabel="Deleting secret"
-        confirmDisabled={confirmation !== displayName}
+        confirmDisabled={confirmation !== confirmationValue}
         error={deleteOpen ? error : null}
         variant="destructive"
       >
         <div className="space-y-2">
           <Label htmlFor="delete-secret-detail-confirmation">
-            Type <span className="font-mono">{displayName}</span> to confirm
+            Type{" "}
+            <span className="font-mono wrap-anywhere">{confirmationValue}</span>{" "}
+            to confirm
           </Label>
           <Input
             id="delete-secret-detail-confirmation"

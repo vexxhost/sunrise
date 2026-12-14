@@ -1,15 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, Trash2, Vault } from "lucide-react";
 
 import { SecretCreateSheet } from "@/components/KeyManager/SecretCreateSheet";
+import {
+  SecretExpiration,
+  SecretStatus,
+  secretDisplayName,
+  secretExpirationValue,
+} from "@/components/KeyManager/SecretPresentation";
 import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,14 +24,16 @@ import { Label } from "@/components/ui/label";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { secretsQueryOptions } from "@/hooks/queries/useBarbican";
 import { deleteSecretAction } from "@/lib/openstack/barbican-actions";
-import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { BarbicanPage, BarbicanSecret } from "@/types/openstack";
 
-function expiration(secret: BarbicanSecret) {
-  if (!secret.expiration) return "Never";
-  return formatUtcTimestamp(secret.expiration);
-}
+const compactSecretLayout: CompactTableLayout<BarbicanSecret> = {
+  primary: { id: "name", label: "Name", includeInDetails: true },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: secretDisplayName,
+  fullWidthDetails: ["id", "actions"],
+};
 
 export function SecretsClient({
   initiallyCreateOpen,
@@ -49,99 +58,114 @@ export function SecretsClient({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const createTrigger = useRef<HTMLButtonElement>(null);
   const scope: MutationScope = { projectId, regionId };
-  const columns: ColumnDef<BarbicanSecret>[] = [
-    {
-      accessorKey: "name",
-      header: "Name",
-      enableHiding: false,
-      cell: ({ row }) => (
-        <ResourceLink
-          href={`/key-manager/secrets/${encodeURIComponent(row.original.id)}`}
-        >
-          {row.original.name || "Unnamed secret"}
-        </ResourceLink>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "id",
-      header: "ID",
-      enableHiding: false,
-      meta: {
-        fieldType: "string",
-        visible: true,
-        monospace: true,
-        idResourceKind: "secret",
+  const columns = useMemo<ColumnDef<BarbicanSecret>[]>(
+    () => [
+      {
+        id: "name",
+        accessorFn: secretDisplayName,
+        header: "Name",
+        enableHiding: false,
+        cell: ({ row }) => (
+          <div className="max-w-[min(16rem,13cqw)] in-data-[layout=compact]:max-w-none">
+            <ResourceNameCell
+              href={resourceDetailHref("secret", row.original.id)}
+              value={secretDisplayName(row.original)}
+            />
+          </div>
+        ),
+        meta: { fieldType: "string", visible: true },
       },
-    },
-    {
-      accessorKey: "secret_type",
-      header: "Type",
-      cell: ({ row }) => (
-        <Badge variant="outline">{row.original.secret_type}</Badge>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "status",
-      header: "Status",
-      cell: ({ row }) => (
-        <Badge
-          variant={row.original.status === "ACTIVE" ? "secondary" : "outline"}
-        >
-          {row.original.status}
-        </Badge>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "algorithm",
-      header: "Algorithm",
-      cell: ({ row }) => row.original.algorithm || "-",
-      meta: { fieldType: "string", visible: true },
-    },
-    {
-      accessorKey: "expiration",
-      header: "Expires",
-      cell: ({ row }) => expiration(row.original),
-      meta: { fieldType: "string", visible: false },
-    },
-    {
-      accessorKey: "created",
-      header: "Age",
-      cell: ({ row }) => formatAge(row.original.created),
-      meta: { fieldType: "date", dateDisplay: "age", visible: true },
-    },
-    {
-      id: "actions",
-      header: "Actions",
-      enableSorting: false,
-      enableHiding: false,
-      cell: ({ row }) => (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          title={`Delete ${row.original.name || row.original.id}`}
-          onClick={() => {
-            setConfirmation("");
-            setError(null);
-            setDeleteTarget(row.original);
-          }}
-          tone="danger"
-        >
-          <Trash2 className="size-4" />
-          <span className="sr-only">Delete secret</span>
-        </Button>
-      ),
-      meta: { fieldType: "string", visible: true },
-    },
-  ];
+      {
+        accessorKey: "id",
+        header: "ID",
+        enableHiding: false,
+        meta: {
+          fieldType: "string",
+          visible: true,
+          monospace: true,
+          idResourceKind: "secret",
+        },
+      },
+      {
+        accessorKey: "secret_type",
+        header: "Type",
+        cell: ({ row }) => (
+          <Badge variant="outline" className="whitespace-normal wrap-anywhere">
+            {row.original.secret_type}
+          </Badge>
+        ),
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        accessorKey: "status",
+        header: "Status",
+        cell: ({ row }) => <SecretStatus status={row.original.status} />,
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        accessorKey: "algorithm",
+        header: "Algorithm",
+        cell: ({ row }) => (
+          <span
+            className="block max-w-[min(12rem,11cqw)] truncate in-data-[layout=compact]:max-w-none in-data-[layout=compact]:whitespace-normal in-data-[layout=compact]:wrap-anywhere"
+            title={row.original.algorithm ?? undefined}
+          >
+            {row.original.algorithm || "-"}
+          </span>
+        ),
+        meta: { fieldType: "string", visible: true },
+      },
+      {
+        id: "expiration",
+        accessorFn: (secret) => secretExpirationValue(secret.expiration),
+        header: "Expires",
+        sortUndefined: "last",
+        cell: ({ row }) => (
+          <SecretExpiration expiration={row.original.expiration} />
+        ),
+        meta: { fieldType: "date", dateDisplay: "custom", visible: true },
+      },
+      {
+        accessorKey: "created",
+        header: "Age",
+        meta: { fieldType: "date", dateDisplay: "age", visible: true },
+      },
+      {
+        id: "actions",
+        header: "Actions",
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row }) => (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            title={`Delete ${row.original.name || row.original.id}`}
+            onClick={(event) => {
+              deleteTrigger.current = event.currentTarget;
+              setConfirmation("");
+              setError(null);
+              setDeleteTarget(row.original);
+            }}
+            tone="danger"
+          >
+            <Trash2 className="size-4" />
+            <span className="sr-only">Delete secret</span>
+          </Button>
+        ),
+        meta: { fieldType: "string", visible: true },
+      },
+    ],
+    [],
+  );
 
   const remove = async () => {
     if (
       !deleteTarget ||
+      pending ||
       confirmation !== (deleteTarget.name || deleteTarget.id)
     )
       return;
@@ -153,6 +177,7 @@ export function SecretsClient({
       setError(result.error.message);
       return;
     }
+    deleteTrigger.current = null;
     setDeleteTarget(null);
     setConfirmation("");
     setMessage(result.message);
@@ -168,7 +193,7 @@ export function SecretsClient({
             Protected values and key material stored by OpenStack Barbican.
           </p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
+        <Button ref={createTrigger} onClick={() => setCreateOpen(true)}>
           <Plus className="size-4" />
           Create secret
         </Button>
@@ -185,6 +210,7 @@ export function SecretsClient({
         resourceName="secret"
         emptyIcon={Vault}
         getRowId={(secret) => secret.id}
+        compactLayout={compactSecretLayout}
       />
       <SecretCreateSheet
         open={createOpen}
@@ -207,6 +233,13 @@ export function SecretsClient({
             setError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = deleteTrigger.current;
+          if (trigger?.getClientRects().length) trigger.focus();
+          else createTrigger.current?.focus();
+          deleteTrigger.current = null;
+        }}
         onConfirm={remove}
         pending={pending}
         title="Delete secret?"
@@ -223,7 +256,7 @@ export function SecretsClient({
           <div className="space-y-2">
             <Label htmlFor="delete-secret-confirmation">
               Type{" "}
-              <span className="font-mono">
+              <span className="font-mono wrap-anywhere">
                 {deleteTarget.name || deleteTarget.id}
               </span>{" "}
               to confirm
