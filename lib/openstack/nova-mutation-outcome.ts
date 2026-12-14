@@ -1,0 +1,12 @@
+import type { MutationError } from "@/lib/mutations";
+
+export function couldBeUnconfirmedNovaWrite(error: MutationError) {
+  return (
+    error.code === "network-error" ||
+    error.code === "invalid-response" ||
+    error.code === "service-error"
+  );
+}
+
+export const unconfirmedNovaRebuildMessage =
+  "Nova did not confirm the rebuild request. Check instance Activity before submitting it again.";

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -75,7 +75,14 @@ import {
   novaBootVolumeImageBlocker,
   novaDiskImageBlocker,
 } from "@/lib/openstack/nova-image-source";
-import { INSTANCE_LIST_ID, resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaRebuildMessage,
+} from "@/lib/openstack/nova-mutation-outcome";
+import {
+  INSTANCE_LIST_ID,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 import { getAppQueryClient } from "@/components/Providers/Client";
 import {
   globalSearchIndexKey,
@@ -155,12 +162,20 @@ export function InstanceDetailActions({
   const [preserveEphemeral, setPreserveEphemeral] = useState(false);
   const [rebuildConfirmation, setRebuildConfirmation] = useState("");
   const rebuildInFlight = useRef(false);
+  const rebuildTitleRef = useRef<HTMLHeadingElement>(null);
+  const [rebuildUnconfirmed, setRebuildUnconfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const [resizeDecisionError, setResizeDecisionError] = useState<string | null>(
     null,
   );
   const [resizeDecisionPending, startResizeDecision] = useTransition();
+
+  useEffect(() => {
+    if (rebuildOpen && rebuildUnconfirmed && !isPending) {
+      rebuildTitleRef.current?.focus({ preventScroll: true });
+    }
+  }, [rebuildOpen, rebuildUnconfirmed, isPending]);
 
   const originalImageId =
     typeof server.image === "object" ? server.image?.id : undefined;
@@ -171,7 +186,8 @@ export function InstanceDetailActions({
         { regionId, projectId: projectId! },
         server.id,
       ),
-    enabled: rebuildOpen && Boolean(regionId && projectId),
+    enabled:
+      rebuildOpen && !rebuildUnconfirmed && Boolean(regionId && projectId),
     retry: false,
     staleTime: 0,
     refetchOnWindowFocus: false,
@@ -192,6 +208,7 @@ export function InstanceDetailActions({
       ),
     enabled:
       rebuildOpen &&
+      !rebuildUnconfirmed &&
       Boolean(regionId && projectId && originalImageId) &&
       !replacementImage,
     retry: false,
@@ -208,19 +225,24 @@ export function InstanceDetailActions({
       : null;
   const canSubmitRebuild = Boolean(
     target &&
+    !rebuildUnconfirmed &&
     !rebuildTarget.isFetching &&
     !targetError &&
     imageRef &&
     !volumeImageError &&
     (!bootVolume || rebuildConfirmation === target.instanceName),
   );
-  const openRebuildDialog = () => {
+  const resetRebuildDraft = () => {
     setReplacementImage(null);
     setKeyName(undefined);
     setPreserveEphemeral(false);
     setRebuildConfirmation("");
-    setError(null);
-    setRebuildOpen(true);
+  };
+  const closeRebuildDialog = () => {
+    if (isPending || rebuildInFlight.current) return;
+    resetRebuildDraft();
+    if (!rebuildUnconfirmed) setError(null);
+    setRebuildOpen(false);
   };
 
   const refresh = async () => {
@@ -363,6 +385,7 @@ export function InstanceDetailActions({
       !regionId ||
       !imageRef ||
       !canSubmitRebuild ||
+      isPending ||
       rebuildInFlight.current
     )
       return;
@@ -383,6 +406,10 @@ export function InstanceDetailActions({
           },
         );
         if (!result.ok) {
+          setRebuildUnconfirmed(
+            !result.error.retryable &&
+              couldBeUnconfirmedNovaWrite(result.error),
+          );
           setError(result.error.message);
           return;
         }
@@ -400,16 +427,23 @@ export function InstanceDetailActions({
             },
           });
         }
+        try {
+          await Promise.all([
+            refresh(),
+            bootVolume
+              ? queryClient.invalidateQueries({
+                  queryKey: [regionId, projectId, "volume", bootVolume.id],
+                })
+              : undefined,
+          ]);
+        } catch {
+          // Nova accepted the rebuild; the next read can refresh the display.
+        }
+        resetRebuildDraft();
         setRebuildOpen(false);
-        if (bootVolume)
-          void queryClient.invalidateQueries({
-            queryKey: [regionId, projectId, "volume", bootVolume.id],
-          });
-        void refresh();
       } catch {
-        setError(
-          "The rebuild request could not be confirmed. Check instance Activity before trying again.",
-        );
+        setRebuildUnconfirmed(true);
+        setError(unconfirmedNovaRebuildMessage);
       } finally {
         rebuildInFlight.current = false;
       }
@@ -633,7 +667,7 @@ export function InstanceDetailActions({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!canRebuildServer(server)}
-              onClick={openRebuildDialog}
+              onClick={() => setRebuildOpen(true)}
             >
               <RefreshCw className="size-4" />
               Rebuild
@@ -735,6 +769,7 @@ export function InstanceDetailActions({
           projectId={projectId}
           regionId={regionId}
           open={snapshotOpen}
+          onCloseAutoFocus={onCloseAutoFocus}
           onOpenChange={setSnapshotOpen}
           onRequested={() => {
             for (const key of [
@@ -799,26 +834,29 @@ export function InstanceDetailActions({
 
       <Dialog
         open={rebuildOpen}
-        onOpenChange={(open) => {
-          if (!rebuildInFlight.current) setRebuildOpen(open);
-        }}
+        onOpenChange={(open) => !open && closeRebuildDialog()}
       >
         <DialogContent
           className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-2xl"
+          onCloseAutoFocus={onCloseAutoFocus}
           showCloseButton={!isPending}
         >
           <DialogHeader>
-            <DialogTitle>Rebuild instance</DialogTitle>
+            <DialogTitle ref={rebuildTitleRef} tabIndex={-1}>
+              {rebuildUnconfirmed
+                ? "Rebuild request unconfirmed"
+                : "Rebuild instance"}
+            </DialogTitle>
             <DialogDescription>
               Rebuild replaces the contents of the root disk.
             </DialogDescription>
           </DialogHeader>
-          {rebuildTarget.isFetching ? (
+          {!rebuildUnconfirmed && rebuildTarget.isFetching ? (
             <p role="status" className="text-sm text-muted-foreground">
               Verifying the rebuild target...
             </p>
           ) : null}
-          {targetError ? (
+          {!rebuildUnconfirmed && targetError ? (
             <div className="space-y-2">
               <MutationAlert>{targetError}</MutationAlert>
               {rebuildTarget.isError ||
@@ -828,6 +866,7 @@ export function InstanceDetailActions({
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={isPending}
                   loading={rebuildTarget.isFetching}
                   onClick={() => void rebuildTarget.refetch()}
                 >
@@ -836,7 +875,7 @@ export function InstanceDetailActions({
               ) : null}
             </div>
           ) : null}
-          {target ? (
+          {!rebuildUnconfirmed && target ? (
             <>
               <MutationAlert
                 variant="warning"
@@ -919,6 +958,7 @@ export function InstanceDetailActions({
                   <label className="flex cursor-pointer items-center gap-2 text-sm">
                     <Checkbox
                       checked={preserveEphemeral}
+                      disabled={isPending}
                       onCheckedChange={(value) =>
                         setPreserveEphemeral(Boolean(value))
                       }
@@ -932,21 +972,33 @@ export function InstanceDetailActions({
           {error ? <MutationAlert>{error}</MutationAlert> : null}
           <DialogFooter>
             <Button
+              type="button"
               variant="outline"
-              onClick={() => setRebuildOpen(false)}
+              onClick={closeRebuildDialog}
               disabled={isPending}
             >
-              Cancel
+              {rebuildUnconfirmed ? "Done" : "Cancel"}
             </Button>
-            <Button
-              variant="destructive"
-              onClick={rebuild}
-              disabled={!canSubmitRebuild}
-              loading={isPending}
-            >
-              <RefreshCw className="size-4" />
-              {isPending ? "Rebuilding" : "Rebuild instance"}
-            </Button>
+            {rebuildUnconfirmed ? (
+              <Link
+                className={buttonVariants()}
+                href={`/compute/instances/${encodeURIComponent(server.id)}/action-log`}
+                onNavigate={closeRebuildDialog}
+              >
+                View activity
+              </Link>
+            ) : (
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={rebuild}
+                disabled={!canSubmitRebuild}
+                loading={isPending}
+              >
+                <RefreshCw className="size-4" />
+                {isPending ? "Rebuilding" : "Rebuild instance"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
