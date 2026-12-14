@@ -33,13 +33,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import {
   floatingIpsQueryOptions,
+  networkSubnetCatalogQueryOptions,
   portNetworkCatalogQueryOptions,
   portsQueryOptions,
   projectNetworksQueryOptions,
   routerGatewayCatalogQueryOptions,
   routersQueryOptions,
   securityGroupsQueryOptions,
-  subnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import type {
   FloatingIp,
@@ -47,7 +47,6 @@ import type {
   Port,
   Router,
   SecurityGroup,
-  Subnet,
 } from "@/types/openstack";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
@@ -128,6 +127,10 @@ function TableIntro({
   );
 }
 
+type NetworkListRow = Network & {
+  subnetDetails: { id: string; name?: string; cidr?: string }[];
+};
+
 export function NetworksTableClient({
   availabilityZoneSupport,
   dnsIntegrationSupport,
@@ -152,12 +155,23 @@ export function NetworksTableClient({
   const networks = useSuspenseQuery(
     projectNetworksQueryOptions(regionId, projectId, tagFilter),
   );
-  const subnets = useSuspenseQuery(subnetsQueryOptions(regionId, projectId));
-  const subnetById = useMemo(
-    () => new Map(subnets.data.map((subnet) => [subnet.id, subnet])),
-    [subnets.data],
+  const subnets = useQuery(
+    networkSubnetCatalogQueryOptions(regionId, projectId),
   );
-  const columns = useMemo<ColumnDef<Network>[]>(
+  const heading = useRef<HTMLHeadingElement>(null);
+  const networkRows = useMemo<NetworkListRow[]>(() => {
+    const catalog = new Map(
+      subnets.data?.map((subnet) => [subnet.id.toLowerCase(), subnet]),
+    );
+    return networks.data.map((network) => ({
+      ...network,
+      subnetDetails: network.subnets.map((id) => {
+        const subnet = catalog.get(id.toLowerCase());
+        return { id, name: subnet?.name?.trim(), cidr: subnet?.cidr };
+      }),
+    }));
+  }, [networks.data, subnets.data]);
+  const columns = useMemo<ColumnDef<NetworkListRow>[]>(
     () => [
       {
         accessorKey: "name",
@@ -177,31 +191,33 @@ export function NetworksTableClient({
       },
       {
         id: "subnets",
-        accessorFn: (network) =>
-          network.subnets.map((id) => subnetById.get(id)?.cidr ?? id).join(" "),
+        accessorFn: ({ subnetDetails }) =>
+          subnetDetails.map(({ id, cidr }) => cidr || id).join(" "),
         header: "Subnets",
         cell: ({ row }) => (
-          <div className="space-y-1">
-            {row.original.subnets.length ? (
-              row.original.subnets.map((id) => {
-                const subnet = subnetById.get(id);
-                return (
-                  <div key={id} className="text-xs">
-                    {subnet?.name || subnet?.cidr || id}
-                    {subnet?.name && subnet.cidr ? (
-                      <span className="hidden font-mono text-muted-foreground in-data-[layout=compact]:block">
-                        {subnet.cidr}
-                      </span>
-                    ) : null}
-                  </div>
-                );
-              })
+          <div className="min-w-0 space-y-1 wrap-anywhere">
+            {row.original.subnetDetails.length ? (
+              row.original.subnetDetails.map(({ id, name, cidr }) => (
+                <div key={id} className="text-xs">
+                  {name || cidr || id}
+                  {name && cidr ? (
+                    <span className="hidden font-mono text-muted-foreground in-data-[layout=compact]:block">
+                      {cidr}
+                    </span>
+                  ) : null}
+                </div>
+              ))
             ) : (
               <span className="text-muted-foreground">None</span>
             )}
           </div>
         ),
-        meta: { fieldType: "string", visible: true },
+        meta: {
+          fieldType: "string",
+          visible: true,
+          filterValue: ({ subnetDetails }) =>
+            subnetDetails.flatMap(({ id, name, cidr }) => [id, name, cidr]),
+        },
       },
       {
         accessorKey: "status",
@@ -238,7 +254,7 @@ export function NetworksTableClient({
                     ? "Enabled"
                     : "Disabled",
               meta: { fieldType: "boolean", visible: false },
-            } satisfies ColumnDef<Network>,
+            } satisfies ColumnDef<NetworkListRow>,
           ]),
       ...(dnsIntegrationSupport.status === "unsupported"
         ? []
@@ -247,7 +263,7 @@ export function NetworksTableClient({
               accessorKey: "dns_domain",
               header: "DNS domain",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Network>,
+            } satisfies ColumnDef<NetworkListRow>,
           ]),
       ...(portSecuritySupport.status === "unsupported"
         ? []
@@ -258,7 +274,7 @@ export function NetworksTableClient({
               cell: ({ row }: { row: { original: Network } }) =>
                 row.original.port_security_enabled ? "Enabled" : "Disabled",
               meta: { fieldType: "boolean", visible: false },
-            } satisfies ColumnDef<Network>,
+            } satisfies ColumnDef<NetworkListRow>,
           ]),
       ...(qosSupport.status === "unsupported"
         ? []
@@ -267,7 +283,7 @@ export function NetworksTableClient({
               accessorKey: "qos_policy_id",
               header: "QoS policy ID",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Network>,
+            } satisfies ColumnDef<NetworkListRow>,
           ]),
       {
         accessorKey: "description",
@@ -276,13 +292,12 @@ export function NetworksTableClient({
       },
       ...(tagSupport.status === "unsupported"
         ? []
-        : [neutronTagColumn<Network>("network", tagSupport)]),
+        : [neutronTagColumn<NetworkListRow>("network", tagSupport)]),
     ],
     [
       dnsIntegrationSupport.status,
       portSecuritySupport.status,
       qosSupport.status,
-      subnetById,
       tagSupport,
       vlanTransparencySupport.status,
     ],
@@ -292,6 +307,7 @@ export function NetworksTableClient({
     <>
       <DataTableHeader
         resourceName="network"
+        headingRef={heading}
         actions={
           <CreateNetworkAction
             projectId={projectId}
@@ -307,6 +323,15 @@ export function NetworksTableClient({
         }
       />
       <NetworkViewNav current="owned" />
+      {subnets.isError && (
+        <div className="mb-3">
+          <NetworkCatalogStatus
+            catalog={subnets}
+            resource="subnet"
+            onRetryFocus={() => heading.current?.focus({ preventScroll: true })}
+          />
+        </div>
+      )}
       <DataTable
         compactLayout={COMPACT_NETWORK_LAYOUT}
         additionalFilters={
@@ -317,12 +342,14 @@ export function NetworksTableClient({
           />
         }
         columns={columns}
-        data={networks.data}
+        data={networkRows}
         emptyIcon={NetworkIcon}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
+        getRowId={(network) => network.id}
         isRefetching={networks.isRefetching || subnets.isRefetching}
+        paginationResetKey={String(networks.dataUpdatedAt)}
         refetch={() => {
           void Promise.all([networks.refetch(), subnets.refetch()]);
         }}
