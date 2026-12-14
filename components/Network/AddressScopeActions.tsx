@@ -7,7 +7,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -71,13 +71,15 @@ export function AddressScopeActions({ scope, resource }: { scope: NetworkSharing
 
   return (
     <>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant={resource ? "outline" : "default"} onClick={() => show("save")}>
-          {resource ? <Pencil /> : <Plus />}{resource ? "Rename" : command}
-        </Button>
-        {resource ? <Button type="button" variant="outline" tone="danger" onClick={() => show("delete")}><Trash2 /> Delete</Button> : null}
-      </div>
       <Dialog open={dialog === "save"} onOpenChange={(open) => show(open ? "save" : null)}>
+        <div className="flex flex-wrap gap-2">
+          <DialogTrigger asChild>
+            <Button type="button" variant={resource ? "outline" : "default"}>
+              {resource ? <Pencil /> : <Plus />}{resource ? "Rename" : command}
+            </Button>
+          </DialogTrigger>
+          {resource ? <Button type="button" variant="outline" tone="danger" onClick={() => show("delete")}><Trash2 /> Delete</Button> : null}
+        </div>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>{command}</DialogTitle>
