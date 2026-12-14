@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ComponentProps } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { GitBranch } from "lucide-react";
 
@@ -22,11 +22,26 @@ import type { Port, Router, Subnet } from "@/types/openstack";
 
 const subnetName = (subnet: Subnet) => subnet.name || subnet.id;
 
-const subnetLayout: CompactTableLayout<Subnet> = {
+type SubnetActionScope = Omit<
+  ComponentProps<typeof SubnetDetailActions>,
+  "subnet" | "routerInterfaces"
+>;
+
+type SubnetRow = {
+  id: string;
+  subnet: Subnet;
+  pool?: SubnetPoolChoice;
+  loadingPool: boolean;
+  interfaces: Port[];
+  routersById: ReadonlyMap<string, Router>;
+  actions: SubnetActionScope | null;
+};
+
+const subnetLayout: CompactTableLayout<SubnetRow> = {
   breakpoint: "wide",
   primary: { id: "name", label: "Name", includeInDetails: true },
   secondary: { id: "cidr", label: "CIDR", widthClassName: "w-36" },
-  getRowLabel: subnetName,
+  getRowLabel: ({ subnet }) => subnetName(subnet),
   fullWidthDetails: ["pool", "pools", "dns", "routers", "actions"],
 };
 
@@ -69,6 +84,151 @@ function SubnetRouters({
     </ul>
   );
 }
+
+// TanStack renders each cell as a component. Keep its type stable while metadata loads.
+const subnetColumns: ColumnDef<SubnetRow>[] = [
+  {
+    id: "name",
+    header: "Name",
+    cell: ({
+      row: {
+        original: { subnet },
+      },
+    }) => (
+      <ResourceLink
+        href={networkSubnetHref(subnet.network_id, subnet.id)}
+        prefetch={false}
+        scroll={false}
+        className="line-clamp-2 w-fit min-w-0 max-w-56 in-data-[layout=compact]:max-w-none in-data-[layout=compact]:line-clamp-none in-data-[compact-preview=true]:line-clamp-3"
+        title={subnetName(subnet)}
+      >
+        {subnetName(subnet)}
+      </ResourceLink>
+    ),
+  },
+  {
+    id: "cidr",
+    header: "CIDR",
+    cell: ({ row }) => (
+      <code className="text-xs">{row.original.subnet.cidr}</code>
+    ),
+  },
+  {
+    id: "pool",
+    header: "Subnet pool",
+    cell: ({
+      row: {
+        original: { subnet, pool, loadingPool },
+      },
+    }) => (
+      <div className="max-w-44 text-xs text-muted-foreground in-data-[layout=compact]:max-w-none">
+        <SubnetPoolReference
+          poolId={subnet.subnetpool_id}
+          pool={pool}
+          loading={loadingPool}
+        />
+      </div>
+    ),
+  },
+  {
+    id: "pools",
+    header: "Allocation pools",
+    cell: ({
+      row: {
+        original: {
+          subnet: { allocation_pools: pools },
+        },
+      },
+    }) =>
+      pools.length ? (
+        <ul className="max-w-56 space-y-1 font-mono text-xs in-data-[layout=compact]:max-w-none">
+          {pools.map(({ start, end }) => (
+            <li key={`${start}-${end}`}>
+              {start} - {end}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        "None"
+      ),
+  },
+  {
+    id: "dns",
+    header: "DNS servers",
+    cell: ({
+      row: {
+        original: {
+          subnet: { dns_nameservers: servers },
+        },
+      },
+    }) =>
+      servers.length ? (
+        <ul className="space-y-1 font-mono text-xs">
+          {servers.map((server) => (
+            <li key={server}>{server}</li>
+          ))}
+        </ul>
+      ) : (
+        "Default"
+      ),
+  },
+  {
+    id: "routers",
+    header: "Routers",
+    cell: ({
+      row: {
+        original: { interfaces, routersById },
+      },
+    }) => (
+      <div className="max-w-48 in-data-[layout=compact]:max-w-none">
+        <SubnetRouters interfaces={interfaces} routersById={routersById} />
+      </div>
+    ),
+  },
+  {
+    id: "dhcp",
+    header: "DHCP",
+    cell: ({ row }) => (
+      <span className="whitespace-nowrap">
+        {row.original.subnet.enable_dhcp ? "Enabled" : "Disabled"}
+      </span>
+    ),
+  },
+  {
+    id: "publication",
+    header: "External DNS",
+    cell: ({
+      row: {
+        original: {
+          subnet: { dns_publish_fixed_ip: published },
+        },
+      },
+    }) =>
+      published === undefined
+        ? "Not reported"
+        : published
+          ? "Published"
+          : "Not published",
+  },
+  {
+    id: "actions",
+    header: "Actions",
+    cell: ({
+      row: {
+        original: { subnet, interfaces, actions },
+      },
+    }) =>
+      actions ? (
+        <SubnetDetailActions
+          {...actions}
+          routerInterfaces={interfaces}
+          subnet={subnet}
+        />
+      ) : (
+        <span className="text-xs text-muted-foreground">Read-only</span>
+      ),
+  },
+];
 
 export function NetworkSubnetsSection({
   subnets,
@@ -131,139 +291,33 @@ export function NetworkSubnetsSection({
     [routers],
   );
 
-  const columns = useMemo<ColumnDef<Subnet>[]>(() => {
-    const columns: ColumnDef<Subnet>[] = [
-      {
-        id: "name",
-        header: "Name",
-        cell: ({ row: { original: subnet } }) => (
-          <ResourceLink
-            href={networkSubnetHref(subnet.network_id, subnet.id)}
-            prefetch={false}
-            scroll={false}
-            className="line-clamp-2 w-fit min-w-0 max-w-56 in-data-[layout=compact]:max-w-none in-data-[layout=compact]:line-clamp-none in-data-[compact-preview=true]:line-clamp-3"
-            title={subnetName(subnet)}
-          >
-            {subnetName(subnet)}
-          </ResourceLink>
-        ),
-      },
-      {
-        id: "cidr",
-        header: "CIDR",
-        cell: ({ row }) => <code className="text-xs">{row.original.cidr}</code>,
-      },
-    ];
-    if (showSubnetPools)
-      columns.push({
-        id: "pool",
-        header: "Subnet pool",
-        cell: ({ row: { original: subnet } }) => (
-          <div className="max-w-44 text-xs text-muted-foreground in-data-[layout=compact]:max-w-none">
-            <SubnetPoolReference
-              poolId={subnet.subnetpool_id}
-              pool={subnetPoolsById.get(
-                subnet.subnetpool_id?.toLowerCase() ?? "",
-              )}
-              loading={loadingSubnetPools}
-            />
-          </div>
-        ),
-      });
-    columns.push(
-      {
-        id: "pools",
-        header: "Allocation pools",
-        cell: ({
-          row: {
-            original: { allocation_pools: pools },
-          },
-        }) =>
-          pools.length ? (
-            <ul className="max-w-56 space-y-1 font-mono text-xs in-data-[layout=compact]:max-w-none">
-              {pools.map(({ start, end }) => (
-                <li key={`${start}-${end}`}>
-                  {start} - {end}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            "None"
-          ),
-      },
-      {
-        id: "dns",
-        header: "DNS servers",
-        cell: ({
-          row: {
-            original: { dns_nameservers: servers },
-          },
-        }) =>
-          servers.length ? (
-            <ul className="space-y-1 font-mono text-xs">
-              {servers.map((server) => (
-                <li key={server}>{server}</li>
-              ))}
-            </ul>
-          ) : (
-            "Default"
-          ),
-      },
-      {
-        id: "routers",
-        header: "Routers",
-        cell: ({ row }) => (
-          <div className="max-w-48 in-data-[layout=compact]:max-w-none">
-            <SubnetRouters
-              interfaces={interfacesBySubnet.get(row.id) ?? []}
-              routersById={routersById}
-            />
-          </div>
-        ),
-      },
-      {
-        id: "dhcp",
-        header: "DHCP",
-        cell: ({ row }) => (
-          <span className="whitespace-nowrap">
-            {row.original.enable_dhcp ? "Enabled" : "Disabled"}
-          </span>
-        ),
-      },
-    );
-    if (showExternalDns)
-      columns.push({
-        id: "publication",
-        header: "External DNS",
-        cell: ({
-          row: {
-            original: { dns_publish_fixed_ip: published },
-          },
-        }) =>
-          published === undefined
-            ? "Not reported"
-            : published
-              ? "Published"
-              : "Not published",
-      });
-    columns.push({
-      id: "actions",
-      header: "Actions",
-      cell: ({ row: { original: subnet } }) =>
-        neutronResourceOwnedByProject(subnet, projectId) ? (
-          <SubnetDetailActions
-            projectId={projectId}
-            regionId={regionId}
-            routerInterfaces={interfacesBySubnet.get(subnet.id) ?? []}
-            routers={routers}
-            subnet={subnet}
-            subnetDnsPublishSupport={subnetDnsPublishSupport}
-          />
-        ) : (
-          <span className="text-xs text-muted-foreground">Read-only</span>
-        ),
-    });
-    return columns;
+  const columns = useMemo(
+    () =>
+      subnetColumns.filter(
+        ({ id }) =>
+          (id !== "pool" || showSubnetPools) &&
+          (id !== "publication" || showExternalDns),
+      ),
+    [showExternalDns, showSubnetPools],
+  );
+  const rows = useMemo<SubnetRow[]>(() => {
+    const actionScope = {
+      projectId,
+      regionId,
+      routers,
+      subnetDnsPublishSupport,
+    };
+    return subnets.map((subnet) => ({
+      id: subnet.id,
+      subnet,
+      pool: subnetPoolsById.get(subnet.subnetpool_id?.toLowerCase() ?? ""),
+      loadingPool: loadingSubnetPools,
+      interfaces: interfacesBySubnet.get(subnet.id) ?? [],
+      routersById,
+      actions: neutronResourceOwnedByProject(subnet, projectId)
+        ? actionScope
+        : null,
+    }));
   }, [
     interfacesBySubnet,
     loadingSubnetPools,
@@ -271,10 +325,9 @@ export function NetworkSubnetsSection({
     regionId,
     routers,
     routersById,
-    showExternalDns,
-    showSubnetPools,
     subnetDnsPublishSupport,
     subnetPoolsById,
+    subnets,
   ]);
 
   return (
@@ -293,7 +346,7 @@ export function NetworkSubnetsSection({
       <RelatedResourcesTable
         key={currentSubnetId}
         columns={columns}
-        data={subnets}
+        data={rows}
         layout={{
           ...subnetLayout,
           defaultExpandedRowId: currentSubnetId,
