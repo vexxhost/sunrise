@@ -461,7 +461,7 @@ function preflightFailure(
     typeof record.status === "number"
   ) {
     return mutationFailure(
-      mutationErrorForStatus(record.status, "read this " + resource),
+      { ...mutationErrorForStatus(record.status, "read this " + resource), requestAttempted: false },
       scope,
     );
   }
@@ -471,6 +471,7 @@ function preflightFailure(
         code: "network-error",
         message: "Octavia could not be reached. Try again shortly.",
         retryable: true,
+        requestAttempted: false,
       },
       scope,
     );
@@ -483,6 +484,7 @@ function preflightFailure(
         resource +
         " could not be read before applying this change. Try again shortly.",
       retryable: true,
+      requestAttempted: false,
     },
     scope,
   );
@@ -515,6 +517,7 @@ function pendingMutationFailure(scope: MutationScope) {
       message:
         "Wait for the current load balancer operation to finish, then try again.",
       retryable: true,
+      requestAttempted: false,
     },
     scope,
   );
@@ -587,7 +590,10 @@ async function verifyFixedVip(
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {
       return mutationFailure(
-        mutationErrorForStatus(error.status, "read the selected VIP subnet"),
+        {
+          ...mutationErrorForStatus(error.status, "read the selected VIP subnet"),
+          requestAttempted: false,
+        },
         scope,
       );
     }
@@ -598,6 +604,7 @@ async function verifyFixedVip(
       message:
         "The selected VIP subnet could not be verified. Try again shortly.",
       retryable: true,
+      requestAttempted: false,
     },
     scope,
   );
@@ -802,6 +809,7 @@ export async function updateLoadBalancerAction(
         message:
           "Octavia did not return the existing tags. Refresh and try again.",
         retryable: true,
+        requestAttempted: false,
       },
       activeScope,
     );
@@ -821,6 +829,7 @@ export async function updateLoadBalancerAction(
         message:
           "The load balancer changed while this form was open. Refresh and try again.",
         retryable: true,
+        requestAttempted: false,
       },
       activeScope,
     );

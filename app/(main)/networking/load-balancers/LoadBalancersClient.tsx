@@ -17,13 +17,18 @@ import { EditActionButton } from "@/components/resources/EditActionButton";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
 import { ResourceTagFilter } from "@/components/resources/ResourceTagFilter";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  LOAD_BALANCER_LIST_ID,
+  resourceDetailHref,
+} from "@/lib/resource-detail-paths";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   loadBalancerDetailsQueryOptions,
   loadBalancersQueryOptions,
 } from "@/hooks/queries/useLoadBalancers";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import {
   canDeleteLoadBalancer,
   canUpdateLoadBalancer,
@@ -167,7 +172,6 @@ const baseColumns: ColumnDef<OctaviaLoadBalancer>[] = [
 
 export function LoadBalancersClient({
   availabilityZoneSupport,
-  initiallyOpen,
   projectId,
   regionId,
   tagFilter,
@@ -175,7 +179,6 @@ export function LoadBalancersClient({
   tagSupport,
 }: {
   availabilityZoneSupport: OpenStackFeatureSupport;
-  initiallyOpen: boolean;
   projectId: string;
   regionId: string;
   tagFilter?: OctaviaTagFilter;
@@ -183,6 +186,10 @@ export function LoadBalancersClient({
   tagSupport: OpenStackFeatureSupport;
 }) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(LOAD_BALANCER_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const query = useMemo(
     () => loadBalancersQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -213,15 +220,19 @@ export function LoadBalancersClient({
   );
   const [action, setAction] = useState<LoadBalancerMutationKind | null>(null);
   const [target, setTarget] = useState<OctaviaLoadBalancer | null>(null);
+  const [blocks, setBlocks] = useState<Record<string, string | undefined>>({});
+  const actionKey = `${action}:${target?.id}`;
   const openAction = useCallback(
     (
       nextAction: LoadBalancerMutationKind,
       loadBalancers: OctaviaLoadBalancer[],
+      trigger: HTMLButtonElement | null,
     ) => {
+      triggerRef.current = trigger;
       setTarget(loadBalancers[0] ?? null);
       setAction(nextAction);
     },
-    [],
+    [triggerRef],
   );
   const closeAction = useCallback(() => {
     setAction(null);
@@ -257,14 +268,20 @@ export function LoadBalancersClient({
           <div className="flex items-center gap-1">
             <EditActionButton
               compact
+              aria-haspopup="dialog"
               disabled={!canUpdateLoadBalancer(row.original)}
               label={`Edit ${row.original.name || row.original.id}`}
-              onClick={() => openAction("edit", [row.original])}
+              onClick={(event) =>
+                openAction("edit", [row.original], event.currentTarget)
+              }
             />
             <Button
               aria-label={`Delete ${row.original.name || row.original.id}`}
+              aria-haspopup="dialog"
               disabled={isOctaviaProvisioning(row.original)}
-              onClick={() => openAction("delete", [row.original])}
+              onClick={(event) =>
+                openAction("delete", [row.original], event.currentTarget)
+              }
               size="icon-sm"
               title={`Delete ${row.original.name || row.original.id}`}
               tone="danger"
@@ -284,7 +301,10 @@ export function LoadBalancersClient({
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: OctaviaLoadBalancer[]) => openAction("edit", rows),
+        onClick: (
+          rows: OctaviaLoadBalancer[],
+          trigger: HTMLButtonElement | null,
+        ) => openAction("edit", rows, trigger),
         isDisabled: (rows: OctaviaLoadBalancer[]) =>
           rows.length !== 1 || !canUpdateLoadBalancer(rows[0]),
       },
@@ -292,7 +312,10 @@ export function LoadBalancersClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: OctaviaLoadBalancer[]) => openAction("delete", rows),
+        onClick: (
+          rows: OctaviaLoadBalancer[],
+          trigger: HTMLButtonElement | null,
+        ) => openAction("delete", rows, trigger),
         isDisabled: (rows: OctaviaLoadBalancer[]) =>
           rows.length !== 1 || !canDeleteLoadBalancer(rows[0]),
       },
@@ -301,7 +324,11 @@ export function LoadBalancersClient({
   );
   const refreshAfterAction = useCallback(
     async (deleted: boolean) => {
-      await queryClient.invalidateQueries({ queryKey: query.queryKey });
+      if (deleted) triggerRef.current = null;
+      await queryClient.invalidateQueries(
+        { queryKey: query.queryKey },
+        { throwOnError: !deleted },
+      );
       if (target) {
         await queryClient.invalidateQueries({
           queryKey: loadBalancerDetailsQueryOptions(
@@ -313,11 +340,17 @@ export function LoadBalancersClient({
         });
       }
     },
-    [projectId, query.queryKey, queryClient, regionId, target],
+    [projectId, query.queryKey, queryClient, regionId, target, triggerRef],
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={LOAD_BALANCER_LIST_ID}
+      tabIndex={-1}
+      aria-label="Load balancers list"
+      className="scroll-mt-24"
+    >
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-3xl text-sm text-muted-foreground">
           Octavia virtual IPs and their listener, pool, member, and health
@@ -325,7 +358,6 @@ export function LoadBalancersClient({
         </p>
         <LoadBalancerCreateAction
           availabilityZoneSupport={availabilityZoneSupport}
-          initiallyOpen={initiallyOpen}
           projectId={projectId}
           regionId={regionId}
           tagSupport={tagSupport}
@@ -364,14 +396,19 @@ export function LoadBalancersClient({
       {action && target ? (
         <LoadBalancerMutationDialog
           action={action}
-          key={`${action}-${target.id}`}
-          loadBalancer={target}
+          blockReason={blocks[actionKey]}
+          key={actionKey}
+          loadBalancer={data.find(({ id }) => id === target.id) ?? target}
+          onBlockChange={(reason) =>
+            setBlocks((current) => ({ ...current, [actionKey]: reason }))
+          }
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterAction}
           onOpenChange={closeAction}
           scope={{ projectId, regionId }}
           tagSupport={tagSupport}
         />
       ) : null}
-    </>
+    </section>
   );
 }

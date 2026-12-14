@@ -51,6 +51,7 @@ export default async function LoadBalancerPage({
     <PrefetchHydrationBoundary queries={[query]} queryClient={queryClient}>
       <LoadBalancerDetailClient
         id={id}
+        key={`${regionId}:${projectId}:${id}`}
         octaviaCapabilities={capabilities}
         neutronAvailable={neutronAvailable}
         designateAvailable={designateAvailable}

@@ -3611,7 +3611,18 @@ describe("Octavia load balancer mutation actions", () => {
       createLoadBalancerAction(scope, fixedVip),
     ).resolves.toMatchObject({
       ok: false,
-      error: { code: "permission-denied" },
+      error: { code: "permission-denied", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed VIP subnet read as retryable before any create request", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(
+      new OpenStackRequestError(503, "Unavailable"),
+    );
+    await expect(createLoadBalancerAction(scope, fixedVip)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", requestAttempted: false, retryable: true },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
@@ -3964,7 +3975,7 @@ describe("Octavia load balancer mutation actions", () => {
     });
 
     expect(result).toMatchObject({
-      error: { code: "conflict", retryable: true },
+      error: { code: "conflict", requestAttempted: false, retryable: true },
       ok: false,
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
@@ -4062,6 +4073,7 @@ describe("Octavia load balancer mutation actions", () => {
     expect(result).toMatchObject({
       error: {
         code: "service-error",
+        requestAttempted: false,
         message: expect.stringContaining("did not return the existing tags"),
       },
       ok: false,
@@ -4078,10 +4090,21 @@ describe("Octavia load balancer mutation actions", () => {
     const result = await deleteLoadBalancerAction(scope, loadBalancerId);
 
     expect(result).toMatchObject({
-      error: { code: "not-found", retryable: false },
+      error: { code: "not-found", requestAttempted: false, retryable: false },
       ok: false,
     });
     expect(mocks.discoverLoadBalancerCapabilities).not.toHaveBeenCalled();
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not mark a failed Octavia read as an attempted deletion", async () => {
+    mocks.getLoadBalancer.mockRejectedValue({
+      name: "OpenStackConnectionError",
+    });
+    await expect(deleteLoadBalancerAction(scope, loadBalancerId)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "network-error", requestAttempted: false, retryable: true },
+    });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

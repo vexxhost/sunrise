@@ -1,6 +1,5 @@
 import { DataTableHydrationBoundary } from "@/components/DataTable/HydrationBoundary";
 import { loadBalancersQueryOptions } from "@/hooks/queries/useLoadBalancers";
-import { isCreateActionRequested } from "@/lib/create-actions";
 import { microversionSupport } from "@/lib/openstack/capabilities";
 import {
   discoverLoadBalancerCapabilities,
@@ -27,10 +26,6 @@ export default async function LoadBalancersPage({
     discoverLoadBalancerCapabilities(session.regionId),
     searchParams,
   ]);
-  const createRequested = isCreateActionRequested(
-    pageSearchParams.create,
-    "load-balancer",
-  );
   const { filter: tagFilter, error: tagFilterError } =
     parseOctaviaTagFilterSearchParams(pageSearchParams);
   const tagSupport = microversionSupport(
@@ -51,8 +46,7 @@ export default async function LoadBalancersPage({
     >
       <LoadBalancersClient
         availabilityZoneSupport={availabilityZoneSupport}
-        initiallyOpen={createRequested}
-        key={createRequested ? "create" : "idle"}
+        key={`${session.regionId}:${session.projectId}`}
         projectId={session.projectId}
         regionId={session.regionId}
         tagFilter={tagFilter}
