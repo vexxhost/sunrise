@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { listDesignateZonesAction } from "@/lib/openstack/designate-actions";
 import {
   ownsEditableRecordset,
@@ -144,6 +145,7 @@ export function FloatingIpDnsSection({
             address={address}
             instance={instance}
             onChanged={onChanged}
+            getFocusFallback={() => sectionHeading.current}
           />
         </div>
       </div>
@@ -231,14 +233,18 @@ function CreateRecordDialog({
   address,
   instance,
   onChanged,
+  getFocusFallback,
 }: {
   scope: DesignateScope;
   floatingIpId: string;
   address: string;
   instance?: FloatingIpInstanceBinding;
-  onChanged: (zoneId: string) => void;
+  onChanged: (zoneId: string) => Promise<void>;
+  getFocusFallback: () => HTMLElement | null;
 }) {
   const trackRecordset = useRecordsetOperation();
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const formId = useId();
   const [open, setOpen] = useState(false);
   const [zoneId, setZoneId] = useState("");
@@ -283,12 +289,13 @@ function CreateRecordDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button ref={triggerRef} variant="outline">
           <Plus /> Create DNS record
         </Button>
       </DialogTrigger>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={!pending}
       >
         <form
@@ -312,8 +319,8 @@ function CreateRecordDialog({
                   return;
                 }
                 trackRecordset(result);
-                setOpen(false);
-                onChanged(zoneId);
+                await onChanged(zoneId);
+                startTransition(() => setOpen(false));
               } catch {
                 setError(
                   "Could not confirm DNS record creation. Check the zone before retrying.",

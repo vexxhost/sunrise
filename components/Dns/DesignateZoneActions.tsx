@@ -51,6 +51,7 @@ import {
   type ZoneMutation,
 } from "@/lib/openstack/designate-zone-input";
 import {
+  DNS_ZONE_HEADING_ID,
   dnsZoneListHref,
   resourceDetailHref,
 } from "@/lib/resource-detail-paths";
@@ -78,7 +79,7 @@ export function DesignateZoneEditor({
   getFocusFallback?: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
-  const { triggerRef, onCloseAutoFocus } =
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
     useDialogFocusReturn(getFocusFallback);
 
   return (
@@ -87,7 +88,8 @@ export function DesignateZoneEditor({
       zone={zone}
       open={open}
       onOpenChange={setOpen}
-      onCloseAutoFocus={zone ? onCloseAutoFocus : undefined}
+      onCloseAutoFocus={onCloseAutoFocus}
+      onCreated={skipFocusReturn}
       trigger={
         zone ? (
           <EditActionButton
@@ -96,7 +98,7 @@ export function DesignateZoneEditor({
             disabled={!canChangePrimaryZone(zone, "update")}
           />
         ) : (
-          <Button>
+          <Button ref={triggerRef}>
             <Plus />
             Create zone
           </Button>
@@ -112,6 +114,7 @@ export function DesignateZoneEditorDialog({
   open,
   onOpenChange,
   onCloseAutoFocus,
+  onCreated,
   trigger,
 }: {
   scope: Scope;
@@ -119,6 +122,7 @@ export function DesignateZoneEditorDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
+  onCreated?: () => void;
   trigger?: ReactNode;
 }) {
   const router = useRouter();
@@ -230,8 +234,11 @@ export function DesignateZoneEditorDialog({
           exact: true,
         });
         if (result.data) {
+          onCreated?.();
           onOpenChange(false);
-          router.push(resourceDetailHref("dns-zone", result.data.id));
+          router.push(
+            `${resourceDetailHref("dns-zone", result.data.id)}#${DNS_ZONE_HEADING_ID}`,
+          );
         } else if (zone) {
           await Promise.all([
             refreshZones,

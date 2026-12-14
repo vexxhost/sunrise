@@ -17,12 +17,14 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   getDesignateZoneExportAction,
   prepareDesignateZoneExportAction,
 } from "@/lib/openstack/designate-actions";
 import type { DesignateZoneExport } from "@/lib/openstack/designate-export-server";
 import type { DesignateScope } from "@/lib/openstack/designate-server";
+import { DNS_ZONE_HEADING_ID } from "@/lib/resource-detail-paths";
 
 export function DesignateZoneExportAction({
   initialExportId,
@@ -34,6 +36,9 @@ export function DesignateZoneExportAction({
   zone: { id: string; name: string; status: string; action: string };
 }) {
   const router = useRouter();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(DNS_ZONE_HEADING_ID),
+  );
   const { registerOperation } = useOperations();
   const [open, setOpen] = useState(Boolean(initialExportId));
   const [task, setTask] = useState<DesignateZoneExport>();
@@ -89,7 +94,10 @@ export function DesignateZoneExportAction({
         if (result.data.created && result.scope.regionId) {
           registerOperation({
             kind: "dns-zone-export",
-            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+            scope: {
+              projectId: result.scope.projectId,
+              regionId: result.scope.regionId,
+            },
             resourceId: result.data.id,
             zoneId: zone.id,
             name: zone.name,
@@ -143,6 +151,7 @@ export function DesignateZoneExportAction({
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="outline"
           disabled={!zoneActive}
@@ -151,7 +160,15 @@ export function DesignateZoneExportAction({
           <Download /> Export zone
         </Button>
       </DialogTrigger>
-      <DialogContent className="grid-cols-1" showCloseButton={!downloading}>
+      <DialogContent
+        className="grid-cols-1"
+        onCloseAutoFocus={(event) => {
+          // Clearing the export link remounts this action, but not the zone heading.
+          if (initialExportId) triggerRef.current = null;
+          onCloseAutoFocus(event);
+        }}
+        showCloseButton={!downloading}
+      >
         <DialogHeader>
           <DialogTitle>Export zone file</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">
@@ -206,7 +223,10 @@ export function DesignateZoneExportAction({
             >
               <Download /> Download zone file
             </Button>
-          ) : statusError || status === "failed" || status === "unverified" || (error && !task) ? (
+          ) : statusError ||
+            status === "failed" ||
+            status === "unverified" ||
+            (error && !task) ? (
             <Button
               type="button"
               disabled={!zoneActive}
