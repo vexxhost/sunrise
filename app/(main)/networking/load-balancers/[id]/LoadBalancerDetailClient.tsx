@@ -7,17 +7,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import {
-  Activity,
-  Network,
-  Plus,
-  Trash2,
-  UserPlus,
-  Waypoints,
-} from "lucide-react";
+import { Activity, Network, Plus, Trash2, Waypoints } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
-import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
   HealthMonitorMutationDialog,
   type HealthMonitorDialogAction,
@@ -25,6 +17,11 @@ import {
 import { HealthMonitorTable } from "@/components/LoadBalancer/HealthMonitorTable";
 import { L7PolicyPanel } from "@/components/LoadBalancer/L7PolicyPanel";
 import { LoadBalancerFloatingIps } from "@/components/LoadBalancer/LoadBalancerFloatingIps";
+import {
+  ListenerTopologyTable,
+  MemberTopologyTable,
+  PoolTopologyTable,
+} from "@/components/LoadBalancer/LoadBalancerTopologyTables";
 import {
   ListenerMutationDialog,
   type ListenerDialogAction,
@@ -38,7 +35,6 @@ import {
   type MemberDialogAction,
 } from "@/components/LoadBalancer/MemberMutationDialog";
 import { OctaviaTagList } from "@/components/LoadBalancer/OctaviaTags";
-import { MemberEndpoint } from "@/components/LoadBalancer/MemberEndpoint";
 import {
   PoolMutationDialog,
   type PoolDialogAction,
@@ -53,14 +49,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
   loadBalancerDetailsQueryOptions,
   loadBalancersQueryOptions,
 } from "@/hooks/queries/useLoadBalancers";
@@ -70,20 +58,13 @@ import {
   subnetQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import {
-  canChangeOctaviaListener,
   canChangeOctaviaListeners,
   formatOctaviaStatus,
   isOctaviaAmphoraProvider,
   isOctaviaProvisioning,
-  loadBalancerListenerPath,
-  loadBalancerPoolPath,
   octaviaStatusVariant,
 } from "@/lib/openstack/octavia";
 import {
-  canChangeOctaviaPoolMembers,
-  describePoolPersistence,
-  formatOctaviaMemberRole,
-  formatPoolAlgorithm,
   memberBackupMicroversion,
   poolTlsReadApiVersion,
 } from "@/lib/openstack/octavia-pool-settings";
@@ -100,10 +81,6 @@ function StatusBadge({ status }: { status: string | null | undefined }) {
       {formatOctaviaStatus(status)}
     </Badge>
   );
-}
-
-function nameOrId(name: string | undefined, id: string) {
-  return name || id;
 }
 
 export function LoadBalancerDetailClient({
@@ -244,17 +221,6 @@ export function LoadBalancerDetailClient({
     () => new Map(data.pools.map((pool) => [pool.id, pool])),
     [data.pools],
   );
-  const listenerById = useMemo(
-    () => new Map(data.listeners.map((listener) => [listener.id, listener])),
-    [data.listeners],
-  );
-  const membersByPool = new Map<string, typeof data.members>();
-  for (const member of data.members) {
-    membersByPool.set(member.pool_id, [
-      ...(membersByPool.get(member.pool_id) ?? []),
-      member,
-    ]);
-  }
   return (
     <div className="max-w-screen-xl space-y-6">
       <RecentResourceTracker
@@ -483,113 +449,13 @@ export function LoadBalancerDetailClient({
             {listenerNotice.message}
           </MutationAlert>
         ) : null}
-        <div className="overflow-hidden rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Protocol</TableHead>
-                <TableHead>Port</TableHead>
-                <TableHead>Default pool</TableHead>
-                <TableHead>Operating</TableHead>
-                <TableHead>Provisioning</TableHead>
-                <TableHead>
-                  <span className="sr-only">Listener actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.listeners.length ? (
-                data.listeners.map((listener) => (
-                  <TableRow key={listener.id}>
-                    <TableCell>
-                      <ResourceNameCell
-                        href={loadBalancerListenerPath(
-                          loadBalancer.id,
-                          listener.id,
-                        )}
-                        value={nameOrId(listener.name, listener.id)}
-                      />
-                      <div className="font-mono text-xs text-muted-foreground">
-                        {listener.id}
-                      </div>
-                    </TableCell>
-                    <TableCell>{listener.protocol}</TableCell>
-                    <TableCell>{listener.protocol_port}</TableCell>
-                    <TableCell>
-                      {listener.default_pool_id
-                        ? nameOrId(
-                            poolById.get(listener.default_pool_id)?.name,
-                            listener.default_pool_id,
-                          )
-                        : "-"}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={listener.operating_status} />
-                    </TableCell>
-                    <TableCell>
-                      {isOctaviaProvisioning(listener) ? (
-                        <ProgressStatusBadge
-                          label={formatOctaviaStatus(
-                            listener.provisioning_status,
-                          )}
-                        />
-                      ) : (
-                        <StatusBadge status={listener.provisioning_status} />
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-1">
-                        <EditActionButton
-                          type="button"
-                          compact
-                          label={
-                            "Edit listener " + (listener.name || listener.id)
-                          }
-                          disabled={
-                            !listenerChangesAvailable ||
-                            !canChangeOctaviaListener(listener)
-                          }
-                          onClick={() =>
-                            openListenerAction({ action: "edit", listener })
-                          }
-                        />
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant="ghost"
-                          tone="danger"
-                          aria-label={
-                            "Delete listener " + (listener.name || listener.id)
-                          }
-                          title="Delete listener"
-                          disabled={
-                            !listenerChangesAvailable ||
-                            !canChangeOctaviaListener(listener)
-                          }
-                          onClick={() =>
-                            openListenerAction({ action: "delete", listener })
-                          }
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))
-              ) : (
-                <TableRow>
-                  <TableCell
-                    className="py-8 text-center text-muted-foreground"
-                    colSpan={7}
-                  >
-                    No listeners are configured.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
+        <ListenerTopologyTable
+          busy={!listenerChangesAvailable}
+          listeners={data.listeners}
+          loadBalancerId={loadBalancer.id}
+          onAction={openListenerAction}
+          poolById={poolById}
+        />
       </section>
 
       <section className="space-y-3" id="pools">
@@ -615,139 +481,16 @@ export function LoadBalancerDetailClient({
         {poolNotice ? (
           <MutationAlert variant="success">{poolNotice.message}</MutationAlert>
         ) : null}
-        <div className="overflow-hidden rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Pool</TableHead>
-                <TableHead>Protocol</TableHead>
-                <TableHead>Algorithm</TableHead>
-                <TableHead>Session persistence</TableHead>
-                <TableHead>Listener</TableHead>
-                <TableHead>Members</TableHead>
-                <TableHead>Operating</TableHead>
-                <TableHead>Provisioning</TableHead>
-                {poolChangesSupported ? (
-                  <TableHead className="text-right">Actions</TableHead>
-                ) : null}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.pools.length ? (
-                data.pools.map((pool) => (
-                  <TableRow key={pool.id}>
-                    <TableCell>
-                      <ResourceLink href={loadBalancerPoolPath(id, pool.id)}>
-                        {nameOrId(pool.name, pool.id)}
-                      </ResourceLink>
-                      {pool.name ? (
-                        <div className="font-mono text-xs text-muted-foreground">
-                          {pool.id}
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>{pool.protocol}</TableCell>
-                    <TableCell>
-                      {formatPoolAlgorithm(pool.lb_algorithm)}
-                    </TableCell>
-                    <TableCell>
-                      {describePoolPersistence(pool.session_persistence)}
-                    </TableCell>
-                    <TableCell>
-                      {pool.listeners?.length
-                        ? pool.listeners
-                            .map(({ id: listenerId }) =>
-                              nameOrId(
-                                listenerById.get(listenerId)?.name,
-                                listenerId,
-                              ),
-                            )
-                            .join(", ")
-                        : "-"}
-                    </TableCell>
-                    <TableCell>
-                      {membersByPool.get(pool.id)?.length ?? 0}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={pool.operating_status} />
-                    </TableCell>
-                    <TableCell>
-                      {isOctaviaProvisioning(pool) ? (
-                        <ProgressStatusBadge
-                          label={formatOctaviaStatus(pool.provisioning_status)}
-                        />
-                      ) : (
-                        <StatusBadge status={pool.provisioning_status} />
-                      )}
-                    </TableCell>
-                    {poolChangesSupported ? (
-                      <TableCell>
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={
-                              "Add member to " + nameOrId(pool.name, pool.id)
-                            }
-                            title="Add pool member"
-                            disabled={
-                              !listenerChangesAvailable ||
-                              !canChangeOctaviaPoolMembers(pool)
-                            }
-                            onClick={() =>
-                              openMemberAction({ action: "create", pool })
-                            }
-                          >
-                            <UserPlus className="size-4" />
-                          </Button>
-                          <EditActionButton
-                            type="button"
-                            compact
-                            label={"Edit pool " + (pool.name || pool.id)}
-                            disabled={
-                              !listenerChangesAvailable ||
-                              !canChangeOctaviaListener(pool)
-                            }
-                            onClick={() =>
-                              openPoolAction({ action: "edit", pool })
-                            }
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            tone="danger"
-                            size="icon-sm"
-                            aria-label={"Delete pool " + (pool.name || pool.id)}
-                            title={"Delete pool " + (pool.name || pool.id)}
-                            disabled={
-                              !listenerChangesAvailable ||
-                              !canChangeOctaviaListener(pool)
-                            }
-                            onClick={() =>
-                              openPoolAction({ action: "delete", pool })
-                            }
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    ) : null}
-                  </TableRow>
-                ))
-              ) : (
-                <TableRow>
-                  <TableCell
-                    className="py-8 text-center text-muted-foreground"
-                    colSpan={poolChangesSupported ? 9 : 8}
-                  >
-                    No pools are configured.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
+        <PoolTopologyTable
+          busy={!listenerChangesAvailable}
+          listeners={data.listeners}
+          loadBalancerId={loadBalancer.id}
+          members={data.members}
+          onMemberAction={openMemberAction}
+          onPoolAction={openPoolAction}
+          pools={data.pools}
+          supportsChanges={poolChangesSupported}
+        />
 
         {memberNotice ? (
           <MutationAlert variant="success">
@@ -758,138 +501,15 @@ export function LoadBalancerDetailClient({
           <h3 className="text-sm font-semibold">Pool members</h3>
         ) : null}
         {data.pools.length ? (
-          <div className="overflow-hidden rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Member</TableHead>
-                  <TableHead>Pool</TableHead>
-                  <TableHead>Address</TableHead>
-                  <TableHead>Weight</TableHead>
-                  {backupPoolIds.size ? <TableHead>Role</TableHead> : null}
-                  <TableHead>Admin state</TableHead>
-                  <TableHead>Operating</TableHead>
-                  <TableHead>Provisioning</TableHead>
-                  {poolChangesSupported ? (
-                    <TableHead className="text-right">Actions</TableHead>
-                  ) : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.members.length ? (
-                  data.members.map((member) => {
-                    const pool = poolById.get(member.pool_id);
-                    const disabled =
-                      !listenerChangesAvailable ||
-                      !pool ||
-                      !canChangeOctaviaPoolMembers(pool) ||
-                      !canChangeOctaviaListener(member);
-                    return (
-                      <TableRow key={member.id}>
-                        <TableCell>
-                          {nameOrId(member.name, member.id)}
-                        </TableCell>
-                        <TableCell>
-                          {nameOrId(
-                            poolById.get(member.pool_id)?.name,
-                            member.pool_id,
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <MemberEndpoint member={member} />
-                        </TableCell>
-                        <TableCell>{member.weight ?? "-"}</TableCell>
-                        {backupPoolIds.size ? (
-                          <TableCell>
-                            {formatOctaviaMemberRole(
-                              backupPoolIds.has(member.pool_id)
-                                ? member.backup
-                                : undefined,
-                            )}
-                          </TableCell>
-                        ) : null}
-                        <TableCell>
-                          {member.admin_state_up ? "Up" : "Down"}
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge status={member.operating_status} />
-                        </TableCell>
-                        <TableCell>
-                          {isOctaviaProvisioning(member) ? (
-                            <ProgressStatusBadge
-                              label={formatOctaviaStatus(
-                                member.provisioning_status,
-                              )}
-                            />
-                          ) : (
-                            <StatusBadge status={member.provisioning_status} />
-                          )}
-                        </TableCell>
-                        {poolChangesSupported ? (
-                          <TableCell>
-                            <div className="flex justify-end gap-1">
-                              <EditActionButton
-                                type="button"
-                                compact
-                                label={
-                                  "Edit member " +
-                                  nameOrId(member.name, member.id)
-                                }
-                                disabled={disabled}
-                                onClick={() =>
-                                  pool &&
-                                  openMemberAction({
-                                    action: "edit",
-                                    member,
-                                    pool,
-                                  })
-                                }
-                              />
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                tone="danger"
-                                size="icon-sm"
-                                aria-label={
-                                  "Remove member " +
-                                  nameOrId(member.name, member.id)
-                                }
-                                title="Remove pool member"
-                                disabled={disabled}
-                                onClick={() =>
-                                  pool &&
-                                  openMemberAction({
-                                    action: "delete",
-                                    member,
-                                    pool,
-                                  })
-                                }
-                              >
-                                <Trash2 className="size-4" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        ) : null}
-                      </TableRow>
-                    );
-                  })
-                ) : (
-                  <TableRow>
-                    <TableCell
-                      className="py-8 text-center text-muted-foreground"
-                      colSpan={
-                        7 +
-                        Number(poolChangesSupported) +
-                        Number(backupPoolIds.size > 0)
-                      }
-                    >
-                      No pool members are configured.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
+          <MemberTopologyTable
+            backupPoolIds={backupPoolIds}
+            busy={!listenerChangesAvailable}
+            loadBalancerId={loadBalancer.id}
+            members={data.members}
+            onAction={openMemberAction}
+            poolById={poolById}
+            supportsChanges={poolChangesSupported}
+          />
         ) : null}
       </section>
 
