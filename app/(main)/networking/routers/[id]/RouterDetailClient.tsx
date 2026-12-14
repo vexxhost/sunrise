@@ -121,6 +121,7 @@ export function RouterDetailClient({
   const routes = router.data.routes ?? [];
   const owned =
     router.data.project_id === projectId || router.data.tenant_id === projectId;
+  const routerOwned = neutronResourceOwnedByProject(router.data, projectId);
 
   return (
     <div className="space-y-6">
@@ -281,13 +282,13 @@ export function RouterDetailClient({
         removeScope={
           multihomingAvailable &&
           multihomingSupport.status !== "unsupported" &&
-          neutronResourceOwnedByProject(router.data, projectId)
+          routerOwned
             ? { projectId, regionId, routerId: router.data.id }
             : undefined
         }
       />
       <RouterConntrackHelperSection
-        owned={owned}
+        owned={routerOwned}
         projectId={projectId}
         regionId={regionId}
         routerId={router.data.id}
@@ -295,7 +296,7 @@ export function RouterDetailClient({
       />
       <RouterStaticRoutes
         routes={routes}
-        owned={neutronResourceOwnedByProject(router.data, projectId)}
+        owned={routerOwned}
         support={routeSupport}
         projectId={projectId}
         regionId={regionId}
@@ -306,7 +307,7 @@ export function RouterDetailClient({
         subnets={subnets.data}
         addressScopes={attachmentScopeProps}
         networkScopes={networkScopesById}
-        routerOwned={neutronResourceOwnedByProject(router.data, projectId)}
+        routerOwned={routerOwned}
         routerId={router.data.id}
         projectId={projectId}
         regionId={regionId}

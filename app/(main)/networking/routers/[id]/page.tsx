@@ -25,6 +25,7 @@ import {
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 import { canManageNeutronAdminOnlyRouterSettings } from "@/lib/openstack/neutron-router-gateways";
+import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 
 export default async function Page({
   params,
@@ -122,9 +123,7 @@ export default async function Page({
     ),
   ]);
   const conntrackHelperSupport = await conntrackHelperSupportPromise;
-  const owned =
-    router.project_id === session.projectId ||
-    router.tenant_id === session.projectId;
+  const owned = neutronResourceOwnedByProject(router, session.projectId);
   await Promise.all([
     unconditionalPrefetchesPromise,
     owned && conntrackHelperSupport.status !== "unsupported"
