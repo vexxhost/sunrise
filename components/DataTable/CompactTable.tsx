@@ -53,10 +53,12 @@ function CompactRow<TData>({
   row,
   layout,
   selectable,
+  current,
 }: {
   row: Row<TData>;
   layout: CompactTableLayout<TData>;
   selectable: boolean;
+  current: boolean;
 }) {
   "use no memo";
 
@@ -88,7 +90,12 @@ function CompactRow<TData>({
       <TableRow
         data-state={selected}
         id={anchor && compactTableAnchor(anchor)}
-        className={anchor ? "scroll-mt-24" : undefined}
+        aria-current={current || undefined}
+        tabIndex={current ? -1 : undefined}
+        className={cn(
+          anchor && "scroll-mt-24",
+          current && "scroll-mt-24 bg-accent hover:bg-accent",
+        )}
       >
         {selectable && (
           <TableCell className="px-2">
@@ -176,6 +183,7 @@ export function CompactTable<TData>({
   resourceName,
   emptyIcon,
   emptyMessage,
+  currentRowId,
 }: {
   table: TableModel<TData>;
   layout: CompactTableLayout<TData>;
@@ -183,6 +191,7 @@ export function CompactTable<TData>({
   resourceName: string;
   emptyIcon: ComponentType<{ className?: string }>;
   emptyMessage: string;
+  currentRowId?: string;
 }) {
   "use no memo";
 
@@ -242,6 +251,7 @@ export function CompactTable<TData>({
                 row={row}
                 layout={layout}
                 selectable={selectable}
+                current={row.id === currentRowId}
               />
             ))
           ) : (

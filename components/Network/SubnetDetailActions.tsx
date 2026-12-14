@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Router as RouterIcon, Trash2, Unplug } from "lucide-react";
@@ -71,6 +71,7 @@ export function SubnetDetailActions({
     "delete" | "detach" | "edit" | "router" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const actionTrigger = useRef<HTMLButtonElement>(null);
   const [pending, startTransition] = useTransition();
   const [name, setName] = useState(subnet.name);
   const [gatewayIp, setGatewayIp] = useState(subnet.gateway_ip ?? "");
@@ -113,13 +114,16 @@ export function SubnetDetailActions({
     [connectedRouterIds, routers],
   );
   const canAttachRouter =
-    connectedRouters.length === 0 && availableRouters.length > 0;
+    connectedRouterIds.size === 0 && availableRouters.length > 0;
+  const hasUnresolvedRouters =
+    connectedRouterIds.size > connectedRouters.length;
   const detachRouter = routers.find((router) => router.id === detachRouterId);
   const ipv6ModeRequiresDhcp = subnet.ip_version === 6 && ipv6Mode !== "none";
   const subnetDnsPublishAvailable =
     subnetDnsPublishSupport.status !== "unsupported";
 
-  const open = (next: typeof dialog) => {
+  const open = (next: typeof dialog, trigger: HTMLButtonElement) => {
+    actionTrigger.current = trigger;
     setError(null);
     if (next === "edit") {
       setName(subnet.name);
@@ -135,6 +139,12 @@ export function SubnetDetailActions({
       setRouterId(canAttachRouter ? (availableRouters[0]?.id ?? "") : "");
     }
     setDialog(next);
+  };
+  const restoreActionFocus = (event: Event) => {
+    const trigger = actionTrigger.current;
+    if (!trigger?.getClientRects().length) return;
+    event.preventDefault();
+    trigger.focus({ preventScroll: true });
   };
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
@@ -229,7 +239,7 @@ export function SubnetDetailActions({
               size="icon-sm"
               variant="ghost"
               aria-label={`Manage router attachment for ${subnet.name || subnet.cidr}`}
-              onClick={() => open("router")}
+              onClick={(event) => open("router", event.currentTarget)}
             >
               <RouterIcon className="size-4" />
             </Button>
@@ -240,7 +250,7 @@ export function SubnetDetailActions({
           compact
           aria-label={`Edit subnet ${subnet.name || subnet.cidr}`}
           label="Edit subnet"
-          onClick={() => open("edit")}
+          onClick={(event) => open("edit", event.currentTarget)}
         />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -248,7 +258,7 @@ export function SubnetDetailActions({
               size="icon-sm"
               variant="ghost"
               aria-label={`Delete subnet ${subnet.name || subnet.cidr}`}
-              onClick={() => open("delete")}
+              onClick={(event) => open("delete", event.currentTarget)}
               tone="danger"
             >
               <Trash2 className="size-4" />
@@ -262,11 +272,14 @@ export function SubnetDetailActions({
         open={dialog === "edit"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submitEdit}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+          onCloseAutoFocus={restoreActionFocus}
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submitEdit}>
             <DialogHeader>
               <DialogTitle>Edit subnet</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="wrap-anywhere">
                 Update address assignment controls for {subnet.cidr}. The CIDR
                 cannot be changed after creation.
               </DialogDescription>
@@ -429,11 +442,11 @@ export function SubnetDetailActions({
         open={dialog === "router"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submitRouter}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+          <form className="min-w-0 space-y-5" onSubmit={submitRouter}>
             <DialogHeader>
               <DialogTitle>Router attachment</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="wrap-anywhere">
                 Connect {subnet.name || subnet.cidr} to a project router. The
                 router interface uses this subnet&apos;s gateway address.
               </DialogDescription>
@@ -474,11 +487,16 @@ export function SubnetDetailActions({
                       </div>
                     ))}
                   </div>
-                ) : (
+                ) : connectedRouterIds.size === 0 ? (
                   <p className="rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
                     This subnet is not connected to a router.
                   </p>
-                )}
+                ) : null}
+                {hasUnresolvedRouters ? (
+                  <p className="text-sm text-muted-foreground">
+                    An attached router is not visible in this project.
+                  </p>
+                ) : null}
               </section>
               {canAttachRouter ? (
                 <div className="space-y-1.5">
@@ -510,11 +528,11 @@ export function SubnetDetailActions({
                   Disconnect the current router before attaching this subnet to
                   another one.
                 </p>
-              ) : (
+              ) : connectedRouterIds.size === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   No project routers are available.
                 </p>
-              )}
+              ) : null}
             </div>
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
@@ -554,10 +572,10 @@ export function SubnetDetailActions({
         onConfirm={confirmDetach}
       >
         <div className="rounded-md border px-3 py-2 text-sm">
-          <div className="font-medium">
+          <div className="font-medium wrap-anywhere">
             {detachRouter?.name || detachRouterId}
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-xs wrap-anywhere text-muted-foreground">
             {subnet.name || subnet.cidr}
           </div>
         </div>
@@ -566,6 +584,7 @@ export function SubnetDetailActions({
       <MutationConfirmationDialog
         open={dialog === "delete"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onCloseAutoFocus={restoreActionFocus}
         title="Delete subnet?"
         description="The subnet must not be connected to a router or contain ports. This action cannot be undone."
         confirmLabel="Delete subnet"
@@ -576,8 +595,10 @@ export function SubnetDetailActions({
         onConfirm={confirmDelete}
       >
         <div className="rounded-md border px-3 py-2 text-sm">
-          <div className="font-medium">{subnet.name || subnet.id}</div>
-          <div className="font-mono text-xs text-muted-foreground">
+          <div className="font-medium wrap-anywhere">
+            {subnet.name || subnet.id}
+          </div>
+          <div className="font-mono text-xs wrap-anywhere text-muted-foreground">
             {subnet.cidr}
           </div>
         </div>

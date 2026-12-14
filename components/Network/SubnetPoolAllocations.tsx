@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { listProjectSubnetPoolAllocations, type SubnetPoolAllocation } from "@/lib/openstack/neutron-subnet-pool-actions";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { networkSubnetHref, resourceDetailHref } from "@/lib/resource-detail-paths";
 
 const columns: ColumnDef<SubnetPoolAllocation>[] = [
   {
@@ -22,7 +22,7 @@ const columns: ColumnDef<SubnetPoolAllocation>[] = [
       const name = original.name || original.id;
       return (
         <ResourceLink
-          href={`${resourceDetailHref("network", original.networkId)}?${new URLSearchParams({ subnet: original.id })}`}
+          href={networkSubnetHref(original.networkId, original.id)}
           className="block max-w-36 truncate sm:max-w-96"
           title={name}
           prefetch={false}

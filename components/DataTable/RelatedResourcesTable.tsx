@@ -23,6 +23,7 @@ import {
   type CompactTableLayout,
 } from "./CompactTable";
 import { DataTableCellValue } from "./ColumnPresentation";
+import { cn } from "@/lib/utils";
 
 const CompactPresentation = createContext(false);
 
@@ -41,6 +42,7 @@ export function RelatedResourcesTable<T extends { id: string }>({
   emptyMessage,
   layout,
   resourceName,
+  currentRowId,
 }: {
   columns: ColumnDef<T>[];
   data: T[];
@@ -48,6 +50,7 @@ export function RelatedResourcesTable<T extends { id: string }>({
   emptyMessage: string;
   layout: CompactTableLayout<T>;
   resourceName: string;
+  currentRowId?: string;
 }) {
   "use no memo";
 
@@ -78,6 +81,7 @@ export function RelatedResourcesTable<T extends { id: string }>({
           resourceName={resourceName}
           rows={rows}
           table={table}
+          currentRowId={currentRowId}
         />
       </CompactPresentation.Provider>
       <Table
@@ -103,22 +107,30 @@ export function RelatedResourcesTable<T extends { id: string }>({
           ))}
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
-            <TableRow
-              key={row.id}
-              id={layout.getRowAnchor?.(row.original)}
-              className={layout.getRowAnchor ? "scroll-mt-24" : undefined}
-            >
-              {row.getVisibleCells().map((cell) => (
-                <TableCell
-                  key={cell.id}
-                  className="px-2 whitespace-normal wrap-anywhere"
-                >
-                  <DataTableCellValue cell={cell} />
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
+          {rows.map((row) => {
+            const current = row.id === currentRowId;
+            return (
+              <TableRow
+                key={row.id}
+                id={layout.getRowAnchor?.(row.original)}
+                aria-current={current || undefined}
+                tabIndex={current ? -1 : undefined}
+                className={cn(
+                  layout.getRowAnchor && "scroll-mt-24",
+                  current && "scroll-mt-24 bg-accent hover:bg-accent",
+                )}
+              >
+                {row.getVisibleCells().map((cell) => (
+                  <TableCell
+                    key={cell.id}
+                    className="px-2 whitespace-normal wrap-anywhere"
+                  >
+                    <DataTableCellValue cell={cell} />
+                  </TableCell>
+                ))}
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </div>
