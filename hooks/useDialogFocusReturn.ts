@@ -2,12 +2,18 @@
 
 import { useRef } from "react";
 
-export function useDialogFocusReturn() {
+export function useDialogFocusReturn(getFallback?: () => HTMLElement | null) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const skipNext = useRef(false);
 
   function skipFocusReturn() {
     skipNext.current = true;
+  }
+
+  function focus(target: HTMLElement | null | undefined) {
+    if (!target?.getClientRects().length) return false;
+    target.focus({ preventScroll: true });
+    return target.ownerDocument.activeElement === target;
   }
 
   function onCloseAutoFocus(event: Event) {
@@ -18,10 +24,9 @@ export function useDialogFocusReturn() {
     }
 
     const trigger = triggerRef.current;
-    if (!trigger?.getClientRects().length || trigger.disabled) return;
-
-    trigger.focus({ preventScroll: true });
-    if (trigger.ownerDocument.activeElement === trigger) event.preventDefault();
+    if (focus(trigger?.disabled ? null : trigger) || focus(getFallback?.())) {
+      event.preventDefault();
+    }
   }
 
   return { triggerRef, onCloseAutoFocus, skipFocusReturn };
