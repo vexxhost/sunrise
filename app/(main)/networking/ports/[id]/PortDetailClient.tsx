@@ -5,6 +5,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
+import { PortAllowedAddressPairs, PortFixedAddresses } from "@/components/Network/PortAddressSections";
 import { PortPlacementRequirements } from "@/components/Network/PortPlacementRequirements";
 import { PortDnsAssignments, PortExtraDhcpOptions } from "@/components/Network/PortDnsDhcpSections";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
@@ -355,30 +356,7 @@ export function PortDetailClient({
             : "grid gap-6 lg:grid-cols-2"
         }
       >
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold">Fixed addresses</h3>
-          <div className="divide-y rounded-md border">
-            {port.data.fixed_ips.length ? (
-              port.data.fixed_ips.map((fixedIp) => (
-                <div
-                  key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
-                  className="px-3 py-2.5"
-                >
-                  <p className="font-mono text-sm wrap-anywhere">
-                    {fixedIp.ip_address}
-                  </p>
-                  <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                    {fixedIp.subnet_id}
-                  </p>
-                </div>
-              ))
-            ) : (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                No fixed addresses assigned.
-              </p>
-            )}
-          </div>
-        </section>
+        <PortFixedAddresses port={port.data} network={network.data} />
         {securityGroupSupport.status !== "unsupported" ? (
           <section className="space-y-3">
             <h3 className="text-sm font-semibold">Security groups</h3>
@@ -403,28 +381,7 @@ export function PortDetailClient({
         ) : null}
         {allowedAddressPairsSupport.status !== "unsupported" ||
         port.data.allowed_address_pairs?.length ? (
-          <section className="space-y-3">
-            <h3 className="text-sm font-semibold">Allowed address pairs</h3>
-            <div className="divide-y rounded-md border">
-              {port.data.allowed_address_pairs?.length ? (
-                port.data.allowed_address_pairs.map((pair) => (
-                  <div
-                    key={`${pair.ip_address}-${pair.mac_address}`}
-                    className="grid gap-1 px-3 py-2.5 text-sm sm:grid-cols-2"
-                  >
-                    <span className="font-mono">{pair.ip_address}</span>
-                    <span className="font-mono text-muted-foreground">
-                      {pair.mac_address || port.data.mac_address}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                  No additional address pairs allowed.
-                </p>
-              )}
-            </div>
-          </section>
+          <PortAllowedAddressPairs port={port.data} />
         ) : null}
         {extraDhcpOptionsSupport.status !== "unsupported" ||
         port.data.extra_dhcp_opts?.length ? (

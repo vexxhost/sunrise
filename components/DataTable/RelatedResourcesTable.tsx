@@ -48,7 +48,7 @@ export function RelatedResourcesTable<T extends { id: string }>({
   data: T[];
   emptyIcon: ComponentType<{ className?: string }>;
   emptyMessage: string;
-  layout: CompactTableLayout<T>;
+  layout?: CompactTableLayout<T>;
   resourceName: string;
   currentRowId?: string;
 }) {
@@ -73,20 +73,24 @@ export function RelatedResourcesTable<T extends { id: string }>({
   }
   return (
     <div className="@container/data-table rounded-md border">
-      <CompactPresentation.Provider value>
-        <CompactTable
-          emptyIcon={emptyIcon}
-          emptyMessage={emptyMessage}
-          layout={layout}
-          resourceName={resourceName}
-          rows={rows}
-          table={table}
-          currentRowId={currentRowId}
-        />
-      </CompactPresentation.Provider>
+      {layout && (
+        <CompactPresentation.Provider value>
+          <CompactTable
+            emptyIcon={emptyIcon}
+            emptyMessage={emptyMessage}
+            layout={layout}
+            resourceName={resourceName}
+            rows={rows}
+            table={table}
+            currentRowId={currentRowId}
+          />
+        </CompactPresentation.Provider>
+      )}
       <Table
         aria-label={pluralize(resourceName)}
-        className={tableLayoutClasses(layout.breakpoint).full}
+        className={
+          layout ? tableLayoutClasses(layout.breakpoint).full : "table-fixed"
+        }
       >
         <TableHeader>
           {table.getHeaderGroups().map((group) => (
@@ -112,11 +116,11 @@ export function RelatedResourcesTable<T extends { id: string }>({
             return (
               <TableRow
                 key={row.id}
-                id={layout.getRowAnchor?.(row.original)}
+                id={layout?.getRowAnchor?.(row.original)}
                 aria-current={current || undefined}
                 tabIndex={current ? -1 : undefined}
                 className={cn(
-                  layout.getRowAnchor && "scroll-mt-24",
+                  layout?.getRowAnchor && "scroll-mt-24",
                   current && "scroll-mt-24 bg-accent hover:bg-accent",
                 )}
               >

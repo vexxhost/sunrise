@@ -13,7 +13,7 @@ export function portTableName(
 ) {
   return (
     port.name.trim() ||
-    port.fixed_ips[0]?.ip_address ||
+    port.fixed_ips?.[0]?.ip_address ||
     port.mac_address ||
     port.id
   );

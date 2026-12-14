@@ -266,6 +266,81 @@ test("Port detail keeps Placement request groups and copy controls within the vi
   }
 });
 
+test("Port detail keeps fixed addresses and allowed address pairs readable on phones", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const ports = page.getByRole("table", { name: "ports", exact: true });
+  const link = ports.getByRole("link").first();
+  const emptyList = ports.getByText("No ports found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+  await link.click();
+
+  const fixed = page.getByRole("region", {
+    name: "Fixed addresses",
+    exact: true,
+  });
+  await expect(fixed).toBeVisible();
+  const addresses = fixed.getByRole("table", {
+    name: "fixed addresses",
+    exact: true,
+  });
+  if (await addresses.isVisible()) {
+    await expect(
+      addresses.getByRole("columnheader", { name: "Subnet ID", exact: true }),
+    ).toBeVisible();
+    await expect(
+      addresses
+        .getByRole("button", { name: "Copy fixed IP address", exact: true })
+        .first(),
+    ).toBeVisible();
+    const subnetLink = addresses.getByRole("link").first();
+    if (await subnetLink.isVisible()) {
+      await expect(subnetLink).toHaveAttribute(
+        "href",
+        /^\/networking\/networks\/[^/]+\?subnet=.+$/,
+      );
+    }
+  }
+  const pairs = page.getByRole("region", {
+    name: "Allowed address pairs",
+    exact: true,
+  });
+  const pairTable = pairs.getByRole("table", {
+    name: "allowed address pairs",
+    exact: true,
+  });
+  if (await pairTable.isVisible()) {
+    await expect(
+      pairTable.getByRole("columnheader", { name: "MAC address", exact: true }),
+    ).toBeVisible();
+    await expect(
+      pairTable
+        .getByRole("button", { name: "Copy allowed address", exact: true })
+        .first(),
+    ).toBeVisible();
+  }
+  for (const width of [320, 390, 720, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const table of [addresses, pairTable]) {
+      if (!(await table.isVisible())) continue;
+      await expect
+        .poll(() =>
+          table.evaluate((element) => {
+            const scroller = element.parentElement!;
+            return Math.max(
+              scroller.scrollWidth - scroller.clientWidth,
+              document.documentElement.scrollWidth -
+                document.documentElement.clientWidth,
+            );
+          }),
+        )
+        .toBe(0);
+    }
+  }
+});
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {
