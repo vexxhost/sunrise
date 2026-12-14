@@ -31,14 +31,14 @@ async function expectCompactFit(table: Locator) {
     .toBe(0);
 }
 
-async function filterByName(page: Page, name: string) {
+async function filterByEquals(page: Page, field: string, value: string) {
   await page.getByRole("combobox", { name: "Filter", exact: true }).click();
-  await page.getByRole("option", { name: "Name", exact: true }).click();
+  await page.getByRole("option", { name: field, exact: true }).click();
   await page.getByRole("option", { name: "Equals", exact: true }).click();
-  await page.getByPlaceholder("Type value...").fill(name);
+  await page.getByPlaceholder("Type value...").fill(value);
   await page
-    .getByRole("option", { name, exact: true })
-    .or(page.getByRole("option", { name: `Use "${name}"`, exact: true }))
+    .getByRole("option", { name: value, exact: true })
+    .or(page.getByRole("option", { name: `Use "${value}"`, exact: true }))
     .first()
     .click();
 }
@@ -101,7 +101,7 @@ test("compact Ports keeps network, fixed IPs, and attachment context accessible"
   await toggle.press("Space");
   await expect(toggle).toBeFocused();
   await expect(details).toBeHidden();
-  await filterByName(page, label);
+  await filterByEquals(page, "Name", label);
   const filtered = rows
     .filter({ has: page.locator(`a[href="${href}"]`) })
     .getByRole("link");
@@ -642,7 +642,7 @@ test("compact Ports keeps empty and filtered states in view", async ({
   await page.setViewportSize({ width: 320, height: 900 });
   const table = page.getByRole("table", { name: "ports", exact: true });
   await expectCompactFit(table);
-  await filterByName(page, randomUUID());
+  await filterByEquals(page, "Name", randomUUID());
   const empty = table.getByText("No loaded rows match the filters.", {
     exact: true,
   });
@@ -652,6 +652,96 @@ test("compact Ports keeps empty and filtered states in view", async ({
     .getByRole("button", { name: "Clear filters", exact: true })
     .click();
   await expect(empty).toBeHidden();
+});
+
+test("Ports stays usable while a delayed network catalog loads", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const reads = Promise.withResolvers<void>();
+  const path = new URL(page.url()).pathname;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (
+        route.request().method() === "POST" &&
+        route.request().headers()["next-action"]
+      ) {
+        await reads.promise;
+      }
+      await route.fallback();
+    },
+  );
+  try {
+    await page.reload();
+    const table = page.getByRole("table", { name: "ports", exact: true });
+    const link = table.locator('a[href^="/networking/networks/"]').first();
+    const empty = table.getByText("No ports found.", { exact: true });
+    await expect(link.or(empty)).toBeVisible();
+    test.skip(await empty.isVisible(), "Requires a project with a port");
+    const href = (await link.getAttribute("href"))!;
+    const networkId = href.split("/").at(-1)!;
+    await expect(link).toHaveText(networkId);
+    await filterByEquals(page, "Network", networkId);
+    await expect(
+      page.getByRole("button", { name: /^Remove filter: Network Equals / }),
+    ).toBeVisible();
+    const next = page.getByRole("button", {
+      name: "Go to next page",
+      exact: true,
+    });
+    const pageTwo = page.getByRole("button", { name: "Page 2", exact: true });
+    const multiplePages = await next.isEnabled();
+    if (multiplePages) {
+      await next.click();
+      await expect(pageTwo).toHaveAttribute("aria-current", "page");
+    }
+
+    await page
+      .getByRole("button", { name: "Create port", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Create port",
+      exact: true,
+    });
+    const name = dialog.getByLabel("Name", { exact: true });
+    const loading = dialog.getByText("Loading networks...", { exact: true });
+    await expect(loading).toBeVisible();
+    await name.fill("draft survives a late catalog");
+    reads.resolve();
+    await expect(loading).toBeHidden();
+    await expect(name).toHaveValue("draft survives a late catalog");
+    await expect(name).toBeFocused();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    if (multiplePages) {
+      await expect(pageTwo).toHaveAttribute("aria-current", "page");
+    }
+    await expect(table.locator(`a[href="${href}"]`).first()).toBeVisible();
+    await expect(
+      table.locator(`a[href^="/networking/networks/"]:not([href="${href}"])`),
+    ).toHaveCount(0);
+  } finally {
+    reads.resolve();
+  }
+});
+
+test("Ports supports filtering by network ID even when names are shown", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const table = page.getByRole("table", { name: "ports", exact: true });
+  const links = table.locator('a[href^="/networking/networks/"]');
+  const emptyList = table.getByText("No ports found.", { exact: true });
+  await expect(links.first().or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+
+  const href = (await links.first().getAttribute("href"))!;
+  const networkId = href.split("/").at(-1)!;
+  await filterByEquals(page, "Network", networkId);
+  await expect(table.locator(`a[href="${href}"]`).first()).toBeVisible();
+  await expect(
+    table.locator(`a[href^="/networking/networks/"]:not([href="${href}"])`),
+  ).toHaveCount(0);
 });
 
 test("compact Ports retains Neutron tag filtering", async ({ page }) => {

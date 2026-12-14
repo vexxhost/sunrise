@@ -305,20 +305,34 @@ export function networksQueryOptions(
   return queryOptions({
     queryKey: [regionId, projectId, "networks"],
     queryFn: async () => {
-      const data = await openstack<{ networks: Network[] }>({
-        regionId: regionId!,
-        serviceType: "network",
-        serviceName: "neutron",
-        path: "/v2.0/networks",
-      });
-
-      if (!data) {
-        return [];
-      }
-
-      return data.networks;
+      const data = await fetchNetworkCatalog(regionId!);
+      return data ? data.networks : [];
     },
     enabled: !!regionId,
+  });
+}
+
+function fetchNetworkCatalog(regionId: string) {
+  return openstack<{ networks: Network[] }>({
+    regionId,
+    serviceType: "network",
+    serviceName: "neutron",
+    path: "/v2.0/networks",
+  });
+}
+
+export function portNetworkCatalogQueryOptions(
+  regionId: string,
+  projectId: string,
+) {
+  return queryOptions({
+    queryKey: [regionId, projectId, "networks", "port-catalog"],
+    queryFn: async () => {
+      const data = await fetchNetworkCatalog(regionId);
+      if (!data) throw new Error("Could not load the port network catalog.");
+      return data.networks;
+    },
+    retry: false,
   });
 }
 

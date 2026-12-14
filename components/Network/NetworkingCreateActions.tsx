@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   EthernetPort,
@@ -18,6 +18,10 @@ import {
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
 import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import {
+  PortNetworkCatalogStatus,
+  type PortNetworkCatalog,
+} from "@/components/Network/PortNetworkCatalogStatus";
 import { PortSecurityGroupPicker } from "@/components/Network/PortSecurityGroupPicker";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
@@ -53,7 +57,6 @@ import {
   availableNetworkZoneNames,
   externalNetworksQueryOptions,
   networkAvailabilityZonesQueryOptions,
-  networksQueryOptions,
   portsQueryOptions,
   qosPoliciesQueryOptions,
   portSecurityGroupChoicesQueryOptions,
@@ -739,6 +742,7 @@ export function CreatePortAction({
   extraDhcpOptionsSupport,
   hardwareOffloadSupport,
   initiallyOpen: createRequested = false,
+  networkCatalog,
   numaAffinitySupport,
   numaSocketSupport,
   projectId,
@@ -756,6 +760,7 @@ export function CreatePortAction({
   dnsIntegrationSupport: OpenStackFeatureSupport;
   extraDhcpOptionsSupport: OpenStackFeatureSupport;
   hardwareOffloadSupport: OpenStackFeatureSupport;
+  networkCatalog: PortNetworkCatalog;
   numaAffinitySupport: OpenStackFeatureSupport;
   numaSocketSupport: OpenStackFeatureSupport;
   portBindingSupport: OpenStackFeatureSupport;
@@ -768,6 +773,7 @@ export function CreatePortAction({
 }) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const networkLabel = useRef<HTMLLabelElement>(null);
   const [intent, setIntent] = useState({
     requested: createRequested,
     dismissed: false,
@@ -880,10 +886,6 @@ export function CreatePortAction({
     regionId,
     requests: [{ metricId: "port", requested: 1 }],
     serviceId: "network",
-  });
-  const networks = useQuery({
-    ...networksQueryOptions(regionId, projectId),
-    enabled: open,
   });
   const groups = useQuery({
     ...portSecurityGroupChoicesQueryOptions(regionId, projectId),
@@ -1008,17 +1010,19 @@ export function CreatePortAction({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="port-network">Network</Label>
+                <Label ref={networkLabel} tabIndex={-1} htmlFor="port-network">
+                  Network
+                </Label>
                 <Select
                   value={networkId}
-                  disabled={pending || networks.isLoading}
+                  disabled={pending || !networkCatalog.data?.length}
                   onValueChange={setNetworkId}
                 >
                   <SelectTrigger className="h-14" id="port-network">
                     <SelectValue placeholder="Select a network" />
                   </SelectTrigger>
                   <SelectContent className="w-[var(--radix-select-trigger-width)]">
-                    {(networks.data ?? []).map((network) => (
+                    {(networkCatalog.data ?? []).map((network) => (
                       <NetworkPickerSelectItem
                         key={network.id}
                         network={network}
@@ -1026,6 +1030,14 @@ export function CreatePortAction({
                     ))}
                   </SelectContent>
                 </Select>
+                <PortNetworkCatalogStatus
+                  catalog={networkCatalog}
+                  forPicker
+                  disabled={pending}
+                  onRetryFocus={() =>
+                    networkLabel.current?.focus({ preventScroll: true })
+                  }
+                />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="port-description">Description</Label>

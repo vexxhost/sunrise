@@ -26,7 +26,9 @@ import {
   invalidateNetworkRbacQueries,
   networkIpAvailabilityQueryOptions,
   networkAvailabilityZonesQueryOptions,
+  networksQueryOptions,
   neutronRbacInventoryQueryOptions,
+  portNetworkCatalogQueryOptions,
   portsQueryOptions,
   projectNetworksQueryOptions,
   projectAddressGroupsQueryOptions,
@@ -146,6 +148,63 @@ describe("Neutron query options", () => {
       "project-a",
       "network-a",
     );
+  });
+
+  it("distinguishes an empty port network catalog from an unavailable one", async () => {
+    const client = new QueryClient();
+    const catalog = portNetworkCatalogQueryOptions("RegionOne", "project-a");
+    try {
+      mockedOpenstack.mockResolvedValueOnce(null);
+      await expect(client.fetchQuery(catalog)).rejects.toThrow(
+        "Could not load the port network catalog.",
+      );
+      expect(mockedOpenstack).toHaveBeenCalledTimes(1);
+      expect(catalog.queryKey).toEqual([
+        "RegionOne",
+        "project-a",
+        "networks",
+        "port-catalog",
+      ]);
+      mockedOpenstack.mockResolvedValueOnce({ networks: [] });
+      await expect(client.fetchQuery(catalog)).resolves.toEqual([]);
+      expect(mockedOpenstack).toHaveBeenLastCalledWith({
+        regionId: "RegionOne",
+        serviceType: "network",
+        serviceName: "neutron",
+        path: "/v2.0/networks",
+      });
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("keeps the existing empty-on-failure behavior for the generic network query", async () => {
+    const client = new QueryClient();
+    try {
+      mockedOpenstack.mockResolvedValueOnce(null);
+      await expect(
+        client.fetchQuery(networksQueryOptions("RegionOne", "project-a")),
+      ).resolves.toEqual([]);
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("retains the last good port network catalog on refresh failure", async () => {
+    const client = new QueryClient();
+    const catalog = portNetworkCatalogQueryOptions("RegionOne", "project-a");
+    const networks = [{ id: "network-a", name: "Tenant network" }];
+    try {
+      mockedOpenstack.mockResolvedValueOnce({ networks });
+      await client.fetchQuery(catalog);
+      mockedOpenstack.mockResolvedValueOnce(null);
+      await expect(client.fetchQuery(catalog)).rejects.toThrow(
+        "Could not load the port network catalog.",
+      );
+      expect(client.getQueryData(catalog.queryKey)).toEqual(networks);
+    } finally {
+      client.clear();
+    }
   });
 
   it("distinguishes an unavailable port catalog from a successful empty project", async () => {

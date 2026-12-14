@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { z } from "zod";
@@ -23,6 +23,7 @@ import {
   CreateSecurityGroupAction,
 } from "@/components/Network/NetworkingCreateActions";
 import { NetworkViewNav } from "@/components/Network/NetworkViewNav";
+import { PortNetworkCatalogStatus } from "@/components/Network/PortNetworkCatalogStatus";
 import {
   COMPACT_NETWORK_LAYOUT,
   NetworkTableStatus,
@@ -33,7 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   externalNetworksQueryOptions,
   floatingIpsQueryOptions,
-  networksQueryOptions,
+  portNetworkCatalogQueryOptions,
   portsQueryOptions,
   projectNetworksQueryOptions,
   routersQueryOptions,
@@ -496,7 +497,9 @@ export function RoutersTableClient({
   );
 }
 
-const compactPortLayout: CompactTableLayout<Port> = {
+type PortListRow = Port & { networkLabel: string };
+
+const compactPortLayout: CompactTableLayout<PortListRow> = {
   ...COMPACT_NETWORK_LAYOUT,
   getRowLabel: portTableName,
   fullWidthDetails: ["network", "fixed_ips", "dns_name", "dns_domain", "tags"],
@@ -544,11 +547,20 @@ export function PortsTableClient({
   const ports = useSuspenseQuery(
     portsQueryOptions(regionId, projectId, tagFilter),
   );
-  const networks = useSuspenseQuery(networksQueryOptions(regionId, projectId));
-  const networkById = useMemo(
-    () => new Map(networks.data.map((network) => [network.id, network])),
-    [networks.data],
-  );
+  const networks = useQuery(portNetworkCatalogQueryOptions(regionId, projectId));
+  const intro = useRef<HTMLSpanElement>(null);
+  const portRows = useMemo<PortListRow[]>(() => {
+    const names = new Map(
+      networks.data?.map((network) => [
+        network.id.toLowerCase(),
+        network.name?.trim(),
+      ]),
+    );
+    return ports.data.map((port) => ({
+      ...port,
+      networkLabel: names.get(port.network_id.toLowerCase()) || port.network_id,
+    }));
+  }, [networks.data, ports.data]);
   const showUplinkStatusPropagation =
     uplinkStatusPropagationSupport.status !== "unsupported" ||
     ports.data.some((port) => port.propagate_uplink_status !== undefined);
@@ -564,7 +576,7 @@ export function PortsTableClient({
   const showTrustedVif =
     trustedVifSupport.status !== "unsupported" ||
     ports.data.some((port) => port.trusted != null);
-  const columns = useMemo<ColumnDef<Port>[]>(
+  const columns = useMemo<ColumnDef<PortListRow>[]>(
     () => [
       {
         id: "name",
@@ -585,8 +597,7 @@ export function PortsTableClient({
       },
       {
         id: "network",
-        accessorFn: (port) =>
-          networkById.get(port.network_id)?.name?.trim() || port.network_id,
+        accessorKey: "networkLabel",
         header: "Network",
         cell: ({ row, getValue }) => (
           <ResourceNameCell
@@ -594,7 +605,11 @@ export function PortsTableClient({
             value={String(getValue())}
           />
         ),
-        meta: { fieldType: "string", visible: true },
+        meta: {
+          fieldType: "string",
+          visible: true,
+          filterValue: (port) => [port.networkLabel, port.network_id],
+        },
       },
       {
         id: "fixed_ips",
@@ -643,7 +658,7 @@ export function PortsTableClient({
               cell: ({ row }: { row: { original: Port } }) =>
                 neutronPortVnicTypeLabel(row.original["binding:vnic_type"]),
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]
         : []),
       ...(showNumaAffinity
@@ -657,7 +672,7 @@ export function PortsTableClient({
                   row.original.numa_affinity_policy,
                 ),
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]
         : []),
       ...(showHardwareOffload
@@ -671,7 +686,7 @@ export function PortsTableClient({
                   row.original.hardware_offload_type,
                 ),
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]
         : []),
       ...(showTrustedVif
@@ -687,7 +702,7 @@ export function PortsTableClient({
                     ? "Trusted"
                     : "Not trusted",
               meta: { fieldType: "boolean", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]
         : []),
       ...(dnsIntegrationSupport.status === "unsupported"
@@ -697,7 +712,7 @@ export function PortsTableClient({
               accessorKey: "dns_name",
               header: "DNS name",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]),
       ...(dnsDomainPortsSupport.status === "unsupported"
         ? []
@@ -706,7 +721,7 @@ export function PortsTableClient({
               accessorKey: "dns_domain",
               header: "DNS domain",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]),
       ...(qosSupport.status === "unsupported"
         ? []
@@ -715,7 +730,7 @@ export function PortsTableClient({
               accessorKey: "qos_policy_id",
               header: "Direct QoS policy ID",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]),
       ...(qosNetworkPolicySupport.status === "unsupported"
         ? []
@@ -724,7 +739,7 @@ export function PortsTableClient({
               accessorKey: "qos_network_policy_id",
               header: "Network QoS policy ID",
               meta: { fieldType: "string", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]),
       ...(showUplinkStatusPropagation
         ? [
@@ -739,17 +754,16 @@ export function PortsTableClient({
                     ? "Enabled"
                     : "Disabled",
               meta: { fieldType: "boolean", visible: false },
-            } satisfies ColumnDef<Port>,
+            } satisfies ColumnDef<PortListRow>,
           ]
         : []),
       ...(tagSupport.status === "unsupported"
         ? []
-        : [neutronTagColumn<Port>("port", tagSupport)]),
+        : [neutronTagColumn<PortListRow>("port", tagSupport)]),
     ],
     [
       dnsDomainPortsSupport.status,
       dnsIntegrationSupport.status,
-      networkById,
       qosNetworkPolicySupport.status,
       qosSupport.status,
       showHardwareOffload,
@@ -771,6 +785,7 @@ export function PortsTableClient({
             dnsIntegrationSupport={dnsIntegrationSupport}
             extraDhcpOptionsSupport={extraDhcpOptionsSupport}
             hardwareOffloadSupport={hardwareOffloadSupport}
+            networkCatalog={networks}
             projectId={projectId}
             regionId={regionId}
             initiallyOpen={initiallyOpen}
@@ -786,8 +801,18 @@ export function PortsTableClient({
           />
         }
       >
-        Virtual interfaces connecting project resources to networks.
+        <span ref={intro} tabIndex={-1}>
+          Virtual interfaces connecting project resources to networks.
+        </span>
       </TableIntro>
+      {networks.isError && (
+        <div className="mb-3">
+          <PortNetworkCatalogStatus
+            catalog={networks}
+            onRetryFocus={() => intro.current?.focus({ preventScroll: true })}
+          />
+        </div>
+      )}
       <DataTable
         additionalFilters={
           <NeutronTagFilterControl
@@ -798,13 +823,14 @@ export function PortsTableClient({
         }
         columns={columns}
         compactLayout={compactPortLayout}
-        data={ports.data}
+        data={portRows}
         emptyIcon={EthernetPort}
         forceVisibleColumnIds={
           tagFilter ? TAG_FILTER_VISIBLE_COLUMNS : undefined
         }
         getRowId={(port) => port.id}
         isRefetching={ports.isRefetching || networks.isRefetching}
+        paginationResetKey={String(ports.dataUpdatedAt)}
         refetch={() => {
           void Promise.all([ports.refetch(), networks.refetch()]);
         }}
