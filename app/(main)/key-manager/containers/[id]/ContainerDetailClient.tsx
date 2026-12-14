@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Package, Plus, Save, Trash2 } from "lucide-react";
 
 import { SecretPicker } from "@/components/KeyManager/SecretPicker";
+import { BarbicanStatus } from "@/components/KeyManager/BarbicanStatus";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -22,6 +23,7 @@ import {
   containersQueryOptions,
 } from "@/hooks/queries/useBarbican";
 import { removeBarbicanPageItem } from "@/lib/openstack/barbican-cache";
+import { containerDisplayName } from "@/lib/openstack/barbican-presentation";
 import {
   addContainerConsumerAction,
   addContainerSecretAction,
@@ -32,6 +34,7 @@ import {
 } from "@/lib/openstack/barbican-actions";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import type { MutationScope } from "@/lib/mutations";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type {
   BarbicanContainer,
   BarbicanContainerConsumer,
@@ -69,7 +72,9 @@ export function ContainerDetailClient({
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const displayName = container.name || "Unnamed container";
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const displayName = containerDisplayName(container);
+  const confirmationValue = container.name || container.id;
   const refresh = async () => {
     const next = await query.refetch();
     if (next.data) {
@@ -162,7 +167,7 @@ export function ContainerDetailClient({
     await refresh();
   };
   const remove = async () => {
-    if (confirmation !== displayName) return;
+    if (pending || confirmation !== confirmationValue) return;
     setPending("delete");
     setError(null);
     const result = await deleteContainerAction(scope, container.id);
@@ -180,35 +185,36 @@ export function ContainerDetailClient({
   };
 
   return (
-    <div className="max-w-screen-xl space-y-6">
+    <div className="min-w-0 max-w-screen-xl space-y-6">
       <RecentResourceTracker
         kind="secret-container"
         id={container.id}
         name={displayName}
       />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 max-w-full items-start gap-3">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted/30">
             <Package className="size-5 text-muted-foreground" />
           </span>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold">{displayName}</h1>
+              <h1 className="min-w-0 text-2xl font-semibold wrap-anywhere">
+                {displayName}
+              </h1>
               <Badge variant="outline">{container.type}</Badge>
-              <Badge
-                variant={
-                  container.status === "ACTIVE" ? "secondary" : "outline"
-                }
-              >
-                {container.status}
-              </Badge>
+              <BarbicanStatus status={container.status} />
             </div>
-            <p className="mt-1 font-mono text-sm text-muted-foreground">
+            <p className="mt-1 font-mono text-sm wrap-anywhere text-muted-foreground">
               {container.id}
             </p>
           </div>
         </div>
-        <Button variant="destructive" onClick={() => setDeleteOpen(true)}>
+        <Button
+          ref={deleteTrigger}
+          variant="destructive"
+          disabled={pending !== null}
+          onClick={() => setDeleteOpen(true)}
+        >
           <Trash2 className="size-4" />
           Delete container
         </Button>
@@ -245,15 +251,21 @@ export function ContainerDetailClient({
       </div>
       <DetailSection title="Secret references">
         <div className="divide-y">
+          {container.secret_refs.length === 0 ? (
+            <p className="px-3 py-3 text-sm text-muted-foreground">
+              No secret references.
+            </p>
+          ) : null}
           {container.secret_refs.map((reference) => (
             <div
               key={`${reference.name}:${reference.secret_id}`}
-              className="grid gap-2 px-3 py-3 sm:grid-cols-[1fr_2fr_auto] sm:items-center"
+              className="grid gap-2 px-3 py-3 wrap-anywhere sm:grid-cols-[1fr_2fr_auto] sm:items-center"
             >
               <div>{reference.name || "Unnamed reference"}</div>
               <ResourceLink
                 className="font-mono text-xs"
-                href={`/key-manager/secrets/${encodeURIComponent(reference.secret_id)}`}
+                href={resourceDetailHref("secret", reference.secret_id)}
+                prefetch={false}
               >
                 {reference.secret_id}
               </ResourceLink>
@@ -350,10 +362,15 @@ export function ContainerDetailClient({
         </DetailSection>
         <DetailSection title="Consumers">
           <div className="divide-y">
+            {container.consumers.length === 0 ? (
+              <p className="px-3 py-3 text-sm text-muted-foreground">
+                No consumers.
+              </p>
+            ) : null}
             {container.consumers.map((consumer) => (
               <div
                 key={`${consumer.name}:${consumer.URL}`}
-                className="grid gap-2 px-3 py-3 sm:grid-cols-[1fr_2fr_auto] sm:items-center"
+                className="grid gap-2 px-3 py-3 wrap-anywhere sm:grid-cols-[1fr_2fr_auto] sm:items-center"
               >
                 <div>{consumer.name}</div>
                 <div className="font-mono text-xs">{consumer.URL}</div>
@@ -412,19 +429,25 @@ export function ContainerDetailClient({
             setError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          deleteTrigger.current?.focus();
+        }}
         onConfirm={remove}
         pending={pending === "delete"}
         title="Delete secret container?"
         description="The referenced secrets are retained, but applications using this container will lose access."
         confirmLabel="Delete container"
         pendingLabel="Deleting container"
-        confirmDisabled={confirmation !== displayName}
+        confirmDisabled={confirmation !== confirmationValue}
         error={deleteOpen ? error : null}
         variant="destructive"
       >
         <div className="space-y-2">
           <Label htmlFor="delete-container-detail-confirmation">
-            Type <span className="font-mono">{displayName}</span> to confirm
+            Type{" "}
+            <span className="font-mono wrap-anywhere">{confirmationValue}</span>{" "}
+            to confirm
           </Label>
           <Input
             id="delete-container-detail-confirmation"

@@ -5,10 +5,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, Trash2, Vault } from "lucide-react";
 
+import { BarbicanStatus } from "@/components/KeyManager/BarbicanStatus";
 import { SecretCreateSheet } from "@/components/KeyManager/SecretCreateSheet";
 import {
   SecretExpiration,
-  SecretStatus,
   secretDisplayName,
   secretExpirationValue,
 } from "@/components/KeyManager/SecretPresentation";
@@ -102,7 +102,7 @@ export function SecretsClient({
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => <SecretStatus status={row.original.status} />,
+        cell: ({ row }) => <BarbicanStatus status={row.original.status} />,
         meta: { fieldType: "string", visible: true },
       },
       {
