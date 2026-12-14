@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
+import { useRelatedResourceAnchor } from "@/components/DataTable/useRelatedResourceAnchor";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import {
   HealthMonitorMutationDialog,
@@ -25,12 +26,13 @@ import {
   MemberMutationDialog,
   type MemberDialogAction,
 } from "@/components/LoadBalancer/MemberMutationDialog";
-import { MemberEndpoint } from "@/components/LoadBalancer/MemberEndpoint";
+import { MemberTopologyTable } from "@/components/LoadBalancer/LoadBalancerTopologyTables";
 import { OctaviaBarbicanReference } from "@/components/LoadBalancer/OctaviaBarbicanReference";
 import {
   PoolMutationDialog,
   type PoolDialogAction,
 } from "@/components/LoadBalancer/PoolMutationDialog";
+import { PoolRedirectsTable } from "@/components/LoadBalancer/PoolRedirectsTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
@@ -38,14 +40,6 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import {
   loadBalancerDetailsQueryOptions,
   loadBalancerPoolDetailsQueryOptions,
@@ -68,7 +62,6 @@ import {
 } from "@/lib/openstack/octavia-health-monitor-settings";
 import {
   canChangeOctaviaPoolMembers,
-  formatOctaviaMemberRole,
   formatPoolAlgorithm,
   formatPoolPersistence,
   octaviaPoolDeletionBlock,
@@ -144,6 +137,13 @@ export function PoolDetailClient({
     backupMembersSupported,
     backendTlsSupported,
   } = data;
+  const {
+    sectionRef: membersSectionRef,
+    rowId: focusedMemberId,
+    tableKey: memberTableKey,
+  } = useRelatedResourceAnchor(
+    (fragment) => members?.find(({ id }) => fragment === `member-${id}`)?.id,
+  );
   const persistence = readPoolPersistence(pool.session_persistence);
   const showBackendTls = pool.protocol === "HTTP" || pool.tls_enabled === true;
   const barbicanNames = useOctaviaBarbicanNames(
@@ -557,67 +557,36 @@ export function PoolDetailClient({
         </DetailSection>
       </div>
 
-      <DetailSection title="L7 redirects">
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold">L7 redirects</h2>
         {redirectsUnavailable ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">
+          <MutationAlert variant="warning">
             {redirectPolicies.data
               ? "L7 redirects could not be refreshed. The last loaded data is shown."
               : "L7 redirects are unavailable."}
-          </p>
+          </MutationAlert>
         ) : null}
-        {redirectPolicies.data?.length ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Policy</TableHead>
-                <TableHead>Listener</TableHead>
-                <TableHead>Position</TableHead>
-                <TableHead>State</TableHead>
-                <TableHead>Provisioning</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {redirectPolicies.data.map((policy) => (
-                <TableRow key={policy.id}>
-                  <TableCell className="whitespace-normal wrap-anywhere">
-                    {policy.name || policy.id}
-                  </TableCell>
-                  <TableCell className="whitespace-normal wrap-anywhere">
-                    {policy.listener ? (
-                      <ResourceLink
-                        href={`${loadBalancerListenerPath(loadBalancer.id, policy.listener.id)}#l7-policies`}
-                      >
-                        {policy.listener.name || policy.listener.id}
-                      </ResourceLink>
-                    ) : (
-                      policy.listener_id || "Unavailable"
-                    )}
-                  </TableCell>
-                  <TableCell>{policy.position ?? "-"}</TableCell>
-                  <TableCell>
-                    {policy.admin_state_up === true
-                      ? "Enabled"
-                      : policy.admin_state_up === false
-                        ? "Disabled"
-                        : "Unknown"}
-                  </TableCell>
-                  <TableCell>
-                    <Status status={policy.provisioning_status} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+        {redirectPolicies.data &&
+        (!redirectsUnavailable || redirectPolicies.data.length) ? (
+          <PoolRedirectsTable
+            loadBalancerId={loadBalancer.id}
+            policies={redirectPolicies.data}
+          />
         ) : !redirectsUnavailable ? (
-          <p className="px-3 py-2 text-sm text-muted-foreground">
-            {redirectPolicies.data
-              ? "No L7 policies target this pool."
-              : "Loading L7 redirects"}
+          <p
+            className="rounded-md border px-3 py-6 text-center text-sm text-muted-foreground"
+            role="status"
+          >
+            Loading L7 redirects
           </p>
         ) : null}
-      </DetailSection>
+      </section>
 
-      <section id="members" className="scroll-mt-24 space-y-3">
+      <section
+        ref={membersSectionRef}
+        id="members"
+        className="scroll-mt-24 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">Members</h2>
           {writesSupported ? (
@@ -633,88 +602,15 @@ export function PoolDetailClient({
           ) : null}
         </div>
         {members?.length ? (
-          <div className="overflow-hidden rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Member</TableHead>
-                  <TableHead>Address</TableHead>
-                  <TableHead>Weight</TableHead>
-                  {backupMembersSupported ? <TableHead>Role</TableHead> : null}
-                  <TableHead>Operating</TableHead>
-                  <TableHead>Provisioning</TableHead>
-                  <TableHead>Administrative state</TableHead>
-                  {writesSupported ? (
-                    <TableHead className="text-right">Actions</TableHead>
-                  ) : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.map((member) => (
-                  <TableRow key={member.id} id={`member-${member.id}`} className="scroll-mt-24">
-                    <TableCell>{member.name || member.id}</TableCell>
-                    <TableCell>
-                      <MemberEndpoint member={member} />
-                    </TableCell>
-                    <TableCell>{member.weight ?? "-"}</TableCell>
-                    {backupMembersSupported ? (
-                      <TableCell>
-                        {formatOctaviaMemberRole(member.backup)}
-                      </TableCell>
-                    ) : null}
-                    <TableCell>
-                      <Status status={member.operating_status} />
-                    </TableCell>
-                    <TableCell>
-                      <Status status={member.provisioning_status} />
-                    </TableCell>
-                    <TableCell>
-                      {member.admin_state_up ? "Up" : "Down"}
-                    </TableCell>
-                    {writesSupported ? (
-                      <TableCell>
-                        <div className="flex justify-end gap-1">
-                          <EditActionButton
-                            type="button"
-                            compact
-                            label={`Edit member ${member.name || member.id}`}
-                            disabled={
-                              !canChangeMembers ||
-                              !canChangeOctaviaListener(member)
-                            }
-                            onClick={() =>
-                              openMemberAction({ action: "edit", member, pool })
-                            }
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            tone="danger"
-                            size="icon-sm"
-                            aria-label={`Remove member ${member.name || member.id}`}
-                            title="Remove pool member"
-                            disabled={
-                              !canChangeMembers ||
-                              !canChangeOctaviaListener(member)
-                            }
-                            onClick={() =>
-                              openMemberAction({
-                                action: "delete",
-                                member,
-                                pool,
-                              })
-                            }
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    ) : null}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+          <MemberTopologyTable
+            key={memberTableKey}
+            members={members}
+            scope={{ pool, backupMembersSupported, focusedMemberId }}
+            loadBalancerId={loadBalancer.id}
+            busy={!canChangeMembers}
+            supportsChanges={writesSupported}
+            onAction={openMemberAction}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">
             {members === null

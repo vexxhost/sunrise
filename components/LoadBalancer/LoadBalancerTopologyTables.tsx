@@ -73,6 +73,10 @@ const memberLayout = topologyLayout<OctaviaMember>("Member", [
   "address",
   "actions",
 ]);
+const poolMemberLayout: CompactTableLayout<OctaviaMember> = {
+  ...memberLayout,
+  getRowAnchor: (member) => `member-${member.id}`,
+};
 
 function TopologyName({
   resource,
@@ -379,43 +383,58 @@ export function PoolTopologyTable({
 
 export function MemberTopologyTable({
   members,
-  poolById,
-  backupPoolIds,
+  scope,
   loadBalancerId,
   busy,
   supportsChanges,
   onAction,
 }: {
   members: OctaviaMember[];
-  poolById: ReadonlyMap<string, OctaviaPool>;
-  backupPoolIds: ReadonlySet<string>;
+  scope:
+    | {
+        pool: OctaviaPool;
+        backupMembersSupported: boolean;
+        focusedMemberId?: string;
+      }
+    | {
+        poolById: ReadonlyMap<string, OctaviaPool>;
+        backupPoolIds: ReadonlySet<string>;
+      };
   loadBalancerId: string;
   busy: boolean;
   supportsChanges: boolean;
   onAction: (action: MemberDialogAction) => void;
 }) {
+  const poolScoped = "pool" in scope;
+  const hasBackupColumn = poolScoped
+    ? scope.backupMembersSupported
+    : scope.backupPoolIds.size > 0;
   const columns: ColumnDef<OctaviaMember>[] = [
     {
       id: "name",
       header: "Member",
       cell: ({ row }) => <TopologyName resource={row.original} />,
     },
-    {
-      id: "pool",
-      header: "Pool",
-      cell: ({ row }) => {
-        const id = row.original.pool_id;
-        const pool = poolById.get(id);
-        return pool ? (
-          <ResourceNameCell
-            href={loadBalancerPoolPath(loadBalancerId, id)}
-            value={topologyName(pool)}
-          />
-        ) : (
-          id
-        );
-      },
-    },
+    ...(!poolScoped
+      ? [
+          {
+            id: "pool",
+            header: "Pool",
+            cell: ({ row }) => {
+              const id = row.original.pool_id;
+              const pool = scope.poolById.get(id);
+              return pool ? (
+                <ResourceNameCell
+                  href={loadBalancerPoolPath(loadBalancerId, id)}
+                  value={topologyName(pool)}
+                />
+              ) : (
+                id
+              );
+            },
+          } satisfies ColumnDef<OctaviaMember>,
+        ]
+      : []),
     {
       id: "address",
       header: "Address",
@@ -426,14 +445,14 @@ export function MemberTopologyTable({
       header: "Weight",
       cell: ({ row }) => row.original.weight ?? "-",
     },
-    ...(backupPoolIds.size
+    ...(hasBackupColumn
       ? [
           {
             id: "role",
             header: "Role",
             cell: ({ row }) =>
               formatOctaviaMemberRole(
-                backupPoolIds.has(row.original.pool_id)
+                poolScoped || scope.backupPoolIds.has(row.original.pool_id)
                   ? row.original.backup
                   : undefined,
               ),
@@ -452,7 +471,9 @@ export function MemberTopologyTable({
       id: "actions",
       header: "Actions",
       cell: ({ row: { original: member } }) => {
-        const pool = poolById.get(member.pool_id);
+        const pool = poolScoped
+          ? scope.pool
+          : scope.poolById.get(member.pool_id);
         const disabled =
           busy ||
           !pool ||
@@ -486,7 +507,11 @@ export function MemberTopologyTable({
       data={members}
       emptyIcon={Users}
       emptyMessage="No pool members are configured."
-      layout={memberLayout}
+      layout={
+        poolScoped
+          ? { ...poolMemberLayout, defaultExpandedRowId: scope.focusedMemberId }
+          : memberLayout
+      }
       resourceName="pool member"
     />
   );
