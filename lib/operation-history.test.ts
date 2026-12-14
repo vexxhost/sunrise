@@ -10,6 +10,7 @@ import {
   operationReadbackTiming,
   operationScopeKey,
   settleOperationMessage,
+  stopBucketRemovalCheck,
   updateOperationBatch,
   type OperationMessage,
   type OperationScope,
@@ -212,6 +213,35 @@ describe("tab-scoped operation history", () => {
       ...request, kind: "s3-bucket-delete", scope: { ...scope, projectId: "another-project" },
     }, now, 4);
     saveRaw([{ ...before, bucketDeletedBy: wrongScope.key }, wrongScope]);
+    expect(notificationHistoryRows(store().getSnapshot())[0].details.href).toBe("/object-storage/buckets/qa-bucket");
+  });
+
+  it("restores an unconfirmed S3 deletion and blocks the older bucket link", () => {
+    const { store, saveRaw } = fixture();
+    const request = { name: "qa-bucket", scope, resourceId: "qa-bucket" };
+    const before = createOperationMessage({ ...request, kind: "s3-bucket-create" }, now, 1);
+    const receipt = createOperationMessage({
+      ...request, kind: "s3-bucket-delete", unconfirmed: true,
+    }, now, 2);
+    saveRaw(addOperationMessage([before], receipt, { bucketLinksBeforeDelete: new Set([before.key]) }));
+    const restored = store().getSnapshot();
+    expect(restored[0]).toMatchObject({ key: receipt.key, state: "unverified" });
+    expect(notificationHistoryRows(restored)[1].details).toMatchObject({
+      href: "/object-storage/buckets",
+      deletedResource: { key: receipt.key, label: "Bucket deletion unconfirmed" },
+    });
+    expect(stopBucketRemovalCheck(restored, null, receipt.key)).toBe(restored);
+    const stopped = stopBucketRemovalCheck(restored, operationScopeKey(scope), receipt.key);
+    saveRaw(stopped);
+    const [closed, historical] = store().getSnapshot();
+    expect(closed).toMatchObject({ state: "unverified", bucketRemovalCheckStopped: true });
+    expect(historical.bucketRemovalUnconfirmedBy).toBe(receipt.key);
+    expect(notificationHistoryRows([closed, historical])[1].details.href).toBe("/object-storage/buckets");
+
+    const wrongBucket = createOperationMessage({
+      ...request, kind: "s3-bucket-delete", unconfirmed: true, resourceId: "another-bucket",
+    }, now, 3);
+    saveRaw([{ ...before, bucketRemovalUnconfirmedBy: wrongBucket.key }, wrongBucket]);
     expect(notificationHistoryRows(store().getSnapshot())[0].details.href).toBe("/object-storage/buckets/qa-bucket");
   });
 

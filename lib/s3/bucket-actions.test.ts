@@ -6,6 +6,8 @@ import {
   GetBucketLocationCommand,
   GetBucketPolicyCommand,
   GetBucketVersioningCommand,
+  HeadBucketCommand,
+  ListBucketsCommand,
   PutBucketCorsCommand,
   PutBucketLifecycleConfigurationCommand,
 } from '@aws-sdk/client-s3';
@@ -35,6 +37,7 @@ vi.mock('@/lib/resource-preference-store', () => ({
 
 import {
   createBucket,
+  checkBucketDeletion,
   deleteBucket,
   getBucketSetting,
   getBucketSettings,
@@ -422,6 +425,78 @@ describe('S3 bucket lifecycle actions', () => {
         message: 'Your current role cannot read the lifecycle configuration.',
       },
     });
+  });
+});
+
+describe('S3 deletion readback', () => {
+  const check = () => checkBucketDeletion(scope, 'project-artifacts');
+  const owner = { ID: 'project-s3-owner' };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
+    mocks.guardMutationContext.mockResolvedValue({ ok: true, context: { scope } });
+  });
+
+  it('requires both a HEAD 404 and the end of a complete owner listing', async () => {
+    mocks.send
+      .mockRejectedValueOnce(s3Error('NotFound', 404))
+      .mockResolvedValueOnce({ Owner: owner, Buckets: [{ Name: 'other' }], ContinuationToken: 'next' })
+      .mockResolvedValueOnce({ Owner: owner, Buckets: [] });
+    await expect(check()).resolves.toMatchObject({ ok: true, data: 'absent', scope });
+    expect(mocks.send).toHaveBeenNthCalledWith(1, expect.any(HeadBucketCommand));
+    expect(mocks.send.mock.calls[0][0].input).toEqual({ Bucket: 'project-artifacts' });
+    expect(mocks.send).toHaveBeenNthCalledWith(2, expect.any(ListBucketsCommand));
+    expect(mocks.send.mock.calls[2][0].input).toEqual({ ContinuationToken: 'next' });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true });
+    expect(mocks.removeSavedResourcePreferences).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('stays unconfirmed when the exact name appears, even on a later page', async () => {
+    mocks.send
+      .mockRejectedValueOnce(s3Error('NotFound', 404))
+      .mockResolvedValueOnce({ Owner: owner, Buckets: [], ContinuationToken: 'next' })
+      .mockResolvedValueOnce({ Owner: owner, Buckets: [{ Name: 'project-artifacts' }] });
+    await expect(check()).resolves.toMatchObject({ ok: true, data: 'present' });
+    expect(mocks.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not list or attempt removal when HEAD still finds the name', async () => {
+    mocks.send.mockResolvedValueOnce({});
+    await expect(check()).resolves.toMatchObject({ ok: true, data: 'present' });
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.any(HeadBucketCommand));
+  });
+
+  it.each(['HEAD', 'list'])('never infers removal when the %s request is denied', async (request) => {
+    if (request === 'list') mocks.send.mockRejectedValueOnce(s3Error('NotFound', 404));
+    mocks.send.mockRejectedValueOnce(s3Error('AccessDenied', 403));
+    await expect(check()).resolves.toMatchObject({ ok: false, error: { code: 'permission-denied' } });
+    expect(mocks.send).toHaveBeenCalledTimes(request === 'list' ? 2 : 1);
+  });
+
+  it.each([
+    [{ Buckets: [] }],
+    [{ Owner: owner, Buckets: [{ Name: '' }] }],
+    [{ Owner: owner, Prefix: 'filtered', Buckets: [] }],
+    [{ Owner: owner, ContinuationToken: 'next' }, { Owner: { ID: 'other' } }],
+    [{ Owner: owner, ContinuationToken: 'next' }, { Owner: owner, ContinuationToken: 'next' }],
+  ])('does not trust an ambiguous listing: %j', async (...pages) => {
+    mocks.send.mockRejectedValueOnce(s3Error('NotFound', 404));
+    for (const page of pages) mocks.send.mockResolvedValueOnce(page);
+    await expect(check()).resolves.toMatchObject({ ok: false, error: { code: 'invalid-response' } });
+    expect(mocks.send.mock.calls.every(([command]) =>
+      command instanceof HeadBucketCommand || command instanceof ListBucketsCommand)).toBe(true);
+  });
+
+  it('rejects a stale project or region before attempting readback', async () => {
+    mocks.guardMutationContext.mockResolvedValueOnce({
+      ok: false,
+      result: { ok: false, status: 'error', error: { code: 'context-changed' } },
+    });
+    await expect(check()).resolves.toMatchObject({ ok: false, error: { code: 'context-changed' } });
+    expect(mocks.guardMutationContext).toHaveBeenCalledWith(scope, { requireProjectToken: false });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 });
 

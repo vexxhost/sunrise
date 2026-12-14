@@ -26,10 +26,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { bucketsQueryOptions } from "@/hooks/queries/useBuckets";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
-import { couldBeUnconfirmedWrite } from "@/lib/mutations";
+import { couldBeUnconfirmedWrite, type MutationScope } from "@/lib/mutations";
+import type {
+  OperationMessage,
+  OperationRegistrationOptions,
+} from "@/lib/operation-messages";
 import type { Bucket } from "@/lib/s3/actions";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
-import { createBucket, deleteBucket } from "@/lib/s3/bucket-actions";
+import {
+  checkBucketDeletion,
+  createBucket,
+  deleteBucket,
+} from "@/lib/s3/bucket-actions";
 import { validateBucketName } from "@/lib/s3/bucket-validation";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 
@@ -37,6 +45,7 @@ type BucketsData = {
   buckets: Bucket[];
   accessDenied: boolean;
 };
+type BucketRemoval = Extract<OperationMessage, { kind: "s3-bucket-delete" }>;
 
 const COMPACT_BUCKET_LAYOUT: CompactTableLayout<Bucket> = {
   primary: { id: "name", label: "Name", includeInDetails: true },
@@ -56,7 +65,8 @@ export function BucketsClient({
   initialData: BucketsData;
 }) {
   const router = useRouter();
-  const { messages, registerOperation } = useOperations();
+  const { messages, registerOperation, stopCheckingBucketRemoval } =
+    useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const {
     data = initialData,
@@ -77,17 +87,43 @@ export function BucketsClient({
     () => new Set(),
   );
   const createInFlight = useRef(false);
-  const [deleteTarget, setDeleteTarget] = useState<Bucket | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    name: string;
+    receipt?: BucketRemoval;
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [presentCheck, setPresentCheck] = useState<string | null>(null);
+  const deleteInFlight = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const openBucketInput = useRef<HTMLInputElement>(null);
+  const {
+    triggerRef: deleteTriggerRef,
+    onCloseAutoFocus: onDeleteCloseAutoFocus,
+  } = useDialogFocusReturn(() => openBucketInput.current);
   const {
     triggerRef: createTrigger,
     onCloseAutoFocus: onCreateCloseAutoFocus,
   } = useDialogFocusReturn(() => openBucketInput.current);
   const scope = { projectId: activeProjectId, regionId: activeRegionId };
+  const pendingRemovals = useMemo(() => {
+    const entries = new Map<string, BucketRemoval>();
+    for (const entry of messages) {
+      if (
+        entry.kind === "s3-bucket-delete" &&
+        entry.state === "unverified" &&
+        !entry.bucketRemovalCheckStopped &&
+        !entries.has(entry.resourceId)
+      ) {
+        entries.set(entry.resourceId, entry);
+      }
+    }
+    return entries;
+  }, [messages]);
+  const removalReceipt =
+    deleteTarget &&
+    (deleteTarget.receipt ?? pendingRemovals.get(deleteTarget.name));
   const createValidation = createName ? validateBucketName(createName) : null;
   const normalizedCreateName = createName.trim();
   const unconfirmed = unconfirmedNames.has(normalizedCreateName);
@@ -141,10 +177,12 @@ export function BucketsClient({
             variant="ghost"
             aria-label={`Delete bucket ${row.original.name}`}
             title={`Delete bucket ${row.original.name}`}
+            data-dialog-focus-key={`s3-bucket-remove:${row.original.name}`}
             onClick={(event) => {
-              deleteTrigger.current = event.currentTarget;
-              setError(null);
-              setDeleteTarget(row.original);
+              deleteTriggerRef.current = event.currentTarget;
+              setDeleteError(null);
+              setPresentCheck(null);
+              setDeleteTarget({ name: row.original.name });
             }}
             tone="danger"
           >
@@ -154,7 +192,7 @@ export function BucketsClient({
         meta: { fieldType: "string", visible: true },
       },
     ],
-    [],
+    [deleteTriggerRef],
   );
 
   const open = () => {
@@ -237,51 +275,116 @@ export function BucketsClient({
     }
   };
 
-  const handleDelete = async () => {
-    if (!deleteTarget || deleting) return;
-    const bucket = deleteTarget.name;
-    const bucketLinksBeforeDelete = new Set(
-      messages
-        .filter(
-          (entry) =>
-            (entry.kind === "s3-bucket-create" || entry.kind === "s3-upload") &&
-            entry.resourceId === bucket,
-        )
-        .map(({ key }) => key),
-    );
-    setDeleting(true);
-    setError(null);
-    setMessage(null);
-    const result = await deleteBucket(scope, bucket);
-    setDeleting(false);
-    if (!result.ok) {
-      if (result.error.code === "authentication-required") {
-        startObjectStorageCredentialRefresh();
-        return;
-      }
-      setError(result.error.message);
-      return;
-    }
-    deleteTrigger.current = null;
-    setDeleteTarget(null);
-    if (result.data.confirmedRemoval && result.scope.regionId) {
+  const recordBucketRemoval = (
+    bucket: string,
+    scope: MutationScope,
+    requestId: string | undefined,
+    verified: boolean,
+    options: OperationRegistrationOptions,
+  ) => {
+    if (scope.regionId) {
       registerOperation(
         {
           kind: "s3-bucket-delete",
-          resourceId: result.data.bucket,
-          name: result.data.bucket,
+          resourceId: bucket,
+          name: bucket,
           scope: {
-            projectId: result.scope.projectId,
-            regionId: result.scope.regionId,
+            projectId: scope.projectId,
+            regionId: scope.regionId,
           },
-          requestId: result.requestId,
+          requestId,
+          ...(!verified ? { unconfirmed: true } : {}),
         },
-        { bucketLinksBeforeDelete },
+        options,
       );
-    } else {
-      setMessage(result.message);
+    } else if (verified) {
+      setMessage(`Bucket ${bucket} was deleted.`);
     }
-    await refetch();
+  };
+
+  const finishRemoval = async () => {
+    deleteTriggerRef.current = null;
+    await refetch().catch(() => undefined);
+    setDeleteTarget(null);
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget || deleteInFlight.current) return;
+    const bucket = deleteTarget.name;
+    deleteInFlight.current = true;
+    setDeleting(true);
+    setDeleteError(null);
+    setPresentCheck(null);
+    setMessage(null);
+    try {
+      if (removalReceipt) {
+        setDeleteTarget({ name: bucket, receipt: removalReceipt });
+        const result = await checkBucketDeletion(scope, bucket);
+        if (!result.ok) {
+          if (result.error.code === "authentication-required")
+            startObjectStorageCredentialRefresh();
+          else setDeleteError(result.error.message);
+        } else if (result.data === "present") {
+          setDeleteError(result.message);
+          setPresentCheck(removalReceipt.key);
+        } else {
+          recordBucketRemoval(
+            bucket,
+            result.scope,
+            removalReceipt.requestId,
+            true,
+            {
+              verifiedBucketRemovalKey: removalReceipt.key,
+            },
+          );
+          await finishRemoval();
+        }
+        return;
+      }
+
+      const bucketLinksBeforeDelete = new Set(
+        messages
+          .filter(
+            (entry) =>
+              (entry.kind === "s3-bucket-create" ||
+                entry.kind === "s3-upload") &&
+              entry.resourceId === bucket,
+          )
+          .map(({ key }) => key),
+      );
+      const result = await deleteBucket(scope, bucket).catch(() => undefined);
+      if (
+        !result ||
+        (result.ok
+          ? !result.data.confirmedRemoval
+          : couldBeUnconfirmedWrite(result.error) ||
+            result.error.code === "not-found")
+      ) {
+        recordBucketRemoval(
+          bucket,
+          result?.scope ?? scope,
+          result?.ok ? result.requestId : result?.error.requestId,
+          false,
+          { bucketLinksBeforeDelete },
+        );
+        return;
+      }
+      if (!result.ok) {
+        if (result.error.code === "authentication-required")
+          startObjectStorageCredentialRefresh();
+        else setDeleteError(result.error.message);
+        return;
+      }
+      recordBucketRemoval(bucket, result.scope, result.requestId, true, {
+        bucketLinksBeforeDelete,
+      });
+      await finishRemoval();
+    } catch {
+      setDeleteError("Could not check the bucket. Try again.");
+    } finally {
+      deleteInFlight.current = false;
+      setDeleting(false);
+    }
   };
 
   return (
@@ -333,9 +436,7 @@ export function BucketsClient({
       {message ? (
         <MutationAlert variant="success">{message}</MutationAlert>
       ) : null}
-      {error && !deleteTarget && !createOpen ? (
-        <MutationAlert>{error}</MutationAlert>
-      ) : null}
+      {error && !createOpen ? <MutationAlert>{error}</MutationAlert> : null}
 
       {data.accessDenied && (
         <MutationAlert variant="warning" title="Bucket listing not permitted">
@@ -344,6 +445,30 @@ export function BucketsClient({
           above.
         </MutationAlert>
       )}
+      {[...pendingRemovals.values()].map((receipt) => (
+        <MutationAlert key={receipt.key} variant="warning">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 wrap-anywhere">
+              Deletion unconfirmed:{" "}
+              <span className="font-mono">{receipt.resourceId}</span>
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label={`Check deletion of ${receipt.resourceId}`}
+              onClick={(event) => {
+                deleteTriggerRef.current = event.currentTarget;
+                setDeleteError(null);
+                setPresentCheck(null);
+                setDeleteTarget({ name: receipt.resourceId, receipt });
+              }}
+            >
+              <RefreshCw /> Check deletion
+            </Button>
+          </div>
+        </MutationAlert>
+      ))}
 
       <DataTable
         compactLayout={COMPACT_BUCKET_LAYOUT}
@@ -453,29 +578,50 @@ export function BucketsClient({
 
       <MutationConfirmationDialog
         open={deleteTarget !== null}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          const trigger = deleteTrigger.current;
-          deleteTrigger.current = null;
-          if (trigger?.getClientRects().length)
-            trigger.focus({ preventScroll: true });
-          else openBucketInput.current?.focus();
-        }}
+        onCloseAutoFocus={onDeleteCloseAutoFocus}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setDeleteTarget(null);
+          if (!nextOpen && !deleteInFlight.current) setDeleteTarget(null);
         }}
         onConfirm={handleDelete}
         pending={deleting}
-        title="Delete bucket?"
-        description="The bucket must be empty, including all object versions. This action cannot be undone."
-        confirmLabel="Delete bucket"
-        pendingLabel="Deleting bucket"
-        error={deleteTarget ? error : null}
-        variant="destructive"
+        title={
+          removalReceipt ? "Bucket deletion unconfirmed" : "Delete bucket?"
+        }
+        description={
+          removalReceipt
+            ? "Object Storage did not confirm removal. Checking looks up the bucket without sending another delete request."
+            : "The bucket must be empty, including all object versions. This action cannot be undone."
+        }
+        confirmLabel={removalReceipt ? "Check removal status" : "Delete bucket"}
+        pendingLabel={
+          removalReceipt ? "Checking removal status" : "Deleting bucket"
+        }
+        error={deleteTarget ? deleteError : null}
+        variant={removalReceipt ? "default" : "destructive"}
       >
         {deleteTarget ? (
           <div className="rounded-md border px-3 py-2 font-mono text-sm break-all">
             {deleteTarget.name}
+          </div>
+        ) : null}
+        {removalReceipt && presentCheck === removalReceipt.key ? (
+          <div className="space-y-2 text-sm text-muted-foreground">
+            <p>
+              Stop checking to return to the current bucket list. No delete
+              request will be sent.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (deleteInFlight.current) return;
+                stopCheckingBucketRemoval(removalReceipt.key);
+                setDeleteTarget(null);
+              }}
+            >
+              Stop checking
+            </Button>
           </div>
         ) : null}
       </MutationConfirmationDialog>
