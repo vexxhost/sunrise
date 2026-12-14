@@ -11,6 +11,8 @@ import { useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { deleteKeypairAction } from "@/lib/openstack/nova-actions";
 import { ResourceLink } from "@/components/resources/ResourceLink";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { KEY_PAIR_LIST_ID } from "@/lib/resource-detail-paths";
 
 export const keypairColumns: ColumnDef<Keypair>[] = [
   {
@@ -83,35 +85,44 @@ export function KeypairsTable({ regionId, projectId }: KeypairsTableProps) {
     keypairTableQueryOptions(regionId, projectId),
   );
   const [deleteTargets, setDeleteTargets] = useState<Keypair[]>([]);
+  const [deletedCount, setDeletedCount] = useState(0);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(KEY_PAIR_LIST_ID),
+  );
 
   const deleteKeypairs = () => {
-    if (!projectId || !regionId) return;
+    if (isPending || !deleteTargets.length || !projectId || !regionId) return;
     startTransition(async () => {
       setDeleteError(null);
       const failures: string[] = [];
+      const failedTargets: Keypair[] = [];
       for (const keypair of deleteTargets) {
         const result = await deleteKeypairAction(
           { projectId, regionId },
           keypair.name,
         );
-        if (!result.ok)
+        if (!result.ok) {
+          failedTargets.push(keypair);
           failures.push(`${keypair.name}: ${result.error.message}`);
+        }
       }
+      const removed = deleteTargets.length - failedTargets.length;
       await queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "keypairs"],
       });
+      if (removed > 0) triggerRef.current = null;
+      setDeleteTargets(failedTargets);
       if (failures.length) {
+        setDeletedCount((count) => count + removed);
         setDeleteError(failures.join(" "));
-        return;
       }
-      setDeleteTargets([]);
     });
   };
 
   return (
-    <>
+    <section id={KEY_PAIR_LIST_ID} tabIndex={-1} aria-label="Key pairs list">
       <DataTable
         data={data}
         isRefetching={isRefetching}
@@ -125,8 +136,10 @@ export function KeypairsTable({ regionId, projectId }: KeypairsTableProps) {
             label: "Delete",
             icon: Trash2,
             variant: "destructive",
-            onClick: (rows) => {
+            onClick: (rows, trigger) => {
+              triggerRef.current = trigger;
               setDeleteError(null);
+              setDeletedCount(0);
               setDeleteTargets(rows);
             },
           },
@@ -140,12 +153,17 @@ export function KeypairsTable({ regionId, projectId }: KeypairsTableProps) {
             setDeleteError(null);
           }
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
         title="Delete key pairs?"
         description="Instances that already use these public keys are not changed, but the key pairs cannot be selected for future launches."
         confirmLabel="Delete key pairs"
         pendingLabel="Deleting"
         pending={isPending}
-        error={deleteError}
+        error={
+          deleteError && deletedCount > 0
+            ? `${deletedCount} ${deletedCount === 1 ? "key pair was" : "key pairs were"} deleted. ${deleteError}`
+            : deleteError
+        }
         variant="destructive"
         onConfirm={deleteKeypairs}
       >
@@ -157,6 +175,6 @@ export function KeypairsTable({ regionId, projectId }: KeypairsTableProps) {
           ))}
         </div>
       </MutationConfirmationDialog>
-    </>
+    </section>
   );
 }

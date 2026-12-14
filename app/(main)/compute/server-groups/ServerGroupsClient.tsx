@@ -16,6 +16,9 @@ import {
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
 import { serverGroupsQueryOptions } from "@/hooks/queries/useNovaServerGroups";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import { SERVER_GROUP_LIST_ID } from "@/lib/resource-detail-paths";
 import {
   CreateServerGroupDialog,
   DeleteServerGroupDialog,
@@ -59,6 +62,11 @@ const columns: ColumnDef<NovaServerGroup>[] = [
 
 export function ServerGroupsClient({ scope }: { scope: MutationScope }) {
   const query = useQuery(serverGroupsQueryOptions(scope));
+  const headingRef =
+    useFocusOnFragment<HTMLHeadingElement>(SERVER_GROUP_LIST_ID);
+  const getFocusFallback = () => headingRef.current;
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const [deleteTarget, setDeleteTarget] = useState<NovaServerGroup | null>(
     null,
   );
@@ -66,8 +74,20 @@ export function ServerGroupsClient({ scope }: { scope: MutationScope }) {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Server Groups</h1>
-        {result?.ok ? <CreateServerGroupDialog scope={scope} /> : null}
+        <h1
+          ref={headingRef}
+          id={SERVER_GROUP_LIST_ID}
+          tabIndex={-1}
+          className="text-2xl font-semibold"
+        >
+          Server Groups
+        </h1>
+        {result?.ok ? (
+          <CreateServerGroupDialog
+            scope={scope}
+            getFocusFallback={getFocusFallback}
+          />
+        ) : null}
       </div>
       {result?.ok ? (
         <DataTable
@@ -84,8 +104,10 @@ export function ServerGroupsClient({ scope }: { scope: MutationScope }) {
               variant: "destructive",
               icon: Trash2,
               isDisabled: (rows) => rows.length !== 1,
-              onClick: (rows) => {
-                if (rows.length === 1) setDeleteTarget(rows[0]);
+              onClick: (rows, trigger) => {
+                if (rows.length !== 1) return;
+                triggerRef.current = trigger;
+                setDeleteTarget(rows[0]);
               },
             },
           ]}
@@ -117,6 +139,10 @@ export function ServerGroupsClient({ scope }: { scope: MutationScope }) {
           scope={scope}
           group={deleteTarget}
           onClose={() => setDeleteTarget(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onDeleted={() => {
+            triggerRef.current = null;
+          }}
         />
       ) : null}
     </div>

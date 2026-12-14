@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Download, KeyRound, Plus } from "lucide-react";
 
@@ -21,6 +21,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { createKeypairAction } from "@/lib/openstack/nova-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { KEY_PAIR_LIST_ID } from "@/lib/resource-detail-paths";
 
 interface KeypairActionsProps {
   initiallyOpen?: boolean;
@@ -35,30 +37,41 @@ export function KeypairActions({
 }: KeypairActionsProps) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(KEY_PAIR_LIST_ID),
+  );
+  const privateKeyRef = useRef<HTMLTextAreaElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(initiallyOpen);
   const [mode, setMode] = useState<"generate" | "import">("generate");
   const [name, setName] = useState("");
   const [publicKey, setPublicKey] = useState("");
-  const [privateKey, setPrivateKey] = useState<string | null>(null);
+  const [generation, setGeneration] = useState<{ privateKey?: string } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
-  const reset = () => {
+  const privateKey = generation?.privateKey;
+
+  useEffect(() => {
+    if (generation && !isPending) {
+      (privateKeyRef.current ?? doneRef.current)?.focus();
+    }
+  }, [generation, isPending]);
+
+  const close = () => {
+    setOpen(false);
     setMode("generate");
     setName("");
     setPublicKey("");
-    setPrivateKey(null);
+    setGeneration(null);
     setError(null);
-  };
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) reset();
-    setOpen(nextOpen);
-    if (!nextOpen) clearCreateActionIntent();
+    clearCreateActionIntent();
   };
 
   const submit = () => {
-    if (!projectId || !regionId) return;
+    if (isPending || generation || !projectId || !regionId) return;
     startTransition(async () => {
       setError(null);
       const result = await createKeypairAction(
@@ -73,24 +86,16 @@ export function KeypairActions({
         return;
       }
 
-      if (mode === "generate") {
-        if (!result.data.private_key) {
-          setError(
-            "Nova created the key pair but did not return private key material.",
-          );
-          return;
-        }
-        setPrivateKey(result.data.private_key);
-        void queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "keypairs"],
-        });
-        return;
-      }
-
-      handleOpenChange(false);
-      void queryClient.invalidateQueries({
+      const refresh = queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "keypairs"],
       });
+      if (mode === "generate") {
+        setGeneration({ privateKey: result.data.private_key || undefined });
+        void refresh;
+      } else {
+        await refresh;
+        close();
+      }
     });
   };
 
@@ -112,15 +117,26 @@ export function KeypairActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => handleOpenChange(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          setOpen(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" />
         Add key pair
       </Button>
 
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-w-2xl">
+      <Dialog
+        open={open}
+        onOpenChange={(next) => !next && !isPending && close()}
+      >
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+          showCloseButton={!isPending}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <KeyRound className="size-5" />
@@ -141,6 +157,7 @@ export function KeypairActions({
                 before closing this dialog.
               </MutationAlert>
               <Textarea
+                ref={privateKeyRef}
                 className="min-h-52 font-mono text-xs"
                 readOnly
                 value={privateKey}
@@ -159,14 +176,22 @@ export function KeypairActions({
                 />
               </div>
             </div>
+          ) : generation ? (
+            <MutationAlert variant="warning">
+              Nova created the key pair but did not return private key material.
+            </MutationAlert>
           ) : (
             <Tabs
               value={mode}
               onValueChange={(value) => setMode(value as typeof mode)}
             >
               <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="generate">Generate</TabsTrigger>
-                <TabsTrigger value="import">Import public key</TabsTrigger>
+                <TabsTrigger value="generate" disabled={isPending}>
+                  Generate
+                </TabsTrigger>
+                <TabsTrigger value="import" disabled={isPending}>
+                  Import public key
+                </TabsTrigger>
               </TabsList>
               <div className="mt-4 space-y-4">
                 <div className="space-y-1.5">
@@ -209,14 +234,15 @@ export function KeypairActions({
 
           <DialogFooter>
             <Button
+              ref={doneRef}
               type="button"
               variant="outline"
               disabled={isPending}
-              onClick={() => handleOpenChange(false)}
+              onClick={close}
             >
-              {privateKey ? "Done" : "Cancel"}
+              {generation ? "Done" : "Cancel"}
             </Button>
-            {!privateKey ? (
+            {!generation ? (
               <Button
                 type="button"
                 disabled={
@@ -225,6 +251,7 @@ export function KeypairActions({
                   isPending
                 }
                 onClick={submit}
+                loading={isPending}
               >
                 {isPending
                   ? mode === "generate"
