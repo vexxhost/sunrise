@@ -72,7 +72,7 @@ export function FloatingIpDetailActions({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { triggerRef: associationTrigger, onCloseAutoFocus: restoreAssociationFocus } =
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
     useDialogFocusReturn();
   const [dialog, setDialog] = useState<"associate" | "delete" | "edit" | null>(
     null,
@@ -121,7 +121,11 @@ export function FloatingIpDetailActions({
     await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
     router.refresh();
   };
-  const open = (next: typeof dialog) => {
+  const open = (
+    next: NonNullable<typeof dialog>,
+    trigger: HTMLButtonElement,
+  ) => {
+    triggerRef.current = trigger;
     if (next === "delete") onCheckDnsBeforeRelease?.();
     setError(null);
     setDescription(floatingIp.description);
@@ -129,11 +133,16 @@ export function FloatingIpDetailActions({
     setQosPolicySelectionValue(qosPolicySelection(floatingIp.qos_policy_id));
     setDialog(next);
   };
+  const close = (isOpen: boolean) => {
+    if (!pending && !isOpen) setDialog(null);
+  };
   const update = (
     association: { portId: string; fixedIpAddress: string } | null,
     nextDescription: string,
     qosPolicyId?: string | null,
   ) => {
+    if (pending) return;
+    setError(null);
     startTransition(async () => {
       const result = await updateFloatingIpAction(
         { projectId, regionId },
@@ -154,6 +163,8 @@ export function FloatingIpDetailActions({
     });
   };
   const confirmDelete = () => {
+    if (pending) return;
+    setError(null);
     startTransition(async () => {
       const result = await deleteFloatingIpAction(
         { projectId, regionId },
@@ -163,6 +174,7 @@ export function FloatingIpDetailActions({
         setError(result.error.message);
         return;
       }
+      skipFocusReturn();
       setDialog(null);
       router.replace("/networking/floating-ips");
     });
@@ -171,8 +183,7 @@ export function FloatingIpDetailActions({
     <>
       <div className="flex items-center gap-2">
         <Button
-          ref={associationTrigger}
-          onClick={() => open("associate")}
+          onClick={(event) => open("associate", event.currentTarget)}
           disabled={forwardingRulesUnknown || hasForwardingRules}
           title={
             hasForwardingRules
@@ -187,11 +198,11 @@ export function FloatingIpDetailActions({
         </Button>
         <EditActionButton
           label="Edit floating IP"
-          onClick={() => open("edit")}
+          onClick={(event) => open("edit", event.currentTarget)}
         />
         <Button
           variant="outline"
-          onClick={() => open("delete")}
+          onClick={(event) => open("delete", event.currentTarget)}
           tone="danger"
           disabled={forwardingRulesUnknown || hasForwardingRules}
           title={
@@ -206,13 +217,10 @@ export function FloatingIpDetailActions({
           Release
         </Button>
       </div>
-      <Dialog
-        open={dialog === "associate"}
-        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
-      >
+      <Dialog open={dialog === "associate"} onOpenChange={close}>
         <DialogContent
           className="max-w-xl"
-          onCloseAutoFocus={restoreAssociationFocus}
+          onCloseAutoFocus={onCloseAutoFocus}
           showCloseButton={!pending}
         >
           <form
@@ -284,11 +292,12 @@ export function FloatingIpDetailActions({
           </form>
         </DialogContent>
       </Dialog>
-      <Dialog
-        open={dialog === "edit"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
-      >
-        <DialogContent className="max-w-xl">
+      <Dialog open={dialog === "edit"} onOpenChange={close}>
+        <DialogContent
+          className="max-w-xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <form
             className="space-y-5"
             onSubmit={(event) => {
@@ -352,7 +361,7 @@ export function FloatingIpDetailActions({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={pending}>
+              <Button type="submit" loading={pending}>
                 {pending ? "Saving" : "Save changes"}
               </Button>
             </DialogFooter>
@@ -361,7 +370,8 @@ export function FloatingIpDetailActions({
       </Dialog>
       <MutationConfirmationDialog
         open={dialog === "delete"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={close}
+        onCloseAutoFocus={onCloseAutoFocus}
         title="Release floating IP?"
         description="The address returns to the external network pool and may be allocated to another project."
         confirmLabel="Release address"
