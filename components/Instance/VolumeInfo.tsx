@@ -1,11 +1,12 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Volume } from "@/types/openstack";
-import { Server } from "@/types/openstack";
+import type { Server, Volume } from "@/types/openstack";
 import type { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
+import { serverQueryOptions } from "@/hooks/queries/useServers";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
@@ -20,9 +21,11 @@ import {
 } from "@/lib/openstack/cinder-actions";
 import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
 import {
-  canDetachVolume,
-  volumeDetachPollState,
-} from "@/lib/openstack/storage-lifecycle";
+  waitForNovaVolumeAttachmentChange,
+  type NovaVolumeAttachmentChange,
+} from "@/lib/openstack/nova-volume-attachment-readback";
+import { couldBeUnconfirmedNovaWrite } from "@/lib/openstack/nova-mutation-outcome";
+import { canDetachVolume } from "@/lib/openstack/storage-lifecycle";
 import { Link2Off, RefreshCw } from "lucide-react";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 
@@ -94,173 +97,188 @@ export default function VolumeInfo({
 }: VolumeInfoProps) {
   const queryClient = useQueryClient();
   const registerAttachment = useRegisterVolumeAttachment();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const {
+    triggerRef: detachTriggerRef,
+    onCloseAutoFocus: onDetachCloseAutoFocus,
+  } = useDialogFocusReturn(() => headingRef.current);
+  const inlineFocusRef = useRef<HTMLButtonElement | null>(null);
+  const inFlight = useRef(false);
   const [detachTarget, setDetachTarget] = useState<Volume | null>(null);
   const [detachError, setDetachError] = useState<string | null>(null);
   const [detachPending, startDetach] = useTransition();
-  const [attachmentPolicyTarget, setAttachmentPolicyTarget] = useState<
-    string | null
-  >(null);
+  const [activeChange, setActiveChange] =
+    useState<NovaVolumeAttachmentChange | null>(null);
+  const [unconfirmedChanges, setUnconfirmedChanges] = useState<
+    ReadonlyMap<string, NovaVolumeAttachmentChange>
+  >(() => new Map());
   const [attachmentPolicyError, setAttachmentPolicyError] = useState<
     string | null
   >(null);
-  const [attachmentPolicyPending, startAttachmentPolicyUpdate] =
-    useTransition();
+  const [policyPending, startPolicy] = useTransition();
+  const busy = detachPending || policyPending;
   const canRead = Boolean(regionId && projectId);
   const { volumeReads, rootVolumeId, attachmentsById, rolesById } = storage;
-  const settledDetachmentKey = volumeReads
-    .filter(
-      ({ attachment, query, volume }) =>
-        attachment.sunrise_detaching &&
-        (query.isError ||
-          (volume && volumeDetachPollState(volume, server.id) !== "pending")),
-    )
-    .map(({ attachment }) => attachment.id)
-    .sort()
-    .join(",");
 
   useEffect(() => {
-    if (!settledDetachmentKey) return;
-    void Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "server", server.id],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "servers"],
-      }),
-    ]);
-  }, [projectId, queryClient, regionId, server.id, settledDetachmentKey]);
+    if (busy) return;
+    const trigger = inlineFocusRef.current;
+    inlineFocusRef.current = null;
+    if (trigger && document.activeElement === document.body) {
+      const target =
+        trigger.isConnected && !trigger.disabled ? trigger : headingRef.current;
+      target?.focus({ preventScroll: true });
+    }
+  }, [busy]);
 
   const volumeImage = bootImage ? undefined : storage.rootVolumeImage;
   const imageId = bootImage?.id || volumeImage?.image_id;
   const imageName = bootImage?.name || volumeImage?.image_name;
 
-  const canEditAttachment = (id: string) =>
-    rolesById.get(id) === "data" && canModifyServerAttachments(server);
-  const canDetachAttachedVolume = (volume: Volume) =>
-    canEditAttachment(volume.id) && canDetachVolume(volume);
+  const canChangeAttachment = (volume: Volume) =>
+    canRead &&
+    rolesById.get(volume.id) === "data" &&
+    canModifyServerAttachments(server) &&
+    canDetachVolume(volume);
+  const canSubmitDetach = (volume: Volume) =>
+    canChangeAttachment(volume) && !unconfirmedChanges.has(volume.id);
+  const detachVolume = volumeReads.find(
+    ({ volume }) => volume?.id === detachTarget?.id,
+  )?.volume;
 
-  const confirmDetach = () => {
-    if (!detachTarget || !projectId || !regionId) return;
-    const volume = volumeReads.find(
-      ({ volume }) => volume?.id === detachTarget.id,
-    )?.volume;
-    if (!volume || !canDetachAttachedVolume(volume)) {
-      setDetachError("This volume is no longer available to detach.");
-      return;
-    }
-    startDetach(async () => {
-      setDetachError(null);
-      const result = await detachVolumeAction(
-        { projectId, regionId },
-        { volumeId: detachTarget.id, serverId: server.id },
-      );
-      if (!result.ok) {
-        setDetachError(result.error.message);
-        return;
-      }
-      registerAttachment("detach", volume, server.id, result);
-      const detachedId = detachTarget.id;
-      const markDetaching = (current: Server | undefined) =>
-        current
-          ? {
-              ...current,
-              "os-extended-volumes:volumes_attached": (
-                current["os-extended-volumes:volumes_attached"] ?? []
-              ).map((attachment) =>
-                attachment.id === detachedId
-                  ? { ...attachment, sunrise_detaching: true }
-                  : attachment,
-              ),
-            }
-          : current;
-      queryClient.setQueryData<Server>(
-        [regionId, projectId, "server", server.id],
-        markDetaching,
-      );
-      queryClient.setQueryData<Server[]>(
-        [regionId, projectId, "servers"],
-        (current) =>
-          current?.map((item) =>
-            item.id === server.id ? (markDetaching(item) ?? item) : item,
-          ),
-      );
+  const readServer = () =>
+    queryClient.fetchQuery({
+      ...serverQueryOptions(regionId, projectId, server.id),
+      staleTime: 0,
+      retry: false,
+    });
+
+  const verifyChange = async (change: NovaVolumeAttachmentChange) => {
+    const outcome = await waitForNovaVolumeAttachmentChange(change, readServer);
+    setUnconfirmedChanges((current) => {
+      const next = new Map(current);
+      if (outcome === "unconfirmed") next.set(change.volumeId, change);
+      else next.delete(change.volumeId);
+      return next;
+    });
+    await queryClient.invalidateQueries({
+      queryKey: [regionId, projectId, "servers"],
+    });
+    if (change.kind === "detach") {
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "volumes"],
         }),
         queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "volume", detachedId],
+          queryKey: [regionId, projectId, "volume", change.volumeId],
         }),
       ]);
-      setDetachTarget(null);
+    }
+  };
+
+  const confirmDetach = () => {
+    if (inFlight.current || !detachTarget || !projectId || !regionId) return;
+    if (!detachVolume || !canSubmitDetach(detachVolume)) {
+      setDetachError("This volume is no longer available to detach.");
+      return;
+    }
+    const change = { kind: "detach", volumeId: detachVolume.id } as const;
+    inFlight.current = true;
+    startDetach(async () => {
+      setDetachError(null);
+      try {
+        const result = await detachVolumeAction(
+          { projectId, regionId },
+          { volumeId: change.volumeId, serverId: server.id },
+        ).catch(() => undefined);
+        if (
+          result &&
+          !result.ok &&
+          !couldBeUnconfirmedNovaWrite(result.error)
+        ) {
+          setDetachError(result.error.message);
+          return;
+        }
+        if (result?.ok)
+          registerAttachment("detach", detachVolume, server.id, result);
+        detachTriggerRef.current = null;
+        setActiveChange(change);
+        setDetachTarget(null);
+        await verifyChange(change);
+      } finally {
+        inFlight.current = false;
+        setActiveChange(null);
+      }
     });
   };
 
   const updateDeleteWithInstance = (
     volume: Volume,
     deleteOnTermination: boolean,
+    trigger: HTMLButtonElement,
   ) => {
-    if (!projectId || !regionId || !canEditAttachment(volume.id)) return;
-    setAttachmentPolicyTarget(volume.id);
-    startAttachmentPolicyUpdate(async () => {
+    if (
+      inFlight.current ||
+      !projectId ||
+      !regionId ||
+      !canChangeAttachment(volume) ||
+      unconfirmedChanges.has(volume.id) ||
+      attachmentPolicySupport.status === "unsupported"
+    )
+      return;
+    const change = {
+      kind: "policy",
+      volumeId: volume.id,
+      deleteOnTermination,
+    } as const;
+    inFlight.current = true;
+    if (document.activeElement === trigger) inlineFocusRef.current = trigger;
+    setActiveChange(change);
+    startPolicy(async () => {
       setAttachmentPolicyError(null);
-      const result = await updateVolumeAttachmentAction(
-        { projectId, regionId },
-        {
-          volumeId: volume.id,
-          serverId: server.id,
-          deleteOnTermination,
-        },
-      );
-      if (!result.ok) {
-        setAttachmentPolicyError(result.error.message);
-        setAttachmentPolicyTarget(null);
-        return;
+      try {
+        const result = await updateVolumeAttachmentAction(
+          { projectId, regionId },
+          { volumeId: volume.id, serverId: server.id, deleteOnTermination },
+        ).catch(() => undefined);
+        if (
+          result &&
+          !result.ok &&
+          !couldBeUnconfirmedNovaWrite(result.error)
+        ) {
+          setAttachmentPolicyError(result.error.message);
+          await readServer().catch(() => undefined);
+          return;
+        }
+        await verifyChange(change);
+      } finally {
+        inFlight.current = false;
+        setActiveChange(null);
       }
+    });
+  };
 
-      const updateServer = (current: Server | undefined) =>
-        current
-          ? {
-              ...current,
-              "os-extended-volumes:volumes_attached": (
-                current["os-extended-volumes:volumes_attached"] ?? []
-              ).map((attachment) =>
-                attachment.id === volume.id
-                  ? {
-                      ...attachment,
-                      delete_on_termination: deleteOnTermination,
-                    }
-                  : attachment,
-              ),
-            }
-          : current;
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "server", server.id],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "servers"],
-        }),
-      ]);
-      queryClient.setQueryData<Server>(
-        [regionId, projectId, "server", server.id],
-        updateServer,
-      );
-      queryClient.setQueryData<Server[]>(
-        [regionId, projectId, "servers"],
-        (current) =>
-          current?.map((item) =>
-            item.id === server.id ? (updateServer(item) ?? item) : item,
-          ),
-      );
-      setAttachmentPolicyTarget(null);
+  const recheckChange = (
+    change: NovaVolumeAttachmentChange,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (inFlight.current || !canRead) return;
+    inFlight.current = true;
+    if (document.activeElement === trigger) inlineFocusRef.current = trigger;
+    setActiveChange(change);
+    startPolicy(async () => {
+      try {
+        await verifyChange(change);
+      } finally {
+        inFlight.current = false;
+        setActiveChange(null);
+      }
     });
   };
 
   return (
     <>
-      <DetailSection title="Storage and boot">
+      <DetailSection title="Storage and boot" headingRef={headingRef}>
         <DetailField label="Boot source">
           {bootImage && !bootImage.name ? (
             <StorageReadStatus
@@ -323,9 +341,16 @@ export default function VolumeInfo({
             }
             const role = rolesById.get(volume.id) ?? "unknown";
             const attachment = attachmentsById.get(volume.id);
-            const updatingPolicy =
-              attachmentPolicyPending && attachmentPolicyTarget === volume.id;
-            const detaching = Boolean(serverAttachment?.sunrise_detaching);
+            const active =
+              activeChange?.volumeId === volume.id ? activeChange : undefined;
+            const unconfirmed = unconfirmedChanges.get(volume.id);
+            const detaching = active?.kind === "detach";
+            const updatingPolicy = active?.kind === "policy";
+            const policy = serverAttachment.delete_on_termination;
+            const policyUnavailable =
+              !canChangeAttachment(volume) ||
+              typeof policy !== "boolean" ||
+              attachmentPolicySupport.status === "unsupported";
 
             return (
               <DetailField key={volume.id} label="Attached volume">
@@ -369,8 +394,10 @@ export default function VolumeInfo({
                             ? "Volume role could not be verified"
                             : "Detach volume"
                       }
-                      disabled={detaching || !canDetachAttachedVolume(volume)}
-                      onClick={() => {
+                      aria-haspopup="dialog"
+                      disabled={busy || !canSubmitDetach(volume)}
+                      onClick={(event) => {
+                        detachTriggerRef.current = event.currentTarget;
                         setDetachError(null);
                         setDetachTarget(volume);
                       }}
@@ -378,24 +405,64 @@ export default function VolumeInfo({
                       <Link2Off className="size-4" />
                     </Button>
                   </div>
-                  {role !== "root" && !detaching ? (
+                  {role !== "root" &&
+                  !detaching &&
+                  unconfirmed?.kind !== "detach" ? (
                     <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                       <Checkbox
-                        checked={Boolean(
-                          serverAttachment?.delete_on_termination,
-                        )}
+                        aria-label={`Delete with instance: ${volume.name || volume.id}`}
+                        checked={
+                          typeof policy === "boolean" ? policy : "indeterminate"
+                        }
                         disabled={
-                          attachmentPolicyPending ||
-                          !canEditAttachment(volume.id) ||
-                          attachmentPolicySupport.status === "unsupported"
+                          !updatingPolicy && (busy || policyUnavailable)
                         }
-                        onCheckedChange={(checked) =>
-                          updateDeleteWithInstance(volume, checked === true)
+                        aria-disabled={
+                          updatingPolicy || Boolean(unconfirmed) || undefined
                         }
+                        onClick={(event) => {
+                          if (
+                            typeof policy === "boolean" &&
+                            !policyUnavailable
+                          ) {
+                            updateDeleteWithInstance(
+                              volume,
+                              !policy,
+                              event.currentTarget,
+                            );
+                          }
+                        }}
                       />
-                      <span>Delete with instance</span>
+                      <span>
+                        Delete with instance
+                        {typeof policy !== "boolean" ? " (not reported)" : null}
+                      </span>
                       {updatingPolicy ? <Spinner className="size-3" /> : null}
                     </label>
+                  ) : null}
+                  {unconfirmed ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span
+                        role="status"
+                        className="text-xs text-muted-foreground"
+                      >
+                        {unconfirmed.kind === "detach"
+                          ? "Detachment not yet confirmed"
+                          : "Policy change not yet confirmed"}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || !canRead}
+                        loading={Boolean(active)}
+                        onClick={(event) =>
+                          recheckChange(unconfirmed, event.currentTarget)
+                        }
+                      >
+                        <RefreshCw /> Check status
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               </DetailField>
@@ -426,7 +493,6 @@ export default function VolumeInfo({
             instance.
           </MutationAlert>
         ) : null}
-        {detachError ? <MutationAlert>{detachError}</MutationAlert> : null}
       </DetailSection>
 
       <MutationConfirmationDialog
@@ -437,12 +503,19 @@ export default function VolumeInfo({
             setDetachError(null);
           }
         }}
+        onCloseAutoFocus={onDetachCloseAutoFocus}
         title="Detach volume?"
         description="The guest will lose access to this block device. Unmount filesystems before detaching to avoid data loss."
         confirmLabel="Detach volume"
+        confirmDisabled={!detachVolume || !canSubmitDetach(detachVolume)}
         pendingLabel="Detaching"
         pending={detachPending}
-        error={detachError}
+        error={
+          detachError ??
+          (detachTarget && (!detachVolume || !canSubmitDetach(detachVolume))
+            ? "This volume is no longer available to detach."
+            : null)
+        }
         variant="destructive"
         onConfirm={confirmDetach}
       >

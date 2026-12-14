@@ -52,15 +52,6 @@ export function canExtendVolume(volume: Pick<Volume, "status"> & { attachments: 
   return volume.status === "available" && volume.attachments.length === 0;
 }
 
-export function volumeDetachPollState(volume: Volume, serverId: string) {
-  if (isVolumeTransitioning(volume)) return "pending" as const;
-  return volume.attachments.some(
-    (attachment) => attachment.server_id === serverId,
-  )
-    ? ("attached" as const)
-    : ("detached" as const);
-}
-
 export function canSnapshotVolume(volume: Volume) {
   return volume.status === "available" || volume.status === "in-use";
 }
