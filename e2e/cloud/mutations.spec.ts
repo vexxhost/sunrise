@@ -44,6 +44,9 @@ async function removeKeyPair(page: Page, name: string) {
     .click();
   await expect(dialog).toBeHidden();
   await expect(link).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Key pairs list", exact: true }),
+  ).toBeFocused();
 }
 
 test.describe("disposable cloud mutations", () => {
@@ -61,7 +64,11 @@ test.describe("disposable cloud mutations", () => {
       await expect(
         page.getByRole("heading", { name: "Key Pairs", exact: true }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Add key pair" }).click();
+      const addKeyPair = page.getByRole("button", {
+        name: "Add key pair",
+        exact: true,
+      });
+      await addKeyPair.click();
 
       const dialog = page.getByRole("dialog", { name: "Add key pair" });
       await dialog.getByRole("tab", { name: "Import public key" }).click();
@@ -75,6 +82,7 @@ test.describe("disposable cloud mutations", () => {
         .click();
 
       await expect(dialog).toBeHidden();
+      await expect(addKeyPair).toBeFocused();
       await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
     } finally {
       if (creationSubmitted) await removeKeyPair(page, name);

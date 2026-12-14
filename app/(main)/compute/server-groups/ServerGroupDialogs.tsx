@@ -39,9 +39,19 @@ import {
   NOVA_SERVER_GROUP_POLICY_LABELS,
   type NovaServerGroupPolicy,
 } from "@/lib/openstack/nova-server-groups";
-import { serverGroupQueryOptions, serverGroupsQueryOptions } from "@/hooks/queries/useNovaServerGroups";
+import {
+  serverGroupQueryOptions,
+  serverGroupsQueryOptions,
+} from "@/hooks/queries/useNovaServerGroups";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 
-export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
+export function CreateServerGroupDialog({
+  getFocusFallback,
+  scope,
+}: {
+  getFocusFallback: () => HTMLElement | null;
+  scope: MutationScope;
+}) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [policy, setPolicy] =
@@ -49,6 +59,8 @@ export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
   const [hostLimit, setHostLimit] = useState("");
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const client = useQueryClient();
   const quota = useProjectQuotaImpact({
     ...scope,
@@ -66,25 +78,32 @@ export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
   const canCreate =
     name.trim().length > 0 && validLimit && !quota.issues.length;
 
-  function changeOpen(next: boolean) {
-    if (pending) return;
-    if (next) {
-      setName("");
-      setPolicy("soft-anti-affinity");
-      setHostLimit("");
-      setError(undefined);
-    }
-    setOpen(next);
+  function close() {
+    setOpen(false);
+    setName("");
+    setPolicy("soft-anti-affinity");
+    setHostLimit("");
+    setError(undefined);
   }
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (pending) return;
+        if (next) setOpen(true);
+        else close();
+      }}
+    >
       <DialogTrigger asChild>
-        <Button>
+        <Button ref={triggerRef}>
           <Plus /> Create server group
         </Button>
       </DialogTrigger>
-      <DialogContent showCloseButton={!pending}>
+      <DialogContent
+        showCloseButton={!pending}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle>Create server group</DialogTitle>
           <DialogDescription>
@@ -107,7 +126,6 @@ export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
                 setError(result.error.message);
                 return;
               }
-              setOpen(false);
               await Promise.all([
                 client.invalidateQueries({
                   queryKey: serverGroupsQueryOptions(scope).queryKey,
@@ -121,6 +139,7 @@ export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
                   ],
                 }),
               ]);
+              close();
             });
           }}
         >
@@ -195,7 +214,7 @@ export function CreateServerGroupDialog({ scope }: { scope: MutationScope }) {
               type="button"
               variant="outline"
               disabled={pending}
-              onClick={() => changeOpen(false)}
+              onClick={close}
             >
               Cancel
             </Button>
@@ -213,11 +232,13 @@ export function DeleteServerGroupDialog({
   scope,
   group,
   onClose,
+  onCloseAutoFocus,
   onDeleted,
 }: {
   scope: MutationScope;
   group: NovaServerGroup;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   onDeleted?: () => void;
 }) {
   const [confirmation, setConfirmation] = useState("");
@@ -231,6 +252,7 @@ export function DeleteServerGroupDialog({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
       title="Delete server group?"
       description="Instances are not deleted. Future scheduling will no longer use this group's placement policy."
       confirmLabel="Delete server group"
@@ -251,8 +273,6 @@ export function DeleteServerGroupDialog({
             setError(result.error.message);
             return;
           }
-          onClose();
-          onDeleted?.();
           await Promise.all([
             client.invalidateQueries({
               queryKey: serverGroupQueryOptions(scope, group.id).queryKey,
@@ -271,6 +291,8 @@ export function DeleteServerGroupDialog({
               ],
             }),
           ]);
+          onDeleted?.();
+          onClose();
         });
       }}
     >

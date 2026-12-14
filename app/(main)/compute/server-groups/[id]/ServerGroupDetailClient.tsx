@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
@@ -17,6 +17,8 @@ import {
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
 import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { SERVER_GROUP_LIST_ID } from "@/lib/resource-detail-paths";
 import { DeleteServerGroupDialog } from "../ServerGroupDialogs";
 
 export function ServerGroupDetailClient({
@@ -29,6 +31,9 @@ export function ServerGroupDetailClient({
   const router = useRouter();
   const query = useQuery(serverGroupQueryOptions(scope, id));
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const result = query.data;
   if (query.isPending) {
     return (
@@ -70,7 +75,11 @@ export function ServerGroupDetailClient({
     <div className="max-w-screen-xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold [overflow-wrap:anywhere]">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl font-semibold [overflow-wrap:anywhere]"
+          >
             {group.name}
           </h1>
           <div className="mt-1 flex items-center gap-1">
@@ -85,9 +94,11 @@ export function ServerGroupDetailClient({
           </div>
         </div>
         <Button
+          ref={triggerRef}
           type="button"
           variant="outline"
           tone="danger"
+          aria-haspopup="dialog"
           onClick={() => setDeleteOpen(true)}
         >
           <Trash2 /> Delete server group
@@ -135,7 +146,13 @@ export function ServerGroupDetailClient({
           scope={scope}
           group={group}
           onClose={() => setDeleteOpen(false)}
-          onDeleted={() => router.replace(NOVA_SERVER_GROUPS_PATH)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onDeleted={() => {
+            skipFocusReturn();
+            router.replace(
+              `${NOVA_SERVER_GROUPS_PATH}#${SERVER_GROUP_LIST_ID}`,
+            );
+          }}
         />
       ) : null}
     </div>
