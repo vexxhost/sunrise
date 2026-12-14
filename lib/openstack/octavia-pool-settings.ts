@@ -4,7 +4,6 @@ import {
   microversionSupport,
   type OpenStackServiceCapabilities,
 } from "@/lib/openstack/capabilities";
-import type { MutationErrorCode } from "@/lib/mutations";
 import { isOctaviaAmphoraProvider } from "@/lib/openstack/octavia";
 import type {
   OctaviaL7Policy,
@@ -306,21 +305,6 @@ export function memberBackupMicroversion(
 
 export function formatOctaviaMemberRole(backup: unknown) {
   return backup === true ? "Backup" : backup === false ? "Primary" : "-";
-}
-
-export function poolMutationRecovery(
-  code: MutationErrorCode,
-  retainDraftOnConflict = false,
-) {
-  const unconfirmed = code === "invalid-response" || code === "network-error";
-  return {
-    needsRefresh: code === "conflict" || code === "not-found" || unconfirmed,
-    needsReopen:
-      code === "context-changed" ||
-      code === "not-found" ||
-      unconfirmed ||
-      (code === "conflict" && !retainDraftOnConflict),
-  };
 }
 
 export function formatOctaviaMemberAddress(

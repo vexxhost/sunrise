@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Activity, Plus, Trash2 } from "lucide-react";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
@@ -65,7 +66,10 @@ function MonitorActions({
 }: {
   row: MonitorRow;
   busy: boolean;
-  onAction: (target: HealthMonitorDialogAction) => void;
+  onAction: (
+    target: HealthMonitorDialogAction,
+    trigger: HTMLButtonElement,
+  ) => void;
 }) {
   const { pool, monitor } = row;
   const type = healthMonitorTypeForPool(pool);
@@ -76,9 +80,13 @@ function MonitorActions({
         variant="ghost"
         size="icon-sm"
         aria-label={`Add health monitor to ${poolLabel(row)}`}
+        aria-haspopup="dialog"
+        data-dialog-focus-key={`octavia-add-monitor:${pool.id}`}
         title="Add health monitor"
         disabled={busy || !canChangeHealthMonitor(pool)}
-        onClick={() => onAction({ action: "create", pool, type })}
+        onClick={(event) =>
+          onAction({ action: "create", pool, type }, event.currentTarget)
+        }
       >
         <Plus className="size-4" />
       </Button>
@@ -93,9 +101,15 @@ function MonitorActions({
         type="button"
         compact
         label={`Edit health monitor ${name}`}
+        aria-haspopup="dialog"
+        data-dialog-focus-key={`octavia-edit-monitor:${monitor.id}`}
         disabled={busy || !source || !canChangeHealthMonitor(pool, monitor)}
-        onClick={() =>
-          source && onAction({ action: "edit", monitor, pool, source })
+        onClick={(event) =>
+          source &&
+          onAction(
+            { action: "edit", monitor, pool, source },
+            event.currentTarget,
+          )
         }
       />
       <Button
@@ -104,9 +118,13 @@ function MonitorActions({
         tone="danger"
         size="icon-sm"
         aria-label={`Delete health monitor ${name}`}
+        aria-haspopup="dialog"
+        data-dialog-focus-key={`octavia-delete-monitor:${monitor.id}`}
         title="Delete health monitor"
         disabled={busy || !canChangeHealthMonitor(pool, monitor, true)}
-        onClick={() => onAction({ action: "delete", monitor, pool })}
+        onClick={(event) =>
+          onAction({ action: "delete", monitor, pool }, event.currentTarget)
+        }
       >
         <Trash2 className="size-4" />
       </Button>
@@ -127,7 +145,10 @@ export function HealthMonitorTable({
   monitors: OctaviaHealthMonitor[];
   supportsChanges: boolean;
   busy: boolean;
-  onAction: (target: HealthMonitorDialogAction) => void;
+  onAction: (
+    target: HealthMonitorDialogAction,
+    trigger: HTMLButtonElement,
+  ) => void;
 }) {
   const byId = new Map(monitors.map((monitor) => [monitor.id, monitor]));
   const rows = pools.map((pool) => ({
@@ -137,119 +158,122 @@ export function HealthMonitorTable({
       ? byId.get(pool.healthmonitor_id)
       : undefined,
   }));
-  const columns: ColumnDef<MonitorRow>[] = [
-    {
-      id: "pool",
-      header: "Pool",
-      cell: ({ row }) => (
-        <ResourceNameCell
-          href={loadBalancerPoolPath(loadBalancerId, row.original.id)}
-          value={poolLabel(row.original)}
-        />
-      ),
-    },
-    {
-      id: "monitor",
-      header: "Monitor",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) => monitor?.name || monitor?.id || "-",
-    },
-    {
-      id: "check",
-      header: "Check",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) => (monitor ? <MonitorCheck monitor={monitor} /> : "-"),
-    },
-    {
-      id: "timing",
-      header: "Interval / Timeout",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) => (monitor ? `${monitor.delay}s / ${monitor.timeout}s` : "-"),
-    },
-    {
-      id: "retries",
-      header: "Success / Failure",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) =>
-        monitor
-          ? `${monitor.max_retries} / ${monitor.max_retries_down ?? "-"}`
-          : "-",
-    },
-    {
-      id: "admin_state",
-      header: "Admin state",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) => (monitor ? (monitor.admin_state_up ? "Up" : "Down") : "-"),
-    },
-    {
-      id: "operating",
-      header: "Operating",
-      cell: ({
-        row: {
-          original: { pool, monitor },
-        },
-      }) =>
-        monitor ? (
-          <Badge
-            className={statusClassName}
-            variant={octaviaStatusVariant(monitor.operating_status)}
-          >
-            {formatOctaviaStatus(monitor.operating_status)}
-          </Badge>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            {pool.healthmonitor_id ? "Unavailable" : "Not configured"}
-          </span>
+  const columns = useMemo<ColumnDef<MonitorRow>[]>(() => {
+    const columns: ColumnDef<MonitorRow>[] = [
+      {
+        id: "pool",
+        header: "Pool",
+        cell: ({ row }) => (
+          <ResourceNameCell
+            href={loadBalancerPoolPath(loadBalancerId, row.original.id)}
+            value={poolLabel(row.original)}
+          />
         ),
-    },
-    {
-      id: "provisioning",
-      header: "Provisioning",
-      cell: ({
-        row: {
-          original: { monitor },
-        },
-      }) => {
-        if (!monitor) return "-";
-        const status = monitor.provisioning_status;
-        const label = formatOctaviaStatus(status);
-        return isOctaviaProvisioning(monitor) ? (
-          <ProgressStatusBadge className={statusClassName} label={label} />
-        ) : (
-          <Badge
-            className={statusClassName}
-            variant={octaviaStatusVariant(status)}
-          >
-            {label}
-          </Badge>
-        );
       },
-    },
-  ];
-  if (supportsChanges) {
-    columns.push({
-      id: "actions",
-      header: "Actions",
-      cell: ({ row }) => (
-        <MonitorActions row={row.original} busy={busy} onAction={onAction} />
-      ),
-    });
-  }
+      {
+        id: "monitor",
+        header: "Monitor",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) => monitor?.name || monitor?.id || "-",
+      },
+      {
+        id: "check",
+        header: "Check",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) => (monitor ? <MonitorCheck monitor={monitor} /> : "-"),
+      },
+      {
+        id: "timing",
+        header: "Interval / Timeout",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) => (monitor ? `${monitor.delay}s / ${monitor.timeout}s` : "-"),
+      },
+      {
+        id: "retries",
+        header: "Success / Failure",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) =>
+          monitor
+            ? `${monitor.max_retries} / ${monitor.max_retries_down ?? "-"}`
+            : "-",
+      },
+      {
+        id: "admin_state",
+        header: "Admin state",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) => (monitor ? (monitor.admin_state_up ? "Up" : "Down") : "-"),
+      },
+      {
+        id: "operating",
+        header: "Operating",
+        cell: ({
+          row: {
+            original: { pool, monitor },
+          },
+        }) =>
+          monitor ? (
+            <Badge
+              className={statusClassName}
+              variant={octaviaStatusVariant(monitor.operating_status)}
+            >
+              {formatOctaviaStatus(monitor.operating_status)}
+            </Badge>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              {pool.healthmonitor_id ? "Unavailable" : "Not configured"}
+            </span>
+          ),
+      },
+      {
+        id: "provisioning",
+        header: "Provisioning",
+        cell: ({
+          row: {
+            original: { monitor },
+          },
+        }) => {
+          if (!monitor) return "-";
+          const status = monitor.provisioning_status;
+          const label = formatOctaviaStatus(status);
+          return isOctaviaProvisioning(monitor) ? (
+            <ProgressStatusBadge className={statusClassName} label={label} />
+          ) : (
+            <Badge
+              className={statusClassName}
+              variant={octaviaStatusVariant(status)}
+            >
+              {label}
+            </Badge>
+          );
+        },
+      },
+    ];
+    if (supportsChanges) {
+      columns.push({
+        id: "actions",
+        header: "Actions",
+        cell: ({ row }) => (
+          <MonitorActions row={row.original} busy={busy} onAction={onAction} />
+        ),
+      });
+    }
+    return columns;
+  }, [busy, loadBalancerId, onAction, supportsChanges]);
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">

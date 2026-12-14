@@ -152,6 +152,18 @@ describe("Octavia health monitor actions", () => {
     mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
   });
 
+  it("reports a failed health monitor preflight without attempting deletion", async () => {
+    mocks.getLoadBalancerPool.mockResolvedValue({ ...pool, healthmonitor_id: monitorId });
+    mocks.getOctaviaPoolHealthMonitor.mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    await expect(
+      mutateOctaviaHealthMonitorAction(scope, loadBalancerId, poolId, remove),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", requestAttempted: false, retryable: true },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("creates a monitor without supplying a project override", async () => {
     await mutateOctaviaHealthMonitorAction(
       scope,
@@ -701,6 +713,17 @@ describe("Octavia member actions", () => {
     mocks.getOctaviaPoolMember.mockResolvedValue(member);
     mocks.openstackRequest.mockResolvedValue({ subnet: { id: vipSubnetId } });
     mocks.executeOpenStackMutation.mockResolvedValue({ ok: true });
+  });
+
+  it("reports stale member subnet choices without attempting a write", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(404, "Not found"));
+    await expect(
+      mutateOctaviaPoolMemberAction(scope, loadBalancerId, poolId, { ...create, subnetId: vipSubnetId }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("creates a member on the VIP subnet by default", async () => {

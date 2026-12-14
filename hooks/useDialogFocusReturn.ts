@@ -24,7 +24,25 @@ export function useDialogFocusReturn(getFallback?: () => HTMLElement | null) {
     }
 
     const trigger = triggerRef.current;
-    if (focus(trigger?.disabled ? null : trigger) || focus(getFallback?.())) {
+    if (focus(trigger?.disabled ? null : trigger)) {
+      event.preventDefault();
+      return;
+    }
+
+    // A table refresh can replace the trigger without removing its resource.
+    const key = trigger?.dataset.dialogFocusKey;
+    if (trigger && key) {
+      const buttons = trigger.ownerDocument.querySelectorAll<HTMLButtonElement>(
+        "button[data-dialog-focus-key]:not(:disabled)",
+      );
+      for (const button of buttons) {
+        if (button.dataset.dialogFocusKey === key && focus(button)) {
+          event.preventDefault();
+          return;
+        }
+      }
+    }
+    if (focus(getFallback?.())) {
       event.preventDefault();
     }
   }
