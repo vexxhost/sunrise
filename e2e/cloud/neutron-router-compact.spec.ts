@@ -186,6 +186,87 @@ test("compact Subnet interfaces keeps its port links and disconnect actions", as
   }
 });
 
+test("compact Static routes keeps addresses and permitted actions reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const routers = page.getByRole("table", { name: "routers", exact: true });
+  const link = routers.getByRole("link").first();
+  const emptyList = routers.getByText("No routers found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a router");
+  await link.click();
+
+  const section = page.getByRole("region", { name: "Static routes" });
+  const table = section.getByRole("table", { name: "static routes" });
+  const empty = section.getByText(
+    "No static routes are configured on this router.",
+  );
+  await expect(table.or(empty)).toBeVisible();
+  const add = section.getByRole("button", { name: "Add route", exact: true });
+  if (await add.isVisible()) {
+    await add.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Add static route",
+      exact: true,
+    });
+    await expect(
+      dialog.getByRole("button", { name: "Add route", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(add).toBeFocused();
+  }
+  if (await empty.isVisible()) return;
+
+  const row = table
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("button", { name: /^Details for / }),
+    })
+    .first();
+  const toggle = row.getByRole("button", { name: /^Details for / });
+  const destination = row.getByRole("cell").nth(0);
+  const nextHop = row.getByRole("cell").nth(1);
+  await expect(destination).toHaveText(/\S/);
+  await expect(nextHop).toHaveText(/\S/);
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  const edit = details.getByRole("button", { name: /^Edit route / });
+  await expect(
+    edit.or(details.getByText("Read-only", { exact: true })),
+  ).toBeVisible();
+  if (await edit.isVisible()) {
+    const destinationValue = await destination.innerText();
+    const nextHopValue = await nextHop.innerText();
+    await edit.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Edit static route",
+      exact: true,
+    });
+    await expect(dialog.getByLabel("Destination")).toHaveValue(
+      destinationValue,
+    );
+    await expect(dialog.getByLabel("Next hop")).toHaveValue(nextHopValue);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(edit).toBeFocused();
+    const remove = details.getByRole("button", { name: /^Remove route / });
+    await remove.press("Enter");
+    const confirm = page.getByRole("dialog", {
+      name: "Remove static route?",
+      exact: true,
+    });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(remove).toBeFocused();
+  }
+  for (const width of [320, 390, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+});
+
 test("compact Routers retains Neutron tag filtering", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const table = page.getByRole("table", { name: "routers", exact: true });
