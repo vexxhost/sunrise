@@ -40,6 +40,15 @@ export const SHARE_NETWORK_LIST_ID = "share-network-list";
 export const SECURITY_SERVICE_LIST_ID = "security-service-list";
 export const USER_MESSAGE_LIST_ID = "user-message-list";
 export const IMAGE_LIST_ID = "image-list";
+export const KEY_MANAGER_LIST_IDS = {
+  secret: "secret-list",
+  "secret-container": "secret-container-list",
+  "secret-order": "secret-order-list",
+} as const;
+
+export function keyManagerListHref(kind: keyof typeof KEY_MANAGER_LIST_IDS) {
+  return `${detailPaths[kind]}#${KEY_MANAGER_LIST_IDS[kind]}`;
+}
 
 export function imageListHref() {
   return `${detailPaths.image}#${IMAGE_LIST_ID}`;

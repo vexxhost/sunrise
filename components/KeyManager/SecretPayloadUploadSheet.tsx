@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/wizard-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { BARBICAN_PAYLOAD_LIMIT_BYTES } from "@/lib/openstack/barbican-input";
 
 const formattedPayloadLimit = new Intl.NumberFormat("en").format(
@@ -30,17 +31,21 @@ type PayloadResponse = {
 };
 
 export function SecretPayloadUploadSheet({
+  getFocusFallback,
   onUploaded,
   projectId,
   regionId,
   secretId,
 }: {
+  getFocusFallback: () => HTMLElement | null;
   onUploaded: () => Promise<void>;
   projectId: string;
   regionId: string;
   secretId: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const { triggerRef, onCloseAutoFocus } =
+    useDialogFocusReturn(getFocusFallback);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"text" | "file">("text");
   const [text, setText] = useState("");
@@ -52,8 +57,17 @@ export function SecretPayloadUploadSheet({
   const size = mode === "file" ? (file?.size ?? 0) : new Blob([text]).size;
   const invalid = !body || size === 0 || size > BARBICAN_PAYLOAD_LIMIT_BYTES;
 
+  const close = () => {
+    setOpen(false);
+    setMode("text");
+    setText("");
+    setFile(null);
+    setError(null);
+    if (inputRef.current) inputRef.current.value = "";
+  };
+
   const upload = async () => {
-    if (invalid || !body) return;
+    if (pending || invalid || !body) return;
     setPending(true);
     setError(null);
     try {
@@ -77,10 +91,9 @@ export function SecretPayloadUploadSheet({
         setError(result.error ?? "The payload could not be added.");
         return;
       }
-      setOpen(false);
-      setText("");
-      setFile(null);
-      if (inputRef.current) inputRef.current.value = "";
+      // The upload action will disappear once the saved payload is read back.
+      triggerRef.current = null;
+      close();
       await onUploaded();
     } catch {
       setError("Key Manager could not be reached. Try again shortly.");
@@ -93,17 +106,22 @@ export function SecretPayloadUploadSheet({
     <WizardDialog
       open={open}
       onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setError(null);
+        if (pending) return;
+        if (next) setOpen(true);
+        else close();
       }}
     >
       <WizardDialogTrigger asChild>
-        <Button variant="outline">
+        <Button ref={triggerRef} variant="outline" disabled={pending}>
           <Upload className="size-4" />
           Add payload
         </Button>
       </WizardDialogTrigger>
-      <WizardDialogContent className="sm:max-w-xl">
+      <WizardDialogContent
+        className="sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <WizardDialogHeader>
           <WizardDialogTitle>Add secret payload</WizardDialogTitle>
           <WizardDialogDescription>
@@ -117,8 +135,12 @@ export function SecretPayloadUploadSheet({
             onValueChange={(value) => setMode(value as "text" | "file")}
           >
             <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="text">Text</TabsTrigger>
-              <TabsTrigger value="file">File</TabsTrigger>
+              <TabsTrigger value="text" disabled={pending}>
+                Text
+              </TabsTrigger>
+              <TabsTrigger value="file" disabled={pending}>
+                File
+              </TabsTrigger>
             </TabsList>
             <TabsContent value="text" className="mt-5 space-y-2">
               <Label htmlFor="secret-payload-text">Payload</Label>
@@ -126,6 +148,7 @@ export function SecretPayloadUploadSheet({
                 id="secret-payload-text"
                 className="min-h-48 font-mono"
                 value={text}
+                disabled={pending}
                 onChange={(event) => setText(event.target.value)}
                 autoComplete="new-password"
               />
@@ -136,6 +159,7 @@ export function SecretPayloadUploadSheet({
                 ref={inputRef}
                 id="secret-payload-file"
                 type="file"
+                disabled={pending}
                 onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               />
               {file ? (
@@ -163,7 +187,19 @@ export function SecretPayloadUploadSheet({
           ) : null}
         </div>
         <WizardDialogFooter>
-          <Button disabled={pending || invalid} onClick={upload} loading={pending}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={close}
+            disabled={pending}
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={pending || invalid}
+            onClick={upload}
+            loading={pending}
+          >
             <Upload className="size-4" />
             {pending ? "Adding payload" : "Add payload"}
           </Button>

@@ -48,12 +48,14 @@ const typedSlots: Record<Exclude<ContainerType, "generic">, string[]> = {
 };
 
 export function ContainerCreateSheet({
+  onCloseAutoFocus,
   onCreated,
   onOpenChange,
   open,
   scope,
   secrets,
 }: {
+  onCloseAutoFocus: (event: Event) => void;
   onCreated: (message: string) => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -122,7 +124,6 @@ export function ContainerCreateSheet({
     setError(null);
   };
   const changeOpen = (nextOpen: boolean) => {
-    if (pending) return;
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
   };
@@ -152,9 +153,9 @@ export function ContainerCreateSheet({
     setPending(true);
     setError(null);
     const result = await createContainerAction(scope, validation.data);
-    setPending(false);
     if (!result.ok) {
       setError(result.error.message);
+      setPending(false);
       return;
     }
     await onCreated(result.message);
@@ -167,11 +168,19 @@ export function ContainerCreateSheet({
       ],
     });
     changeOpen(false);
+    setPending(false);
   };
 
   return (
-    <WizardDialog open={open} onOpenChange={changeOpen}>
-      <WizardDialogContent className="sm:max-w-3xl">
+    <WizardDialog
+      open={open}
+      onOpenChange={(next) => !pending && changeOpen(next)}
+    >
+      <WizardDialogContent
+        className="sm:max-w-3xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <WizardDialogHeader>
           <WizardDialogTitle>Create secret container</WizardDialogTitle>
           <WizardDialogDescription>
