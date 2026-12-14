@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  portSecurityAttachmentDraft,
   portSecurityGroupIdsPatch,
   togglePortSecurityGroupId,
   unresolvedPortSecurityGroupIds,
-} from "./neutron-port-security-group-draft";
+} from "./neutron-port-security-draft";
 
 const attached = "d647233a-6ad4-4314-9d06-cb6e83186982";
 const unresolved = "836A3687-DF17-45A3-8233-DD6F15087A74";
@@ -37,7 +38,6 @@ describe("port security group drafts", () => {
       portSecurityGroupIdsPatch(
         [attached, unresolved],
         [unresolved.toLowerCase(), attached.toUpperCase()],
-        false,
       ),
     ).toBeUndefined();
   });
@@ -52,17 +52,37 @@ describe("port security group drafts", () => {
       portSecurityGroupIdsPatch(
         selection,
         togglePortSecurityGroupId(next, attached.toUpperCase(), false),
-        false,
       ),
     ).toEqual([unresolved, added]);
   });
 
-  it("clears existing attachments only for a deliberate disable", () => {
-    const selection = [attached, unresolved];
-    expect(portSecurityGroupIdsPatch(selection, selection, true)).toEqual([]);
-    expect(portSecurityGroupIdsPatch([], [added], true)).toBeUndefined();
+  it("omits a group patch when security stays off, even if a draft was entered", () => {
+    const selection = portSecurityAttachmentDraft([added], {
+      wasEnabled: false,
+      enabled: false,
+    });
+    expect(portSecurityGroupIdsPatch([], selection)).toBeUndefined();
+    expect(portSecurityGroupIdsPatch([unresolved], selection)).toBeUndefined();
+  });
+});
+
+describe("port security attachment submission", () => {
+  const pairs = [{ ipAddress: "192.0.2.9", macAddress: "" }];
+
+  it("ignores an address pair draft if security starts and ends off", () => {
     expect(
-      portSecurityGroupIdsPatch(selection, selection, false),
+      portSecurityAttachmentDraft(pairs, { wasEnabled: false, enabled: false }),
     ).toBeUndefined();
+    expect(
+      portSecurityAttachmentDraft(pairs, { wasEnabled: false, enabled: true }),
+    ).toBe(pairs);
+  });
+
+  it("clears existing attachments when disabling security", () => {
+    const security = { wasEnabled: true, enabled: false };
+    const groupDraft = portSecurityAttachmentDraft([attached, added], security);
+    expect(portSecurityGroupIdsPatch([attached], groupDraft)).toEqual([]);
+    expect(portSecurityGroupIdsPatch([], groupDraft)).toBeUndefined();
+    expect(portSecurityAttachmentDraft(pairs, security)).toEqual([]);
   });
 });

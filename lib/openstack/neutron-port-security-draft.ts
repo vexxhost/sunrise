@@ -1,3 +1,11 @@
+export function portSecurityAttachmentDraft<T>(
+  draft: T[],
+  { wasEnabled, enabled }: { wasEnabled: boolean; enabled: boolean },
+): T[] | undefined {
+  if (enabled) return draft;
+  return wasEnabled ? [] : undefined;
+}
+
 export function portSecurityGroupKey(id: string) {
   return id.toLowerCase();
 }
@@ -30,13 +38,12 @@ export function togglePortSecurityGroupId(
 
 export function portSecurityGroupIdsPatch(
   original: readonly string[],
-  selection: string[],
-  clear: boolean,
+  selection: string[] | undefined,
 ) {
-  const next = clear ? [] : selection;
+  if (selection === undefined) return undefined;
   const before = new Set(original.map(portSecurityGroupKey));
-  const after = new Set(next.map(portSecurityGroupKey));
+  const after = new Set(selection.map(portSecurityGroupKey));
   return before.size === after.size && [...after].every((id) => before.has(id))
     ? undefined
-    : next;
+    : selection;
 }

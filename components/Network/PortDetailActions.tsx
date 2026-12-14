@@ -55,9 +55,10 @@ import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-policy-res
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
 import {
+  portSecurityAttachmentDraft,
   portSecurityGroupIdsPatch,
   togglePortSecurityGroupId,
-} from "@/lib/openstack/neutron-port-security-group-draft";
+} from "@/lib/openstack/neutron-port-security-draft";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
 import {
   diffExtraDhcpOptions,
@@ -195,38 +196,46 @@ export function PortDetailActions({
     allowedAddressPairsSupport.status !== "unsupported";
   const portSecurityChanged =
     portSecurityAvailable && portSecurityEnabled !== port.port_security_enabled;
-  const clearingPortSecurity = portSecurityChanged && !portSecurityEnabled;
+  const attachmentSecurity = {
+    wasEnabled: !portSecurityAvailable || port.port_security_enabled,
+    enabled: !portSecurityAvailable || portSecurityEnabled,
+  };
+  const clearingPortSecurity =
+    attachmentSecurity.wasEnabled && !attachmentSecurity.enabled;
   const securityGroupsPatch = securityGroupsAvailable
     ? portSecurityGroupIdsPatch(
         port.security_groups ?? [],
-        securityGroupIds,
-        clearingPortSecurity,
+        portSecurityAttachmentDraft(securityGroupIds, attachmentSecurity),
       )
     : undefined;
   const groupChangesBlocked =
     securityGroupsPatch !== undefined &&
     !clearingPortSecurity &&
     (groupsError || groupsLoading);
-  const effectiveAllowedAddressPairs = clearingPortSecurity
-    ? []
-    : allowedAddressPairs;
+  const effectiveAllowedAddressPairs = portSecurityAttachmentDraft(
+    allowedAddressPairs,
+    attachmentSecurity,
+  );
   const originalAllowedAddressPairs = (port.allowed_address_pairs ?? []).map(
     (pair) => ({
       ipAddress: pair.ip_address,
       macAddress: pair.mac_address ?? "",
     }),
   );
-  const allowedAddressPairsChanged =
+  const allowedAddressPairsPatch =
+    allowedAddressPairsAvailable &&
+    effectiveAllowedAddressPairs !== undefined &&
     JSON.stringify(effectiveAllowedAddressPairs) !==
-    JSON.stringify(originalAllowedAddressPairs);
+      JSON.stringify(originalAllowedAddressPairs)
+      ? effectiveAllowedAddressPairs
+      : undefined;
   const clearsPortSecurityAttachments =
     clearingPortSecurity &&
-    (securityGroupsPatch !== undefined ||
-      (allowedAddressPairsAvailable && allowedAddressPairsChanged));
+    (securityGroupsPatch !== undefined || allowedAddressPairsPatch !== undefined);
   const hasRejectedMulticastPair =
     rejectMulticastAddressPairs &&
-    allowedAddressPairsChanged &&
-    hasRejectedMulticastAllowedAddressPair(effectiveAllowedAddressPairs);
+    allowedAddressPairsPatch !== undefined &&
+    hasRejectedMulticastAllowedAddressPair(allowedAddressPairsPatch);
   const extraDhcpOptionsAvailable =
     extraDhcpOptionsSupport.status !== "unsupported";
   const qosAvailable = qosSupport.status !== "unsupported";
@@ -358,10 +367,7 @@ export function PortDetailActions({
           ? portSecurityEnabled
           : undefined,
         securityGroupIds: securityGroupsPatch,
-        allowedAddressPairs:
-          allowedAddressPairsAvailable && allowedAddressPairsChanged
-            ? effectiveAllowedAddressPairs
-            : undefined,
+        allowedAddressPairs: allowedAddressPairsPatch,
         extraDhcpOptions: extraDhcpOptionsPatch,
         qosPolicyId: qosAvailable
           ? changedQosPolicyIdFromSelection(
@@ -798,8 +804,7 @@ export function PortDetailActions({
                   </span>
                 </label>
               ) : null}
-              {securityGroupsAvailable &&
-              (!portSecurityAvailable || portSecurityEnabled) ? (
+              {securityGroupsAvailable && attachmentSecurity.enabled ? (
                 <PortSecurityGroupPicker
                   groups={groups}
                   selection={securityGroupIds}
@@ -820,11 +825,9 @@ export function PortDetailActions({
                   disabled={pending}
                   idPrefix="edit-port"
                   onValueChange={setAllowedAddressPairs}
-                  portSecurityEnabled={
-                    !portSecurityAvailable || portSecurityEnabled
-                  }
+                  portSecurityEnabled={attachmentSecurity.enabled}
                   rejectMulticast={rejectMulticastAddressPairs}
-                  value={effectiveAllowedAddressPairs}
+                  value={effectiveAllowedAddressPairs ?? []}
                 />
               ) : null}
               {extraDhcpOptionsAvailable ? (

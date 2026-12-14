@@ -9,7 +9,7 @@ import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-policy-res
 import {
   portSecurityGroupKey,
   unresolvedPortSecurityGroupIds,
-} from "@/lib/openstack/neutron-port-security-group-draft";
+} from "@/lib/openstack/neutron-port-security-draft";
 import { NetworkPickerLabel } from "./NetworkPickerLabel";
 
 export function PortSecurityGroupPicker({
