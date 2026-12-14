@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { createAddressScope, deleteAddressScope, renameAddressScope } from "@/lib/openstack/neutron-address-scope-actions";
 import { addressScopeRenameSchema, type AddressScopeChoice } from "@/lib/openstack/neutron-address-scope-model";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
@@ -21,6 +22,7 @@ export function AddressScopeActions({ scope, resource }: { scope: NetworkSharing
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn();
   const [dialog, setDialog] = useState<"save" | "delete" | null>(null);
   const [name, setName] = useState("");
   const [ipVersion, setIpVersion] = useState<4 | 6>(4);
@@ -55,6 +57,7 @@ export function AddressScopeActions({ scope, resource }: { scope: NetworkSharing
           setError(result.error.message);
           return;
         }
+        if (deleting) skipFocusReturn();
         setDialog(null);
         const id = resource?.id ?? result.data?.id;
         if (id) void invalidateNeutronGrantQueries(queryClient, scope.regionId, "address_scope", id, "shared");
@@ -78,7 +81,7 @@ export function AddressScopeActions({ scope, resource }: { scope: NetworkSharing
               {resource ? <Pencil /> : <Plus />}{resource ? "Rename" : command}
             </Button>
           </DialogTrigger>
-          {resource ? <Button type="button" variant="outline" tone="danger" onClick={() => show("delete")}><Trash2 /> Delete</Button> : null}
+          {resource ? <Button ref={triggerRef} type="button" variant="outline" tone="danger" onClick={() => show("delete")}><Trash2 /> Delete</Button> : null}
         </div>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
@@ -109,6 +112,7 @@ export function AddressScopeActions({ scope, resource }: { scope: NetworkSharing
       </Dialog>
       {resource ? <MutationConfirmationDialog
         open={dialog === "delete"} onOpenChange={(open) => show(open ? "delete" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
         title="Delete address scope?" description="Neutron rejects deletion while any subnet pool is associated with this scope."
         confirmLabel="Delete address scope" confirmDisabled={confirmation !== requiredConfirmation}
         pending={pending} pendingLabel="Deleting" error={error} variant="destructive" onConfirm={submit}

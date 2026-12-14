@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { deleteSubnetPool, getSubnetPoolDeleteCheck } from "@/lib/openstack/neutron-subnet-pool-actions";
 import { subnetPoolDeletionBlockers, type SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
@@ -20,6 +21,7 @@ export function SubnetPoolDeleteAction({ scope, pool }: { scope: NetworkSharingS
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn();
   const [open, setOpen] = useState(false);
   const [original, setOriginal] = useState(pool);
   const [confirmation, setConfirmation] = useState("");
@@ -58,6 +60,7 @@ export function SubnetPoolDeleteAction({ scope, pool }: { scope: NetworkSharingS
           void query.refetch();
           return;
         }
+        skipFocusReturn();
         setOpen(false);
         void invalidateNeutronGrantQueries(queryClient, scope.regionId, "subnetpool", original.id, "shared");
         router.replace("/networking/subnet-pools");
@@ -71,8 +74,9 @@ export function SubnetPoolDeleteAction({ scope, pool }: { scope: NetworkSharingS
 
   return (
     <>
-      <Button type="button" variant="outline" tone="danger" onClick={() => show(true)}><Trash2 /> Delete</Button>
+      <Button ref={triggerRef} type="button" variant="outline" tone="danger" onClick={() => show(true)}><Trash2 /> Delete</Button>
       <MutationConfirmationDialog open={open} onOpenChange={show} title="Delete subnet pool?"
+        onCloseAutoFocus={onCloseAutoFocus}
         description="This permanently deletes the pool. Its address scope, if any, is kept."
         confirmLabel="Delete subnet pool" confirmDisabled={!ready || confirmation !== expected}
         error={error} pending={pending} pendingLabel="Deleting" variant="destructive" onConfirm={submit}
