@@ -14,3 +14,6 @@ export const unconfirmedNovaRebuildMessage =
 
 export const unconfirmedNovaInterfaceAttachmentMessage =
   "Nova did not confirm the attachment request. Check the instance interfaces before submitting it again.";
+
+export const unconfirmedNovaIdentityMessage =
+  "Nova did not confirm the save. Reload the current instance details before editing again.";

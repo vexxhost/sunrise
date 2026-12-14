@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
@@ -27,19 +27,33 @@ import {
   novaHostname,
   novaHostnameNeedsFqdnVersion,
 } from "@/lib/openstack/nova-hostname";
+import {
+  couldBeUnconfirmedNovaWrite,
+  unconfirmedNovaIdentityMessage,
+} from "@/lib/openstack/nova-mutation-outcome";
 import type { Server } from "@/types/openstack";
 
 export function InstanceIdentityDialog({
   server,
   regionId,
   projectId,
+  reloadReason,
   onClose,
+  onCloseAutoFocus,
+  onReloadRequired,
+  onReload,
   onSaved,
 }: {
   server: Server;
   regionId: string;
   projectId: string;
+  reloadReason?: string;
   onClose: () => void;
+  onCloseAutoFocus: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
+  onReloadRequired: (reason: string) => void;
+  onReload: () => Promise<void>;
   onSaved: (identity: InstanceIdentity) => void;
 }) {
   const fieldId = useId();
@@ -54,9 +68,12 @@ export function InstanceIdentityDialog({
     value: string;
   }>();
   const [error, setError] = useState<string>();
-  const [conflict, setConflict] = useState(false);
   const [pending, startTransition] = useTransition();
   const inFlight = useRef(false);
+  const reloadRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (reloadReason && !pending) reloadRef.current?.focus();
+  }, [reloadReason, pending]);
   const configurationQuery = useQuery(
     instanceConfigurationQueryOptions({ regionId, projectId }, server.id),
   );
@@ -115,18 +132,18 @@ export function InstanceIdentityDialog({
       : {}),
   };
   const canSave =
-    !conflict &&
+    !reloadReason &&
     parsedName.success &&
     parsedDescription.success &&
     !hostnameError &&
     Object.keys(changes).length > 0;
 
   const close = () => {
-    if (!inFlight.current) onClose();
+    if (!pending && !inFlight.current) onClose();
   };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSave || inFlight.current) return;
+    if (!canSave || pending || inFlight.current) return;
     inFlight.current = true;
     setError(undefined);
     startTransition(async () => {
@@ -144,14 +161,32 @@ export function InstanceIdentityDialog({
             changes,
           },
         );
-        if (!result.ok) {
-          setConflict(result.error.code === "conflict");
+        if (result.ok) {
+          onSaved(result.data);
+        } else if (
+          result.error.code === "conflict" ||
+          couldBeUnconfirmedNovaWrite(result.error)
+        ) {
+          onReloadRequired(result.error.message);
+        } else {
           setError(result.error.message);
-          return;
         }
-        onSaved(result.data);
       } catch {
-        setError("Instance details could not be saved. Try again.");
+        onReloadRequired(unconfirmedNovaIdentityMessage);
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  };
+  const reload = () => {
+    if (!reloadReason || pending || inFlight.current) return;
+    inFlight.current = true;
+    setError(undefined);
+    startTransition(async () => {
+      try {
+        await onReload();
+      } catch {
+        setError("Could not reload the instance details. Try again.");
       } finally {
         inFlight.current = false;
       }
@@ -160,7 +195,11 @@ export function InstanceIdentityDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="space-y-4" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Edit instance details</DialogTitle>
@@ -178,6 +217,7 @@ export function InstanceIdentityDialog({
               required
               maxLength={NOVA_INSTANCE_IDENTITY_LIMIT}
               disabled={pending}
+              readOnly={Boolean(reloadReason)}
               aria-invalid={name !== expected.name && !parsedName.success}
               aria-describedby={
                 name !== expected.name && !parsedName.success
@@ -202,6 +242,7 @@ export function InstanceIdentityDialog({
               onChange={(event) => setDescription(event.target.value)}
               maxLength={NOVA_INSTANCE_IDENTITY_LIMIT}
               disabled={pending}
+              readOnly={Boolean(reloadReason)}
               aria-invalid={!parsedDescription.success}
               aria-describedby={
                 !parsedDescription.success
@@ -234,6 +275,7 @@ export function InstanceIdentityDialog({
                 }));
               }}
               disabled={pending || !currentHostname}
+              readOnly={Boolean(reloadReason)}
               aria-invalid={Boolean(hostnameError)}
               aria-describedby={`${fieldId}-hostname-hint`}
             />
@@ -248,13 +290,14 @@ export function InstanceIdentityDialog({
               >
                 {hostnameError ?? hostnameHint}
               </p>
-              {hostnameLoadFailed ? (
+              {hostnameLoadFailed && !reloadReason ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
                   aria-label="Retry hostname lookup"
                   title="Retry hostname lookup"
+                  disabled={pending}
                   loading={configurationQuery.isFetching}
                   onClick={() => void configurationQuery.refetch()}
                 >
@@ -263,6 +306,9 @@ export function InstanceIdentityDialog({
               ) : null}
             </div>
           </div>
+          {reloadReason ? (
+            <MutationAlert variant="warning">{reloadReason}</MutationAlert>
+          ) : null}
           {error ? <MutationAlert>{error}</MutationAlert> : null}
           <DialogFooter>
             <Button
@@ -273,9 +319,21 @@ export function InstanceIdentityDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={!canSave} loading={pending}>
-              Save changes
-            </Button>
+            {reloadReason ? (
+              <Button
+                ref={reloadRef}
+                type="button"
+                onClick={reload}
+                loading={pending}
+              >
+                <RefreshCw />
+                Reload and close
+              </Button>
+            ) : (
+              <Button type="submit" disabled={!canSave} loading={pending}>
+                Save changes
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

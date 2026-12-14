@@ -5,7 +5,9 @@ const mocks = vi.hoisted(() => ({
   openstackRequest: vi.fn(),
   executeOpenStackMutation: vi.fn(),
   discoverComputeCapabilities: vi.fn(),
+  revalidatePath: vi.fn(),
 }));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guardMutationContext,
 }));
@@ -22,6 +24,7 @@ vi.mock("./capabilities-server", () => ({
 }));
 
 import { updateInstanceIdentityAction } from "./nova-instance-identity-actions";
+import { OpenStackRequestError } from "./request";
 
 const serverId = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const scope = { projectId: "project-a", regionId: "RegionOne" };
@@ -44,6 +47,10 @@ describe("updateInstanceIdentityAction", () => {
     });
     mocks.openstackRequest.mockResolvedValue(instance());
     mocks.discoverComputeCapabilities.mockResolvedValue(capabilities);
+    mocks.executeOpenStackMutation.mockResolvedValue({
+      ok: true,
+      data: expected,
+    });
   });
 
   it("writes only the changed field, leaving an independently changed description intact", async () => {
@@ -105,6 +112,131 @@ describe("updateInstanceIdentityAction", () => {
       }),
     ).resolves.toMatchObject({ ok: false, error: { code: "conflict" } });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed preflight read retryable and does not issue the write", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(
+      new OpenStackRequestError(503, "Unavailable"),
+    );
+    await expect(
+      updateInstanceIdentityAction(scope, serverId, {
+        expected,
+        changes: { name: "Updated" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "service-error",
+        requestAttempted: false,
+        retryable: true,
+      },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("preserves service discovery failures known to precede a write", async () => {
+    const failure = {
+      ok: false,
+      error: {
+        code: "service-error",
+        requestAttempted: false,
+        retryable: true,
+      },
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+    await expect(
+      updateInstanceIdentityAction(scope, serverId, {
+        expected,
+        changes: { name: "Updated" },
+      }),
+    ).resolves.toEqual(failure);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not interpret an explicit rejection as an uncertain save", async () => {
+    const failure = {
+      ok: false,
+      error: { code: "validation-failed", status: 400 },
+    };
+    mocks.executeOpenStackMutation.mockResolvedValueOnce(failure);
+    await expect(
+      updateInstanceIdentityAction(scope, serverId, {
+        expected,
+        changes: { name: "Updated" },
+      }),
+    ).resolves.toEqual(failure);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms the saved hostname and cleared description after an ambiguous response", async () => {
+    const original = "original-host";
+    const hostname = "changed.example.test";
+    mocks.openstackRequest
+      .mockResolvedValueOnce(instance({ [hostnameKey]: original }))
+      .mockResolvedValueOnce(
+        instance({
+          name: "Concurrent rename",
+          description: null,
+          [hostnameKey]: hostname,
+        }),
+      );
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "service-error", status: 502, retryable: true },
+    });
+    await expect(
+      updateInstanceIdentityAction(scope, serverId, {
+        expected: { ...expected, hostname: original },
+        changes: { hostname, description: "" },
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { name: "Concurrent rename", description: null, hostname },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+    expect(mocks.openstackRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        apiVersion: "compute 2.94",
+        path: `/servers/${serverId}`,
+      }),
+    );
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(
+      `/compute/instances/${serverId}/overview`,
+    );
+  });
+
+  it.each([
+    ["unchanged", instance()],
+    ["partially changed", instance({ name: "Updated" })],
+    [
+      "another project",
+      instance({ tenant_id: "project-b", name: "Updated", description: null }),
+    ],
+    ["malformed", null],
+  ])("blocks a blind retry when readback is %s", async (_, readback) => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce(instance())
+      .mockResolvedValueOnce(readback);
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "invalid-response", retryable: true },
+    });
+    await expect(
+      updateInstanceIdentityAction(scope, serverId, {
+        expected,
+        changes: { name: "Updated", description: "" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "invalid-response",
+        retryable: false,
+        message: expect.stringContaining("Nova did not confirm the save"),
+      },
+    });
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each([
