@@ -7,7 +7,7 @@ import { Pencil } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { SubnetPoolQuotaField } from "@/components/Network/SubnetPoolQuotaField";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
@@ -88,8 +88,10 @@ export function SubnetPoolEditAction({ scope, pool, canAddPrefixes }: { scope: N
 
   return (
     <>
-      <Button type="button" variant="outline" onClick={() => show(true)}><Pencil /> Edit</Button>
       <Dialog open={open} onOpenChange={show}>
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline"><Pencil /> Edit</Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>Edit subnet pool</DialogTitle>
