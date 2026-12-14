@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { removeSubnetPoolPrefix } from "@/lib/openstack/neutron-subnet-pool-actions";
 import { subnetPoolPrefixRemovalError, type SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
@@ -18,6 +19,7 @@ export function SubnetPoolRemovePrefixAction({ scope, pool }: { scope: NetworkSh
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [open, setOpen] = useState(false);
   const [original, setOriginal] = useState(pool);
   const [prefix, setPrefix] = useState("");
@@ -66,9 +68,10 @@ export function SubnetPoolRemovePrefixAction({ scope, pool }: { scope: NetworkSh
 
   return (
     <>
-      <Button type="button" size="sm" variant="outline" tone="danger" onClick={() => show(true)}><Minus /> Remove prefix</Button>
+      <Button ref={triggerRef} type="button" size="sm" variant="outline" tone="danger" onClick={() => show(true)}><Minus /> Remove prefix</Button>
       <MutationConfirmationDialog
         open={open} onOpenChange={show} title="Remove subnet pool prefix"
+        onCloseAutoFocus={onCloseAutoFocus}
         description="Remove an unallocated CIDR from this pool. Removing part of a prefix can split it into smaller ranges."
         confirmLabel="Remove prefix" variant="destructive" confirmDisabled={!value || Boolean(prefixError || notice)}
         pending={pending} pendingLabel="Removing" error={error} onConfirm={submit}

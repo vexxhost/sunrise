@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { NetworkSharingScope } from "@/lib/openstack/neutron-network-sharing";
 import { changeSubnetPoolDefault, getSubnetPoolDefaultCheck } from "@/lib/openstack/neutron-subnet-pool-default-actions";
 import type { SubnetPoolChoice } from "@/lib/openstack/neutron-subnet-pool-model";
@@ -20,6 +21,7 @@ export function SubnetPoolDefaultAction({ scope, pool }: { scope: NetworkSharing
   const field = useId();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn();
   const [open, setOpen] = useState(false);
   const [original, setOriginal] = useState(pool);
   const [confirmation, setConfirmation] = useState("");
@@ -74,10 +76,11 @@ export function SubnetPoolDefaultAction({ scope, pool }: { scope: NetworkSharing
 
   return (
     <>
-      <Button type="button" size="sm" variant="outline" onClick={() => show(true)}>
+      <Button ref={triggerRef} type="button" size="sm" variant="outline" onClick={() => show(true)}>
         {pool.is_default ? <><StarOff /> Clear default</> : <><Star /> Set as default</>}
       </Button>
       <MutationConfirmationDialog open={open} onOpenChange={show}
+        onCloseAutoFocus={onCloseAutoFocus}
         title={original.is_default ? `Clear ${family} default pool?` : `Set ${family} default pool?`}
         description={original.is_default
           ? `This pool will no longer be selected for new ${family} allocations that request the region's default. Existing subnets and project access are unchanged.`
