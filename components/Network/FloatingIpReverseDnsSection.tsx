@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { DesignateStatus } from "@/components/Dns/DesignateStatus";
@@ -15,7 +15,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,6 +23,7 @@ import {
   floatingIpReverseDnsQueryOptions,
   type FloatingIpReverseDnsTarget,
 } from "@/hooks/queries/useFloatingIpReverseDns";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { DesignateScope } from "@/lib/openstack/designate-server";
 import {
   MAX_ZONE_NAME,
@@ -48,6 +48,13 @@ export function FloatingIpReverseDnsSection({
 }: FloatingIpReverseDnsTarget & { scope: DesignateScope }) {
   const queryClient = useQueryClient();
   const formId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const primaryAction = useRef<HTMLButtonElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    primaryAction.current && !primaryAction.current.disabled
+      ? primaryAction.current
+      : heading.current,
+  );
   const [dialog, setDialog] = useState<{
     operation: PtrChange["operation"];
     previous: FloatingIpPtrSnapshot;
@@ -83,8 +90,12 @@ export function FloatingIpReverseDnsSection({
     ttlValue === null ||
     (Number.isInteger(ttlValue) && ttlValue >= 0 && ttlValue <= MAX_ZONE_TTL);
 
-  function openDialog(operation: PtrChange["operation"]) {
+  function openDialog(
+    operation: PtrChange["operation"],
+    trigger: HTMLButtonElement,
+  ) {
     if (!state || !record || pending || query.isFetching) return;
+    triggerRef.current = trigger;
     setDialog({
       operation,
       previous: {
@@ -120,10 +131,11 @@ export function FloatingIpReverseDnsSection({
           setError(result.error.message);
           return;
         }
-        setDialog(undefined);
         await queryClient.invalidateQueries({
           queryKey: floatingIpReverseDnsKey(scope, target),
         });
+        if (change.operation === "clear") triggerRef.current = null;
+        startTransition(() => setDialog(undefined));
       } catch {
         setError(
           "Could not confirm the PTR change. Close this dialog and refresh before retrying.",
@@ -135,29 +147,32 @@ export function FloatingIpReverseDnsSection({
   return (
     <section className="space-y-3" aria-label="Reverse DNS">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Reverse DNS (PTR)</h3>
+        <h3 ref={heading} tabIndex={-1} className="text-sm font-semibold">
+          Reverse DNS (PTR)
+        </h3>
         <div className="flex flex-wrap gap-2">
+          {state && (
+            <Button
+              ref={primaryAction}
+              variant="outline"
+              size="sm"
+              aria-haspopup="dialog"
+              disabled={pending || query.isFetching}
+              onClick={(event) => openDialog("set", event.currentTarget)}
+            >
+              {state === "configured" ? <Pencil /> : <Plus />}
+              {state === "configured" ? "Edit PTR" : "Set PTR"}
+            </Button>
+          )}
           <Dialog
             open={dialog?.operation === "set"}
             onOpenChange={(open) => {
-              if (open) openDialog("set");
-              else if (!pending) setDialog(undefined);
+              if (!open && !pending) setDialog(undefined);
             }}
           >
-            {state && (
-              <DialogTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={pending || query.isFetching}
-                >
-                  {state === "configured" ? <Pencil /> : <Plus />}
-                  {state === "configured" ? "Edit PTR" : "Set PTR"}
-                </Button>
-              </DialogTrigger>
-            )}
             <DialogContent
               className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg"
+              onCloseAutoFocus={onCloseAutoFocus}
               showCloseButton={!pending}
             >
               <form
@@ -245,8 +260,9 @@ export function FloatingIpReverseDnsSection({
               variant="outline"
               tone="danger"
               size="sm"
+              aria-haspopup="dialog"
               disabled={pending || query.isFetching}
-              onClick={() => openDialog("clear")}
+              onClick={(event) => openDialog("clear", event.currentTarget)}
             >
               <Trash2 /> Clear PTR
             </Button>
@@ -264,6 +280,7 @@ export function FloatingIpReverseDnsSection({
       </div>
       <MutationConfirmationDialog
         open={dialog?.operation === "clear"}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={(open) => {
           if (!open) setDialog(undefined);
         }}
