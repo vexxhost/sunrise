@@ -101,6 +101,23 @@ describe("server-only OpenStack requests", () => {
     ).resolves.toEqual({ versions: [] });
   });
 
+  it("passes the intact response body to an endpoint-specific JSON parser", async () => {
+    const body = '{"count":18446744073709551615}';
+    const parseJson = vi.fn(() => ({ count: "18446744073709551615" }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+
+    await expect(
+      openstackRequest({
+        regionId: "RegionOne",
+        serviceType: "network",
+        serviceName: "neutron",
+        path: "/v2.0/network-ip-availabilities/network-a",
+        parseJson,
+      }),
+    ).resolves.toEqual({ count: "18446744073709551615" });
+    expect(parseJson).toHaveBeenCalledWith(body);
+  });
+
   it("rejects reads above the configured regional microversion ceiling", async () => {
     vi.stubEnv("SUNRISE_API_MICROVERSION_COMPUTE", "2.95");
     vi.stubEnv("SUNRISE_API_MICROVERSION_COMPUTE_REGIONONE", "2.90");

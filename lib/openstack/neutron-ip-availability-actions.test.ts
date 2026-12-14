@@ -44,8 +44,8 @@ describe("Neutron network IP availability action", () => {
       status: "available",
       availability: expect.objectContaining({
         network_id: "network-a",
-        total_ips: 253,
-        used_ips: 4,
+        total_ips: "253",
+        used_ips: "4",
       }),
     });
     expect(mocks.openstackRequest).toHaveBeenCalledWith({
@@ -54,6 +54,7 @@ describe("Neutron network IP availability action", () => {
       serviceName: "neutron",
       path: "/v2.0/network-ip-availabilities/network-a",
       errorMode: "throw",
+      parseJson: expect.any(Function),
     });
   });
 
