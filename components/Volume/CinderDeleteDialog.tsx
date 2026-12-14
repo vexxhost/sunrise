@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { normalizeMutationProjectId } from "@/lib/mutations";
@@ -14,14 +14,25 @@ interface CinderDeleteDialogProps {
   kind: "volume" | "snapshot";
   resources: { id: string; name?: string | null; sourceId?: string }[];
   onComplete: () => Promise<void> | void;
+  onCloseAutoFocus: (event: Event, deletionAccepted: boolean) => void;
   onDeleteSuccess?: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   projectId?: string;
   regionId?: string;
 }
 
-export function CinderDeleteDialog({ kind, resources, onComplete, onDeleteSuccess, onOpenChange, projectId, regionId }: CinderDeleteDialogProps) {
+export function CinderDeleteDialog({
+  kind,
+  resources,
+  onComplete,
+  onCloseAutoFocus,
+  onDeleteSuccess,
+  onOpenChange,
+  projectId,
+  regionId,
+}: CinderDeleteDialogProps) {
   const { registerOperation } = useOperations();
+  const deletionAccepted = useRef(false);
   const [submitted, setSubmitted] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -86,6 +97,7 @@ export function CinderDeleteDialog({ kind, resources, onComplete, onDeleteSucces
         }
       }
 
+      if (accepted.length) deletionAccepted.current = true;
       if (failures.length) {
         if (accepted.length) setSubmitted((current) => [...current, ...accepted]);
         if (accepted.length || snapshot) void onComplete();
@@ -94,15 +106,20 @@ export function CinderDeleteDialog({ kind, resources, onComplete, onDeleteSucces
           (failures.length > 3 ? ` ${failures.length - 3} other requests were not accepted.` : ""));
         return;
       }
-      onOpenChange(false);
-      void onComplete();
-      void onDeleteSuccess?.();
+      await onComplete();
+      startTransition(() => {
+        onOpenChange(false);
+        void onDeleteSuccess?.();
+      });
     });
   };
 
   return (
     <MutationConfirmationDialog
       open
+      onCloseAutoFocus={(event) =>
+        onCloseAutoFocus(event, deletionAccepted.current)
+      }
       onOpenChange={(open) => !open && onOpenChange(false)}
       title={`Delete ${kind}s?`}
       description={snapshot

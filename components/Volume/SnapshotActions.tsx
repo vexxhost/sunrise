@@ -37,7 +37,9 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { canSnapshotVolume } from "@/lib/openstack/storage-lifecycle";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
+import { SNAPSHOT_LIST_ID } from "@/lib/resource-detail-paths";
 
 interface SnapshotActionsProps {
   initiallyOpen?: boolean;
@@ -53,6 +55,9 @@ export function SnapshotActions({
   const queryClient = useQueryClient();
   const registerSnapshot = useRegisterStorageSnapshot();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(SNAPSHOT_LIST_ID),
+  );
   const [open, setOpen] = useState(initiallyOpen);
   const [volumeId, setVolumeId] = useState("");
   const [name, setName] = useState("");
@@ -96,9 +101,10 @@ export function SnapshotActions({
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId) return;
+    if (isPending || !projectId || !regionId) return;
 
     startTransition(async () => {
+      setError(null);
       const result = await createSnapshotAction(
         { projectId, regionId },
         { volumeId, name, description: description || undefined },
@@ -108,7 +114,7 @@ export function SnapshotActions({
         return;
       }
       registerSnapshot("volume-snapshot-create", volumeId, result, name);
-      setDialogOpen(false);
+      startTransition(() => setDialogOpen(false));
       void queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "snapshots"],
       });
@@ -122,15 +128,26 @@ export function SnapshotActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setDialogOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          setDialogOpen(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" />
         Create snapshot
       </Button>
 
-      <Dialog open={open} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
+      <Dialog
+        open={open}
+        onOpenChange={(open) => !isPending && setDialogOpen(open)}
+      >
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!isPending}
+        >
           <form className="space-y-5" onSubmit={handleSubmit}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">

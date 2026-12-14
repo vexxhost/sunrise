@@ -6,7 +6,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
@@ -21,6 +21,8 @@ import {
   volumeQueryOptions,
   volumesQueryOptions,
 } from "@/hooks/queries/useVolumes";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import type { Volume } from "@/types/openstack";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -39,7 +41,10 @@ import {
   mergeVolumeUpdates,
 } from "@/lib/openstack/storage-lifecycle";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  resourceDetailHref,
+  VOLUME_LIST_ID,
+} from "@/lib/resource-detail-paths";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 
@@ -87,7 +92,8 @@ const columns: ColumnDef<Volume>[] = [
   {
     accessorKey: "size",
     header: "Size",
-    cell: ({ row }: { row: { original: Volume } }) => row.original.size + " GiB",
+    cell: ({ row }: { row: { original: Volume } }) =>
+      row.original.size + " GiB",
     meta: {
       fieldType: "number",
       visible: true,
@@ -186,6 +192,10 @@ interface VolumesClientProps {
 
 export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(VOLUME_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const listOptions = useMemo(
     () => volumesQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -222,11 +232,16 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
   }, [listOptions.queryKey, queryClient, transitionUpdates]);
 
   const openAction = useCallback(
-    (nextAction: VolumeMutationKind, volumes: Volume[]) => {
+    (
+      nextAction: VolumeMutationKind,
+      volumes: Volume[],
+      trigger: HTMLButtonElement | null,
+    ) => {
+      triggerRef.current = trigger;
       setTargets(volumes);
       setAction(nextAction);
     },
-    [],
+    [triggerRef],
   );
   const closeAction = useCallback(() => {
     setAction(null);
@@ -241,33 +256,33 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
     }
   }, [listOptions.queryKey, projectId, queryClient, regionId, targets]);
 
-  const rowActions = useMemo(
+  const rowActions = useMemo<DataTableRowAction<Volume>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: Volume[]) => openAction("edit", rows),
+        onClick: (rows, trigger) => openAction("edit", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length !== 1 || !canEditVolume(rows[0]),
       },
       {
         label: "Attach to instance",
         icon: Link2,
-        onClick: (rows: Volume[]) => openAction("attach", rows),
+        onClick: (rows, trigger) => openAction("attach", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length !== 1 || !canAttachVolume(rows[0]),
       },
       {
         label: "Detach from instance",
         icon: Link2Off,
-        onClick: (rows: Volume[]) => openAction("detach", rows),
+        onClick: (rows, trigger) => openAction("detach", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length !== 1 || !canDetachVolume(rows[0]),
       },
       {
         label: "Create snapshot",
         icon: Camera,
-        onClick: (rows: Volume[]) => openAction("snapshot", rows),
+        onClick: (rows, trigger) => openAction("snapshot", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length !== 1 || !canSnapshotVolume(rows[0]),
       },
@@ -275,7 +290,7 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: Volume[]) => openAction("delete", rows),
+        onClick: (rows, trigger) => openAction("delete", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length === 0 || rows.some((volume) => !canDeleteVolume(volume)),
       },
@@ -284,7 +299,13 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={VOLUME_LIST_ID}
+      tabIndex={-1}
+      aria-label="Volumes list"
+      className="scroll-mt-24"
+    >
       <DataTable
         compactLayout={COMPACT_VOLUME_LAYOUT}
         data={data}
@@ -304,10 +325,14 @@ export function VolumesClient({ regionId, projectId }: VolumesClientProps) {
           volumes={targets}
           projectId={projectId}
           regionId={regionId}
+          onCloseAutoFocus={(event, deletionAccepted) => {
+            if (deletionAccepted) triggerRef.current = null;
+            onCloseAutoFocus(event);
+          }}
           onComplete={refreshAfterAction}
           onOpenChange={closeAction}
         />
       ) : null}
-    </>
+    </section>
   );
 }
