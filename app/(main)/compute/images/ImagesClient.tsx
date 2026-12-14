@@ -7,10 +7,12 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
 import { useVisibleTableRowIds } from "@/hooks/useVisibleTableRowIds";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { ImageNameLabel } from "@/components/Image/ImageNameLabel";
 import { ImageIcon, ListPlus, Pencil, Trash2 } from "lucide-react";
 import {
@@ -24,6 +26,7 @@ import { ColumnDef } from "@tanstack/react-table";
 import { titleCase } from "title-case";
 import bytes from "bytes";
 import { imageOperatingSystemMetadata } from "@/lib/openstack/image-metadata";
+import { IMAGE_LIST_ID } from "@/lib/resource-detail-paths";
 import {
   ImageMutationDialog,
   type ImageMutationKind,
@@ -378,6 +381,10 @@ export function ImagesClient({
   ownedByProject = false,
 }: ImagesClientProps) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(IMAGE_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const columns = useMemo(() => imageColumns(projectId), [projectId]);
   const filterState = useTableUrlFilters(columns);
   const catalogFilters = useMemo(
@@ -449,11 +456,16 @@ export function ImagesClient({
   });
 
   const openAction = useCallback(
-    (action: ImageMutationKind, images: Image[]) => {
+    (
+      action: ImageMutationKind,
+      images: Image[],
+      trigger: HTMLButtonElement | null,
+    ) => {
+      triggerRef.current = trigger;
       setPendingAction(action);
       setActionTargets(images);
     },
-    [],
+    [triggerRef],
   );
 
   const closeAction = useCallback(() => {
@@ -461,23 +473,27 @@ export function ImagesClient({
     setActionTargets([]);
   }, []);
 
-  const refreshAfterAction = useCallback(async () => {
-    await queryClient.invalidateQueries({
-      queryKey: [regionId, projectId, "images"],
-    });
-    for (const image of actionTargets) {
+  const refreshAfterAction = useCallback(
+    async (deletedCount = 0) => {
+      if (deletedCount > 0) triggerRef.current = null;
       await queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "image", image.id],
+        queryKey: [regionId, projectId, "images"],
       });
-    }
-  }, [actionTargets, projectId, queryClient, regionId]);
+      for (const image of actionTargets) {
+        await queryClient.invalidateQueries({
+          queryKey: [regionId, projectId, "image", image.id],
+        });
+      }
+    },
+    [actionTargets, projectId, queryClient, regionId, triggerRef],
+  );
 
-  const rowActions = useMemo(
+  const rowActions = useMemo<DataTableRowAction<Image>[]>(
     () => [
       {
         label: "Edit",
         icon: Pencil,
-        onClick: (rows: Image[]) => openAction("edit", rows),
+        onClick: (rows, trigger) => openAction("edit", rows, trigger),
         isDisabled: (rows: Image[]) =>
           rows.length !== 1 || !canEditImage(rows[0], projectId),
       },
@@ -485,7 +501,7 @@ export function ImagesClient({
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: (rows: Image[]) => openAction("delete", rows),
+        onClick: (rows, trigger) => openAction("delete", rows, trigger),
         isDisabled: (rows: Image[]) =>
           rows.length === 0 ||
           rows.some((image) => !canDeleteImage(image, projectId)),
@@ -526,7 +542,13 @@ export function ImagesClient({
   ]);
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={IMAGE_LIST_ID}
+      tabIndex={-1}
+      aria-label="Images list"
+      className="scroll-mt-24"
+    >
       <DataTable
         compactLayout={COMPACT_IMAGE_LAYOUT}
         filterState={filterState}
@@ -589,12 +611,13 @@ export function ImagesClient({
           key={`${pendingAction}-${actionTargets.map(({ id }) => id).join("-")}`}
           action={pendingAction}
           images={actionTargets}
+          onCloseAutoFocus={onCloseAutoFocus}
           projectId={projectId}
           regionId={regionId}
           onComplete={refreshAfterAction}
           onOpenChange={closeAction}
         />
       ) : null}
-    </>
+    </section>
   );
 }

@@ -39,6 +39,11 @@ export const SHARE_SNAPSHOT_LIST_ID = "share-snapshot-list";
 export const SHARE_NETWORK_LIST_ID = "share-network-list";
 export const SECURITY_SERVICE_LIST_ID = "security-service-list";
 export const USER_MESSAGE_LIST_ID = "user-message-list";
+export const IMAGE_LIST_ID = "image-list";
+
+export function imageListHref() {
+  return `${detailPaths.image}#${IMAGE_LIST_ID}`;
+}
 
 export function userMessageListHref() {
   return `${detailPaths["user-message"]}#${USER_MESSAGE_LIST_ID}`;

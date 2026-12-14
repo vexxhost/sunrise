@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Download, Trash2 } from "lucide-react";
 import bytes from "bytes";
 import { imageQueryOptions } from "@/hooks/queries/useImages";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { Image } from "@/types/openstack";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { EditActionButton } from "@/components/resources/EditActionButton";
@@ -20,7 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { imageOperatingSystem } from "@/lib/openstack/image-metadata";
 import { canDownloadImage, glanceImageDownloadHref } from "@/lib/openstack/glance-image-download";
 import { novaImageSource, soleNovaBootSnapshotId } from "@/lib/openstack/nova-image-source";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { imageListHref, resourceDetailHref } from "@/lib/resource-detail-paths";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   ImageMutationDialog,
@@ -92,6 +93,10 @@ export function ImageDetailClient({
 }: ImageDetailClientProps) {
   const queryClient = useQueryClient();
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const query = useMemo(
     () => imageQueryOptions(regionId, projectId, imageId),
     [imageId, projectId, regionId],
@@ -112,9 +117,10 @@ export function ImageDetailClient({
       queryKey: [regionId, projectId, "images"],
     });
   }, [action, projectId, query.queryKey, queryClient, regionId]);
-  const navigateAfterDelete = useCallback(() => {
-    router.replace("/compute/images");
-  }, [router]);
+  function navigateAfterDelete() {
+    skipFocusReturn();
+    router.replace(imageListHref());
+  }
 
   const customProperties = useMemo(() => {
     return Object.entries(image)
@@ -133,7 +139,11 @@ export function ImageDetailClient({
       />
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="truncate text-2xl font-semibold tracking-tight"
+          >
             {image.name || "Unnamed image"}
           </h1>
           <p className="truncate font-mono text-sm text-muted-foreground">{image.id}</p>
@@ -154,16 +164,24 @@ export function ImageDetailClient({
           <EditActionButton
             className="h-10"
             label="Edit image"
+            aria-haspopup="dialog"
             disabled={!canEditImage(image, projectId)}
-            onClick={() => setAction("edit")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("edit");
+            }}
           />
           <Button
             variant="outline"
             size="icon-lg"
             aria-label="Delete image"
+            aria-haspopup="dialog"
             title="Delete image"
             disabled={!canDeleteImage(image, projectId)}
-            onClick={() => setAction("delete")}
+            onClick={(event) => {
+              triggerRef.current = event.currentTarget;
+              setAction("delete");
+            }}
             tone="danger"
           >
             <Trash2 className="size-4" />
@@ -223,6 +241,7 @@ export function ImageDetailClient({
 
         {regionId && projectId && image.visibility === "shared" ? (
           <ImageSharing
+            getFocusFallback={() => headingRef.current}
             key={`${regionId}:${projectId}:${image.id}`}
             imageId={image.id}
             isOwner={isProjectOwnedImage(image, projectId)}
@@ -294,6 +313,7 @@ export function ImageDetailClient({
           key={`${action}-${image.id}`}
           action={action}
           images={[image]}
+          onCloseAutoFocus={onCloseAutoFocus}
           projectId={projectId}
           regionId={regionId}
           onComplete={refreshAfterAction}

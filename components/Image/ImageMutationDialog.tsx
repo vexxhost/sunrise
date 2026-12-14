@@ -33,7 +33,8 @@ export type ImageMutationKind = "delete" | "edit";
 interface ImageMutationDialogProps {
   action: ImageMutationKind;
   images: Image[];
-  onComplete: () => Promise<void> | void;
+  onCloseAutoFocus: (event: Event) => void;
+  onComplete: (deletedCount?: number) => Promise<void> | void;
   onDeleteSuccess?: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   projectId?: string;
@@ -49,6 +50,7 @@ function parseTags(value: string) {
 export function ImageMutationDialog({
   action,
   images,
+  onCloseAutoFocus,
   onComplete,
   onDeleteSuccess,
   onOpenChange,
@@ -89,10 +91,10 @@ export function ImageMutationDialog({
       );
       const { failed, notification } = summarizeGlanceImageDeletion(scope, deleteTargets, results);
       if (notification) registerOperation(notification);
+      const deletedCount = deleteTargets.length - failed.length;
       if (failed.length) {
-        const deletedCount = deleteTargets.length - failed.length;
         setDeleteTargets(failed.map(({ target }) => target));
-        void onComplete();
+        await onComplete(deletedCount);
         setError(
           deletedCount > 0
             ? `${deletedCount} ${deletedCount === 1 ? "image was" : "images were"} deleted. ${failed[0].message} Only the remaining ${failed.length} can be retried.`
@@ -100,9 +102,11 @@ export function ImageMutationDialog({
         );
         return;
       }
-      close();
-      void onComplete();
-      void onDeleteSuccess?.();
+      await onComplete(deletedCount);
+      startTransition(() => {
+        close();
+        void onDeleteSuccess?.();
+      });
     });
   };
 
@@ -110,6 +114,7 @@ export function ImageMutationDialog({
     return (
       <MutationConfirmationDialog
         open
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={(open) => !open && close()}
         title="Delete images?"
         description="This permanently removes the selected images from Glance. Protected images must be unprotected first."
@@ -134,8 +139,9 @@ export function ImageMutationDialog({
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId) return;
+    if (isPending || !projectId || !regionId) return;
     startTransition(async () => {
+      setError(null);
       const result = await updateImageAction(
         { projectId, regionId },
         image.id,
@@ -153,14 +159,18 @@ export function ImageMutationDialog({
         setError(result.error.message);
         return;
       }
-      close();
-      void onComplete();
+      await onComplete();
+      startTransition(close);
     });
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-w-xl">
+    <Dialog open onOpenChange={(open) => !open && !isPending && close()}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!isPending}
+      >
         <form className="space-y-5" onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>Edit image</DialogTitle>
