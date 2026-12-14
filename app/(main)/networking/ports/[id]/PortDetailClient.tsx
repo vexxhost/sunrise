@@ -172,6 +172,8 @@ export function PortDetailClient({
             groups={groups.data ?? []}
             groupsError={groups.isError}
             groupsLoading={groups.isLoading}
+            groupsRetrying={groups.isFetching}
+            onRetryGroups={() => void groups.refetch()}
             servers={servers.data}
             projectId={projectId}
             regionId={regionId}

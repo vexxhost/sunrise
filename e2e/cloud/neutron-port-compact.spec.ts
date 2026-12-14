@@ -408,6 +408,78 @@ test("Port detail keeps attached security group IDs visible on phones", async ({
   }
 });
 
+test("Edit port preserves attached groups and the draft during catalog loading", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const ports = page.getByRole("table", { name: "ports", exact: true });
+  const link = ports.getByRole("link").first();
+  const emptyList = ports.getByText("No ports found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+  const href = (await link.getAttribute("href"))!;
+  const reads = Promise.withResolvers<void>();
+  const path = new URL(href, page.url()).pathname;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (
+        route.request().method() === "POST" &&
+        route.request().headers()["next-action"]
+      ) {
+        await reads.promise;
+      }
+      await route.fallback();
+    },
+  );
+  try {
+    await page.goto(href);
+    await expect(
+      page.getByRole("heading", { name: "Port details", exact: true }),
+    ).toBeVisible();
+    const trigger = page.getByRole("button", {
+      name: "Edit port",
+      exact: true,
+    });
+    const table = page.getByRole("table", { name: "attached security groups" });
+    const attachedCount = (await table.getByRole("row").count()) - 1;
+    test.skip(
+      !(await trigger.isVisible()) || attachedCount < 1,
+      "Requires an editable port with attached security groups",
+    );
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Edit port", exact: true });
+    const picker = dialog.getByRole("group", {
+      name: "Security groups",
+      exact: true,
+    });
+    test.skip(!(await picker.isVisible()), "Requires an enabled group picker");
+    const pending = picker.getByText("Loading security groups...", {
+      exact: true,
+    });
+    const placeholders = picker.getByRole("checkbox", {
+      name: /^Unresolved selected security group /,
+      checked: true,
+    });
+    await expect(pending).toBeVisible();
+    await expect(placeholders).toHaveCount(attachedCount);
+    await expect(placeholders.first()).toBeDisabled();
+    const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("unsaved port draft");
+    reads.resolve();
+    await expect(pending).toBeHidden();
+    await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(
+      attachedCount,
+    );
+    await expect(name).toHaveValue("unsaved port draft");
+    await expect(name).toBeFocused();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(trigger).toBeFocused();
+  } finally {
+    reads.resolve();
+  }
+});
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {

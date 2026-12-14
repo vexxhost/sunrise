@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Link2Off, RefreshCw, Trash2 } from "lucide-react";
@@ -13,7 +13,7 @@ import {
   type AllowedAddressPairInput,
 } from "@/components/Network/AllowedAddressPairsFields";
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
-import { NetworkPickerLabel } from "@/components/Network/NetworkPickerLabel";
+import { PortSecurityGroupPicker } from "@/components/Network/PortSecurityGroupPicker";
 import {
   changedQosPolicyIdFromSelection,
   QosPolicySelect,
@@ -54,6 +54,10 @@ import type { Port, Server } from "@/types/openstack";
 import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
+import {
+  portSecurityGroupIdsPatch,
+  togglePortSecurityGroupId,
+} from "@/lib/openstack/neutron-port-security-group-draft";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
 import {
   diffExtraDhcpOptions,
@@ -81,12 +85,6 @@ function trustedVifSelection(value: boolean | null | undefined) {
   return PORT_SETTING_DEFAULT;
 }
 
-function sameStringSet(left: string[], right: string[]) {
-  return (
-    left.length === right.length && left.every((value) => right.includes(value))
-  );
-}
-
 interface PortDetailActionsProps {
   allowedAddressPairsSupport: OpenStackFeatureSupport;
   dnsDomainPortsSupport: OpenStackFeatureSupport;
@@ -95,6 +93,8 @@ interface PortDetailActionsProps {
   groups: PortSecurityGroupChoice[];
   groupsError: boolean;
   groupsLoading: boolean;
+  groupsRetrying: boolean;
+  onRetryGroups: () => void;
   numaAffinitySupport: OpenStackFeatureSupport;
   numaSocketSupport: OpenStackFeatureSupport;
   port: Port;
@@ -120,6 +120,8 @@ export function PortDetailActions({
   groups,
   groupsError,
   groupsLoading,
+  groupsRetrying,
+  onRetryGroups,
   numaAffinitySupport,
   numaSocketSupport,
   port,
@@ -138,6 +140,7 @@ export function PortDetailActions({
 }: PortDetailActionsProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const editTrigger = useRef<HTMLButtonElement>(null);
   const recordInterfaceChange = useInstanceInterfaceOperation();
   const portLabel = port.name || port.fixed_ips?.[0]?.ip_address || port.id;
   const [dialog, setDialog] = useState<PortDialog>(null);
@@ -190,6 +193,23 @@ export function PortDetailActions({
     securityGroupSupport.status !== "unsupported" && port.security_groups != null;
   const allowedAddressPairsAvailable =
     allowedAddressPairsSupport.status !== "unsupported";
+  const portSecurityChanged =
+    portSecurityAvailable && portSecurityEnabled !== port.port_security_enabled;
+  const clearingPortSecurity = portSecurityChanged && !portSecurityEnabled;
+  const securityGroupsPatch = securityGroupsAvailable
+    ? portSecurityGroupIdsPatch(
+        port.security_groups ?? [],
+        securityGroupIds,
+        clearingPortSecurity,
+      )
+    : undefined;
+  const groupChangesBlocked =
+    securityGroupsPatch !== undefined &&
+    !clearingPortSecurity &&
+    (groupsError || groupsLoading);
+  const effectiveAllowedAddressPairs = clearingPortSecurity
+    ? []
+    : allowedAddressPairs;
   const originalAllowedAddressPairs = (port.allowed_address_pairs ?? []).map(
     (pair) => ({
       ipAddress: pair.ip_address,
@@ -197,12 +217,16 @@ export function PortDetailActions({
     }),
   );
   const allowedAddressPairsChanged =
-    JSON.stringify(allowedAddressPairs) !==
+    JSON.stringify(effectiveAllowedAddressPairs) !==
     JSON.stringify(originalAllowedAddressPairs);
+  const clearsPortSecurityAttachments =
+    clearingPortSecurity &&
+    (securityGroupsPatch !== undefined ||
+      (allowedAddressPairsAvailable && allowedAddressPairsChanged));
   const hasRejectedMulticastPair =
     rejectMulticastAddressPairs &&
     allowedAddressPairsChanged &&
-    hasRejectedMulticastAllowedAddressPair(allowedAddressPairs);
+    hasRejectedMulticastAllowedAddressPair(effectiveAllowedAddressPairs);
   const extraDhcpOptionsAvailable =
     extraDhcpOptionsSupport.status !== "unsupported";
   const qosAvailable = qosSupport.status !== "unsupported";
@@ -275,6 +299,7 @@ export function PortDetailActions({
 
   const submitEdit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (groupChangesBlocked) return;
     startTransition(async () => {
       const extraDhcpOptionsPatch = extraDhcpOptionsAvailable
         ? diffExtraDhcpOptions(
@@ -282,12 +307,6 @@ export function PortDetailActions({
             portExtraDhcpOptionInputs(port.extra_dhcp_opts),
           )
         : undefined;
-      const portSecurityChanged =
-        portSecurityAvailable &&
-        portSecurityEnabled !== port.port_security_enabled;
-      const securityGroupsChanged =
-        securityGroupsAvailable &&
-        !sameStringSet(securityGroupIds, port.security_groups ?? []);
       const dnsNameChanged =
         dnsIntegrationAvailable && dnsName !== (port.dns_name ?? "");
       const dnsDomainChanged =
@@ -338,14 +357,10 @@ export function PortDetailActions({
         portSecurityEnabled: portSecurityChanged
           ? portSecurityEnabled
           : undefined,
-        securityGroupIds: securityGroupsChanged
-          ? portSecurityAvailable && !portSecurityEnabled
-            ? []
-            : securityGroupIds
-          : undefined,
+        securityGroupIds: securityGroupsPatch,
         allowedAddressPairs:
           allowedAddressPairsAvailable && allowedAddressPairsChanged
-            ? allowedAddressPairs
+            ? effectiveAllowedAddressPairs
             : undefined,
         extraDhcpOptions: extraDhcpOptionsPatch,
         qosPolicyId: qosAvailable
@@ -450,7 +465,11 @@ export function PortDetailActions({
             <RefreshCw className="size-4" /> Regenerate MAC
           </Button>
         ) : null}
-        <EditActionButton label="Edit port" onClick={() => open("edit")} />
+        <EditActionButton
+          ref={editTrigger}
+          label="Edit port"
+          onClick={() => open("edit")}
+        />
         {!computeAttached ? (
           <Button
             variant="outline"
@@ -518,10 +537,19 @@ export function PortDetailActions({
 
       <Dialog
         open={dialog === "edit"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto">
-          <form className="space-y-5" onSubmit={submitEdit}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+          showCloseButton={!pending}
+          onCloseAutoFocus={(event) => {
+            if (editTrigger.current?.getClientRects().length) {
+              event.preventDefault();
+              editTrigger.current.focus({ preventScroll: true });
+            }
+          }}
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submitEdit}>
             <DialogHeader>
               <DialogTitle>Edit port</DialogTitle>
               <DialogDescription>
@@ -750,14 +778,9 @@ export function PortDetailActions({
                   <Checkbox
                     checked={portSecurityEnabled}
                     disabled={pending}
-                    onCheckedChange={(value) => {
-                      const checked = value === true;
-                      setPortSecurityEnabled(checked);
-                      if (!checked) {
-                        setSecurityGroupIds([]);
-                        setAllowedAddressPairs([]);
-                      }
-                    }}
+                    onCheckedChange={(value) =>
+                      setPortSecurityEnabled(value === true)
+                    }
                   />
                   <span>
                     <span className="block text-sm font-medium">
@@ -766,44 +789,31 @@ export function PortDetailActions({
                     <span className="block text-xs text-muted-foreground">
                       Apply anti-spoofing and security groups.
                     </span>
+                    {clearsPortSecurityAttachments && (
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        Saving with port security off clears the security groups
+                        and allowed address pairs on this port.
+                      </span>
+                    )}
                   </span>
                 </label>
               ) : null}
               {securityGroupsAvailable &&
               (!portSecurityAvailable || portSecurityEnabled) ? (
-                <div className="space-y-2 sm:col-span-2">
-                  <Label>Security groups</Label>
-                  <div className="grid max-h-40 gap-2 overflow-y-auto rounded-md border p-3 sm:grid-cols-2">
-                    {groups.map((group) => (
-                      <label
-                        key={group.id}
-                        className="flex items-center gap-2 text-sm"
-                      >
-                        <Checkbox
-                          checked={securityGroupIds.includes(group.id)}
-                          disabled={pending || groupsError}
-                          onCheckedChange={(checked) =>
-                            setSecurityGroupIds((current) =>
-                              checked === true
-                                ? [...current, group.id]
-                                : current.filter((id) => id !== group.id),
-                            )
-                          }
-                        />
-                        <NetworkPickerLabel network={group} unnamed="Unnamed security group" />
-                      </label>
-                    ))}
-                    {groupsError || groupsLoading || !groups.length ? (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        {groupsError
-                          ? "Could not load security groups."
-                          : groupsLoading
-                            ? "Loading security groups..."
-                            : "No security groups available."}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
+                <PortSecurityGroupPicker
+                  groups={groups}
+                  selection={securityGroupIds}
+                  disabled={pending}
+                  loading={groupsLoading}
+                  failed={groupsError}
+                  retrying={groupsRetrying}
+                  onRetry={onRetryGroups}
+                  onChange={(id, checked) =>
+                    setSecurityGroupIds((current) =>
+                      togglePortSecurityGroupId(current, id, checked),
+                    )
+                  }
+                />
               ) : null}
               {allowedAddressPairsAvailable ? (
                 <AllowedAddressPairsFields
@@ -814,7 +824,7 @@ export function PortDetailActions({
                     !portSecurityAvailable || portSecurityEnabled
                   }
                   rejectMulticast={rejectMulticastAddressPairs}
-                  value={allowedAddressPairs}
+                  value={effectiveAllowedAddressPairs}
                 />
               ) : null}
               {extraDhcpOptionsAvailable ? (
@@ -878,6 +888,12 @@ export function PortDetailActions({
                 ) : null}
               </MutationAlert>
             ) : null}
+            {groupChangesBlocked && (
+              <MutationAlert variant="info" title="Security group changes paused">
+                The group catalog must be available before these changes can be
+                saved.
+              </MutationAlert>
+            )}
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button
@@ -890,7 +906,8 @@ export function PortDetailActions({
               </Button>
               <Button
                 type="submit"
-                disabled={pending || hasRejectedMulticastPair}
+                disabled={hasRejectedMulticastPair || groupChangesBlocked}
+                loading={pending}
               >
                 {pending ? "Saving" : "Save changes"}
               </Button>
