@@ -1,5 +1,8 @@
+import { Calendar } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { DataTable } from "@/components/DataTable";
+import { createTableFilter } from "@/lib/data-table-filters";
 import { IDCell } from "./IDCell";
 import { ResourceNameCell } from "./ResourceNameCell";
 
@@ -53,5 +56,47 @@ describe("resource table cells", () => {
     expect(html).toContain(`title="${arn}"`);
     expect(html).toContain(`<span class="block truncate">${arn}</span>`);
     expect(html).toMatch(/<\/button><button[^>]+aria-label="Copy ARN"/);
+  });
+
+  it("uses a custom date cell in both layouts without losing date filtering", () => {
+    const markup = renderToStaticMarkup(
+      <DataTable
+        columns={[
+          { accessorKey: "name", header: "Name" },
+          {
+            accessorKey: "expires",
+            header: "Expires",
+            meta: { fieldType: "date", dateDisplay: "custom" },
+            cell: ({ row }) => (
+              <time dateTime={row.original.expires}>Exact UTC expiry</time>
+            ),
+          },
+        ]}
+        compactLayout={{
+          primary: { id: "name", label: "Name" },
+          secondary: { id: "expires", label: "Expires" },
+          getRowLabel: (row) => row.name,
+        }}
+        data={[
+          { name: "matching", expires: "2020-04-02T03:04:05.000Z" },
+          { name: "excluded", expires: "2030-04-02T03:04:05.000Z" },
+        ]}
+        emptyIcon={Calendar}
+        resourceName="credential"
+        filterState={{
+          filters: [
+            createTableFilter(
+              { id: "expires", label: "Expires", type: "date" },
+              "before",
+              "2025-01-01",
+            )!,
+          ],
+          onChange: () => {},
+        }}
+      />,
+    );
+    expect(markup.match(/Exact UTC expiry/g)).toHaveLength(2);
+    expect(markup).toContain('dateTime="2020-04-02T03:04:05.000Z"');
+    expect(markup).not.toContain("excluded");
   });
 });

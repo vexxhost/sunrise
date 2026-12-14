@@ -77,7 +77,7 @@ export function DataTableCellValue<TData, TValue>({
       />
     );
   }
-  if (meta?.fieldType === "date") {
+  if (meta?.fieldType === "date" && meta.dateDisplay !== "custom") {
     if (meta.dateDisplay === "age") return formatAge(value);
     if (typeof value === "string") {
       try {

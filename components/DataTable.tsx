@@ -61,7 +61,7 @@ declare module "@tanstack/react-table" {
     monospace?: boolean;
     fieldType?: TableFilterType;
     filterValue?: (row: TData) => unknown;
-    dateDisplay?: "relative" | "age";
+    dateDisplay?: "relative" | "age" | "custom";
     visible?: boolean;
     idResourceKind?: ResourceDetailKind;
   }
