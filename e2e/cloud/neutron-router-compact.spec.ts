@@ -138,6 +138,54 @@ test("compact Routers keeps empty and filtered states in view", async ({
   await expect(empty).toBeHidden();
 });
 
+test("compact Subnet interfaces keeps its port links and disconnect actions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const routers = page.getByRole("table", { name: "routers", exact: true });
+  const links = routers.getByRole("link");
+  const emptyList = routers.getByText("No routers found.", { exact: true });
+  await expect(links.first().or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a router");
+  await links.first().click();
+
+  const section = page.getByRole("region", { name: "Subnet interfaces" });
+  const table = section.getByRole("table", { name: "subnet interfaces" });
+  const empty = section.getByText(
+    "No project subnets are connected to this router.",
+  );
+  await expect(table.or(empty)).toBeVisible();
+  test.skip(
+    await empty.isVisible(),
+    "Requires an attached subnet interface on the first router",
+  );
+  const toggle = table.getByRole("button", { name: /^Details for / }).first();
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  await expect(
+    details.getByText("Port", { exact: true }).locator("..").getByRole("link"),
+  ).toHaveAttribute("href", /^\/networking\/ports\/[^/]+$/);
+  const disconnect = details.getByRole("button", {
+    name: /^Disconnect subnet /,
+  });
+  await expect(
+    disconnect.or(details.getByText("Read-only", { exact: true })),
+  ).toBeVisible();
+  if (await disconnect.isVisible()) {
+    await disconnect.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Disconnect subnet?" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(disconnect).toBeFocused();
+  }
+  for (const width of [320, 390, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+});
+
 test("compact Routers retains Neutron tag filtering", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const table = page.getByRole("table", { name: "routers", exact: true });

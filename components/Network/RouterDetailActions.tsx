@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cable, Plug, Trash2, Unplug } from "lucide-react";
@@ -790,6 +790,7 @@ export function DisconnectRouterInterfaceAction({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -812,20 +813,28 @@ export function DisconnectRouterInterfaceAction({
   return (
     <>
       <Button
+        ref={trigger}
         size="icon"
         variant="ghost"
+        tone="danger"
         title="Disconnect subnet"
+        aria-label={`Disconnect subnet ${subnet.name || subnet.cidr}`}
         onClick={() => {
           setError(null);
           setOpen(true);
         }}
       >
-        <Unplug className="size-4" />
-        <span className="sr-only">Disconnect subnet</span>
+        <Unplug className="size-4" aria-hidden="true" />
       </Button>
       <MutationConfirmationDialog
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          if (trigger.current?.getClientRects().length) {
+            event.preventDefault();
+            trigger.current.focus({ preventScroll: true });
+          }
+        }}
         title="Disconnect subnet?"
         description="Traffic between this subnet and the router will stop until an interface is connected again."
         confirmLabel="Disconnect"
@@ -835,7 +844,7 @@ export function DisconnectRouterInterfaceAction({
         variant="destructive"
         onConfirm={confirm}
       >
-        <div className="rounded-md border px-3 py-2 text-sm">
+        <div className="rounded-md border px-3 py-2 text-sm wrap-anywhere">
           {subnet.name || subnet.cidr}
         </div>
       </MutationConfirmationDialog>
