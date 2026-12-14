@@ -203,6 +203,69 @@ test("Port detail keeps DNS assignments and DHCP options readable on phones", as
   }
 });
 
+test("Port detail keeps Placement request groups and copy controls within the viewport", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const ports = page.getByRole("table", { name: "ports", exact: true });
+  const link = ports.getByRole("link").first();
+  const emptyList = ports.getByText("No ports found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+  await link.click();
+  await expect(
+    page.getByRole("heading", { name: "Port details", exact: true }),
+  ).toBeVisible();
+
+  const section = page.getByRole("region", {
+    name: "Placement requirements",
+    exact: true,
+  });
+  test.skip(
+    !(await section.isVisible()),
+    "Requires Placement requirements support or reported data",
+  );
+  const group = section.locator("details").first();
+  const summary = group.locator("summary");
+  if (await summary.isVisible()) {
+    if ((await group.getAttribute("open")) === null)
+      await summary.press("Enter");
+    await expect(group).toHaveAttribute("open", "");
+    await expect(
+      group
+        .getByRole("button", { name: /^Copy (trait|resource requirement) / })
+        .first(),
+    ).toBeVisible();
+  } else if (
+    await section.getByText("Ungrouped request", { exact: true }).isVisible()
+  ) {
+    await expect(
+      section
+        .getByRole("button", { name: /^Copy (trait|resource requirement) / })
+        .first(),
+    ).toBeVisible();
+  }
+  for (const width of [320, 390, 720, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect
+      .poll(() =>
+        section.evaluate((element) =>
+          Math.max(
+            element.scrollWidth - element.clientWidth,
+            document.documentElement.scrollWidth -
+              document.documentElement.clientWidth,
+          ),
+        ),
+      )
+      .toBe(0);
+  }
+  if (await summary.isVisible()) {
+    await summary.press("Space");
+    await expect(group).not.toHaveAttribute("open", "");
+    await expect(summary).toBeFocused();
+  }
+});
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {

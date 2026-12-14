@@ -5,6 +5,7 @@ export interface NeutronPortResourceRequestGroup {
 }
 
 export interface NeutronPortResourceRequest {
+  format: "legacy" | "grouped";
   groups: NeutronPortResourceRequestGroup[];
   sameSubtree: string[];
 }
@@ -69,6 +70,7 @@ export function normalizeNeutronPortResourceRequest(
   if (groups.length === 0) return null;
 
   return {
+    format: grouped.length > 0 ? "grouped" : "legacy",
     groups,
     sameSubtree: stringList(request.same_subtree),
   };

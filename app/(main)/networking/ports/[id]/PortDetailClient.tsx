@@ -5,6 +5,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
+import { PortPlacementRequirements } from "@/components/Network/PortPlacementRequirements";
 import { PortDnsAssignments, PortExtraDhcpOptions } from "@/components/Network/PortDnsDhcpSections";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { portTableName } from "@/components/Network/NetworkTableCells";
@@ -25,10 +26,7 @@ import {
   neutronPortHardwareOffloadTypeLabel,
   neutronPortNumaAffinityPolicyLabel,
 } from "@/lib/openstack/neutron-port-placement";
-import {
-  inspectNeutronPortResourceRequest,
-  neutronPortIpAllocationLabel,
-} from "@/lib/openstack/neutron-port-resource-requests";
+import { neutronPortIpAllocationLabel } from "@/lib/openstack/neutron-port-resource-requests";
 
 interface PortDetailClientProps {
   allowedAddressPairsSupport: OpenStackFeatureSupport;
@@ -136,8 +134,6 @@ export function PortDetailClient({
   const owned =
     port.data.project_id === projectId || port.data.tenant_id === projectId;
   const portDisplayName = portTableName(port.data);
-  const { reported: resourceRequestReported, request: placementRequest } =
-    inspectNeutronPortResourceRequest(port.data);
 
   return (
     <div className="space-y-6">
@@ -346,84 +342,10 @@ export function PortDetailClient({
         <PortDnsAssignments assignments={port.data.dns_assignment} />
       ) : null}
 
-      {resourceRequestSupport.status !== "unsupported" ||
-      port.data.resource_request ? (
-        <section className="space-y-3">
-          <div>
-            <h3 className="text-sm font-semibold">Placement requirements</h3>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Resources and traits Neutron asks Nova to place with this port.
-            </p>
-          </div>
-          <div className="divide-y rounded-md border">
-            {placementRequest ? (
-              <>
-                {placementRequest.groups.map((group, index) => (
-                  <div key={group.id ?? index} className="space-y-3 px-3 py-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-sm font-medium">
-                        Request group {index + 1}
-                      </p>
-                      {group.id ? (
-                        <span className="break-all font-mono text-xs text-muted-foreground">
-                          {group.id}
-                        </span>
-                      ) : null}
-                    </div>
-                    {group.resources.length ? (
-                      <dl className="grid gap-2 text-sm">
-                        {group.resources.map((resource) => (
-                          <div
-                            key={resource.resourceClass}
-                            className="grid gap-1 sm:grid-cols-[minmax(0,1fr)_auto]"
-                          >
-                            <dt className="break-all font-mono text-xs text-muted-foreground">
-                              {resource.resourceClass}
-                            </dt>
-                            <dd>{resource.amount.toLocaleString()}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    ) : null}
-                    {group.required.length ? (
-                      <div className="flex flex-wrap gap-2">
-                        {group.required.map((trait) => (
-                          <Badge
-                            key={trait}
-                            variant="outline"
-                            className="max-w-full break-all font-mono text-xs"
-                          >
-                            {trait}
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-                {placementRequest.sameSubtree.length ? (
-                  <div className="space-y-2 px-3 py-3 text-sm">
-                    <p className="font-medium">
-                      Same resource-provider subtree
-                    </p>
-                    <p className="break-all font-mono text-xs text-muted-foreground">
-                      {placementRequest.sameSubtree.join(", ")}
-                    </p>
-                  </div>
-                ) : null}
-              </>
-            ) : resourceRequestReported ? (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                No Placement resources requested.
-              </p>
-            ) : (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                Placement requirements were not returned. Cloud policy may
-                restrict access to this field.
-              </p>
-            )}
-          </div>
-        </section>
-      ) : null}
+      <PortPlacementRequirements
+        port={port.data}
+        support={resourceRequestSupport}
+      />
 
       <div
         className={
