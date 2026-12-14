@@ -18,10 +18,13 @@ const CINDER_API_VERSION = 'volume 3.0';
  */
 export function volumesQueryOptions(
   regionId: string | undefined,
-  projectId: string | undefined
+  projectId: string | undefined,
+  errorMode: 'return-null' | 'throw' = 'return-null'
 ) {
   return queryOptions({
-    queryKey: [regionId, projectId, 'volumes'],
+    queryKey: errorMode === 'throw'
+      ? [regionId, projectId, 'volumes', 'verified']
+      : [regionId, projectId, 'volumes'],
     queryFn: async () => {
       const data = await openstack<{ volumes: Volume[] }>({
         regionId: regionId!,
@@ -29,9 +32,11 @@ export function volumesQueryOptions(
         serviceName: 'cinder',
         apiVersion: CINDER_API_VERSION,
         path: '/volumes/detail',
+        errorMode,
       });
 
       if (!data) {
+        if (errorMode === 'throw') throw new Error('Could not load volumes');
         return [];
       }
 

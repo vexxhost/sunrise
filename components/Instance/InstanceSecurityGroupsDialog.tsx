@@ -21,11 +21,16 @@ import {
   addServerSecurityGroupAction,
   removeServerSecurityGroupAction,
 } from "@/lib/openstack/nova-actions";
-import { normalizeMutationProjectId } from "@/lib/mutations";
+import {
+  normalizeMutationProjectId,
+  type MutationError,
+} from "@/lib/mutations";
+import { planInstanceSecurityGroupChanges } from "@/lib/openstack/instance-security-group-plan";
 import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
-import type { Port, SecurityGroup, Server } from "@/types/openstack";
+import type { SecurityGroup, Server } from "@/types/openstack";
 
 interface InstanceSecurityGroupsDialogProps {
+  onCloseAutoFocus: (event: Event) => void;
   onComplete: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -34,11 +39,8 @@ interface InstanceSecurityGroupsDialogProps {
   server: Server;
 }
 
-function portCountForGroup(ports: Port[], groupId: string) {
-  return ports.filter((port) => port.security_groups.includes(groupId)).length;
-}
-
 export function InstanceSecurityGroupsDialog({
+  onCloseAutoFocus,
   onComplete,
   onOpenChange,
   open,
@@ -47,6 +49,9 @@ export function InstanceSecurityGroupsDialog({
   server,
 }: InstanceSecurityGroupsDialogProps) {
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const [unconfirmedIds, setUnconfirmedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const interfaces = useInstanceInterfaces(
@@ -75,80 +80,105 @@ export function InstanceSecurityGroupsDialog({
         .sort((left, right) => left.name.localeCompare(right.name)),
     [groupsQuery.data, groupsQuery.isSuccess, projectId],
   );
-  const groupNameCounts = useMemo(
-    () =>
-      groups.reduce((counts, group) => {
-        counts.set(group.name, (counts.get(group.name) ?? 0) + 1);
-        return counts;
-      }, new Map<string, number>()),
-    [groups],
+  const { rows, changes, unavailableIds } = useMemo(
+    () => planInstanceSecurityGroupChanges(groups, ports, overrides),
+    [groups, ports, overrides],
   );
 
+  const reset = () => {
+    setOverrides({});
+    setUnconfirmedIds(new Set());
+    setError(null);
+  };
   const close = () => {
     if (pending) return;
-    setOverrides({});
-    setError(null);
+    reset();
     onOpenChange(false);
   };
 
+  const canModify = canModifyServerAttachments(server);
   const canApply =
     interfaces.complete &&
     !interfaces.fetching &&
     ports.length > 0 &&
     groupsQuery.isSuccess &&
     !groupsQuery.isFetching &&
-    canModifyServerAttachments(server);
-  const changes = groups.filter((group) => group.id in overrides);
+    canModify;
   const canSubmit =
     canApply &&
     changes.length > 0 &&
-    changes.length === Object.keys(overrides).length &&
-    changes.every((group) => {
-      const count = portCountForGroup(ports, group.id);
-      return (
-        groupNameCounts.get(group.name) === 1 &&
-        (count === 0 || count === ports.length)
-      );
-    });
-
-  const desiredState = (group: SecurityGroup) => {
-    const count = portCountForGroup(ports, group.id);
-    if (group.id in overrides) return overrides[group.id];
-    return count === ports.length && ports.length > 0;
-  };
+    unavailableIds.size === 0 &&
+    changes.every(({ group }) => !unconfirmedIds.has(group.id));
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId || !canSubmit) return;
+    if (pending || !projectId || !regionId || !canSubmit) return;
 
     startTransition(async () => {
       setError(null);
       const scope = { projectId, regionId };
-      for (const group of changes) {
-        const result = overrides[group.id]
-          ? await addServerSecurityGroupAction(scope, server.id, {
-              groupName: group.name,
-            })
-          : await removeServerSecurityGroupAction(scope, server.id, {
-              groupName: group.name,
-            });
-        if (!result.ok) {
-          setError(
-            `${group.name || group.id}: ${result.error.message} Refresh before retrying; earlier changes may already be active.`,
-          );
-          await onComplete();
-          return;
+      const applied = new Set<string>();
+      let failed: { group: SecurityGroup; error?: MutationError } | undefined;
+      for (const { group, apply } of changes) {
+        const change = apply
+          ? addServerSecurityGroupAction
+          : removeServerSecurityGroupAction;
+        try {
+          const result = await change(scope, server.id, {
+            groupName: group.name,
+          });
+          if (!result.ok) {
+            failed = { group, error: result.error };
+            break;
+          }
+          applied.add(group.id);
+        } catch {
+          failed = { group };
+          break;
         }
       }
-      setOverrides({});
-      onOpenChange(false);
       await onComplete();
+      if (!failed) {
+        reset();
+        onOpenChange(false);
+        return;
+      }
+
+      await groupsQuery.refetch();
+      const { group, error } = failed;
+      const status = error?.status;
+      const rejected = status !== undefined && status >= 400 && status < 500;
+      setOverrides((draft) =>
+        Object.fromEntries(
+          Object.entries(draft).filter(
+            ([id]) => !applied.has(id) && (rejected || id !== group.id),
+          ),
+        ),
+      );
+      if (!rejected) setUnconfirmedIds((ids) => new Set([...ids, group.id]));
+      const summary =
+        applied.size === 0
+          ? ""
+          : applied.size === 1
+            ? "1 change was applied. "
+            : `${applied.size} changes were applied. `;
+      setError(
+        `${summary}${group.name || group.id}: ${
+          rejected
+            ? error?.message
+            : "The change could not be confirmed. Review the current policy before changing this group again."
+        }`,
+      );
     });
   };
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-x-hidden overflow-y-auto">
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <form className="min-w-0 space-y-5" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Manage instance security groups</DialogTitle>
@@ -170,6 +200,7 @@ export function InstanceSecurityGroupsDialog({
                 size="sm"
                 variant="outline"
                 className="mt-2"
+                disabled={pending}
                 loading={interfaces.fetching || groupsQuery.isFetching}
                 onClick={() => {
                   if (interfaces.failed) void interfaces.refetch();
@@ -199,69 +230,102 @@ export function InstanceSecurityGroupsDialog({
 
           {interfaces.complete && ports.length > 0 && groupsQuery.isSuccess ? (
             <div className="max-h-72 min-w-0 space-y-2 overflow-y-auto rounded-md border p-3">
-              {groups.map((group) => {
-                const count = portCountForGroup(ports, group.id);
-                const overridden = group.id in overrides;
-                const mixed = count > 0 && count < ports.length;
-                const duplicateName =
-                  (groupNameCounts.get(group.name) ?? 0) > 1;
-                const checked = overridden
-                  ? overrides[group.id]
-                  : count === ports.length && ports.length > 0
-                    ? true
-                    : count > 0
-                      ? "indeterminate"
-                      : false;
-                return (
-                  <label
-                    key={group.id}
-                    className="flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-md px-2 py-2 hover:bg-muted/50"
-                  >
-                    <Checkbox
-                      checked={checked}
-                      disabled={pending || !canApply || mixed || duplicateName}
-                      onCheckedChange={(value) => {
-                        const selected = value === true;
-                        const originallyApplied =
-                          count === ports.length && ports.length > 0;
-                        setOverrides((current) => {
-                          const next = { ...current };
-                          if (selected === originallyApplied) {
-                            delete next[group.id];
-                          } else {
-                            next[group.id] = selected;
-                          }
-                          return next;
-                        });
-                      }}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-words text-sm font-medium [overflow-wrap:anywhere]">
-                        {group.name || group.id}
+              {rows.map(
+                ({
+                  group,
+                  count,
+                  applied,
+                  mixed,
+                  duplicateName,
+                  checked,
+                  changed,
+                }) => {
+                  return (
+                    <label
+                      key={group.id}
+                      className="flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-md px-2 py-2 hover:bg-muted/50"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={
+                          pending ||
+                          !canApply ||
+                          mixed ||
+                          duplicateName ||
+                          unconfirmedIds.has(group.id)
+                        }
+                        onCheckedChange={(value) => {
+                          const selected = value === true;
+                          setOverrides((current) => {
+                            const next = { ...current };
+                            if (selected === applied) {
+                              delete next[group.id];
+                            } else {
+                              next[group.id] = selected;
+                            }
+                            return next;
+                          });
+                        }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block break-words text-sm font-medium [overflow-wrap:anywhere]">
+                          {group.name || group.id}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {changed
+                            ? checked
+                              ? "Will be applied to every interface"
+                              : "Will be removed from every interface"
+                            : duplicateName
+                              ? "Name is not unique; use port-specific policy"
+                              : applied
+                                ? "Applied to every interface"
+                                : mixed
+                                  ? `Applied to ${count} of ${ports.length} interfaces; use port-specific policy`
+                                  : "Not applied"}
+                        </span>
                       </span>
-                      <span className="block text-xs text-muted-foreground">
-                        {overridden
-                          ? desiredState(group)
-                            ? "Will be applied to every interface"
-                            : "Will be removed from every interface"
-                          : duplicateName
-                            ? "Name is not unique; use port-specific policy"
-                            : count === ports.length && ports.length > 0
-                              ? "Applied to every interface"
-                              : mixed
-                                ? `Applied to ${count} of ${ports.length} interfaces; use port-specific policy`
-                                : "Not applied"}
-                      </span>
-                    </span>
-                  </label>
-                );
-              })}
+                    </label>
+                  );
+                },
+              )}
               {groups.length === 0 ? (
                 <p className="py-4 text-center text-sm text-muted-foreground">
                   No project security groups are available.
                 </p>
               ) : null}
             </div>
+          ) : null}
+          {!canModify ? (
+            <MutationAlert variant="warning">
+              This instance can no longer accept security group changes.
+            </MutationAlert>
+          ) : null}
+          {canApply && unavailableIds.size > 0 ? (
+            <MutationAlert variant="warning">
+              <p>
+                Some selections are no longer available for a server-wide
+                change.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                disabled={pending}
+                onClick={() =>
+                  setOverrides((draft) =>
+                    Object.fromEntries(
+                      Object.entries(draft).filter(
+                        ([id]) => !unavailableIds.has(id),
+                      ),
+                    ),
+                  )
+                }
+              >
+                Discard unavailable selections
+              </Button>
+            </MutationAlert>
           ) : null}
 
           {error ? <MutationAlert>{error}</MutationAlert> : null}
@@ -274,11 +338,7 @@ export function InstanceSecurityGroupsDialog({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={pending || !canSubmit}
-              loading={pending}
-            >
+            <Button type="submit" disabled={!canSubmit} loading={pending}>
               {pending ? "Applying changes" : "Apply to all interfaces"}
             </Button>
           </DialogFooter>
