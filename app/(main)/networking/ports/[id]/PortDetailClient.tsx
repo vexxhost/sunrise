@@ -1,12 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { EthernetPort } from "lucide-react";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
 import { PortAllowedAddressPairs, PortFixedAddresses } from "@/components/Network/PortAddressSections";
 import { PortPlacementRequirements } from "@/components/Network/PortPlacementRequirements";
+import { PortSecurityGroupsSection } from "@/components/Network/PortSecurityGroupsSection";
 import { PortDnsAssignments, PortExtraDhcpOptions } from "@/components/Network/PortDnsDhcpSections";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { portTableName } from "@/components/Network/NetworkTableCells";
@@ -101,7 +101,7 @@ export function PortDetailClient({
   );
   const groups = useQuery({
     ...portSecurityGroupChoicesQueryOptions(regionId, projectId),
-    enabled: securityGroupSupport.status !== "unsupported",
+    enabled: securityGroupSupport.status !== "unsupported" && port.data.security_groups != null,
   });
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
@@ -112,10 +112,9 @@ export function PortDetailClient({
       Boolean(port.data.qos_network_policy_id),
   });
   const servers = useSuspenseQuery(serversQueryOptions(regionId, projectId));
-  const groupById = useMemo(
-    () => new Map((groups.data ?? []).map((group) => [group.id, group])),
-    [groups.data],
-  );
+  const groupCatalogStatus = securityGroupSupport.status === "unsupported"
+    ? "unsupported"
+    : groups.isError ? "failed" : groups.isPending ? "loading" : "ready";
   const server = servers.data.find(
     (candidate) => candidate.id === port.data.device_id,
   );
@@ -351,34 +350,21 @@ export function PortDetailClient({
       <div
         className={
           securityGroupSupport.status === "unsupported" &&
+          !port.data.security_groups?.length &&
           allowedAddressPairsSupport.status === "unsupported"
             ? "grid gap-6"
             : "grid gap-6 lg:grid-cols-2"
         }
       >
         <PortFixedAddresses port={port.data} network={network.data} />
-        {securityGroupSupport.status !== "unsupported" ? (
-          <section className="space-y-3">
-            <h3 className="text-sm font-semibold">Security groups</h3>
-            <div className="divide-y rounded-md border">
-              {port.data.security_groups.length ? (
-                port.data.security_groups.map((groupId) => (
-                  <div key={groupId} className="px-3 py-2.5 text-sm">
-                    <ResourceLink
-                      href={`/networking/security-groups/${encodeURIComponent(groupId)}`}
-                    >
-                      {groupById.get(groupId)?.name || groupId}
-                    </ResourceLink>
-                  </div>
-                ))
-              ) : (
-                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                  No security groups applied.
-                </p>
-              )}
-            </div>
-          </section>
-        ) : null}
+        <PortSecurityGroupsSection
+          groupIds={port.data.security_groups}
+          catalog={groups.data}
+          status={groupCatalogStatus}
+          projectId={projectId}
+          retrying={groups.isFetching}
+          onRetry={() => void groups.refetch()}
+        />
         {allowedAddressPairsSupport.status !== "unsupported" ||
         port.data.allowed_address_pairs?.length ? (
           <PortAllowedAddressPairs port={port.data} />

@@ -2,7 +2,6 @@ import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import {
   networkQueryOptions,
   portQueryOptions,
-  portSecurityGroupChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { makeQueryClient } from "@/lib/query-client";
@@ -149,13 +148,6 @@ export default async function Page({
     queryClient.prefetchQuery(
       networkQueryOptions(session.regionId, session.projectId, port.network_id),
     ),
-    ...(securityGroupSupport.status === "unsupported"
-      ? []
-      : [
-          queryClient.prefetchQuery(
-            portSecurityGroupChoicesQueryOptions(session.regionId, session.projectId),
-          ),
-        ]),
     queryClient.prefetchQuery(
       serversQueryOptions(session.regionId, session.projectId),
     ),

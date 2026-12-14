@@ -162,7 +162,7 @@ export function PortDetailActions({
     port.port_security_enabled,
   );
   const [securityGroupIds, setSecurityGroupIds] = useState(
-    port.security_groups,
+    port.security_groups ?? [],
   );
   const [allowedAddressPairs, setAllowedAddressPairs] = useState<
     AllowedAddressPairInput[]
@@ -186,7 +186,8 @@ export function PortDetailActions({
     dnsIntegrationSupport.status !== "unsupported";
   const dnsDomainPortsAvailable =
     dnsIntegrationAvailable && dnsDomainPortsSupport.status !== "unsupported";
-  const securityGroupsAvailable = securityGroupSupport.status !== "unsupported";
+  const securityGroupsAvailable =
+    securityGroupSupport.status !== "unsupported" && port.security_groups != null;
   const allowedAddressPairsAvailable =
     allowedAddressPairsSupport.status !== "unsupported";
   const originalAllowedAddressPairs = (port.allowed_address_pairs ?? []).map(
@@ -253,7 +254,7 @@ export function PortDetailActions({
       setTrustedVif(trustedVifSelection(port.trusted));
       setPropagateUplinkStatus(port.propagate_uplink_status ?? true);
       setPortSecurityEnabled(port.port_security_enabled);
-      setSecurityGroupIds(port.security_groups);
+      setSecurityGroupIds(port.security_groups ?? []);
       setAllowedAddressPairs(
         (port.allowed_address_pairs ?? []).map((pair) => ({
           ipAddress: pair.ip_address,
@@ -286,7 +287,7 @@ export function PortDetailActions({
         portSecurityEnabled !== port.port_security_enabled;
       const securityGroupsChanged =
         securityGroupsAvailable &&
-        !sameStringSet(securityGroupIds, port.security_groups);
+        !sameStringSet(securityGroupIds, port.security_groups ?? []);
       const dnsNameChanged =
         dnsIntegrationAvailable && dnsName !== (port.dns_name ?? "");
       const dnsDomainChanged =
@@ -844,7 +845,11 @@ export function PortDetailActions({
                   <p>{portSecuritySupport.message}</p>
                 ) : null}
                 {!securityGroupsAvailable ? (
-                  <p>{securityGroupSupport.message}</p>
+                  <p>
+                    {securityGroupSupport.status === "unsupported"
+                      ? securityGroupSupport.message
+                      : "Security group attachments were not reported for this port."}
+                  </p>
                 ) : null}
                 {!allowedAddressPairsAvailable ? (
                   <p>{allowedAddressPairsSupport.message}</p>
