@@ -26,6 +26,7 @@ import {
   invalidateNetworkRbacQueries,
   networkIpAvailabilityQueryOptions,
   networkAvailabilityZonesQueryOptions,
+  networkSubnetCatalogQueryOptions,
   networksQueryOptions,
   neutronRbacInventoryQueryOptions,
   portNetworkCatalogQueryOptions,
@@ -33,6 +34,7 @@ import {
   routerGatewayCatalogQueryOptions,
   projectNetworksQueryOptions,
   projectAddressGroupsQueryOptions,
+  subnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { openstack } from "@/lib/openstack/actions";
 import {
@@ -230,6 +232,38 @@ describe("Neutron query options", () => {
         "router-catalog",
       ]);
       mockedOpenstack.mockResolvedValueOnce({ networks: [] });
+      await expect(client.fetchQuery(catalog)).resolves.toEqual([]);
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("reports a failed subnet lookup without widening the Networks list scope", async () => {
+    const client = new QueryClient();
+    const catalog = networkSubnetCatalogQueryOptions("RegionOne", "project-a");
+    const owned = { id: "owned", project_id: "project-a" };
+    const legacy = { id: "legacy", tenant_id: "project-a" };
+    const foreign = { id: "foreign", project_id: "project-b" };
+    try {
+      expect(catalog.queryKey).not.toEqual(
+        subnetsQueryOptions("RegionOne", "project-a").queryKey,
+      );
+      mockedOpenstack.mockResolvedValueOnce(null);
+      await expect(client.fetchQuery(catalog)).rejects.toThrow(
+        "Could not load the network subnet catalog.",
+      );
+      expect(mockedOpenstack).toHaveBeenCalledTimes(1);
+      expect(mockedOpenstack).toHaveBeenCalledWith({
+        regionId: "RegionOne",
+        serviceType: "network",
+        serviceName: "neutron",
+        path: "/v2.0/subnets?project_id=project-a",
+      });
+      mockedOpenstack.mockResolvedValueOnce({
+        subnets: [owned, legacy, foreign],
+      });
+      await expect(client.fetchQuery(catalog)).resolves.toEqual([owned, legacy]);
+      mockedOpenstack.mockResolvedValueOnce({ subnets: [] });
       await expect(client.fetchQuery(catalog)).resolves.toEqual([]);
     } finally {
       client.clear();

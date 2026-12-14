@@ -1,8 +1,5 @@
 import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
-import {
-  projectNetworksQueryOptions,
-  subnetsQueryOptions,
-} from "@/hooks/queries/useNetworks";
+import { projectNetworksQueryOptions } from "@/hooks/queries/useNetworks";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
@@ -54,22 +51,11 @@ export default async function Page({
       )
     : Promise.resolve(undefined);
   const queryClient = makeQueryClient();
-  await Promise.all([
-    tagFilterPromise.then((tagFilter) =>
-      queryClient.prefetchQuery(
-        projectNetworksQueryOptions(
-          session.regionId,
-          session.projectId,
-          tagFilter,
-        ),
-      ),
-    ),
-    queryClient.prefetchQuery(
-      subnetsQueryOptions(session.regionId, session.projectId),
-    ),
-  ]);
-  const capabilities = await capabilitiesPromise;
   const tagFilter = await tagFilterPromise;
+  await queryClient.prefetchQuery(
+    projectNetworksQueryOptions(session.regionId, session.projectId, tagFilter),
+  );
+  const capabilities = await capabilitiesPromise;
   const tagSupport = extensionSupport(
     capabilities,
     NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,

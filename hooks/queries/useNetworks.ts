@@ -462,19 +462,39 @@ export function subnetsQueryOptions(
   return queryOptions({
     queryKey: [regionId, projectId, "subnets"],
     queryFn: async () => {
-      const data = await openstack<{ subnets: Subnet[] }>({
-        regionId: regionId!,
-        serviceType: "network",
-        serviceName: "neutron",
-        path: withQuery("/v2.0/subnets", { project_id: projectId }),
-      });
-
-      return (data?.subnets ?? []).filter(
-        (subnet) =>
-          subnet.project_id === projectId || subnet.tenant_id === projectId,
-      );
+      return (await fetchProjectSubnetCatalog(regionId!, projectId)) ?? [];
     },
     enabled: !!regionId && !!projectId,
+  });
+}
+
+async function fetchProjectSubnetCatalog(
+  regionId: string,
+  projectId: string | undefined,
+) {
+  const data = await openstack<{ subnets: Subnet[] }>({
+    regionId,
+    serviceType: "network",
+    serviceName: "neutron",
+    path: withQuery("/v2.0/subnets", { project_id: projectId }),
+  });
+  return data?.subnets?.filter(
+    (subnet) => subnet.project_id === projectId || subnet.tenant_id === projectId,
+  );
+}
+
+export function networkSubnetCatalogQueryOptions(
+  regionId: string,
+  projectId: string,
+) {
+  return queryOptions({
+    queryKey: [regionId, projectId, "subnets", "network-catalog"],
+    queryFn: async () => {
+      const subnets = await fetchProjectSubnetCatalog(regionId, projectId);
+      if (!subnets) throw new Error("Could not load the network subnet catalog.");
+      return subnets;
+    },
+    retry: false,
   });
 }
 

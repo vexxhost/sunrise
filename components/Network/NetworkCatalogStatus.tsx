@@ -6,19 +6,23 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Network } from "@/types/openstack";
 
-export type NetworkCatalog = Pick<
-  UseQueryResult<Network[]>,
+type CatalogQuery<T> = Pick<
+  UseQueryResult<T[]>,
   "data" | "isError" | "isFetching" | "isPending" | "refetch"
 >;
 
-export function NetworkCatalogStatus({
+export type NetworkCatalog = CatalogQuery<Network>;
+
+export function NetworkCatalogStatus<T>({
   catalog,
   forPicker = false,
+  resource = "network",
   disabled,
   onRetryFocus,
 }: {
-  catalog: NetworkCatalog;
+  catalog: CatalogQuery<T>;
   forPicker?: boolean;
+  resource?: "network" | "subnet";
   disabled?: boolean;
   onRetryFocus: () => void;
 }) {
@@ -27,7 +31,7 @@ export function NetworkCatalogStatus({
     if (!forPicker || data?.length) return null;
     return (
       <p role="status" className="text-xs text-muted-foreground">
-        {isPending ? "Loading networks..." : "No networks available."}
+        {isPending ? `Loading ${resource}s...` : `No ${resource}s available.`}
       </p>
     );
   }
@@ -36,10 +40,12 @@ export function NetworkCatalogStatus({
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p role="status" className="text-xs text-muted-foreground">
         {data?.length
-          ? "Could not refresh the network catalog."
+          ? `Could not refresh the ${resource} catalog.`
           : forPicker
-            ? "Could not load networks."
-            : "Could not load network names."}
+            ? `Could not load ${resource}s.`
+            : resource === "subnet"
+              ? "Could not load subnet details."
+              : "Could not load network names."}
       </p>
       <Button
         type="button"
@@ -53,7 +59,7 @@ export function NetworkCatalogStatus({
         }}
       >
         <RefreshCw className="size-4" />
-        Retry networks
+        Retry {resource}s
       </Button>
     </div>
   );

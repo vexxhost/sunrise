@@ -167,9 +167,97 @@ test("the compact shared list keeps the owner and network link available without
     table.getByRole("columnheader", { name: "Owner project", exact: true }),
   ).toBeVisible();
   await expect(
-    table.getByText(ownerName, { exact: true }).filter({ visible: true }).first(),
+    table
+      .getByText(ownerName, { exact: true })
+      .filter({ visible: true })
+      .first(),
   ).toBeVisible();
   await expect(table.locator(`a[href="${href}"]`).first()).toBeVisible();
+});
+
+test("Networks keeps reported subnet IDs, filters, and drafts while details load", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const reads = Promise.withResolvers<void>();
+  const pending: Promise<unknown>[] = [];
+  const path = new URL(page.url()).pathname;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && request.headers()["next-action"]) {
+        pending.push(request.response());
+        await reads.promise;
+      }
+      await route.fallback();
+    },
+  );
+  try {
+    await page.reload();
+    const table = page.getByRole("table", { name: "networks", exact: true });
+    const network = table
+      .locator('tbody a[href^="/networking/networks/"]')
+      .first();
+    const empty = table.getByText("No networks found.", { exact: true });
+    await expect(network.or(empty)).toBeVisible();
+    test.skip(
+      await empty.isVisible(),
+      "Requires a project with an owned network",
+    );
+    await expect.poll(() => pending.length).toBeGreaterThan(0);
+    const column = table.getByRole("columnheader", {
+      name: "Subnets",
+      exact: true,
+    });
+    const index = await column.evaluate(
+      (element) => (element as HTMLTableCellElement).cellIndex + 1,
+    );
+    const uuid = /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/i;
+    const cell = table
+      .locator(`tbody td:nth-child(${index})`)
+      .filter({ hasText: uuid })
+      .first();
+    test.skip(!(await cell.isVisible()), "Requires an attached subnet");
+    const subnetId = (await cell.innerText()).match(uuid)![0];
+    const href = (await cell
+      .locator("..")
+      .locator('a[href^="/networking/networks/"]')
+      .first()
+      .getAttribute("href"))!;
+
+    await page.getByRole("combobox", { name: "Filter", exact: true }).click();
+    await page.getByRole("option", { name: "Subnets", exact: true }).click();
+    await page.getByRole("option", { name: "Equals", exact: true }).click();
+    await page.getByPlaceholder("Type value...").fill(subnetId);
+    await page
+      .getByRole("option", { name: subnetId, exact: true })
+      .or(page.getByRole("option", { name: `Use "${subnetId}"`, exact: true }))
+      .click();
+    const filteredLink = table.locator(`a[href="${href}"]`).first();
+    await expect(filteredLink).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Create network", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Create network",
+      exact: true,
+    });
+    const name = dialog.getByLabel("Name", { exact: true });
+    await name.fill("draft survives a late subnet lookup");
+    reads.resolve();
+    await Promise.all(pending);
+    await expect(name).toHaveValue("draft survives a late subnet lookup");
+    await expect(name).toBeFocused();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(filteredLink).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^Remove filter: Subnets Equals / }),
+    ).toBeVisible();
+  } finally {
+    reads.resolve();
+  }
 });
 
 test("clearing a compact network field filter preserves the native Neutron tag", async ({
