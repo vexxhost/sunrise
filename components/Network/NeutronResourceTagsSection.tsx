@@ -1,6 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Tags, Trash2 } from "lucide-react";
@@ -22,6 +28,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { updateNeutronResourceTagsAction } from "@/lib/openstack/neutron-tag-actions";
 import {
@@ -90,6 +97,10 @@ export function NeutronResourceTagsSection({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => heading.current,
+  );
   const tags = resource.tags ?? [];
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<TagDraft[]>([]);
@@ -97,6 +108,9 @@ export function NeutronResourceTagsSection({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const nextDraftId = useRef(0);
+  const draftFields = useRef(new Map<number, HTMLTextAreaElement>());
+  const addTagButton = useRef<HTMLButtonElement>(null);
+  const draftFocus = useRef<number | "add" | null>(null);
   const submissionInFlight = useRef(false);
   const draftTags = useMemo(
     () => draft.map((tag) => decodeNeutronTagFromEditor(tag.value)),
@@ -106,6 +120,16 @@ export function NeutronResourceTagsSection({
   const changed = parsed.ok && !sameNeutronTags(parsed.tags, draftSource.tags);
   const canEdit = owned && support.status !== "unsupported";
   const resourceLabel = RESOURCE_LABELS[resourceType];
+
+  useLayoutEffect(() => {
+    const target = draftFocus.current;
+    if (target === null) return;
+    draftFocus.current = null;
+    (target === "add"
+      ? addTagButton.current
+      : draftFields.current.get(target)
+    )?.focus();
+  }, [draft]);
 
   if (support.status === "unsupported" && tags.length === 0) return null;
 
@@ -123,6 +147,20 @@ export function NeutronResourceTagsSection({
     });
     setError(null);
     setOpen(true);
+  };
+  const addTag = () => {
+    if (submissionInFlight.current) return;
+    const tag = newDraft("");
+    draftFocus.current = tag.id;
+    setError(null);
+    setDraft((current) => [...current, tag]);
+  };
+  const removeTag = (index: number) => {
+    if (submissionInFlight.current) return;
+    const { id } = draft[index];
+    draftFocus.current = draft[index + 1]?.id ?? draft[index - 1]?.id ?? "add";
+    setError(null);
+    setDraft((current) => current.filter((entry) => entry.id !== id));
   };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -167,13 +205,17 @@ export function NeutronResourceTagsSection({
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Tags className="size-4 text-muted-foreground" aria-hidden="true" />
-        <h3 className="text-sm font-semibold">Tags</h3>
+        <h3 ref={heading} tabIndex={-1} className="text-sm font-semibold">
+          Tags
+        </h3>
         <Badge variant="outline">{tags.length}</Badge>
         {canEdit ? (
           <EditActionButton
+            ref={triggerRef}
             compact
             className="ml-auto"
             label={`Edit ${resourceLabel.label} tags`}
+            showTooltip={!open}
             onClick={openEditor}
           />
         ) : null}
@@ -202,7 +244,11 @@ export function NeutronResourceTagsSection({
           if (!pending && !submissionInFlight.current) setOpen(next);
         }}
       >
-        <DialogContent className="max-h-[calc(100vh-2rem)] sm:max-w-2xl">
+        <DialogContent
+          className="max-h-[calc(100vh-2rem)] sm:max-w-2xl"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!pending}
+        >
           <DialogHeader>
             <DialogTitle>Edit {resourceLabel.title} tags</DialogTitle>
             <DialogDescription>
@@ -229,6 +275,14 @@ export function NeutronResourceTagsSection({
                     key={tag.id}
                   >
                     <Textarea
+                      ref={(element) => {
+                        if (!element) return;
+                        const fields = draftFields.current;
+                        fields.set(tag.id, element);
+                        return () => {
+                          fields.delete(tag.id);
+                        };
+                      }}
                       aria-label={`Tag ${index + 1}`}
                       value={tag.value}
                       disabled={pending}
@@ -255,13 +309,7 @@ export function NeutronResourceTagsSection({
                       tone="danger"
                       aria-label={`Remove tag ${index + 1}`}
                       disabled={pending}
-                      onClick={() => {
-                        if (submissionInFlight.current) return;
-                        setError(null);
-                        setDraft((current) =>
-                          current.filter((entry) => entry.id !== tag.id),
-                        );
-                      }}
+                      onClick={() => removeTag(index)}
                     >
                       <Trash2 className="size-4" />
                     </Button>
@@ -274,15 +322,12 @@ export function NeutronResourceTagsSection({
                 ) : null}
               </div>
               <Button
+                ref={addTagButton}
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={pending}
-                onClick={() => {
-                  if (submissionInFlight.current) return;
-                  setError(null);
-                  setDraft((current) => [...current, newDraft("")]);
-                }}
+                onClick={addTag}
               >
                 <Plus className="size-4" />
                 Add tag
