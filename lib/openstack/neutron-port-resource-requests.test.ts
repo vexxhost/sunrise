@@ -14,6 +14,7 @@ describe("Neutron port resource requests", () => {
         resources: { NET_BW_EGR_KILOBIT_PER_SEC: 2_000 },
       }),
     ).toEqual({
+      format: "legacy",
       groups: [
         {
           required: ["CUSTOM_PHYSNET_PUBLIC"],
@@ -47,6 +48,7 @@ describe("Neutron port resource requests", () => {
         same_subtree: ["group-a", "group-b"],
       }),
     ).toEqual({
+      format: "grouped",
       groups: [
         {
           id: "group-a",
@@ -70,6 +72,18 @@ describe("Neutron port resource requests", () => {
         },
       ],
       sameSubtree: ["group-a", "group-b"],
+    });
+  });
+
+  it("keeps a single anonymous group distinct from an ungrouped request", () => {
+    const request = normalizeNeutronPortResourceRequest({
+      request_groups: [{ required: ["CUSTOM_PHYSNET_PUBLIC"] }],
+      same_subtree: ["unreported-group"],
+    });
+    expect(request).toEqual({
+      format: "grouped",
+      groups: [{ required: ["CUSTOM_PHYSNET_PUBLIC"], resources: [] }],
+      sameSubtree: ["unreported-group"],
     });
   });
 
