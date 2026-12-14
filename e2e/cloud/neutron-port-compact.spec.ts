@@ -341,6 +341,73 @@ test("Port detail keeps fixed addresses and allowed address pairs readable on ph
   }
 });
 
+test("Port detail keeps attached security group IDs visible on phones", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const ports = page.getByRole("table", { name: "ports", exact: true });
+  const link = ports.getByRole("link").first();
+  const emptyList = ports.getByText("No ports found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a port");
+  await link.click();
+  await expect(
+    page.getByRole("heading", { name: "Port details", exact: true }),
+  ).toBeVisible();
+
+  const section = page.getByRole("region", {
+    name: "Security groups",
+    exact: true,
+  });
+  if (!(await section.isVisible())) return;
+  const table = section.getByRole("table", {
+    name: "attached security groups",
+    exact: true,
+  });
+  const empty = section.getByText(
+    /^(No security groups applied\.|Security group attachments were not reported\.)$/,
+  );
+  await expect(table.or(empty)).toBeVisible();
+  if (await empty.isVisible()) return;
+
+  await expect(
+    table.getByRole("columnheader", { name: "Group ID", exact: true }),
+  ).toBeVisible();
+  await expect(
+    table
+      .getByRole("button", { name: "Copy security group ID", exact: true })
+      .first(),
+  ).toBeVisible();
+  const unresolved = table.getByRole("row").filter({
+    has: page.getByText(
+      /^(Looking up group\.\.\.|Name unavailable|Lookup unavailable|Not in current catalog)$/,
+    ),
+  });
+  await expect(unresolved.getByRole("link")).toHaveCount(0);
+  const groupLink = table.getByRole("link").first();
+  if (await groupLink.isVisible()) {
+    await expect(groupLink).toHaveAttribute(
+      "href",
+      /^\/networking\/security-groups\/[^/]+$/,
+    );
+  }
+  for (const width of [320, 390, 720, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect
+      .poll(() =>
+        table.evaluate((element) => {
+          const scroller = element.parentElement!;
+          return Math.max(
+            scroller.scrollWidth - scroller.clientWidth,
+            document.documentElement.scrollWidth -
+              document.documentElement.clientWidth,
+          );
+        }),
+      )
+      .toBe(0);
+  }
+});
+
 test("compact Ports keeps empty and filtered states in view", async ({
   page,
 }) => {
