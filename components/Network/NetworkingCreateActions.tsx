@@ -19,9 +19,9 @@ import {
 import { ExtraDhcpOptionsFields } from "@/components/Network/ExtraDhcpOptionsFields";
 import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
 import {
-  PortNetworkCatalogStatus,
-  type PortNetworkCatalog,
-} from "@/components/Network/PortNetworkCatalogStatus";
+  NetworkCatalogStatus,
+  type NetworkCatalog,
+} from "@/components/Network/NetworkCatalogStatus";
 import { PortSecurityGroupPicker } from "@/components/Network/PortSecurityGroupPicker";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import {
@@ -618,8 +618,8 @@ export function CreateRouterAction({
                 Create router
               </DialogTitle>
               <DialogDescription>
-                Connect project subnets and optionally provide an external
-                gateway.
+                Create a project router for subnet interfaces and external
+                gateways.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -760,7 +760,7 @@ export function CreatePortAction({
   dnsIntegrationSupport: OpenStackFeatureSupport;
   extraDhcpOptionsSupport: OpenStackFeatureSupport;
   hardwareOffloadSupport: OpenStackFeatureSupport;
-  networkCatalog: PortNetworkCatalog;
+  networkCatalog: NetworkCatalog;
   numaAffinitySupport: OpenStackFeatureSupport;
   numaSocketSupport: OpenStackFeatureSupport;
   portBindingSupport: OpenStackFeatureSupport;
@@ -1030,7 +1030,7 @@ export function CreatePortAction({
                     ))}
                   </SelectContent>
                 </Select>
-                <PortNetworkCatalogStatus
+                <NetworkCatalogStatus
                   catalog={networkCatalog}
                   forPicker
                   disabled={pending}
