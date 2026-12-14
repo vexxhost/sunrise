@@ -75,7 +75,7 @@ import {
   novaBootVolumeImageBlocker,
   novaDiskImageBlocker,
 } from "@/lib/openstack/nova-image-source";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { INSTANCE_LIST_ID, resourceDetailHref } from "@/lib/resource-detail-paths";
 import { getAppQueryClient } from "@/components/Providers/Client";
 import {
   globalSearchIndexKey,
@@ -130,6 +130,11 @@ export function InstanceDetailActions({
   const {
     triggerRef: resizeDecisionRef,
     onCloseAutoFocus: onResizeDecisionCloseAutoFocus,
+  } = useDialogFocusReturn(() => actionsRef.current ?? refreshRef.current);
+  const {
+    triggerRef: lifecycleTriggerRef,
+    onCloseAutoFocus: onLifecycleCloseAutoFocus,
+    skipFocusReturn: skipLifecycleFocusReturn,
   } = useDialogFocusReturn(() => actionsRef.current ?? refreshRef.current);
   const [lifecycleAction, setLifecycleAction] =
     useState<InstanceMutationKind | null>(null);
@@ -305,8 +310,9 @@ export function InstanceDetailActions({
         (current) =>
           current ? markServersDeleting(current, deletingIds) : current,
       );
+      skipLifecycleFocusReturn();
       router.replace(
-        `/compute/instances?deleting=${encodeURIComponent(server.id)}`,
+        `/compute/instances?deleting=${encodeURIComponent(server.id)}#${INSTANCE_LIST_ID}`,
       );
       return;
     }
@@ -316,6 +322,15 @@ export function InstanceDetailActions({
       acceptedInstances.map(({ id }) => id),
     );
     await refresh();
+    if (acceptedInstances.length) lifecycleTriggerRef.current = null;
+  };
+
+  const openLifecycleAction = (
+    action: InstanceMutationKind,
+    trigger = actionsRef.current,
+  ) => {
+    lifecycleTriggerRef.current = trigger;
+    setLifecycleAction(action);
   };
 
   const primaryAction = useMemo(() => {
@@ -464,9 +479,13 @@ export function InstanceDetailActions({
           </Button>
           {primaryAction && PrimaryIcon ? (
             <Button
+              key={primaryAction.kind}
               type="button"
               variant="outline"
-              onClick={() => setLifecycleAction(primaryAction.kind)}
+              aria-haspopup="dialog"
+              onClick={(event) =>
+                openLifecycleAction(primaryAction.kind, event.currentTarget)
+              }
               size="lg"
             >
               <PrimaryIcon className="size-4" />
@@ -525,7 +544,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "pause")
               }
-              onClick={() => setLifecycleAction("pause")}
+              onClick={() => openLifecycleAction("pause")}
             >
               <Pause className="size-4" />
               Pause
@@ -535,7 +554,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "suspend")
               }
-              onClick={() => setLifecycleAction("suspend")}
+              onClick={() => openLifecycleAction("suspend")}
             >
               <Moon className="size-4" />
               Suspend
@@ -545,7 +564,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "shelve")
               }
-              onClick={() => setLifecycleAction("shelve")}
+              onClick={() => openLifecycleAction("shelve")}
             >
               <Archive className="size-4" />
               Shelve
@@ -555,7 +574,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "soft-reboot")
               }
-              onClick={() => setLifecycleAction("soft-reboot")}
+              onClick={() => openLifecycleAction("soft-reboot")}
             >
               <RotateCw className="size-4" />
               Reboot
@@ -565,7 +584,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, "hard-reboot")
               }
-              onClick={() => setLifecycleAction("hard-reboot")}
+              onClick={() => openLifecycleAction("hard-reboot")}
             >
               <Zap className="size-4" />
               Force reboot
@@ -579,7 +598,7 @@ export function InstanceDetailActions({
                 lifecycleReadbackPending ||
                 !canRunServerLifecycleAction(server, lockAction)
               }
-              onClick={() => setLifecycleAction(lockAction)}
+              onClick={() => openLifecycleAction(lockAction)}
             >
               <LockIcon className="size-4" />
               {server.locked ? "Unlock" : "Lock"}
@@ -647,7 +666,7 @@ export function InstanceDetailActions({
             <DropdownMenuItem
               variant="destructive"
               disabled={lifecycleReadbackPending || !canDeleteServer(server)}
-              onClick={() => setLifecycleAction("delete")}
+              onClick={() => openLifecycleAction("delete")}
             >
               <Trash2 className="size-4" />
               Delete
@@ -656,16 +675,17 @@ export function InstanceDetailActions({
         </DropdownMenu>
       </div>
 
-      <InstanceLifecycleDialog
-        action={lifecycleAction}
-        instances={[server]}
-        onComplete={completeLifecycleAction}
-        onOpenChange={(open) => {
-          if (!open) setLifecycleAction(null);
-        }}
-        projectId={projectId}
-        regionId={regionId}
-      />
+      {lifecycleAction ? (
+        <InstanceLifecycleDialog
+          action={lifecycleAction}
+          instances={[server]}
+          onComplete={completeLifecycleAction}
+          onClose={() => setLifecycleAction(null)}
+          onCloseAutoFocus={onLifecycleCloseAutoFocus}
+          projectId={projectId}
+          regionId={regionId}
+        />
+      ) : null}
 
       <InstanceResizeDialog
         open={resizeOpen}
