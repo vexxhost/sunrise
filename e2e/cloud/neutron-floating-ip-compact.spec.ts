@@ -108,6 +108,91 @@ test("compact Floating IPs keeps status, association, and DNS details accessible
   ).toBeVisible();
 });
 
+test("compact Port forwarding keeps endpoints and rule actions reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const floatingIps = floatingIpTable(page);
+  const link = floatingIps.getByRole("link").first();
+  const emptyList = floatingIps.getByText(/^No floating IPs found\.$/i);
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(
+    await emptyList.isVisible(),
+    "Requires a project with a floating IP",
+  );
+  await link.click();
+
+  const section = page.getByRole("region", {
+    name: "Port forwarding",
+    exact: true,
+  });
+  const table = section.getByRole("table", {
+    name: "port forwarding rules",
+    exact: true,
+  });
+  const empty = section.getByText(
+    /^(No port forwarding rules are configured\.|Port forwarding unavailable|Read-only context|Port forwarding rules could not be loaded)$/,
+  );
+  await expect(table.or(empty)).toBeVisible();
+  const add = section.getByRole("button", { name: "Add rule", exact: true });
+  const associated = section.getByText("Floating IP is associated", {
+    exact: true,
+  });
+  if (await associated.isVisible()) await expect(add).toBeDisabled();
+  if (await empty.isVisible()) return;
+
+  const row = table
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("button", { name: /^Details for / }),
+    })
+    .first();
+  await expect(row.getByRole("cell").nth(0)).toHaveText(/\S/);
+  await expect(row.getByRole("cell").nth(1)).toHaveText(/\S/);
+  const toggle = row.getByRole("button", { name: /^Details for / });
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  const field = (label: string) =>
+    details.getByText(label, { exact: true }).locator("..").locator("dd");
+  await expect(field("Internal port")).not.toBeEmpty();
+  await expect(field("Description")).toBeVisible();
+  const edit = details.getByRole("button", { name: /^Edit forwarding rule / });
+  const remove = details.getByRole("button", {
+    name: /^Delete forwarding rule /,
+  });
+  if (await associated.isVisible()) {
+    await expect(edit.or(remove)).toHaveCount(0);
+    await expect(field("Actions")).toHaveText("Read-only");
+  } else {
+    if (await edit.isVisible()) {
+      await edit.press("Enter");
+      const dialog = page.getByRole("dialog", {
+        name: "Edit forwarding rule",
+        exact: true,
+      });
+      await expect(
+        dialog.getByRole("spinbutton", { name: /^Public port/ }),
+      ).toHaveValue(/^\d+$/);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(edit).toBeFocused();
+    }
+    await remove.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Delete forwarding rule?",
+      exact: true,
+    });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(remove).toBeFocused();
+  }
+  for (const width of [320, 390, 720, 768, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+});
+
 test("compact Floating IPs retains address and Neutron tag filtering", async ({
   page,
 }) => {
