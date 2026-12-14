@@ -44,6 +44,7 @@ import {
   qosPoliciesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { FloatingIp, Port } from "@/types/openstack";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { FloatingIpReleasePtrWarning } from "@/components/Network/FloatingIpReleasePtrWarning";
@@ -71,6 +72,8 @@ export function FloatingIpDetailActions({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { triggerRef: associationTrigger, onCloseAutoFocus: restoreAssociationFocus } =
+    useDialogFocusReturn();
   const [dialog, setDialog] = useState<"associate" | "delete" | "edit" | null>(
     null,
   );
@@ -168,6 +171,7 @@ export function FloatingIpDetailActions({
     <>
       <div className="flex items-center gap-2">
         <Button
+          ref={associationTrigger}
           onClick={() => open("associate")}
           disabled={forwardingRulesUnknown || hasForwardingRules}
           title={
@@ -204,9 +208,13 @@ export function FloatingIpDetailActions({
       </div>
       <Dialog
         open={dialog === "associate"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
+        <DialogContent
+          className="max-w-xl"
+          onCloseAutoFocus={restoreAssociationFocus}
+          showCloseButton={!pending}
+        >
           <form
             className="space-y-5"
             onSubmit={(event) => {
