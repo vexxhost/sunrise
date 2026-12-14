@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import Link from "next/link";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useLocalStorage, useMediaQuery } from "usehooks-ts";
 import {
   Cloud,
@@ -415,9 +415,11 @@ function TopologyCard({
 }
 
 function MobileTopologyList({
+  emptyMessage,
   nodes,
   onSelect,
 }: {
+  emptyMessage: string | null;
   nodes: NetworkTopologyNode[];
   onSelect: (node: NetworkTopologyNode) => void;
 }) {
@@ -425,6 +427,14 @@ function MobileTopologyList({
     ...lane,
     nodes: nodes.filter((node) => lane.kinds.includes(node.data.kind)),
   })).filter((lane) => lane.nodes.length > 0);
+
+  if (!groups.length) {
+    return emptyMessage ? (
+      <p className="rounded-md border px-4 py-3 text-center text-sm text-muted-foreground">
+        {emptyMessage}
+      </p>
+    ) : null;
+  }
 
   return (
     <div className="overflow-hidden rounded-md border bg-card">
@@ -503,7 +513,11 @@ export function NetworkTopologyClient({
   const floatingIps = useSuspenseQuery(
     floatingIpsQueryOptions(regionId, projectId),
   );
-  const servers = useSuspenseQuery(serversQueryOptions(regionId, projectId));
+  const servers = useQuery({
+    ...serversQueryOptions(regionId, projectId),
+    retry: false,
+  });
+  const instanceStatusRef = useRef<HTMLSpanElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const nodeDragRef = useRef<NodeDragState | null>(null);
   const suppressNodeSelectRef = useRef<string | null>(null);
@@ -540,7 +554,7 @@ export function NetworkTopologyClient({
         ports: ports.data,
         projectId,
         routers: routers.data,
-        servers: servers.data,
+        servers: servers.data ?? [],
         subnets: subnets.data,
       }),
     [
@@ -558,6 +572,18 @@ export function NetworkTopologyClient({
     (node) =>
       node.data.kind === "network" || node.data.kind === "external-network",
   ).length;
+  const attachedInstanceCount = topology.nodes.filter(
+    (node) => node.data.kind === "instance",
+  ).length;
+  const instanceStatus = servers.isPending
+    ? "Loading instances..."
+    : servers.isError
+      ? servers.data
+        ? "Could not refresh instances."
+        : "Could not load instances."
+      : `${attachedInstanceCount} attached ${attachedInstanceCount === 1 ? "instance" : "instances"}`;
+  const emptyMessage =
+    visibility.instance && !servers.data ? null : "No resources to display.";
 
   const layoutNodes = useMemo(
     () =>
@@ -836,8 +862,8 @@ export function NetworkTopologyClient({
 
   return (
     <>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <div className="mb-3 grid items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span>{resourceCount(topologyNetworkCount, "network")}</span>
           <span aria-hidden="true">·</span>
           <span>{resourceCount(routers.data.length, "router")}</span>
@@ -845,6 +871,26 @@ export function NetworkTopologyClient({
           <span>{resourceCount(ports.data.length, "port")}</span>
           <span aria-hidden="true">·</span>
           <span>{resourceCount(floatingIps.data.length, "floating IP")}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span aria-hidden="true">·</span>
+            <span ref={instanceStatusRef} tabIndex={-1} role="status">
+              {instanceStatus}
+            </span>
+            {servers.isError ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={servers.isFetching}
+                onClick={() => {
+                  instanceStatusRef.current?.focus({ preventScroll: true });
+                  void servers.refetch();
+                }}
+              >
+                <RefreshCw className="size-4" />
+                Retry instances
+              </Button>
+            ) : null}
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <DropdownMenu>
@@ -884,7 +930,11 @@ export function NetworkTopologyClient({
       </div>
 
       {isMobile ? (
-        <MobileTopologyList nodes={visibleNodes} onSelect={setSelectedNode} />
+        <MobileTopologyList
+          emptyMessage={emptyMessage}
+          nodes={visibleNodes}
+          onSelect={setSelectedNode}
+        />
       ) : (
         <div className="relative h-[calc(100vh-17rem)] min-h-[540px] max-h-[780px] overflow-hidden rounded-md border bg-muted/20">
           <svg
@@ -1072,9 +1122,9 @@ export function NetworkTopologyClient({
               <RotateCcw className="size-4" />
             </Button>
           </div>
-          {visibleNodes.length === 0 ? (
+          {visibleNodes.length === 0 && emptyMessage ? (
             <div className="absolute inset-x-4 top-4 mx-auto max-w-md rounded-md border bg-background px-4 py-3 text-center text-sm shadow-sm">
-              No connected networking resources were found in this project.
+              {emptyMessage}
             </div>
           ) : null}
         </div>
