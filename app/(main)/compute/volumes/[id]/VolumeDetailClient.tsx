@@ -1,10 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Camera, Link2, Link2Off, Scaling, Trash2 } from "lucide-react";
 import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -29,6 +30,7 @@ import {
   isVolumeTransitioning,
 } from "@/lib/openstack/storage-lifecycle";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { volumeListHref } from "@/lib/resource-detail-paths";
 
 interface VolumeDetailClientProps {
   apiVersion: string;
@@ -46,6 +48,9 @@ export function VolumeDetailClient({
   const queryClient = useQueryClient();
   const { messages } = useOperations();
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } =
+    useDialogFocusReturn(() => headingRef.current);
   const query = useMemo(
     () => volumeQueryOptions(regionId, projectId, volumeId, apiVersion),
     [apiVersion, projectId, regionId, volumeId],
@@ -58,6 +63,13 @@ export function VolumeDetailClient({
     refetchOnWindowFocus: false,
   });
   const [action, setAction] = useState<VolumeMutationKind | null>(null);
+  function openAction(
+    action: VolumeMutationKind,
+    event: MouseEvent<HTMLButtonElement>,
+  ) {
+    triggerRef.current = event.currentTarget;
+    setAction(action);
+  }
   const extensionPending = messages.some(
     (entry) =>
       entry.kind === "volume-extend" &&
@@ -77,9 +89,10 @@ export function VolumeDetailClient({
       queryKey: [regionId, projectId, "volumes"],
     });
   }, [action, projectId, query.queryKey, queryClient, regionId]);
-  const navigateAfterDelete = useCallback(() => {
-    router.replace("/compute/volumes");
-  }, [router]);
+  function navigateAfterDelete() {
+    skipFocusReturn();
+    router.replace(volumeListHref());
+  }
 
   return (
     <div className="max-w-screen-xl space-y-6">
@@ -90,7 +103,11 @@ export function VolumeDetailClient({
       />
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="text-2xl font-semibold wrap-anywhere">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl font-semibold wrap-anywhere"
+          >
             {volume.name || "Unnamed volume"}
           </h1>
           <ResourceDetailId id={volume.id} label="Copy volume ID" />
@@ -106,9 +123,10 @@ export function VolumeDetailClient({
             size="icon-lg"
             className="sm:w-auto sm:px-4"
             aria-label="Attach volume"
+            aria-haspopup="dialog"
             title="Attach volume"
             disabled={!canAttachVolume(volume)}
-            onClick={() => setAction("attach")}
+            onClick={(event) => openAction("attach", event)}
           >
             <Link2 className="size-4" />
             <span className="hidden sm:inline">Attach</span>
@@ -118,9 +136,10 @@ export function VolumeDetailClient({
             size="icon-lg"
             className="sm:w-auto sm:px-4"
             aria-label="Create snapshot"
+            aria-haspopup="dialog"
             title="Create snapshot"
             disabled={!canSnapshotVolume(volume)}
-            onClick={() => setAction("snapshot")}
+            onClick={(event) => openAction("snapshot", event)}
           >
             <Camera className="size-4" />
             <span className="hidden sm:inline">Snapshot</span>
@@ -128,8 +147,9 @@ export function VolumeDetailClient({
           <EditActionButton
             iconOnlyOnMobile
             label="Edit volume"
+            aria-haspopup="dialog"
             disabled={!canEditVolume(volume)}
-            onClick={() => setAction("edit")}
+            onClick={(event) => openAction("edit", event)}
           />
           {ownsVolume ? (
             <Button
@@ -137,9 +157,10 @@ export function VolumeDetailClient({
               size="icon-lg"
               className="sm:w-auto sm:px-4"
               aria-label="Extend volume"
+              aria-haspopup="dialog"
               title="Extend volume"
               disabled={!canExtendVolume(volume) || extensionPending}
-              onClick={() => setAction("extend")}
+              onClick={(event) => openAction("extend", event)}
             >
               <Scaling className="size-4" />
               <span className="hidden sm:inline">Extend</span>
@@ -149,9 +170,10 @@ export function VolumeDetailClient({
             variant="outline"
             size="icon-lg"
             aria-label="Detach volume"
+            aria-haspopup="dialog"
             title="Detach volume"
             disabled={!canDetachVolume(volume)}
-            onClick={() => setAction("detach")}
+            onClick={(event) => openAction("detach", event)}
           >
             <Link2Off className="size-4" />
           </Button>
@@ -159,9 +181,10 @@ export function VolumeDetailClient({
             variant="outline"
             size="icon-lg"
             aria-label="Delete volume"
+            aria-haspopup="dialog"
             title="Delete volume"
             disabled={!canDeleteVolume(volume)}
-            onClick={() => setAction("delete")}
+            onClick={(event) => openAction("delete", event)}
             tone="danger"
           >
             <Trash2 className="size-4" />
@@ -180,6 +203,7 @@ export function VolumeDetailClient({
           volumes={[volume]}
           projectId={projectId}
           regionId={regionId}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterAction}
           onDeleteSuccess={navigateAfterDelete}
           onOpenChange={() => setAction(null)}

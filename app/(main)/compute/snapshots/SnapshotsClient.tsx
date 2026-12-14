@@ -6,7 +6,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { Camera, Trash2 } from "lucide-react";
@@ -14,6 +14,8 @@ import {
   snapshotQueryOptions,
   snapshotsQueryOptions,
 } from "@/hooks/queries/useVolumes";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import type { Snapshot } from "@/types/openstack";
 import type { ColumnDef } from "@tanstack/react-table";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
@@ -25,7 +27,10 @@ import {
   mergeSnapshotUpdates,
 } from "@/lib/openstack/storage-lifecycle";
 import { collectTransitionUpdates } from "@/lib/openstack/transition-poll";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import {
+  resourceDetailHref,
+  SNAPSHOT_LIST_ID,
+} from "@/lib/resource-detail-paths";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 
@@ -117,6 +122,10 @@ interface SnapshotsClientProps {
 
 export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(SNAPSHOT_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => listRef.current,
+  );
   const listOptions = useMemo(
     () => snapshotsQueryOptions(regionId, projectId),
     [projectId, regionId],
@@ -155,23 +164,32 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
     await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   }, [listOptions.queryKey, queryClient]);
 
-  const rowActions = useMemo(
+  const rowActions = useMemo<DataTableRowAction<Snapshot>[]>(
     () => [
       {
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
-        onClick: setDeleteTargets,
+        onClick: (rows, trigger) => {
+          triggerRef.current = trigger;
+          setDeleteTargets(rows);
+        },
         isDisabled: (rows: Snapshot[]) =>
           rows.length === 0 ||
           rows.some((snapshot) => !canDeleteSnapshot(snapshot)),
       },
     ],
-    [],
+    [triggerRef],
   );
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={SNAPSHOT_LIST_ID}
+      tabIndex={-1}
+      aria-label="Snapshots list"
+      className="scroll-mt-24"
+    >
       <DataTable
         compactLayout={COMPACT_SNAPSHOT_LAYOUT}
         data={data}
@@ -189,10 +207,14 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
           snapshots={deleteTargets}
           projectId={projectId}
           regionId={regionId}
+          onCloseAutoFocus={(event, deletionAccepted) => {
+            if (deletionAccepted) triggerRef.current = null;
+            onCloseAutoFocus(event);
+          }}
           onComplete={refreshAfterDelete}
           onOpenChange={() => setDeleteTargets([])}
         />
       ) : null}
-    </>
+    </section>
   );
 }

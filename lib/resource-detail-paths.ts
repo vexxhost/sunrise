@@ -32,6 +32,16 @@ const detailPaths = {
 export type ResourceDetailKind = keyof typeof detailPaths;
 export const DNS_ZONE_LIST_ID = "dns-zone-list";
 export const DNS_ZONE_HEADING_ID = "dns-zone-heading";
+export const VOLUME_LIST_ID = "volume-list";
+export const SNAPSHOT_LIST_ID = "snapshot-list";
+
+export function volumeListHref() {
+  return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
+}
+
+export function snapshotListHref() {
+  return `${detailPaths["instance-snapshot"]}#${SNAPSHOT_LIST_ID}`;
+}
 
 export function dnsZoneListHref() {
   return `${detailPaths["dns-zone"]}#${DNS_ZONE_LIST_ID}`;

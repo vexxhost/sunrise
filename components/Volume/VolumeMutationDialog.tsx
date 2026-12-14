@@ -55,6 +55,7 @@ export type VolumeMutationKind =
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
+  onCloseAutoFocus: (event: Event, deletionAccepted?: boolean) => void;
   onComplete: () => Promise<void> | void;
   onDeleteSuccess?: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
@@ -78,6 +79,7 @@ function serverLabel(server: Server) {
 
 export function VolumeMutationDialog({
   action,
+  onCloseAutoFocus,
   onComplete,
   onDeleteSuccess,
   onOpenChange,
@@ -147,6 +149,7 @@ export function VolumeMutationDialog({
   const run = (
     callback: () => Promise<{ ok: boolean; error?: { message: string } }>,
   ) => {
+    if (isPending) return;
     if (!projectId || !regionId) {
       setError("Select a project and region before changing volumes.");
       return;
@@ -161,8 +164,8 @@ export function VolumeMutationDialog({
         );
         return;
       }
-      close();
-      void onComplete();
+      await onComplete();
+      startTransition(close);
       if (action === "snapshot" || action === "extend") {
         void queryClient.invalidateQueries({
           queryKey: [regionId, projectId, "project-quotas", "storage"],
@@ -178,6 +181,7 @@ export function VolumeMutationDialog({
         resources={volumes}
         projectId={projectId}
         regionId={regionId}
+        onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={onOpenChange}
         onComplete={onComplete}
         onDeleteSuccess={onDeleteSuccess}
@@ -254,8 +258,12 @@ export function VolumeMutationDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+    <Dialog open onOpenChange={(open) => !open && !isPending && close()}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!isPending}
+      >
         <form className="space-y-5" onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>

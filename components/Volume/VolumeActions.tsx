@@ -36,6 +36,8 @@ import {
 } from "@/hooks/queries/useQuotas";
 import { createVolumeAction } from "@/lib/openstack/cinder-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { VOLUME_LIST_ID } from "@/lib/resource-detail-paths";
 import {
   cinderVolumeQuotaImpacts,
   quotaImpactIssues,
@@ -64,6 +66,9 @@ export function VolumeActions({
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
+    document.getElementById(VOLUME_LIST_ID),
+  );
   const [open, setOpen] = useState(initiallyOpen);
   const [form, setForm] = useState(INITIAL_FORM);
   const [error, setError] = useState<string | null>(null);
@@ -114,7 +119,7 @@ export function VolumeActions({
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!projectId || !regionId) return;
+    if (isPending || !projectId || !regionId) return;
 
     startTransition(async () => {
       setError(null);
@@ -151,7 +156,7 @@ export function VolumeActions({
         });
       }
 
-      setDialogOpen(false);
+      startTransition(() => setDialogOpen(false));
       void queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "volumes"],
       });
@@ -165,15 +170,26 @@ export function VolumeActions({
     <>
       <Button
         disabled={!projectId || !regionId}
-        onClick={() => setDialogOpen(true)}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          triggerRef.current = event.currentTarget;
+          setDialogOpen(true);
+        }}
         size="lg"
       >
         <Plus className="size-4" />
         Create volume
       </Button>
 
-      <Dialog open={open} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto">
+      <Dialog
+        open={open}
+        onOpenChange={(open) => !isPending && setDialogOpen(open)}
+      >
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto"
+          onCloseAutoFocus={onCloseAutoFocus}
+          showCloseButton={!isPending}
+        >
           <form className="space-y-5" onSubmit={handleSubmit}>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">

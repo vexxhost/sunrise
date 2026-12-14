@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
@@ -12,6 +12,8 @@ import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolu
 import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { snapshotListHref } from "@/lib/resource-detail-paths";
 import {
   canDeleteSnapshot,
   isSnapshotTransitioning,
@@ -37,6 +39,10 @@ export function SnapshotDetailClient({
 }: SnapshotDetailClientProps) {
   const queryClient = useQueryClient();
   const router = useRouter();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const query = useMemo(
     () => snapshotQueryOptions(regionId, projectId, snapshotId, apiVersion),
     [apiVersion, projectId, regionId, snapshotId],
@@ -58,15 +64,20 @@ export function SnapshotDetailClient({
       queryKey: [regionId, projectId, "snapshots"],
     });
   }, [projectId, queryClient, regionId]);
-  const navigateAfterDelete = useCallback(() => {
-    router.replace("/compute/snapshots");
-  }, [router]);
+  function navigateAfterDelete() {
+    skipFocusReturn();
+    router.replace(snapshotListHref());
+  }
 
   return (
     <div className="max-w-screen-xl space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="truncate text-2xl font-semibold tracking-tight"
+          >
             {snapshot.name || "Unnamed snapshot"}
           </h1>
           <p className="truncate font-mono text-sm text-muted-foreground">
@@ -84,6 +95,8 @@ export function SnapshotDetailClient({
             </Link>
           ) : null}
           <Button
+            ref={triggerRef}
+            aria-haspopup="dialog"
             variant="outline"
             disabled={!canDeleteSnapshot(snapshot)}
             onClick={() => setDeleteOpen(true)}
@@ -131,6 +144,7 @@ export function SnapshotDetailClient({
           snapshots={[snapshot]}
           projectId={projectId}
           regionId={regionId}
+          onCloseAutoFocus={onCloseAutoFocus}
           onComplete={refreshAfterDelete}
           onDeleteSuccess={navigateAfterDelete}
           onOpenChange={() => setDeleteOpen(false)}

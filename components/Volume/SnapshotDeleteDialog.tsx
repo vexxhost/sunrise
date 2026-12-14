@@ -5,6 +5,7 @@ import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 interface SnapshotDeleteDialogProps {
   onComplete: () => Promise<void> | void;
+  onCloseAutoFocus: (event: Event, deletionAccepted: boolean) => void;
   onDeleteSuccess?: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   projectId?: string;
