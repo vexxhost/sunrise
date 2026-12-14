@@ -171,7 +171,6 @@ export default async function Page({
         dnsDomainPortsSupport={dnsDomainPortsSupport}
         dnsIntegrationSupport={dnsIntegrationSupport}
         extraDhcpOptionsSupport={extraDhcpOptionsSupport}
-        key={createRequested ? "create" : "idle"}
         regionId={session.regionId}
         projectId={session.projectId}
         initiallyOpen={createRequested}

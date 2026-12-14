@@ -35,6 +35,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -732,7 +733,7 @@ export function CreatePortAction({
   dnsIntegrationSupport,
   extraDhcpOptionsSupport,
   hardwareOffloadSupport,
-  initiallyOpen = false,
+  initiallyOpen: createRequested = false,
   numaAffinitySupport,
   numaSocketSupport,
   projectId,
@@ -762,7 +763,13 @@ export function CreatePortAction({
 }) {
   const queryClient = useQueryClient();
   const clearCreateActionIntent = useClearCreateActionIntent();
-  const [open, setOpen] = useState(initiallyOpen);
+  const [intent, setIntent] = useState({
+    requested: createRequested,
+    dismissed: false,
+  });
+  const [manuallyOpen, setManuallyOpen] = useState(false);
+  const openFromIntent = createRequested && !intent.dismissed;
+  const open = manuallyOpen || openFromIntent;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [dnsDomain, setDnsDomain] = useState("");
@@ -787,6 +794,36 @@ export function CreatePortAction({
   const [qosPolicySelection, setQosPolicySelection] = useState(QOS_POLICY_NONE);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+
+  function resetPortDraft() {
+    setError(null);
+    setName("");
+    setDescription("");
+    setDnsDomain("");
+    setDnsName("");
+    setNetworkId("");
+    setAdminStateUp(true);
+    setVnicType("normal");
+    setHardwareOffloadType(PORT_SETTING_DEFAULT);
+    setNumaAffinityPolicy(PORT_SETTING_DEFAULT);
+    setTrustedVif(PORT_SETTING_DEFAULT);
+    setPropagateUplinkStatus(true);
+    setPortSecurityEnabled(true);
+    setSecurityGroupIds([]);
+    setAllowedAddressPairs([]);
+    setExtraDhcpOptions([]);
+    setQosPolicySelection(QOS_POLICY_NONE);
+  }
+
+  // Keep the trigger mounted while a new URL intent opens the dialog.
+  if (intent.requested !== createRequested) {
+    setIntent({ requested: createRequested, dismissed: false });
+    if (createRequested) {
+      setManuallyOpen(false);
+      resetPortDraft();
+    }
+  }
+
   const portSecurityAvailable = portSecuritySupport.status !== "unsupported";
   const dnsIntegrationAvailable =
     dnsIntegrationSupport.status !== "unsupported";
@@ -841,26 +878,15 @@ export function CreatePortAction({
     enabled: open && qosAvailable,
   });
   const setDialogOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) clearCreateActionIntent();
-    setError(null);
+    setManuallyOpen(next);
     if (next) {
-      setName("");
-      setDescription("");
-      setDnsDomain("");
-      setDnsName("");
-      setNetworkId("");
-      setAdminStateUp(true);
-      setVnicType("normal");
-      setHardwareOffloadType(PORT_SETTING_DEFAULT);
-      setNumaAffinityPolicy(PORT_SETTING_DEFAULT);
-      setTrustedVif(PORT_SETTING_DEFAULT);
-      setPropagateUplinkStatus(true);
-      setPortSecurityEnabled(true);
-      setSecurityGroupIds([]);
-      setAllowedAddressPairs([]);
-      setExtraDhcpOptions([]);
-      setQosPolicySelection(QOS_POLICY_NONE);
+      resetPortDraft();
+      return;
+    }
+    setError(null);
+    if (openFromIntent) {
+      setIntent({ requested: createRequested, dismissed: true });
+      clearCreateActionIntent();
     }
   };
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -934,11 +960,13 @@ export function CreatePortAction({
 
   return (
     <>
-      <Button onClick={() => setDialogOpen(true)}>
-        <Plus className="size-4" />
-        Create port
-      </Button>
       <Dialog open={open} onOpenChange={setDialogOpen}>
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="size-4" />
+            Create port
+          </Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
           <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>
