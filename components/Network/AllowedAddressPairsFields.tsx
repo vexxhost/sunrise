@@ -10,6 +10,7 @@ import {
   getAllowedAddressPairMulticastErrors,
   isEntireIpv4AddressSpace,
 } from "@/lib/openstack/neutron-allowed-address-pairs";
+import { usePortFieldRows } from "./usePortFieldRows";
 
 export interface AllowedAddressPairInput {
   ipAddress: string;
@@ -33,6 +34,12 @@ export function AllowedAddressPairsFields({
   rejectMulticast,
   value,
 }: AllowedAddressPairsFieldsProps) {
+  const { sectionRef, addButtonRef, addRow, removeRow } = usePortFieldRows(
+    value,
+    onValueChange,
+  );
+  const headingId = `${idPrefix}-allowed-address-pairs`;
+  const fieldsDisabled = disabled || !portSecurityEnabled;
   const updatePair = (
     index: number,
     field: keyof AllowedAddressPairInput,
@@ -44,15 +51,21 @@ export function AllowedAddressPairsFields({
       ),
     );
   };
-  const hasAnyIpv4Pair = value.some(
-    (pair) => isEntireIpv4AddressSpace(pair.ipAddress),
+  const hasAnyIpv4Pair = value.some((pair) =>
+    isEntireIpv4AddressSpace(pair.ipAddress),
   );
 
   return (
-    <section className="space-y-3 sm:col-span-2">
+    <section
+      ref={sectionRef}
+      aria-labelledby={headingId}
+      className="@container/address-pairs min-w-0 space-y-3 sm:col-span-2"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <Label>Allowed address pairs</Label>
+          <h3 id={headingId} className="text-sm font-medium">
+            Allowed address pairs
+          </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Additional IP or CIDR and MAC combinations that may send traffic
             through this port. An empty MAC uses the port MAC. Cloud policy may
@@ -63,13 +76,13 @@ export function AllowedAddressPairsFields({
           </p>
         </div>
         <Button
+          ref={addButtonRef}
+          className="scroll-my-3"
           type="button"
           size="sm"
           variant="outline"
-          disabled={disabled || !portSecurityEnabled}
-          onClick={() =>
-            onValueChange([...value, { ipAddress: "", macAddress: "" }])
-          }
+          disabled={fieldsDisabled}
+          onClick={() => addRow({ ipAddress: "", macAddress: "" })}
         >
           <Plus className="size-4" />
           Add pair
@@ -91,20 +104,26 @@ export function AllowedAddressPairsFields({
             const ipErrorId = `${idPrefix}-pair-ip-${index}-error`;
             const macErrorId = `${idPrefix}-pair-mac-${index}-error`;
             return (
-              <div
+              <fieldset
                 key={`${idPrefix}-pair-${index}`}
-                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-start gap-2"
+                aria-label={`Address pair ${index + 1}`}
+                className="grid min-w-0 items-start gap-2 border-b pb-3 last:border-b-0 last:pb-0 @min-[33rem]/address-pairs:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)_auto] @min-[33rem]/address-pairs:gap-x-3"
               >
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${idPrefix}-pair-ip-${index}`}>
+                <div className="min-w-0 space-y-1.5">
+                  <Label
+                    className="leading-5"
+                    htmlFor={`${idPrefix}-pair-ip-${index}`}
+                  >
                     IP address or CIDR
                   </Label>
                   <Input
+                    className="scroll-my-3"
+                    data-port-row-focus=""
                     id={`${idPrefix}-pair-ip-${index}`}
                     required
                     placeholder="192.0.2.10 or 192.0.2.0/24"
                     value={pair.ipAddress}
-                    disabled={disabled || !portSecurityEnabled}
+                    disabled={fieldsDisabled}
                     aria-invalid={Boolean(errors.ipAddress)}
                     aria-describedby={errors.ipAddress ? ipErrorId : undefined}
                     onChange={(event) =>
@@ -121,15 +140,18 @@ export function AllowedAddressPairsFields({
                     </p>
                   ) : null}
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${idPrefix}-pair-mac-${index}`}>
+                <div className="min-w-0 space-y-1.5">
+                  <Label
+                    className="leading-5"
+                    htmlFor={`${idPrefix}-pair-mac-${index}`}
+                  >
                     MAC address (optional)
                   </Label>
                   <Input
                     id={`${idPrefix}-pair-mac-${index}`}
                     placeholder="fa:16:3e:00:00:01"
                     value={pair.macAddress}
-                    disabled={disabled || !portSecurityEnabled}
+                    disabled={fieldsDisabled}
                     aria-invalid={Boolean(errors.macAddress)}
                     aria-describedby={
                       errors.macAddress ? macErrorId : undefined
@@ -150,21 +172,17 @@ export function AllowedAddressPairsFields({
                 </div>
                 <Button
                   type="button"
-                  size="icon-sm"
+                  size="icon"
                   variant="ghost"
-                  className="mt-6"
+                  className="justify-self-end @min-[33rem]/address-pairs:mt-6.5"
                   aria-label={`Remove allowed address pair ${index + 1}`}
-                  disabled={disabled}
-                  onClick={() =>
-                    onValueChange(
-                      value.filter((_, pairIndex) => pairIndex !== index),
-                    )
-                  }
+                  disabled={fieldsDisabled}
+                  onClick={() => removeRow(index)}
                   tone="danger"
                 >
                   <Trash2 className="size-4" />
                 </Button>
-              </div>
+              </fieldset>
             );
           })}
         </div>
