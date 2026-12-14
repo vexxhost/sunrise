@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { invalidateNeutronGrantQueries } from "@/hooks/queries/useNetworks";
@@ -70,8 +70,10 @@ export function SubnetPoolAddPrefixesAction({ scope, poolId, ipVersion }: { scop
 
   return (
     <>
-      <Button type="button" size="sm" variant="outline" onClick={() => show(true)}><Plus /> Add prefixes</Button>
       <Dialog open={open} onOpenChange={show}>
+        <DialogTrigger asChild>
+          <Button type="button" size="sm" variant="outline"><Plus /> Add prefixes</Button>
+        </DialogTrigger>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader>
             <DialogTitle>Add prefixes</DialogTitle>
