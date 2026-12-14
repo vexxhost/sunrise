@@ -6,7 +6,7 @@ import type { DialogContent } from "@/components/ui/dialog";
 import type { OctaviaMutationRecovery } from "@/hooks/useOctaviaMutationRecovery";
 import { OctaviaMutationReloadDialog } from "./OctaviaMutationReloadDialog";
 
-export function OctaviaPoolChildRecoveryDialog({
+export function OctaviaComponentRecoveryDialog({
   label,
   action,
   recovery,

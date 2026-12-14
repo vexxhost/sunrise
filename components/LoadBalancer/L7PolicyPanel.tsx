@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   Ellipsis,
@@ -32,6 +32,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { MutationScope } from "@/lib/mutations";
 import {
   canChangeOctaviaListener,
@@ -84,12 +85,26 @@ function policyColumn(
   return { id, header, cell: ({ row }) => row.original[id] };
 }
 
+// Keep cell renderers stable so a routing refresh does not remount focused controls.
+const policyColumns = [
+  policyColumn("listener", "Listener"),
+  policyColumn("position", "Position"),
+  policyColumn("policy", "Policy"),
+  policyColumn("action", "Action"),
+  policyColumn("target", "Target"),
+  policyColumn("rules", "Rules"),
+  policyColumn("state", "State"),
+  policyColumn("provisioning", "Provisioning"),
+  policyColumn("actions", "Actions"),
+];
+
 export function L7PolicyPanel({
   data,
   supportsChanges,
   busy,
   listenerScoped = false,
   scope,
+  onRefresh,
   onChanged,
 }: {
   data: Pick<
@@ -100,7 +115,8 @@ export function L7PolicyPanel({
   busy: boolean;
   listenerScoped?: boolean;
   scope: MutationScope;
-  onChanged: () => void;
+  onRefresh: () => Promise<void>;
+  onChanged: () => Promise<void> | void;
 }) {
   const [target, setTarget] = useState<L7DialogTarget | null>(null);
   const [notice, setNotice] = useState("");
@@ -115,6 +131,22 @@ export function L7PolicyPanel({
       )?.id;
     },
   );
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const menuHandoff = useRef<string | null>(null);
+  const restorePolicyButton = useRef<string | undefined>(undefined);
+  const closing = useRef(false);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() => {
+    if (restorePolicyButton.current) {
+      const buttons = sectionRef.current?.querySelectorAll<HTMLButtonElement>(
+        `button[data-dialog-focus-key="${CSS.escape(restorePolicyButton.current)}"]:not(:disabled)`,
+      );
+      const button = Array.from(buttons ?? []).find(
+        (item) => item.getClientRects().length,
+      );
+      if (button) return button;
+    }
+    return headingRef.current;
+  });
   const listenerById = new Map(
     listeners.map((listener) => [listener.id, listener]),
   );
@@ -123,11 +155,22 @@ export function L7PolicyPanel({
   const listenerChoices = httpListeners.filter(canChangeOctaviaListeners);
   const poolChoices = pools.filter(isL7HttpPool);
   const showCreate = supportsChanges && httpListeners.length > 0;
-  const open = (next: L7DialogTarget) => {
+  const open = (
+    next: L7DialogTarget,
+    trigger: HTMLButtonElement | null,
+    policyButton?: string,
+  ) => {
+    triggerRef.current = trigger;
+    restorePolicyButton.current = policyButton;
+    closing.current = false;
     setNotice("");
     setTarget(next);
   };
-  if (!showCreate && !l7Policies.length) return null;
+  const close = () => {
+    closing.current = true;
+    setTarget(null);
+  };
+  if (!showCreate && !l7Policies.length && !target) return null;
   const rows: L7PolicyRow[] = l7Policies
     .toSorted(
       (a, b) =>
@@ -162,6 +205,14 @@ export function L7PolicyPanel({
       const label = policy.name || policy.id;
       const listenerId = policy.listener_id;
       const policyId = policy.id;
+      const menuKey = `octavia-l7-policy-menu:${policyId}`;
+      const openFromMenu = (next: L7DialogTarget) => {
+        menuHandoff.current = menuKey;
+        const trigger = sectionRef.current?.querySelector<HTMLButtonElement>(
+          `button[data-dialog-focus-key="${CSS.escape(menuKey)}"][data-state="open"]`,
+        );
+        open(next, trigger ?? null, menuKey);
+      };
       const listenerName = listener?.name || listenerId;
       return {
         id: policyId,
@@ -246,15 +297,20 @@ export function L7PolicyPanel({
                             variant="ghost"
                             aria-label={`Edit rule ${index + 1}: ${ruleLabel}`}
                             title="Edit rule"
+                            data-dialog-focus-key={`octavia-l7-rule-edit:${item.id}`}
                             disabled={!ready || !active || !rulesActive}
-                            onClick={() =>
-                              open({
-                                action: "edit-rule",
-                                label,
-                                listenerId,
-                                policyId,
-                                sourceRule: snapshot,
-                              })
+                            onClick={(event) =>
+                              open(
+                                {
+                                  action: "edit-rule",
+                                  label,
+                                  listenerId,
+                                  policyId,
+                                  sourceRule: snapshot,
+                                },
+                                event.currentTarget,
+                                menuKey,
+                              )
                             }
                           >
                             <Pencil />
@@ -266,18 +322,23 @@ export function L7PolicyPanel({
                             tone="danger"
                             aria-label={`Delete rule ${index + 1}: ${ruleLabel}`}
                             title="Delete rule"
+                            data-dialog-focus-key={`octavia-l7-rule-delete:${item.id}`}
                             disabled={!ready || !active || !rulesSettled}
-                            onClick={() =>
-                              open({
-                                action: "confirm",
-                                label,
-                                listenerId,
-                                input: {
-                                  action: "delete-rule",
-                                  policyId,
-                                  sourceRule: snapshot,
+                            onClick={(event) =>
+                              open(
+                                {
+                                  action: "confirm",
+                                  label,
+                                  listenerId,
+                                  input: {
+                                    action: "delete-rule",
+                                    policyId,
+                                    sourceRule: snapshot,
+                                  },
                                 },
-                              })
+                                event.currentTarget,
+                                menuKey,
+                              )
                             }
                           >
                             <Trash2 />
@@ -312,18 +373,26 @@ export function L7PolicyPanel({
                   size="icon-sm"
                   title="Routing policy actions"
                   aria-label={`Actions for ${label}`}
+                  data-dialog-focus-key={menuKey}
                   disabled={!ready || (!active && !failed)}
                 >
                   <Ellipsis className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(event) => {
+                  if (menuHandoff.current !== menuKey) return;
+                  menuHandoff.current = null;
+                  event.preventDefault();
+                }}
+              >
                 {failed ? (
                   <DropdownMenuItem
                     variant="destructive"
                     disabled={!rulesSettled}
                     onSelect={() =>
-                      open({
+                      openFromMenu({
                         action: "confirm",
                         label,
                         listenerId,
@@ -352,7 +421,7 @@ export function L7PolicyPanel({
                               ),
                             )
                           : null;
-                        open({
+                        openFromMenu({
                           action: "edit-policy",
                           listenerId,
                           policyId,
@@ -373,7 +442,7 @@ export function L7PolicyPanel({
                         ruleSnapshots.length >= L7_POLICY_MAX_RULES
                       }
                       onSelect={() =>
-                        open({
+                        openFromMenu({
                           action: "add-rule",
                           label,
                           listenerId,
@@ -388,7 +457,7 @@ export function L7PolicyPanel({
                       <DropdownMenuItem
                         variant="destructive"
                         onSelect={() =>
-                          open({
+                          openFromMenu({
                             action: "confirm",
                             label,
                             listenerId,
@@ -413,7 +482,7 @@ export function L7PolicyPanel({
                         : !rulesSettled)
                     }
                     onSelect={() =>
-                      open({
+                      openFromMenu({
                         action: "confirm",
                         label,
                         listenerId,
@@ -436,22 +505,18 @@ export function L7PolicyPanel({
           ) : null,
       };
     });
-  const columns = [
-    ...(listenerScoped ? [] : [policyColumn("listener", "Listener")]),
-    policyColumn("position", "Position"),
-    policyColumn("policy", "Policy"),
-    policyColumn("action", "Action"),
-    policyColumn("target", "Target"),
-    policyColumn("rules", "Rules"),
-    policyColumn("state", "State"),
-    policyColumn("provisioning", "Provisioning"),
-    ...(supportsChanges ? [policyColumn("actions", "Actions")] : []),
-  ];
+  const columns = policyColumns.filter(
+    ({ id }) =>
+      (id !== "listener" || !listenerScoped) &&
+      (id !== "actions" || supportsChanges),
+  );
   return (
     <section ref={sectionRef} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">L7 policies</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold">
+            L7 policies
+          </h2>
           <Badge variant="outline">{l7Policies.length}</Badge>
         </div>
         {showCreate ? (
@@ -461,7 +526,9 @@ export function L7PolicyPanel({
             size="sm"
             disabled={busy || !poolChoices.length || !listenerChoices.length}
             title={!poolChoices.length ? "No Active HTTP pools" : undefined}
-            onClick={() => open({ action: "create-policy" })}
+            onClick={(event) =>
+              open({ action: "create-policy" }, event.currentTarget)
+            }
           >
             <Plus className="size-4" />
             Create routing policy
@@ -488,11 +555,18 @@ export function L7PolicyPanel({
           listeners={listenerChoices}
           listenerScoped={listenerScoped}
           pools={poolChoices}
-          onClose={() => setTarget(null)}
-          onSuccess={(message) => {
-            setTarget(null);
+          busy={busy || !supportsChanges}
+          onClose={close}
+          onCloseAutoFocus={(event) => {
+            // The form can become a recovery dialog without closing the workflow.
+            if (closing.current) onCloseAutoFocus(event);
+            else event.preventDefault();
+          }}
+          onRefresh={onRefresh}
+          onSuccess={async (message) => {
             setNotice(message);
-            onChanged();
+            await onChanged();
+            close();
           }}
         />
       ) : null}

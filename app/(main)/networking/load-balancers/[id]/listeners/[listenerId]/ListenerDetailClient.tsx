@@ -171,15 +171,18 @@ export function ListenerDetailClient({
     setAction({ action: kind, listener });
   };
 
-  const refreshTopology = (deleted = false) => {
-    return queryClient.invalidateQueries({
-      queryKey: loadBalancerDetailsQueryOptions(
-        regionId,
-        projectId,
-        loadBalancerId,
-      ).queryKey,
-      refetchType: deleted ? "none" : "active",
-    });
+  const refreshTopology = (deleted = false, throwOnError = false) => {
+    return queryClient.invalidateQueries(
+      {
+        queryKey: loadBalancerDetailsQueryOptions(
+          regionId,
+          projectId,
+          loadBalancerId,
+        ).queryKey,
+        refetchType: deleted ? "none" : "active",
+      },
+      { throwOnError },
+    );
   };
   const refreshQuota = () => {
     void queryClient.invalidateQueries({
@@ -471,11 +474,12 @@ export function ListenerDetailClient({
                 poolChoices.isFetching
               }
               scope={{ projectId, regionId }}
+              onRefresh={() => refreshTopology(false, true)}
               onChanged={() => {
                 setNotice(null);
                 setRoutingChangedAt(Date.now());
-                refreshTopology();
                 refreshQuota();
+                return refreshTopology();
               }}
             />
           ) : !routing.isError ? (

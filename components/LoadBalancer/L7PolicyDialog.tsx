@@ -2,6 +2,7 @@
 
 import { useRef, useState, useTransition } from "react";
 import { Plus, Save } from "lucide-react";
+import { OctaviaComponentRecoveryDialog } from "@/components/LoadBalancer/OctaviaComponentRecoveryDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -24,8 +25,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useProjectQuotaImpact } from "@/hooks/queries/useQuotas";
+import { useOctaviaMutationRecovery } from "@/hooks/useOctaviaMutationRecovery";
 import { useRegisterOctaviaComponent } from "@/hooks/useRegisterOctaviaComponent";
-import type { MutationScope } from "@/lib/mutations";
+import {
+  couldBeUnconfirmedOpenStackWrite,
+  type MutationScope,
+} from "@/lib/mutations";
+import { getOctaviaComponentStatus } from "@/lib/openstack/octavia-component-status-actions";
 import {
   mutateOctaviaL7Action,
   type OctaviaL7Mutation,
@@ -119,6 +125,48 @@ export type L7DialogTarget =
       input: ConfirmationInput;
     };
 
+function recoveryTarget(
+  target: L7DialogTarget,
+  loadBalancerId: string,
+  listenerId: string,
+) {
+  const input = target.action === "confirm" ? target.input : target;
+  const { action } = input;
+  const policyId = "policyId" in input ? input.policyId : undefined;
+  const ruleId = "sourceRule" in input ? input.sourceRule.id : undefined;
+  const isRule = action === "add-rule" || Boolean(ruleId);
+  const parent = { loadBalancerId, listenerId };
+  const removal =
+    action === "delete-rule"
+      ? {
+          kind: "octavia-l7-rule-delete" as const,
+          ...parent,
+          policyId: input.policyId,
+          id: input.sourceRule.id,
+        }
+      : action === "delete-policy" || action === "delete-failed-policy"
+        ? {
+            kind: "octavia-l7-policy-delete" as const,
+            ...parent,
+            id: input.policyId,
+          }
+        : undefined;
+  const intent: "delete" | "create" | "edit" = removal
+    ? "delete"
+    : action === "create-policy" || action === "add-rule"
+      ? "create"
+      : "edit";
+
+  return {
+    action: intent,
+    resource: isRule ? ("l7-rule" as const) : ("l7-policy" as const),
+    parentId: isRule ? policyId : listenerId,
+    resourceId: isRule ? ruleId : policyId,
+    label: isRule ? "Routing rule" : "Routing policy",
+    removal,
+  };
+}
+
 export function L7PolicyDialog({
   target,
   scope,
@@ -126,7 +174,10 @@ export function L7PolicyDialog({
   listeners,
   listenerScoped = false,
   pools,
+  busy,
   onClose,
+  onCloseAutoFocus,
+  onRefresh,
   onSuccess,
 }: {
   target: L7DialogTarget;
@@ -135,8 +186,13 @@ export function L7PolicyDialog({
   listeners: OctaviaListener[];
   listenerScoped?: boolean;
   pools: L7RoutingPool[];
+  busy: boolean;
   onClose: () => void;
-  onSuccess: (message: string) => void;
+  onCloseAutoFocus: React.ComponentProps<
+    typeof DialogContent
+  >["onCloseAutoFocus"];
+  onRefresh: () => Promise<void>;
+  onSuccess: (message: string) => Promise<void> | void;
 }) {
   const registerComponent = useRegisterOctaviaComponent();
   const [original] = useState(() => ({ scope, loadBalancerId, target }));
@@ -168,8 +224,20 @@ export function L7PolicyDialog({
   const [error, setError] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
   const inFlight = useRef(false);
-  const creating =
-    target.action === "create-policy" || target.action === "add-rule";
+  const operation = recoveryTarget(
+    original.target,
+    original.loadBalancerId,
+    listenerId,
+  );
+  const creating = operation.action === "create";
+  const { recovery, setRecovery } = useOctaviaMutationRecovery(
+    original.scope,
+    operation.resource,
+    original.loadBalancerId,
+    operation.action,
+    operation.resourceId,
+    operation.parentId,
+  );
   const quota = useProjectQuotaImpact({
     enabled: creating,
     projectId: scope.projectId,
@@ -186,7 +254,14 @@ export function L7PolicyDialog({
     if (!inFlight.current && !pending) onClose();
   };
   const run = (input: OctaviaL7Mutation) => {
-    if (inFlight.current || !listenerId) return;
+    if (
+      pending ||
+      inFlight.current ||
+      recovery ||
+      busy ||
+      !listeners.some(({ id }) => id === listenerId)
+    )
+      return;
     inFlight.current = true;
     setError(null);
     startTransition(async () => {
@@ -196,35 +271,109 @@ export function L7PolicyDialog({
           original.loadBalancerId,
           listenerId,
           input,
-        );
+        ).catch(() => undefined);
+        if (
+          !result ||
+          (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))
+        ) {
+          setRecovery({
+            kind: "unconfirmed",
+            message: creating
+              ? `Octavia did not confirm creation. Check the current ${operation.label.toLowerCase()} list, then reload this page before trying again.`
+              : operation.removal
+                ? "Octavia did not confirm removal. Check the removal status before continuing."
+                : "Octavia did not confirm the change. Reload the current routing details before editing again.",
+          });
+          return;
+        }
         if (!result.ok) {
-          setError(result.error.message);
+          const { code, message } = result.error;
+          if (
+            code === "conflict" ||
+            code === "not-found" ||
+            code === "context-changed"
+          ) {
+            setRecovery({ kind: "stale", message });
+          } else {
+            setError(message);
+          }
           return;
         }
         const parent = { loadBalancerId: original.loadBalancerId, listenerId };
         if (input.action === "create-policy") {
-          registerComponent({ kind: "octavia-l7-policy-create", ...parent }, result, input.settings.name);
+          registerComponent(
+            { kind: "octavia-l7-policy-create", ...parent },
+            result,
+            input.settings.name,
+          );
         } else if (input.action === "add-rule") {
-          registerComponent({ kind: "octavia-l7-rule-create", ...parent, policyId: input.policyId }, result,
-            original.target.action === "add-rule" ? original.target.label : "Routing rule");
-        } else if (original.target.action === "confirm") {
-          const { label } = original.target;
-          if (input.action === "delete-policy" || input.action === "delete-failed-policy") {
-            registerComponent({ kind: "octavia-l7-policy-delete", ...parent }, result, label);
-          } else if (input.action === "delete-rule") {
-            registerComponent({ kind: "octavia-l7-rule-delete", ...parent, policyId: input.policyId }, result, label);
-          }
+          registerComponent(
+            {
+              kind: "octavia-l7-rule-create",
+              ...parent,
+              policyId: input.policyId,
+            },
+            result,
+            original.target.action === "add-rule"
+              ? original.target.label
+              : "Routing rule",
+          );
+        } else if (operation.removal && original.target.action === "confirm") {
+          registerComponent(operation.removal, result, original.target.label);
         }
-        onSuccess(result.message);
-      } catch {
-        setError(
-          "The result could not be confirmed. Refresh the load balancer before retrying.",
-        );
+        await onSuccess(result.message);
       } finally {
         inFlight.current = false;
       }
     });
   };
+  const check = () => {
+    if (!recovery || pending || inFlight.current) return;
+    inFlight.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        if (operation.removal && recovery.kind === "unconfirmed") {
+          const result = await getOctaviaComponentStatus(
+            original.scope,
+            operation.removal,
+          );
+          if (!result.ok || result.data !== "succeeded") {
+            setError(
+              !result.ok
+                ? result.error.message
+                : `${operation.label} removal has not been confirmed.`,
+            );
+            return;
+          }
+          await onSuccess(`${operation.label} removal confirmed.`);
+          setRecovery(null);
+          return;
+        }
+        await onRefresh();
+        if (!creating || recovery.kind === "stale") setRecovery(null);
+        onClose();
+      } catch {
+        setError("Could not verify the current routing details. Try again.");
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  };
+  if (recovery) {
+    return (
+      <OctaviaComponentRecoveryDialog
+        label={operation.label}
+        action={operation.action}
+        recovery={recovery}
+        error={error}
+        pending={pending}
+        onClose={close}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onCheck={check}
+      />
+    );
+  }
   if (target.action === "confirm") {
     const { label, input } = target;
     const match =
@@ -286,8 +435,10 @@ export function L7PolicyDialog({
         confirmLabel={command}
         variant={deleting ? "destructive" : "default"}
         pending={pending}
+        confirmDisabled={busy}
         error={error}
         onConfirm={() => run(input)}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         {reviewRules.length ? (
           <ul className="max-h-36 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
@@ -338,6 +489,7 @@ export function L7PolicyDialog({
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
         className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        onCloseAutoFocus={onCloseAutoFocus}
         showCloseButton={!pending}
       >
         <DialogHeader>
@@ -402,7 +554,10 @@ export function L7PolicyDialog({
                   <Label htmlFor="l7-listener">HTTP listener</Label>
                   <Select
                     value={listenerId}
-                    onValueChange={setListenerId}
+                    onValueChange={(id) => {
+                      setError(null);
+                      setListenerId(id);
+                    }}
                     disabled={pending}
                   >
                     <SelectTrigger id="l7-listener" className="w-full">
@@ -582,6 +737,7 @@ export function L7PolicyDialog({
               type="submit"
               loading={pending}
               disabled={
+                busy ||
                 !changed ||
                 !validPosition ||
                 (creating && quota.issues.length > 0) ||

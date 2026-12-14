@@ -419,7 +419,10 @@ export async function mutateOctaviaL7Action(
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError) {
       return mutationFailure(
-        mutationErrorForStatus(error.status, "read routing resources"),
+        {
+          ...mutationErrorForStatus(error.status, "read routing resources"),
+          requestAttempted: false,
+        },
         active,
       );
     }
@@ -429,6 +432,7 @@ export async function mutateOctaviaL7Action(
         message:
           "Octavia routing settings could not be verified. Try again shortly.",
         retryable: true,
+        requestAttempted: false,
       },
       active,
     );

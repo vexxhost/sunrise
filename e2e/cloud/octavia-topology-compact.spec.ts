@@ -403,6 +403,58 @@ test("an Octavia rule deep link reveals its policy on a phone", async ({
   await expect(policies.locator(`[id="${ruleId}"]`)).toBeInViewport();
 });
 
+test("routing policy dialogs return focus without changing resources", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openTopology(page);
+
+  const create = page.getByRole("button", {
+    name: "Create routing policy",
+    exact: true,
+  });
+  test.skip(
+    !(await create.count()) || !(await create.isEnabled()),
+    "Requires an editable HTTP listener and an Active HTTP pool",
+  );
+  await create.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Create routing policy" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+
+  const listener = page
+    .getByRole("table", { name: "L7 policies", exact: true })
+    .locator('a[href*="/listeners/"]')
+    .first();
+  test.skip(
+    !(await listener.count()),
+    "Requires a policy with a readable listener",
+  );
+  const listenerHref = (await listener.getAttribute("href"))!;
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(listenerHref);
+  const section = page.locator("#l7-policies");
+  await expect(
+    section.getByRole("table", { name: "L7 policies", exact: true }),
+  ).toBeVisible();
+  test.skip(
+    !(await create.count()) || !(await create.isEnabled()),
+    "Requires routing changes on the listener detail page",
+  );
+  await create.press("Enter");
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("combobox", { name: "HTTP listener" }),
+  ).toHaveCount(0);
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(create).toBeFocused();
+});
+
 test("an Octavia member deep link opens the dedicated pool row on a phone", async ({
   page,
 }) => {

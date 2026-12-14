@@ -665,9 +665,10 @@ export function LoadBalancerDetailClient({
         supportsChanges={poolChangesSupported}
         busy={!listenerChangesAvailable}
         scope={{ projectId, regionId }}
+        onRefresh={reloadTopology}
         onChanged={() => {
           setL7ChangedAt(Date.now());
-          refreshTopology();
+          return refreshTopology();
         }}
       />
 

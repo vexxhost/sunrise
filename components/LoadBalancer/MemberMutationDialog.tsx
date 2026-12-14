@@ -6,7 +6,7 @@ import { Save, UserPlus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
-import { OctaviaPoolChildRecoveryDialog } from "@/components/LoadBalancer/OctaviaPoolChildRecoveryDialog";
+import { OctaviaComponentRecoveryDialog } from "@/components/LoadBalancer/OctaviaComponentRecoveryDialog";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -158,7 +158,7 @@ export function MemberMutationDialog({
 
   if (recovery) {
     return (
-      <OctaviaPoolChildRecoveryDialog
+      <OctaviaComponentRecoveryDialog
         label="Pool member"
         action={target.action}
         recovery={recovery}
