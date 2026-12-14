@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  networkSubnetHref,
   resourceDetailHref,
   type ResourceDetailKind,
 } from "./resource-detail-paths";
@@ -30,5 +31,11 @@ describe("resource detail links", () => {
       "/object-storage/buckets/name%20with%20spaces%2F%23%3F%25",
     );
     expect(resourcePreferenceHref({ kind: "bucket", id })).toBe(href);
+  });
+
+  it("keeps subnet selection in the network detail query", () => {
+    expect(networkSubnetHref("network/id", "subnet&name")).toBe(
+      "/networking/networks/network%2Fid?subnet=subnet%26name",
+    );
   });
 });

@@ -55,6 +55,10 @@ export function sharedDnsZoneHref(zoneId: string) {
   return `/dns/shared-zones/${encodeURIComponent(zoneId)}`;
 }
 
+export function networkSubnetHref(networkId: string, subnetId: string) {
+  return `${resourceDetailHref("network", networkId)}?${new URLSearchParams({ subnet: subnetId })}`;
+}
+
 export function dnsRecordsForAddressHref(address: string) {
   return `/dns/recordsets?${new URLSearchParams({ address })}`;
 }
