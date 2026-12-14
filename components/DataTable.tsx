@@ -269,9 +269,19 @@ export function DataTable<TData, TValue>({
     sorting,
   } = table.getState();
   const pageCount = preserveClientPage ? table.getPageCount() : 0;
+  // TanStack may return a new sorting array without changing the order.
+  const paginationSortingKey = preserveClientPage
+    ? JSON.stringify(sorting)
+    : "";
   React.useEffect(() => {
     if (preserveClientPage) table.setPageIndex(0);
-  }, [filters, paginationResetKey, preserveClientPage, sorting, table]);
+  }, [
+    filters,
+    paginationResetKey,
+    paginationSortingKey,
+    preserveClientPage,
+    table,
+  ]);
 
   React.useEffect(() => {
     if (
