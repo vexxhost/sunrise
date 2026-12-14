@@ -1,8 +1,10 @@
 import "server-only";
 
+import { unstable_rethrow } from "next/navigation";
 import { getSession } from "@/lib/session";
 import {
   parseBarbicanAcl,
+  parseBarbicanCollectionTotal,
   parseBarbicanContainer,
   parseBarbicanContainerList,
   parseBarbicanMetadata,
@@ -24,9 +26,9 @@ import type {
   BarbicanOrder,
   BarbicanPage,
   BarbicanQuotaSummary,
+  BarbicanReadResult,
   BarbicanSecret,
   BarbicanSecretConsumer,
-  BarbicanSecretStore,
 } from "@/types/openstack";
 
 export const BARBICAN_API_VERSION = "key-manager 1.1";
@@ -112,16 +114,16 @@ async function listEveryPage<T>({
   throw new Error(`Barbican returned too many ${collection} pages.`);
 }
 
-async function collectionTotal<T>({
-  path,
-  parse,
-}: {
-  path: string;
-  parse: (value: unknown) => BarbicanPage<T>;
-}) {
+async function collectionTotal(
+  collection: "secrets" | "containers" | "orders",
+) {
   const query = new URLSearchParams({ limit: "1", offset: "0" });
-  const payload = await barbicanRequest<unknown>(`${path}?${query}`);
-  return parse(payload).total;
+  const result = await readBarbicanMetadata(async () =>
+    parseBarbicanCollectionTotal(
+      await barbicanRequest(`/v1/${collection}?${query}`),
+    ),
+  );
+  return result.status === "available" ? result.value : null;
 }
 
 export function listSecrets() {
@@ -218,30 +220,31 @@ export async function getOrder(id: string): Promise<BarbicanOrder> {
   return parseBarbicanOrder(payload);
 }
 
-export async function listSecretStores(): Promise<{
-  status: "available" | "forbidden" | "unsupported";
-  stores: BarbicanSecretStore[];
-}> {
+async function readBarbicanMetadata<T>(
+  read: () => Promise<T>,
+): Promise<BarbicanReadResult<T>> {
   try {
-    const payload = await barbicanRequest<unknown>("/v1/secret-stores");
-    return { status: "available", stores: parseBarbicanSecretStores(payload) };
+    return { status: "available", value: await read() };
   } catch (error) {
+    unstable_rethrow(error);
     if (error instanceof OpenStackRequestError && error.status === 403) {
-      return { status: "forbidden", stores: [] };
+      return { status: "forbidden" };
     }
     if (error instanceof OpenStackRequestError && error.status === 404) {
-      return { status: "unsupported", stores: [] };
+      return { status: "unsupported" };
     }
-    throw error;
+    return { status: "unavailable" };
   }
 }
 
-export async function listTransportKeys(): Promise<{
-  status: "available" | "forbidden" | "unsupported";
-  items: ReturnType<typeof parseBarbicanTransportKeys>["items"];
-  total: number;
-}> {
-  try {
+export function listSecretStores() {
+  return readBarbicanMetadata(async () =>
+    parseBarbicanSecretStores(await barbicanRequest("/v1/secret-stores")),
+  );
+}
+
+export function listTransportKeys() {
+  return readBarbicanMetadata(async () => {
     const query = new URLSearchParams({
       limit: String(PAGE_LIMIT),
       offset: "0",
@@ -249,31 +252,21 @@ export async function listTransportKeys(): Promise<{
     const payload = await barbicanRequest<unknown>(
       `/v1/transport_keys?${query}`,
     );
-    const parsed = parseBarbicanTransportKeys(payload);
-    return { status: "available", ...parsed };
-  } catch (error) {
-    if (error instanceof OpenStackRequestError && error.status === 403) {
-      return { status: "forbidden", items: [], total: 0 };
-    }
-    if (error instanceof OpenStackRequestError && error.status === 404) {
-      return { status: "unsupported", items: [], total: 0 };
-    }
-    throw error;
-  }
+    return parseBarbicanTransportKeys(payload);
+  });
 }
 
 export async function getBarbicanQuotaSummary(): Promise<BarbicanQuotaSummary> {
-  const [quotaPayload, secrets, containers, orders] = await Promise.all([
-    barbicanRequest<unknown>("/v1/quotas"),
-    collectionTotal({ path: "/v1/secrets", parse: parseBarbicanSecretList }),
-    collectionTotal({
-      path: "/v1/containers",
-      parse: parseBarbicanContainerList,
-    }),
-    collectionTotal({ path: "/v1/orders", parse: parseBarbicanOrderList }),
+  const [limits, secrets, containers, orders] = await Promise.all([
+    readBarbicanMetadata(async () =>
+      parseBarbicanQuotas(await barbicanRequest("/v1/quotas")),
+    ),
+    collectionTotal("secrets"),
+    collectionTotal("containers"),
+    collectionTotal("orders"),
   ]);
   return {
-    limits: parseBarbicanQuotas(quotaPayload),
+    limits,
     usage: {
       secrets,
       containers,

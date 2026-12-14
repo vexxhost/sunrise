@@ -23,23 +23,18 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function quotaDetail(limit: number, label: string) {
+function quotaDetail(limit: number | undefined, label: string) {
+  if (limit === undefined) return `${label} quota is unavailable`;
   if (limit < 0) return `${label} quota is unlimited`;
   if (limit === 0) return `${label} creation is disabled`;
   return `${limit} allowed in the active project`;
 }
 
 export default async function KeyManagerPage() {
-  const [{ snapshot }, quotaResult, storeResult] = await Promise.all([
+  const [{ snapshot }, quotas, stores] = await Promise.all([
     loadCloudContext(),
-    getBarbicanQuotaSummary().then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-    listSecretStores().then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
+    getBarbicanQuotaSummary(),
+    listSecretStores(),
   ]);
   const resources = [
     ...snapshot.personalResources.pinned,
@@ -49,44 +44,41 @@ export default async function KeyManagerPage() {
     snapshot.createActions,
     "key-manager",
   );
-  const quotas = quotaResult.ok ? quotaResult.value : null;
-  const stores = storeResult.ok ? storeResult.value : null;
+  const limits =
+    quotas.limits.status === "available" ? quotas.limits.value : undefined;
+  const usageLabel = (count: number | null) =>
+    count === null ? "Usage unavailable" : `${count} visible`;
   const metrics: ServiceLandingMetric[] = [
     {
       icon: Vault,
       label: "Secrets",
-      value: quotas ? String(quotas.usage.secrets) : "-",
-      detail: quotas
-        ? quotaDetail(quotas.limits.secrets, "Secret")
-        : "Secret usage is unavailable",
+      value: String(quotas.usage.secrets ?? "-"),
+      detail: quotaDetail(limits?.secrets, "Secret"),
     },
     {
       icon: Package,
       label: "Containers",
-      value: quotas ? String(quotas.usage.containers) : "-",
-      detail: quotas
-        ? quotaDetail(quotas.limits.containers, "Container")
-        : "Container usage is unavailable",
+      value: String(quotas.usage.containers ?? "-"),
+      detail: quotaDetail(limits?.containers, "Container"),
     },
     {
       icon: ScrollText,
       label: "Orders",
-      value: quotas ? String(quotas.usage.orders) : "-",
-      detail: quotas
-        ? quotaDetail(quotas.limits.orders, "Order")
-        : "Order usage is unavailable",
+      value: String(quotas.usage.orders ?? "-"),
+      detail: quotaDetail(limits?.orders, "Order"),
     },
     {
       icon: DatabaseZap,
       label: "Secret stores",
-      value:
-        stores?.status === "available" ? String(stores.stores.length) : "-",
+      value: stores.status === "available" ? String(stores.value.length) : "-",
       detail:
-        stores?.status === "available"
+        stores.status === "available"
           ? "Backends visible to the active project"
-          : stores?.status === "forbidden"
+          : stores.status === "forbidden"
             ? "Store discovery requires additional permission"
-            : "Multiple-store support is unavailable",
+            : stores.status === "unsupported"
+              ? "Multiple-store support is unavailable"
+              : "Store discovery is temporarily unavailable",
     },
   ];
 
@@ -111,10 +103,8 @@ export default async function KeyManagerPage() {
               icon: Vault,
               description:
                 "Store encrypted values and manage metadata, consumers, and read access.",
-              meta: quotas
-                ? `${quotas.usage.secrets} visible`
-                : "Usage unavailable",
-              badge: quotas?.limits.secrets === 0 ? "Disabled" : "Encrypted",
+              meta: usageLabel(quotas.usage.secrets),
+              badge: limits?.secrets === 0 ? "Disabled" : "Encrypted",
               createAction: actions.find(({ id }) => id === "secret"),
             },
             {
@@ -123,9 +113,7 @@ export default async function KeyManagerPage() {
               icon: Package,
               description:
                 "Group related secrets into generic, RSA, or certificate containers.",
-              meta: quotas
-                ? `${quotas.usage.containers} visible`
-                : "Usage unavailable",
+              meta: usageLabel(quotas.usage.containers),
               badge: "Project scoped",
               createAction: actions.find(({ id }) => id === "secret-container"),
             },
@@ -135,9 +123,7 @@ export default async function KeyManagerPage() {
               icon: ScrollText,
               description:
                 "Generate symmetric or asymmetric key material through Barbican.",
-              meta: quotas
-                ? `${quotas.usage.orders} visible`
-                : "Usage unavailable",
+              meta: usageLabel(quotas.usage.orders),
               badge: "Generated securely",
               createAction: actions.find(({ id }) => id === "secret-order"),
             },

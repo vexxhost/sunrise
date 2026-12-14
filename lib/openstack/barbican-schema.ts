@@ -263,3 +263,11 @@ export function parseBarbicanQuotas(value: unknown): BarbicanQuotas {
     })
     .parse(value).quotas;
 }
+
+const collectionTotalSchema = z.object({
+  total: z.number().int().nonnegative(),
+});
+
+export function parseBarbicanCollectionTotal(value: unknown) {
+  return collectionTotalSchema.parse(value).total;
+}
