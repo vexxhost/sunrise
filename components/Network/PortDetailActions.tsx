@@ -139,7 +139,7 @@ export function PortDetailActions({
   const router = useRouter();
   const queryClient = useQueryClient();
   const recordInterfaceChange = useInstanceInterfaceOperation();
-  const portLabel = port.name || port.fixed_ips[0]?.ip_address || port.id;
+  const portLabel = port.name || port.fixed_ips?.[0]?.ip_address || port.id;
   const [dialog, setDialog] = useState<PortDialog>(null);
   const [name, setName] = useState(port.name);
   const [description, setDescription] = useState(port.description);
