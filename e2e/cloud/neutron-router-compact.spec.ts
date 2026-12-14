@@ -334,6 +334,105 @@ test("compact External gateways keeps gateway details and eligible removal reach
   }
 });
 
+test("compact Conntrack helpers keeps the port, protocol and actions reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const routers = page.getByRole("table", { name: "routers", exact: true });
+  const link = routers.getByRole("link").first();
+  const emptyList = routers.getByText("No routers found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a router");
+  await link.click();
+
+  const section = page.getByRole("region", {
+    name: "Conntrack helpers",
+    exact: true,
+  });
+  const table = section.getByRole("table", {
+    name: "conntrack helpers",
+    exact: true,
+  });
+  const empty = section.getByText(
+    "No conntrack helpers are configured on this router.",
+    { exact: true },
+  );
+  const unavailable = section.getByText(
+    /^(Conntrack helpers unavailable|Read-only context|Conntrack helpers could not be loaded)$/,
+  );
+  const add = section.getByRole("button", { name: "Add helper", exact: true });
+  await expect(table.or(empty).or(unavailable)).toBeVisible();
+  if (await unavailable.isVisible()) {
+    await expect(table).toBeHidden();
+    if (await add.isVisible()) await expect(add).toBeDisabled();
+    return;
+  }
+  await add.press("Enter");
+  const addDialog = page.getByRole("dialog", {
+    name: "Add conntrack helper",
+    exact: true,
+  });
+  await expect(
+    addDialog.getByRole("button", { name: "Add helper", exact: true }),
+  ).toBeDisabled();
+  await addDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(add).toBeFocused();
+  if (await empty.isVisible()) return;
+
+  const row = table
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("button", { name: /^Details for / }),
+    })
+    .first();
+  const endpoint = row.getByRole("cell").nth(1);
+  await expect(endpoint).toHaveText(
+    /^\d+ \/ (?:DCCP|ICMP|IPv6 ICMP|SCTP|TCP|UDP)$/,
+  );
+  const [port, protocol] = (await endpoint.innerText()).split(" / ");
+  const toggle = row.getByRole("button", { name: /^Details for / });
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  const helper = await details.locator("dd").first().innerText();
+  const edit = details.getByRole("button", { name: /^Edit conntrack helper / });
+  await edit.press("Enter");
+  const editDialog = page.getByRole("dialog", {
+    name: "Edit conntrack helper",
+    exact: true,
+  });
+  await expect(editDialog.getByLabel("Helper", { exact: true })).toHaveValue(
+    helper,
+  );
+  await expect(
+    editDialog.getByRole("spinbutton", { name: "Port" }),
+  ).toHaveValue(port);
+  await expect(
+    editDialog.getByRole("combobox", { name: "Protocol" }),
+  ).toHaveText(protocol);
+  await editDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(edit).toBeFocused();
+
+  const remove = details.getByRole("button", {
+    name: /^Delete conntrack helper /,
+  });
+  await remove.press("Enter");
+  const confirm = page.getByRole("dialog", {
+    name: "Delete conntrack helper?",
+    exact: true,
+  });
+  await expect(
+    confirm.getByText(`${port} / ${protocol}`, { exact: true }),
+  ).toBeVisible();
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(remove).toBeFocused();
+  for (const width of [320, 390, 720, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+});
+
 test("compact Routers retains Neutron tag filtering", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const table = page.getByRole("table", { name: "routers", exact: true });

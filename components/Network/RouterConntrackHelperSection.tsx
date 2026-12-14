@@ -1,9 +1,12 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, Wrench } from "lucide-react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { Plus, RefreshCw, Trash2, Wrench } from "lucide-react";
 
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { EditActionButton } from "@/components/resources/EditActionButton";
@@ -54,6 +57,78 @@ function knownProtocol(value: string): NeutronConntrackHelperProtocol {
     : "tcp";
 }
 
+function helperEndpoint(helper: RouterConntrackHelper) {
+  return `${helper.port} / ${neutronConntrackHelperProtocolLabel(knownProtocol(helper.protocol))}`;
+}
+
+type HelperRow = {
+  id: string;
+  helper: RouterConntrackHelper;
+  open: (
+    kind: "edit" | "delete",
+    helper: RouterConntrackHelper,
+    trigger: HTMLButtonElement,
+  ) => void;
+};
+
+const helperLayout: CompactTableLayout<HelperRow> = {
+  primary: { id: "helper", label: "Helper", includeInDetails: true },
+  secondary: {
+    id: "endpoint",
+    label: "Port / protocol",
+    widthClassName: "w-28",
+  },
+  getRowLabel: ({ helper }) => `${helper.helper} (${helperEndpoint(helper)})`,
+  fullWidthDetails: ["actions"],
+};
+
+const helperColumns: ColumnDef<HelperRow>[] = [
+  {
+    id: "helper",
+    header: "Helper",
+    cell: ({ row }) => (
+      <span className="block font-medium wrap-anywhere in-data-[compact-preview=true]:line-clamp-3">
+        {row.original.helper.helper}
+      </span>
+    ),
+  },
+  {
+    id: "endpoint",
+    header: "Port / protocol",
+    cell: ({ row }) => (
+      <span className="text-xs">{helperEndpoint(row.original.helper)}</span>
+    ),
+  },
+  {
+    id: "actions",
+    header: "Actions",
+    cell: ({ row }) => {
+      const { helper, open } = row.original;
+      const label = helperLayout.getRowLabel(row.original);
+      return (
+        <div className="flex items-center gap-1">
+          <EditActionButton
+            compact
+            label="Edit conntrack helper"
+            aria-label={`Edit conntrack helper ${label}`}
+            onClick={(event) => open("edit", helper, event.currentTarget)}
+          />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            tone="danger"
+            title="Delete conntrack helper"
+            aria-label={`Delete conntrack helper ${label}`}
+            onClick={(event) => open("delete", helper, event.currentTarget)}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+      );
+    },
+  },
+];
+
 export function RouterConntrackHelperSection({
   owned,
   projectId,
@@ -67,6 +142,9 @@ export function RouterConntrackHelperSection({
   routerId: string;
   support: OpenStackFeatureSupport;
 }) {
+  const headingId = useId();
+  const addTrigger = useRef<HTMLButtonElement>(null);
+  const lastTrigger = useRef<HTMLButtonElement | null>(null);
   const queryClient = useQueryClient();
   const query = useQuery({
     ...routerConntrackHelpersQueryOptions(regionId, projectId, routerId),
@@ -107,12 +185,22 @@ export function RouterConntrackHelperSection({
     setError(null);
   };
   const openCreate = () => {
+    lastTrigger.current = addTrigger.current;
     resetForm();
     setDialog({ kind: "create" });
   };
-  const openEdit = (helper: RouterConntrackHelper) => {
-    resetForm(helper);
-    setDialog({ kind: "edit", helper });
+  const openRowAction: HelperRow["open"] = (kind, helper, trigger) => {
+    lastTrigger.current = trigger;
+    if (kind === "edit") resetForm(helper);
+    else setError(null);
+    setDialog({ kind, helper });
+  };
+  const restoreFocus = (event: Event) => {
+    const last = lastTrigger.current;
+    const target = last?.getClientRects().length ? last : addTrigger.current;
+    if (!target?.getClientRects().length || target.disabled) return;
+    event.preventDefault();
+    target.focus({ preventScroll: true });
   };
   const refresh = () =>
     queryClient.invalidateQueries({
@@ -159,6 +247,7 @@ export function RouterConntrackHelperSection({
         setError(result.error.message);
         return;
       }
+      lastTrigger.current = addTrigger.current;
       setDialog(null);
       await refresh();
     });
@@ -166,10 +255,12 @@ export function RouterConntrackHelperSection({
 
   if (support.status === "unsupported") {
     return (
-      <section className="space-y-3">
+      <section aria-labelledby={headingId} className="space-y-3">
         <div className="flex items-center gap-2">
           <Wrench className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">Conntrack helpers</h3>
+          <h3 id={headingId} className="text-sm font-semibold">
+            Conntrack helpers
+          </h3>
         </div>
         <MutationAlert variant="info" title="Conntrack helpers unavailable">
           {support.message}
@@ -179,19 +270,24 @@ export function RouterConntrackHelperSection({
   }
 
   return (
-    <section className="space-y-3">
+    <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Wrench className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">Conntrack helpers</h3>
-          <Badge variant="outline">{query.data?.length ?? 0}</Badge>
+          <h3 id={headingId} className="text-sm font-semibold">
+            Conntrack helpers
+          </h3>
+          {owned && !query.isError && query.data !== undefined && (
+            <Badge variant="outline">{query.data.length}</Badge>
+          )}
         </div>
         {owned ? (
           <Button
+            ref={addTrigger}
             size="sm"
             variant="outline"
             onClick={openCreate}
-            disabled={query.data === undefined}
+            disabled={query.isError || query.data === undefined}
           >
             <Plus className="size-4" />
             Add helper
@@ -209,69 +305,50 @@ export function RouterConntrackHelperSection({
           project.
         </MutationAlert>
       ) : query.isError ? (
-        <MutationAlert title="Conntrack helpers could not be loaded">
-          {query.error instanceof Error
-            ? query.error.message
-            : "Refresh and try again."}
-        </MutationAlert>
+        <div className="space-y-2">
+          <MutationAlert title="Conntrack helpers could not be loaded">
+            {query.error instanceof Error
+              ? query.error.message
+              : "Refresh and try again."}
+          </MutationAlert>
+          <Button
+            size="sm"
+            variant="outline"
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw className="size-4" />
+            Retry
+          </Button>
+        </div>
       ) : query.isLoading ? (
         <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           Loading conntrack helpers...
         </div>
-      ) : query.data?.length ? (
-        <div className="overflow-hidden rounded-md border">
-          <div className="hidden grid-cols-[minmax(9rem,1fr)_minmax(7rem,0.7fr)_minmax(6rem,0.5fr)_5rem] border-b bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground sm:grid">
-            <span>Helper</span>
-            <span>Protocol</span>
-            <span>Port</span>
-            <span />
-          </div>
-          {query.data.map((helper) => (
-            <div
-              key={helper.id}
-              className="grid gap-2 px-3 py-2.5 text-sm not-last:border-b sm:grid-cols-[minmax(9rem,1fr)_minmax(7rem,0.7fr)_minmax(6rem,0.5fr)_5rem] sm:items-center sm:gap-0"
-            >
-              <span className="break-words font-medium">{helper.helper}</span>
-              <span>
-                {neutronConntrackHelperProtocolLabel(
-                  knownProtocol(helper.protocol),
-                )}
-              </span>
-              <span className="font-mono text-xs">{helper.port}</span>
-              <span className="flex items-center sm:justify-end">
-                <EditActionButton
-                  compact
-                  label="Edit conntrack helper"
-                  onClick={() => openEdit(helper)}
-                />
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  tone="danger"
-                  title="Delete conntrack helper"
-                  onClick={() => {
-                    setError(null);
-                    setDialog({ kind: "delete", helper });
-                  }}
-                >
-                  <Trash2 className="size-4" />
-                  <span className="sr-only">Delete conntrack helper</span>
-                </Button>
-              </span>
-            </div>
-          ))}
-        </div>
       ) : (
-        <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-          No conntrack helpers are configured on this router.
-        </div>
+        <RelatedResourcesTable
+          columns={helperColumns}
+          data={(query.data ?? []).map((helper) => ({
+            id: helper.id,
+            helper,
+            open: openRowAction,
+          }))}
+          layout={helperLayout}
+          emptyIcon={Wrench}
+          emptyMessage="No conntrack helpers are configured on this router."
+          resourceName="conntrack helper"
+        />
       )}
       <Dialog
         open={dialog?.kind === "create" || dialog?.kind === "edit"}
-        onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onOpenChange={(isOpen) => !pending && !isOpen && setDialog(null)}
       >
-        <DialogContent className="max-w-xl">
-          <form className="space-y-5" onSubmit={submit}>
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
+          showCloseButton={!pending}
+          onCloseAutoFocus={restoreFocus}
+        >
+          <form className="min-w-0 space-y-5" onSubmit={submit}>
             <DialogHeader>
               <DialogTitle>
                 {dialog?.kind === "edit"
@@ -371,6 +448,7 @@ export function RouterConntrackHelperSection({
       <MutationConfirmationDialog
         open={dialog?.kind === "delete"}
         onOpenChange={(isOpen) => !isOpen && setDialog(null)}
+        onCloseAutoFocus={restoreFocus}
         title="Delete conntrack helper?"
         description="Related protocol connections through this router may stop working."
         confirmLabel="Delete helper"
@@ -381,14 +459,11 @@ export function RouterConntrackHelperSection({
         onConfirm={confirmDelete}
       >
         {selectedHelper ? (
-          <div className="grid grid-cols-3 gap-3 rounded-md border px-3 py-2 text-sm">
-            <span className="font-medium">{selectedHelper.helper}</span>
-            <span className="text-muted-foreground">
-              {neutronConntrackHelperProtocolLabel(
-                knownProtocol(selectedHelper.protocol),
-              )}
-            </span>
-            <span className="font-mono text-xs">{selectedHelper.port}</span>
+          <div className="space-y-1 rounded-md border px-3 py-2 text-sm wrap-anywhere">
+            <p className="font-medium">{selectedHelper.helper}</p>
+            <p className="text-xs text-muted-foreground">
+              {helperEndpoint(selectedHelper)}
+            </p>
           </div>
         ) : null}
       </MutationConfirmationDialog>
