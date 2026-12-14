@@ -5,18 +5,12 @@ import { isVolumeTransitioning } from "@/lib/openstack/storage-lifecycle";
 import type { Server, Volume } from "@/types/openstack";
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
-type TrackedAttachment =
-  Server["os-extended-volumes:volumes_attached"][number] & {
-    sunrise_detaching?: boolean;
-  };
-
 export function useInstanceVolumeReads(
   server: Server,
   regionId?: string,
   projectId?: string,
 ) {
-  const attachments: TrackedAttachment[] =
-    server["os-extended-volumes:volumes_attached"] ?? [];
+  const attachments = server["os-extended-volumes:volumes_attached"] ?? [];
   const canRead = Boolean(regionId && projectId);
   const queries = useQueries({
     queries: attachments.map((attachment) => ({
@@ -24,8 +18,7 @@ export function useInstanceVolumeReads(
       enabled: canRead,
       retry: false,
       refetchInterval: ({ state }: { state: { data?: Volume } }) =>
-        attachment.sunrise_detaching ||
-        (state.data && isVolumeTransitioning(state.data))
+        state.data && isVolumeTransitioning(state.data)
           ? TRANSITION_REFETCH_INTERVAL_MS
           : false,
       refetchOnReconnect: false,
