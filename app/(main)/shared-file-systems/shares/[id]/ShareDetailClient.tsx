@@ -46,6 +46,7 @@ import {
   shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import {
   canDeleteShare,
   canEditShare,
@@ -62,6 +63,8 @@ import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { shareListHref } from "@/lib/resource-detail-paths";
 import type { ManilaShareAccessRule } from "@/types/openstack";
+
+const accessRulesId = "access-rules";
 
 function emptyToDash(value: unknown) {
   return value === null || value === undefined || value === ""
@@ -89,6 +92,11 @@ export function ShareDetailClient({
   const { triggerRef, onCloseAutoFocus, skipFocusReturn } = useDialogFocusReturn(
     () => headingRef.current,
   );
+  const accessRulesRef = useFocusOnFragment<HTMLElement>(accessRulesId);
+  const {
+    triggerRef: accessTriggerRef,
+    onCloseAutoFocus: onAccessCloseAutoFocus,
+  } = useDialogFocusReturn(() => accessRulesRef.current ?? headingRef.current);
   const queryClient = useQueryClient();
   const shareQuery = useMemo(
     () => shareQueryOptions(regionId, projectId, shareId),
@@ -259,8 +267,12 @@ export function ShareDetailClient({
           />
           <Button
             variant="outline"
+            aria-haspopup="dialog"
             disabled={!scope || !canManageShareAccess(share)}
-            onClick={() => setGranting(true)}
+            onClick={(event) => {
+              accessTriggerRef.current = event.currentTarget;
+              setGranting(true);
+            }}
           >
             <Plus className="size-4" />
             Grant access
@@ -543,9 +555,17 @@ export function ShareDetailClient({
         </div>
       </section>
 
-      <section id="access-rules" aria-labelledby="access-rules-heading" className="scroll-mt-24 space-y-3">
+      <section
+        ref={accessRulesRef}
+        id={accessRulesId}
+        tabIndex={-1}
+        aria-labelledby="access-rules-heading"
+        className="scroll-mt-24 space-y-3"
+      >
         <div>
-          <h2 id="access-rules-heading" className="text-base font-semibold">Access rules</h2>
+          <h2 id="access-rules-heading" className="text-base font-semibold">
+            Access rules
+          </h2>
           <p className="text-sm text-muted-foreground">
             Clients must match an access rule before they can mount an export.
           </p>
@@ -598,8 +618,12 @@ export function ShareDetailClient({
                         size="icon"
                         variant="ghost"
                         title="Revoke access"
+                        aria-haspopup="dialog"
                         disabled={!scope || !canManageShareAccess(share)}
-                        onClick={() => setRevokeRule(rule)}
+                        onClick={(event) => {
+                          accessTriggerRef.current = event.currentTarget;
+                          setRevokeRule(rule);
+                        }}
                         tone="danger"
                       >
                         <ShieldMinus className="size-4" />
@@ -633,6 +657,7 @@ export function ShareDetailClient({
       ) : null}
       {granting && scope ? (
         <GrantShareAccessDialog
+          onCloseAutoFocus={onAccessCloseAutoFocus}
           onComplete={refreshAccess}
           onOpenChange={() => setGranting(false)}
           scope={scope}
@@ -643,7 +668,11 @@ export function ShareDetailClient({
       {revokeRule && scope ? (
         <RevokeShareAccessDialog
           key={revokeRule.id}
-          onComplete={refreshAccess}
+          onCloseAutoFocus={onAccessCloseAutoFocus}
+          onComplete={() => {
+            accessTriggerRef.current = null;
+            return refreshAccess();
+          }}
           onOpenChange={() => setRevokeRule(null)}
           rule={revokeRule}
           scope={scope}

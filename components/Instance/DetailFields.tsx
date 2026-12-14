@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { FadedText } from "@/components/FadedText";
 import { cn } from "@/lib/utils";
 
 interface DetailSectionProps {
   id?: string;
   title: string;
+  headingRef?: Ref<HTMLHeadingElement>;
   children: ReactNode;
   actions?: ReactNode;
 }
@@ -19,18 +20,29 @@ interface DetailFieldProps {
 export function DetailSection({
   id,
   title,
+  headingRef,
   children,
   actions,
 }: DetailSectionProps) {
+  const heading = (
+    <h2
+      ref={headingRef}
+      tabIndex={headingRef ? -1 : undefined}
+      className="text-sm font-semibold"
+    >
+      {title}
+    </h2>
+  );
+
   return (
     <section id={id} className={cn("space-y-3", id && "scroll-mt-24")}>
       {actions ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">{title}</h2>
+          {heading}
           {actions}
         </div>
       ) : (
-        <h2 className="text-sm font-semibold">{title}</h2>
+        heading
       )}
       <div className="overflow-visible rounded-md border">{children}</div>
     </section>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { LockKeyhole, LockKeyholeOpen, RefreshCw } from "lucide-react";
 
 import { DetailSection } from "@/components/Instance/DetailFields";
@@ -8,6 +8,7 @@ import { MutationConfirmationDialog } from "@/components/mutations/MutationConfi
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import {
   addShareDeletionLockAction,
   removeShareDeletionLockAction,
@@ -46,6 +47,10 @@ export function ShareDeletionLocks({
   scope: MutationScope;
   shareId: string;
 }) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
+    () => headingRef.current,
+  );
   const [dialog, setDialog] = useState<"add" | ManilaShareDeletionLock | null>(
     null,
   );
@@ -55,7 +60,11 @@ export function ShareDeletionLocks({
   const adding = dialog === "add";
   const command = adding ? "Add deletion lock" : "Remove deletion lock";
 
-  const open = (next: typeof dialog) => {
+  const open = (
+    next: NonNullable<typeof dialog>,
+    trigger: HTMLButtonElement,
+  ) => {
+    triggerRef.current = trigger;
     setError(null);
     setReason("");
     setDialog(next);
@@ -72,20 +81,23 @@ export function ShareDeletionLocks({
         setError(result.error.message);
         return;
       }
+      if (!adding) triggerRef.current = null;
       await onRefresh();
-      open(null);
+      startTransition(() => setDialog(null));
     });
   };
 
   return (
     <DetailSection
       title="Deletion locks"
+      headingRef={headingRef}
       actions={
         <Button
           variant="outline"
           size="sm"
+          aria-haspopup="dialog"
           disabled={!canAdd || !locks || failed}
-          onClick={() => open("add")}
+          onClick={(event) => open("add", event.currentTarget)}
         >
           <LockKeyhole />
           Add deletion lock
@@ -128,9 +140,10 @@ export function ShareDeletionLocks({
                 size="icon-sm"
                 variant="ghost"
                 aria-label="Remove deletion lock"
+                aria-haspopup="dialog"
                 title="Remove deletion lock"
                 disabled={failed}
-                onClick={() => open(lock)}
+                onClick={(event) => open(lock, event.currentTarget)}
               >
                 <LockKeyholeOpen />
               </Button>
@@ -155,13 +168,16 @@ export function ShareDeletionLocks({
               ? "This lock prevents permanent deletion and moving the share to the recycle bin."
               : "Remove this lock only. Other locks will still prevent deletion."
           }
-          onOpenChange={(next) => !next && open(null)}
+          onOpenChange={(next) => !next && setDialog(null)}
+          onCloseAutoFocus={onCloseAutoFocus}
           onConfirm={submit}
           error={error}
         >
           {adding ? (
             <div className="space-y-1.5">
-              <Label htmlFor="share-deletion-lock-reason">Reason (optional)</Label>
+              <Label htmlFor="share-deletion-lock-reason">
+                Reason (optional)
+              </Label>
               <Textarea
                 id="share-deletion-lock-reason"
                 value={reason}
