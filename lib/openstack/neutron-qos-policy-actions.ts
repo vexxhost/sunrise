@@ -1,6 +1,6 @@
 "use server";
 
-import { unstable_rethrow } from "next/navigation";
+import { redirect, RedirectType, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -239,7 +239,7 @@ export async function deleteQosPolicy(
         ...result.error,
         message: "Neutron would not delete this QoS policy. Check for resources still using it.",
       }, scope);
-    return result;
+    if (!result.ok) return result;
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof OpenStackRequestError)
@@ -248,6 +248,9 @@ export async function deleteQosPolicy(
       code: "service-error", message: "Could not verify the QoS policy. Refresh before retrying.", retryable: true,
     }, scope);
   }
+
+  // Return a fresh list instead of re-rendering the deleted policy on success.
+  redirect("/networking/qos-policies", RedirectType.replace);
 }
 
 export async function changeQosPolicyRule(
