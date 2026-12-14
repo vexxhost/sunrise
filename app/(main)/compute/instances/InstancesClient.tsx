@@ -9,6 +9,8 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { DataTable } from "@/components/DataTable";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { useTableUrlFilters } from "@/hooks/useTableUrlFilters";
 import { useVisibleTableRowIds } from "@/hooks/useVisibleTableRowIds";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
@@ -70,7 +72,7 @@ import {
 } from "@/lib/openstack/server-images";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { INSTANCE_LIST_ID, resourceDetailHref } from "@/lib/resource-detail-paths";
 import { InstanceTagFilterControl } from "@/components/Instance/InstanceTagFilter";
 import { InstanceResourceTagList } from "@/components/Instance/InstanceResourceTag";
 import {
@@ -159,6 +161,8 @@ export function InstancesClient({
   tagFilterError,
 }: InstancesClientProps) {
   const queryClient = useQueryClient();
+  const listRef = useFocusOnFragment<HTMLElement>(INSTANCE_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() => listRef.current);
   const listOptions = useMemo(
     () => instanceListQueryOptions(regionId, projectId, tagFilter),
     [projectId, regionId, tagFilter],
@@ -216,7 +220,7 @@ export function InstancesClient({
     const url = new URL(window.location.href);
     if (!url.searchParams.has("deleting")) return;
     url.searchParams.delete("deleting");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+    window.history.replaceState(null, "", url);
   }, [hasPendingServers]);
 
   const transitioningIds = useMemo(() => {
@@ -266,11 +270,12 @@ export function InstancesClient({
   ]);
 
   const openAction = useCallback(
-    (action: InstanceMutationKind, instances: Server[]) => {
+    (action: InstanceMutationKind, instances: Server[], trigger: HTMLButtonElement | null) => {
+      triggerRef.current = trigger;
       setActionTargets(instances);
       setPendingAction(action);
     },
-    [],
+    [triggerRef],
   );
 
   const closeAction = useCallback(() => {
@@ -281,6 +286,7 @@ export function InstancesClient({
   const refreshAfterAction = useCallback(
     async (action: InstanceMutationKind, acceptedInstances: Server[]) => {
       if (action === "delete" && acceptedInstances.length) {
+        triggerRef.current = null;
         const deletingIds = new Set(acceptedInstances.map(({ id }) => id));
         setPendingDeletionIds(
           (current) => new Set([...current, ...deletingIds]),
@@ -325,6 +331,7 @@ export function InstancesClient({
       queryClient,
       regionId,
       trackAcceptedAction,
+      triggerRef,
     ],
   );
 
@@ -664,7 +671,13 @@ export function InstancesClient({
   const filterState = useTableUrlFilters(columns);
 
   return (
-    <>
+    <section
+      ref={listRef}
+      id={INSTANCE_LIST_ID}
+      tabIndex={-1}
+      aria-label="Instances list"
+      className="scroll-mt-24"
+    >
       <DataTable
         filterState={filterState}
         additionalFilters={
@@ -727,7 +740,8 @@ export function InstancesClient({
           ...LIFECYCLE_ACTIONS.map(({ action, label, icon }) => ({
             label,
             icon,
-            onClick: (rows: Server[]) => openAction(action, rows),
+            onClick: (rows: Server[], trigger: HTMLButtonElement | null) =>
+              openAction(action, rows, trigger),
             isDisabled: (rows: Server[]) =>
               rows.some(
                 (server) =>
@@ -739,7 +753,7 @@ export function InstancesClient({
             label: "Delete",
             icon: Trash2,
             variant: "destructive",
-            onClick: (rows) => openAction("delete", rows),
+            onClick: (rows, trigger) => openAction("delete", rows, trigger),
             isDisabled: (rows) =>
               rows.some(
                 (server) =>
@@ -748,16 +762,17 @@ export function InstancesClient({
           },
         ]}
       />
-      <InstanceLifecycleDialog
-        action={pendingAction}
-        instances={actionTargets}
-        onComplete={refreshAfterAction}
-        onOpenChange={(open) => {
-          if (!open) closeAction();
-        }}
-        projectId={projectId}
-        regionId={regionId}
-      />
-    </>
+      {pendingAction ? (
+        <InstanceLifecycleDialog
+          action={pendingAction}
+          instances={actionTargets}
+          onComplete={refreshAfterAction}
+          onClose={closeAction}
+          onCloseAutoFocus={onCloseAutoFocus}
+          projectId={projectId}
+          regionId={regionId}
+        />
+      ) : null}
+    </section>
   );
 }

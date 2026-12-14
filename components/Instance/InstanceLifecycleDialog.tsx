@@ -7,12 +7,20 @@ import { useOperations } from "@/components/operations/OperationsProvider";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import { instanceLifecycleOperations, type SimpleInstanceLifecycleKind } from "@/lib/operation-messages";
+import {
+  instanceLifecycleOperations,
+  type SimpleInstanceLifecycleKind,
+} from "@/lib/operation-messages";
 import {
   deleteServerAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
-import { novaLifecycleBatchTargets, novaLifecycleReceipt, type NovaLifecycleBatchTarget } from "@/lib/openstack/nova-lifecycle-receipts";
+import {
+  novaLifecycleBatchTargets,
+  novaLifecycleReceipt,
+  type NovaLifecycleBatchTarget,
+} from "@/lib/openstack/nova-lifecycle-receipts";
+import { novaLifecycleSubmissionFailure } from "@/lib/openstack/nova-lifecycle-submission";
 import {
   MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
@@ -21,7 +29,9 @@ import type { Server } from "@/types/openstack";
 
 export type InstanceMutationKind = ServerLifecycleAction | "delete";
 
-const trackedActions: Partial<Record<InstanceMutationKind, SimpleInstanceLifecycleKind>> = {
+const trackedActions: Partial<
+  Record<InstanceMutationKind, SimpleInstanceLifecycleKind>
+> = {
   start: "instance-start",
   stop: "instance-stop",
   pause: "instance-pause",
@@ -141,46 +151,58 @@ const ACTION_COPY: Record<
 };
 
 interface InstanceLifecycleDialogProps {
-  action: InstanceMutationKind | null;
+  action: InstanceMutationKind;
   instances: Server[];
   onComplete: (
     action: InstanceMutationKind,
     acceptedInstances: Server[],
   ) => Promise<void> | void;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   projectId?: string;
   regionId?: string;
 }
+
+type FailedTarget = ReturnType<typeof novaLifecycleSubmissionFailure> & {
+  instance: Server;
+};
 
 export function InstanceLifecycleDialog({
   action,
   instances,
   onComplete,
-  onOpenChange,
+  onClose,
+  onCloseAutoFocus,
   projectId,
   regionId,
 }: InstanceLifecycleDialogProps) {
   const { registerOperation } = useOperations();
-  const [error, setError] = useState<string | null>(null);
   const [lockReason, setLockReason] = useState("");
   const [isPending, startTransition] = useTransition();
   const inFlight = useRef(false);
+  const [outcome, setOutcome] = useState<{
+    accepted: number;
+    failures: FailedTarget[];
+  } | null>(null);
 
-  if (!action) return null;
   const copy = ACTION_COPY[action];
   const operationKind = trackedActions[action];
+  const visibleInstances = outcome
+    ? outcome.failures.map(({ instance }) => instance)
+    : instances;
+  const targets = outcome
+    ? outcome.failures
+        .filter(({ retryable }) => retryable)
+        .map(({ instance }) => instance)
+    : instances;
 
   const handleConfirm = () => {
-    if (inFlight.current || error) return;
-    if (!projectId || !regionId) {
-      setError("Select a project and region before changing instances.");
-      return;
-    }
+    if (inFlight.current || !targets.length || !projectId || !regionId) return;
 
     inFlight.current = true;
     startTransition(async () => {
       const results = await Promise.allSettled(
-        instances.map(async (instance) =>
+        targets.map(async (instance) =>
           action === "delete"
             ? deleteServerAction({ projectId, regionId }, instance.id)
             : runServerLifecycleAction(
@@ -195,63 +217,84 @@ export function InstanceLifecycleDialog({
               ),
         ),
       );
-      const failures: string[] = [];
+      const failures =
+        outcome?.failures.filter(({ retryable }) => !retryable) ?? [];
       const receipts: NovaLifecycleBatchTarget[] = [];
-      const acceptedInstances = instances.filter((instance, index) => {
+      const acceptedInstances = targets.filter((instance, index) => {
         const request = results[index];
         const label = instance.name || instance.id;
         if (request.status === "fulfilled") {
           const result = request.value;
           if (result.ok) {
-            if (instances.length === 1 && operationKind && result.requestId && result.scope.regionId) {
+            if (
+              targets.length === 1 &&
+              operationKind &&
+              result.requestId &&
+              result.scope.regionId
+            ) {
               registerOperation({
                 kind: operationKind,
                 resourceId: instance.id,
                 name: label,
-                scope: { regionId: result.scope.regionId, projectId: result.scope.projectId },
+                scope: {
+                  regionId: result.scope.regionId,
+                  projectId: result.scope.projectId,
+                },
                 requestId: result.requestId,
               });
-            } else if (operationKind && result.scope.regionId === regionId &&
-                       normalizeMutationProjectId(result.scope.projectId) === normalizeMutationProjectId(projectId)) {
-              const receipt = novaLifecycleReceipt.safeParse({ id: instance.id, requestId: result.requestId });
+            } else if (
+              operationKind &&
+              result.scope.regionId === regionId &&
+              normalizeMutationProjectId(result.scope.projectId) ===
+                normalizeMutationProjectId(projectId)
+            ) {
+              const receipt = novaLifecycleReceipt.safeParse({
+                id: instance.id,
+                requestId: result.requestId,
+              });
               if (receipt.success) receipts.push(receipt.data);
             }
             return true;
           }
-          failures.push(`${label}: ${result.error.message}`);
+          failures.push({
+            instance,
+            ...novaLifecycleSubmissionFailure(result.error),
+          });
         } else {
-          failures.push(
-            `${label}: The request could not be confirmed. Check instance Activity before trying again.`,
-          );
+          failures.push({ instance, ...novaLifecycleSubmissionFailure() });
         }
         return false;
       });
-      const accepted = acceptedInstances.length;
       try {
-        if (instances.length > 1 && operationKind) {
-          const targets = novaLifecycleBatchTargets.safeParse(receipts);
-          if (targets.success) {
+        if (targets.length > 1 && operationKind) {
+          const batchTargets = novaLifecycleBatchTargets.safeParse(receipts);
+          if (batchTargets.success) {
             registerOperation({
               kind: "instance-lifecycle-batch",
               action: instanceLifecycleOperations[operationKind].action,
               resourceId: crypto.randomUUID(),
-              name: receipts.length < instances.length
-                ? `${receipts.length} of ${instances.length} requests tracked`
-                : `Bulk ${copy.confirmLabel.toLowerCase()}`,
+              name:
+                receipts.length < targets.length
+                  ? `${receipts.length} of ${targets.length} requests tracked`
+                  : `Bulk ${copy.confirmLabel.toLowerCase()}`,
               scope: { projectId, regionId },
-              targets: targets.data,
+              targets: batchTargets.data,
             });
           }
         }
-        if (failures.length) {
-          setError(
-            `${accepted ? `${accepted} of ${instances.length} requests accepted. ` : ""}${failures.join(" ")}`,
-          );
-        } else {
-          setLockReason("");
-          onOpenChange(false);
+        try {
+          await onComplete(action, acceptedInstances);
+        } catch {
+          // A failed refresh must not make an accepted request retryable.
         }
-        await onComplete(action, acceptedInstances);
+        if (failures.length) {
+          setOutcome({
+            accepted: (outcome?.accepted ?? 0) + acceptedInstances.length,
+            failures,
+          });
+        } else {
+          onClose();
+        }
       } finally {
         inFlight.current = false;
       }
@@ -262,29 +305,43 @@ export function InstanceLifecycleDialog({
     <MutationConfirmationDialog
       open
       onOpenChange={(open) => {
-        if (!open && !inFlight.current) {
-          setError(null);
-          setLockReason("");
-          onOpenChange(false);
-        }
+        if (!open && !inFlight.current) onClose();
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
       title={copy.title}
       description={copy.description}
-      confirmLabel={copy.confirmLabel}
-      confirmDisabled={Boolean(error) || !instances.length}
-      cancelLabel={error ? "Close" : "Cancel"}
+      confirmLabel={
+        outcome && targets.length
+          ? "Retry rejected requests"
+          : copy.confirmLabel
+      }
+      confirmDisabled={!targets.length || !projectId || !regionId}
+      cancelLabel={outcome ? "Close" : "Cancel"}
       pendingLabel={copy.pendingLabel}
       pending={isPending}
       error={
-        error ? (
-          <div className="max-h-36 overflow-y-auto wrap-anywhere">{error}</div>
+        outcome ? (
+          <div className="max-h-36 space-y-1 overflow-y-auto wrap-anywhere">
+            {outcome.accepted > 0 ? (
+              <p>
+                {outcome.accepted} of {instances.length} requests accepted.
+              </p>
+            ) : null}
+            {outcome.failures.map(({ instance, message }) => (
+              <p key={instance.id}>
+                {instance.name || instance.id}: {message}
+              </p>
+            ))}
+          </div>
+        ) : !projectId || !regionId ? (
+          "Select a project and region before changing instances."
         ) : null
       }
       variant={copy.destructive ? "destructive" : "default"}
       onConfirm={handleConfirm}
     >
       <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-        {instances.map((instance) => (
+        {visibleInstances.map((instance) => (
           <div key={instance.id} className="truncate py-1">
             {instance.name || instance.id}
             {action === "unlock" && instance.locked_reason ? (
@@ -303,7 +360,7 @@ export function InstanceLifecycleDialog({
             maxLength={MAX_SERVER_LOCK_REASON_LENGTH}
             value={lockReason}
             onChange={(event) => setLockReason(event.target.value)}
-            disabled={isPending || Boolean(error)}
+            disabled={isPending || !targets.length}
           />
         </div>
       ) : null}
