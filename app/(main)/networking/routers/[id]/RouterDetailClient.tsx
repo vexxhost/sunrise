@@ -2,13 +2,10 @@
 
 import { useMemo } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Cable, Router as RouterIcon } from "lucide-react";
+import { Router as RouterIcon } from "lucide-react";
 
-import { AttachedNetworkAddressScopes } from "@/components/Network/AttachedNetworkAddressScopes";
-import {
-  RemoveRouterExternalGatewayAction,
-  RouterDetailActions,
-} from "@/components/Network/RouterDetailActions";
+import { RouterDetailActions } from "@/components/Network/RouterDetailActions";
+import { RouterExternalGateways } from "@/components/Network/RouterExternalGateways";
 import { RouterSubnetInterfaces } from "@/components/Network/RouterSubnetInterfaces";
 import { NeutronResourceTagsSection } from "@/components/Network/NeutronResourceTagsSection";
 import { QosPolicyLink } from "@/components/Network/QosPolicySelect";
@@ -23,7 +20,6 @@ import {
   routerQueryOptions,
   subnetsQueryOptions,
 } from "@/hooks/queries/useNetworks";
-import { detectIpVersion } from "@/lib/network-address";
 import { listNetworkAddressScopeReferences } from "@/lib/openstack/neutron-address-scope-actions";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { isRouterInterfacePort } from "@/lib/openstack/neutron-topology";
@@ -32,8 +28,6 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import {
-  canRemoveRouterExternalGateway,
-  routerExternalGatewayKey,
   routerExternalGatewayMultihomingAvailable,
   routerExternalGateways,
 } from "@/lib/openstack/neutron-router-gateways";
@@ -279,110 +273,19 @@ export function RouterDetailClient({
         resourceType="router"
         support={tagSupport}
       />
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Cable className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">External gateways</h3>
-          <Badge variant="outline">{gateways.length}</Badge>
-        </div>
-        {gateways.length ? (
-          <div className="overflow-hidden rounded-md border">
-            {gateways.map((gateway, index) => {
-              const network = externalNetworkById.get(gateway.network_id);
-              const networkLabel = network?.name?.trim() || gateway.network_id;
-              const families = [...new Set(gateway.external_fixed_ips
-                .map(({ ip_address }) => detectIpVersion(ip_address))
-                .filter((version) => version !== 0))].sort();
-              const removable = canRemoveRouterExternalGateway(
-                gateway,
-                gateways,
-              );
-              return (
-                <div
-                  key={routerExternalGatewayKey(gateway, index)}
-                  className="grid gap-3 px-3 py-3 not-last:border-b sm:grid-cols-[minmax(10rem,1fr)_minmax(10rem,1fr)_8rem_3rem] sm:items-center"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {network ? (
-                        <ResourceLink
-                          className="min-w-0 wrap-anywhere"
-                          href={`/networking/networks/${encodeURIComponent(network.id)}`}
-                        >
-                          {networkLabel}
-                        </ResourceLink>
-                      ) : (
-                        <span className="break-all font-mono text-xs">
-                          {networkLabel}
-                        </span>
-                      )}
-                      <Badge variant={index === 0 ? "secondary" : "outline"}>
-                        {index === 0 ? "Primary" : "Additional"}
-                      </Badge>
-                    </div>
-                    <p className="break-all font-mono text-xs text-muted-foreground">
-                      {gateway.network_id}
-                    </p>
-                    <AttachedNetworkAddressScopes {...attachmentScopeProps}
-                      network={networkScopesById.get(gateway.network_id.toLowerCase())} families={families} />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">
-                      Fixed addresses
-                    </p>
-                    {gateway.external_fixed_ips.length ? (
-                      gateway.external_fixed_ips.map((fixedIp) => (
-                        <p
-                          key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
-                          className="font-mono text-xs"
-                        >
-                          {fixedIp.ip_address}
-                        </p>
-                      ))
-                    ) : (
-                      <div className="space-y-1 text-xs text-muted-foreground">
-                        <p>None reported</p>
-                        {!removable ? (
-                          <p>
-                            This network has multiple unaddressed gateways, so
-                            Neutron cannot identify one gateway to remove.
-                          </p>
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">SNAT</p>
-                    <p className="mt-1 text-sm">
-                      {index === 0
-                        ? gateway.enable_snat
-                          ? "Enabled"
-                          : "Disabled"
-                        : "Primary only"}
-                    </p>
-                  </div>
-                  <div>
-                    {owned && multihomingAvailable ? (
-                      <RemoveRouterExternalGatewayAction
-                        gateway={gateway}
-                        networkLabel={networkLabel}
-                        removable={removable}
-                        projectId={projectId}
-                        regionId={regionId}
-                        routerId={router.data.id}
-                      />
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-            No external gateways are configured on this router.
-          </div>
-        )}
-      </section>
+      <RouterExternalGateways
+        gateways={gateways}
+        externalNetworks={externalNetworkById}
+        addressScopes={attachmentScopeProps}
+        networkScopes={networkScopesById}
+        removeScope={
+          multihomingAvailable &&
+          multihomingSupport.status !== "unsupported" &&
+          neutronResourceOwnedByProject(router.data, projectId)
+            ? { projectId, regionId, routerId: router.data.id }
+            : undefined
+        }
+      />
       <RouterConntrackHelperSection
         owned={owned}
         projectId={projectId}

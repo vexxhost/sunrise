@@ -267,6 +267,73 @@ test("compact Static routes keeps addresses and permitted actions reachable", as
   }
 });
 
+test("compact External gateways keeps gateway details and eligible removal reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const routers = page.getByRole("table", { name: "routers", exact: true });
+  const link = routers.getByRole("link").first();
+  const emptyList = routers.getByText("No routers found.", { exact: true });
+  await expect(link.or(emptyList)).toBeVisible();
+  test.skip(await emptyList.isVisible(), "Requires a project with a router");
+  await link.click();
+
+  const section = page.getByRole("region", {
+    name: "External gateways",
+    exact: true,
+  });
+  const table = section.getByRole("table", {
+    name: "external gateways",
+    exact: true,
+  });
+  const empty = section.getByText(
+    "No external gateways are configured on this router.",
+    { exact: true },
+  );
+  await expect(table.or(empty)).toBeVisible();
+  if (await empty.isVisible()) return;
+
+  const primary = table
+    .getByRole("row")
+    .filter({
+      has: page.getByText("Primary", { exact: true }),
+    })
+    .first();
+  await expect(primary.getByRole("cell").nth(1)).toHaveText(/\S/);
+  const toggle = primary.getByRole("button", { name: /^Details for / });
+  await toggle.press("Enter");
+  const details = table.locator(
+    `[id="${await toggle.getAttribute("aria-controls")}"]`,
+  );
+  await expect(
+    details.getByText("SNAT", { exact: true }).locator("..").locator("dd"),
+  ).toHaveText(/^(Enabled|Disabled)$/);
+  await expect(
+    details.getByRole("button", { name: "Copy network ID", exact: true }),
+  ).toBeVisible();
+  const remove = details.getByRole("button", {
+    name: /^Remove external gateway /,
+  });
+  const unavailable = details.getByText(
+    /^(Read-only|Neutron cannot identify this gateway for removal)/,
+  );
+  await expect(remove.or(unavailable)).toBeVisible();
+  if (await remove.isVisible()) {
+    await remove.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Remove external gateway?",
+      exact: true,
+    });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(remove).toBeFocused();
+  }
+  for (const width of [320, 390, 720, 768, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectCompactFit(table);
+  }
+});
+
 test("compact Routers retains Neutron tag filtering", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const table = page.getByRole("table", { name: "routers", exact: true });

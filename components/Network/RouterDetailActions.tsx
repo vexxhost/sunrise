@@ -7,6 +7,7 @@ import { Cable, Plug, Trash2, Unplug } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { NetworkPickerSelectItem } from "@/components/Network/NetworkPickerLabel";
+import { NetworkAddressText } from "@/components/Network/NetworkAddressText";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import {
@@ -690,20 +691,21 @@ export function RouterDetailActions({
 export function RemoveRouterExternalGatewayAction({
   gateway,
   networkLabel,
-  removable,
+  gatewayLabel,
   projectId,
   regionId,
   routerId,
 }: {
   gateway: RouterExternalGatewayInfo;
   networkLabel: string;
-  removable: boolean;
+  gatewayLabel: string;
   projectId: string;
   regionId: string;
   routerId: string;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -732,26 +734,28 @@ export function RemoveRouterExternalGatewayAction({
   return (
     <>
       <Button
+        ref={trigger}
         size="icon"
         variant="ghost"
         tone="danger"
-        disabled={!removable}
-        title={
-          removable
-            ? "Remove external gateway"
-            : "Neutron cannot distinguish multiple unaddressed gateways on this network"
-        }
+        title="Remove external gateway"
+        aria-label={`Remove external gateway ${gatewayLabel}`}
         onClick={() => {
           setError(null);
           setOpen(true);
         }}
       >
-        <Trash2 className="size-4" />
-        <span className="sr-only">Remove external gateway</span>
+        <Trash2 className="size-4" aria-hidden="true" />
       </Button>
       <MutationConfirmationDialog
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          if (trigger.current?.getClientRects().length) {
+            event.preventDefault();
+            trigger.current.focus({ preventScroll: true });
+          }
+        }}
         title="Remove external gateway?"
         description="Traffic using this external path will stop. Other router gateways remain connected."
         confirmLabel="Remove gateway"
@@ -761,14 +765,14 @@ export function RemoveRouterExternalGatewayAction({
         variant="destructive"
         onConfirm={confirm}
       >
-        <div className="space-y-1 rounded-md border px-3 py-2 text-sm">
+        <div className="max-h-[min(35dvh,16rem)] space-y-1 overflow-y-auto rounded-md border px-3 py-2 text-sm wrap-anywhere">
           <p>{networkLabel}</p>
           {gateway.external_fixed_ips.map((fixedIp) => (
             <p
               key={`${fixedIp.subnet_id}-${fixedIp.ip_address}`}
-              className="font-mono text-xs text-muted-foreground"
+              className="text-muted-foreground"
             >
-              {fixedIp.ip_address}
+              <NetworkAddressText value={fixedIp.ip_address} />
             </p>
           ))}
         </div>
