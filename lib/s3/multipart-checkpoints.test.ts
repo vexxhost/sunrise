@@ -31,6 +31,8 @@ describe("S3 multipart checkpoint metadata", () => {
         "folder/disk.raw",
       ),
     ).not.toBe(s3MultipartCheckpointId(scope, "folder/disk.raw"));
+    expect(s3MultipartCheckpointId(scope, "/folder//disk.raw"))
+      .not.toBe(s3MultipartCheckpointId(scope, "folder/disk.raw"));
   });
 
   it("fingerprints file edges and requires matching file metadata", async () => {
@@ -46,7 +48,7 @@ describe("S3 multipart checkpoint metadata", () => {
     const checkpoint = createS3MultipartCheckpoint(
       {
         scope,
-        key: "disk.raw",
+        key: "/folder//disk.raw",
         uploadId: "upload-a",
         partSize: 8 * 1024 * 1024,
         file: original,
@@ -54,6 +56,8 @@ describe("S3 multipart checkpoint metadata", () => {
       },
       1_000,
     );
+
+    expect(checkpoint).toMatchObject({ version: 2, key: "/folder//disk.raw" });
 
     expect(
       matchesS3MultipartCheckpointFile(checkpoint, original, fingerprint),

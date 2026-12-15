@@ -19,18 +19,11 @@ import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-st
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { SelectionSizeNotice } from "@/components/object-storage/SelectionSizeNotice";
+import { UploadOverwriteDialog, type UploadOverwritePlan } from "@/components/object-storage/UploadOverwriteDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
@@ -70,6 +63,7 @@ import {
   ZIP_SELECTION_LIMIT,
 } from "@/lib/s3/selection-zip-limits";
 import type { S3UploadFile, S3UploadProgress } from "@/lib/s3/upload-batch";
+import { s3UploadFilesFor } from "@/lib/s3/upload-destination";
 import { s3UploadOperation } from "@/lib/s3/upload-operation-message";
 import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
 import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
@@ -80,13 +74,6 @@ type Row = BrowserObjectRow;
 function basenameOf(prefix: string, key: string) {
   const tail = key.startsWith(prefix) ? key.slice(prefix.length) : key;
   return tail.replace(/\/$/, "");
-}
-
-function filePath(file: File) {
-  return (
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
-    file.name
-  );
 }
 
 function selectionFor(rows: Row[]): SizeSelectionEntry[] {
@@ -224,8 +211,8 @@ export function ObjectsClient({
     S3MultipartCheckpoint[]
   >([]);
   const [checkpointBusy, setCheckpointBusy] = useState(false);
-  const [overwriteOpen, setOverwriteOpen] = useState(false);
-  const [overwriteKeys, setOverwriteKeys] = useState<string[]>([]);
+  const [overwritePlan, setOverwritePlan] = useState<UploadOverwritePlan | null>(null);
+  const uploadScope = JSON.stringify([browserStorageIdentityScope, activeRoleArn, pages.selectionScope]);
   const [folderName, setFolderName] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderMessage, setFolderMessage] = useState<string | null>(null);
@@ -287,8 +274,7 @@ export function ObjectsClient({
     input.value = "";
     setUploadMessage(null);
     setUploadProgress(null);
-    setOverwriteOpen(false);
-    setOverwriteKeys([]);
+    setOverwritePlan(null);
     if (selectedFiles.length === 0) {
       setUploadError(null);
       return;
@@ -320,20 +306,14 @@ export function ObjectsClient({
     setUploadProgress(null);
     setUploadMessage(null);
     setUploadError(null);
-    if (confirmOverwrite) setOverwriteOpen(false);
+    setOverwritePlan(null);
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const progressSnapshot: { current: S3UploadProgress | null } = {
       current: null,
     };
-    const files =
-      selectedItems ??
-      sourceFiles.map((file) => ({
-        file,
-        key: `${prefix}${filePath(file)}`,
-      }));
-
     try {
+      const files = selectedItems ?? s3UploadFilesFor(prefix, sourceFiles);
       if (!confirmOverwrite) {
         const conflicts = await findProxyUploadConflicts(
           activeProjectId,
@@ -342,8 +322,7 @@ export function ObjectsClient({
           controller.signal,
         );
         if (conflicts.length > 0) {
-          setOverwriteKeys(conflicts);
-          setOverwriteOpen(true);
+          setOverwritePlan({ scope: uploadScope, conflicts, files });
           return;
         }
       }
@@ -675,56 +654,11 @@ export function ObjectsClient({
         ]}
       />
 
-      <Dialog
-        open={overwriteOpen}
-        onOpenChange={(open) => {
-          if (!uploading) setOverwriteOpen(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Overwrite existing objects?</DialogTitle>
-            <DialogDescription>
-              These upload targets already exist or repeat in the upload queue.
-              Confirm before replacing them.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-64 overflow-auto rounded-md border p-3 text-sm">
-            {overwriteKeys.slice(0, 10).map((key) => (
-              <div key={key} className="font-mono text-xs break-all">
-                {key}
-              </div>
-            ))}
-            {overwriteKeys.length > 10 && (
-              <div className="mt-2 text-muted-foreground">
-                and {overwriteKeys.length - 10} more
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={uploading}
-              onClick={() => setOverwriteOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={uploading}
-              onClick={() => {
-                void handleUpload(true);
-              }}
-            >
-              <Upload className="h-4 w-4" />
-              {uploading
-                ? `Uploading ${uploadProgress?.batchPercentage ?? 0}%`
-                : "Overwrite"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <UploadOverwriteDialog
+        plan={overwritePlan?.scope === uploadScope ? overwritePlan : null}
+        onCancel={() => setOverwritePlan(null)}
+        onConfirm={(files) => void handleUpload(true, files)}
+      />
 
       <ObjectRemovalDialog removal={removal} />
     </div>

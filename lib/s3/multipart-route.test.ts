@@ -55,6 +55,7 @@ describe("S3 multipart proxy route", () => {
   });
 
   it("initiates, uploads, completes, and aborts multipart uploads", async () => {
+    const key = "/images//100% # caf\u00e9.raw";
     mocks.send.mockImplementation(async (command: unknown) => {
       if (command instanceof CreateMultipartUploadCommand) {
         return { UploadId: "upload-a" };
@@ -83,7 +84,7 @@ describe("S3 multipart proxy route", () => {
     const initiated = await POST(
       request("POST", {
         action: "initiate",
-        key: "images/disk.raw",
+        key,
         contentType: "application/octet-stream",
       }),
       context,
@@ -92,7 +93,7 @@ describe("S3 multipart proxy route", () => {
 
     const uploaded = await PUT(
       new Request(
-        "http://localhost/multipart?key=images%2Fdisk.raw&uploadId=upload-a&partNumber=1",
+        `http://localhost/multipart?${new URLSearchParams({ key, uploadId: "upload-a", partNumber: "1" })}`,
         {
           method: "PUT",
           headers: {
@@ -111,7 +112,7 @@ describe("S3 multipart proxy route", () => {
     const listed = await POST(
       request("POST", {
         action: "list",
-        key: "images/disk.raw",
+        key,
         uploadId: "upload-a",
       }),
       context,
@@ -127,7 +128,7 @@ describe("S3 multipart proxy route", () => {
     const completed = await POST(
       request("POST", {
         action: "complete",
-        key: "images/disk.raw",
+        key,
         uploadId: "upload-a",
         parts: [{ partNumber: 1, etag: '"part-a"' }],
       }),
@@ -137,12 +138,31 @@ describe("S3 multipart proxy route", () => {
 
     const aborted = await DELETE(
       request("DELETE", {
-        key: "images/disk.raw",
+        key,
         uploadId: "upload-a",
       }),
       context,
     );
     expect(await aborted.json()).toEqual({ ok: true });
+    expect(mocks.send.mock.calls.map(([command]) => command.input.Key)).toEqual(Array(6).fill(key));
+  });
+
+  it("checks the exact key rather than a neighboring slash-normalized key", async () => {
+    const exact = "/images//100% # caf\u00e9.raw";
+    const neighbor = "images/100% # caf\u00e9.raw";
+    mocks.send.mockImplementation(async (command: HeadObjectCommand) => {
+      if (command.input.Key === neighbor) return {};
+      throw Object.assign(new Error("Not found"), { name: "NotFound" });
+    });
+    const response = await POST(request("POST", { action: "check", keys: [exact, neighbor] }), context);
+    expect(await response.json()).toEqual({ ok: true, existingKeys: [neighbor] });
+    expect(mocks.send.mock.calls.map(([command]) => command.input.Key)).toEqual([exact, neighbor]);
+  });
+
+  it("rejects keys that would traverse a dot segment before sending requests", async () => {
+    const response = await POST(request("POST", { action: "initiate", key: "target/../neighbor.txt" }), context);
+    expect(response.status).toBe(400);
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("checks object conflicts with bounded concurrency", async () => {

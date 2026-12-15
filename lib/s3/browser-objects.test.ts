@@ -19,7 +19,6 @@ vi.mock("@aws-sdk/s3-request-presigner", () => ({
 }));
 
 import {
-  browserUploadKey,
   findBrowserUploadConflicts,
   getBrowserBucketPolicy,
   isBrowserObjectNotFound,
@@ -110,20 +109,6 @@ function largeFile(size: number) {
   } as File;
 }
 
-describe("browserUploadKey", () => {
-  it("joins a folder prefix and relative file path", () => {
-    expect(browserUploadKey("releases/2026", "linux/sunrise.img")).toBe(
-      "releases/2026/linux/sunrise.img",
-    );
-  });
-
-  it("normalizes leading and repeated slashes", () => {
-    expect(browserUploadKey("/releases//", "/sunrise.img")).toBe(
-      "releases/sunrise.img",
-    );
-  });
-});
-
 describe("uploadBrowserFiles", () => {
   beforeEach(() => {
     FakeXMLHttpRequest.requests = [];
@@ -146,13 +131,14 @@ describe("uploadBrowserFiles", () => {
       type: "application/octet-stream",
     });
     const second = new File([new Uint8Array(6)], "second.bin");
+    const firstKey = "/files//100% # caf\u00e9.bin";
 
     const result = await uploadBrowserFiles(
       client,
       "tadas",
       directCheckpointScope,
       [
-        { file: first, key: "first.bin" },
+        { file: first, key: firstKey },
         { file: second, key: "second.bin" },
       ],
       (update) => progress.push(update.batchPercentage),
@@ -167,6 +153,7 @@ describe("uploadBrowserFiles", () => {
     expect(mocks.getSignedUrl.mock.calls[0][1]).toBeInstanceOf(
       PutObjectCommand,
     );
+    expect(mocks.getSignedUrl.mock.calls[0][1].input.Key).toBe(firstKey);
     expect(FakeXMLHttpRequest.requests[0]).toMatchObject({
       method: "PUT",
       url: "https://rgw.example.test/signed",
@@ -177,11 +164,16 @@ describe("uploadBrowserFiles", () => {
   });
 
   it("uses explicit resumable multipart uploads for large files", async () => {
+    const key = "/files//large%\u00e9.raw";
     const client = clientWithSend(async (command) => {
       if (command instanceof CreateMultipartUploadCommand) {
+        expect(command.input.Key).toBe(key);
         return { UploadId: "upload-a" };
       }
-      if (command instanceof CompleteMultipartUploadCommand) return {};
+      if (command instanceof CompleteMultipartUploadCommand) {
+        expect(command.input.Key).toBe(key);
+        return {};
+      }
       throw new Error("Unexpected S3 command");
     });
     const file = largeFile(100 * 1024 * 1024);
@@ -191,7 +183,7 @@ describe("uploadBrowserFiles", () => {
       client,
       "tadas",
       directCheckpointScope,
-      [{ file, key: "large.raw" }],
+      [{ file, key }],
       (update) => progress.push(update.batchPercentage),
       new AbortController().signal,
     );
@@ -200,7 +192,7 @@ describe("uploadBrowserFiles", () => {
     expect(mocks.getSignedUrl).toHaveBeenCalledTimes(7);
     expect(
       mocks.getSignedUrl.mock.calls.every(
-        ([, command]) => command instanceof UploadPartCommand,
+        ([, command]) => command instanceof UploadPartCommand && command.input.Key === key,
       ),
     ).toBe(true);
     expect(FakeXMLHttpRequest.requests).toHaveLength(7);

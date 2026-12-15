@@ -25,6 +25,7 @@ import {
   type RemoveSelectionResult,
 } from '@/lib/s3/object-removal';
 import { readSelectionSize, selectionSizeProblem, type SelectionSizeResult } from '@/lib/s3/selection-size';
+import { INVALID_S3_UPLOAD_KEY, s3FolderMarkerKey } from '@/lib/s3/upload-destination';
 
 const logger = createLogger('s3');
 export type Bucket = {
@@ -88,15 +89,6 @@ async function s3MutationContextError(expectedProjectId: string) {
         needsAuth: false,
         error: guarded.result.error.message,
       } as const);
-}
-
-function normalizeObjectKey(key: string): string {
-  return key.replace(/^\/+/, '').replace(/\/{2,}/g, '/');
-}
-
-function listedFolderPrefix(prefix: string): string {
-  if (!prefix) return '';
-  return prefix.endsWith('/') ? prefix : `${prefix}/`;
 }
 
 async function listBucketsWithCredentialRefresh(
@@ -381,15 +373,16 @@ export async function createFolder(
   const contextError = await s3MutationContextError(expectedProjectId);
   if (contextError) return contextError;
 
-  const name = folderName.trim().replace(/^\/+|\/+$/g, '');
   if (!bucket) {
     return { ok: false, needsAuth: false, error: 'Missing bucket name' };
   }
-  if (!name) {
-    return { ok: false, needsAuth: false, error: 'Missing folder name' };
-  }
 
-  const key = `${listedFolderPrefix(prefix)}${normalizeObjectKey(name)}/`;
+  let key: string;
+  try {
+    key = s3FolderMarkerKey(prefix, folderName);
+  } catch {
+    return { ok: false, needsAuth: false, error: INVALID_S3_UPLOAD_KEY };
+  }
 
   try {
     const client = await getS3Client({ allowCredentialRefresh: true });

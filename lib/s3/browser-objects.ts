@@ -38,6 +38,7 @@ import {
 } from "@/lib/s3/upload-batch";
 import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
 import { S3_OBJECT_PAGE_SIZE } from "@/lib/s3/object-pagination";
+import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey, s3FolderMarkerKey } from "@/lib/s3/upload-destination";
 import {
   DIRECT_DOWNLOAD_LINK_MARGIN_MS,
   DIRECT_DOWNLOAD_URL_TTL_SECONDS,
@@ -65,17 +66,6 @@ export interface BrowserBucketPolicyResult {
 function basenameOf(prefix: string, key: string) {
   const tail = key.startsWith(prefix) ? key.slice(prefix.length) : key;
   return tail.replace(/\/$/, "");
-}
-
-function listedFolderPrefix(prefix: string) {
-  const normalized = prefix.replace(/^\/+/, "").replace(/\/{2,}/g, "/");
-  return normalized && !normalized.endsWith("/")
-    ? `${normalized}/`
-    : normalized;
-}
-
-function normalizeObjectKey(key: string) {
-  return key.replace(/^\/+/, "").replace(/\/{2,}/g, "/");
 }
 
 function awsErrorName(error: unknown) {
@@ -168,6 +158,7 @@ export async function findBrowserUploadConflicts(
   keys: string[],
   signal?: AbortSignal,
 ) {
+  if (!keys.every(isS3UploadObjectKey)) throw new Error(INVALID_S3_UPLOAD_KEY);
   const duplicates = keys.filter((key, index) => keys.indexOf(key) !== index);
   const conflicts = new Set(duplicates);
 
@@ -184,10 +175,6 @@ export async function findBrowserUploadConflicts(
   }
 
   return Array.from(conflicts);
-}
-
-export function browserUploadKey(prefix: string, relativePath: string) {
-  return normalizeObjectKey(`${listedFolderPrefix(prefix)}${relativePath}`);
 }
 
 async function uploadBrowserFile(
@@ -563,6 +550,8 @@ export async function uploadBrowserFiles(
   signal: AbortSignal,
 ) {
   assertS3WebUploadLimits(files);
+  if (!files.every(({ key }) => isS3UploadObjectKey(key)))
+    throw new Error(INVALID_S3_UPLOAD_KEY);
   return runS3UploadBatch(
     files,
     (item, report, uploadSignal) =>
@@ -597,10 +586,7 @@ export async function createBrowserFolder(
   prefix: string,
   folderName: string,
 ) {
-  const name = folderName.trim().replace(/^\/+|\/+$/g, "");
-  if (!name) throw new Error("Missing folder name");
-
-  const key = `${listedFolderPrefix(prefix)}${normalizeObjectKey(name)}/`;
+  const key = s3FolderMarkerKey(prefix, folderName);
   await client.send(
     new PutObjectCommand({
       Bucket: bucket,

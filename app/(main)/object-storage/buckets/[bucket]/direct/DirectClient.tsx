@@ -23,18 +23,11 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { SelectionSizeNotice } from "@/components/object-storage/SelectionSizeNotice";
+import { UploadOverwriteDialog, type UploadOverwritePlan } from "@/components/object-storage/UploadOverwriteDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { makeBrowserS3Client } from "@/lib/s3/browser-client";
 import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
@@ -50,7 +43,6 @@ import {
   DirectDownloadListingError,
 } from "@/lib/s3/direct-download-selection";
 import {
-  browserUploadKey,
   createBrowserFolder,
   describeBrowserS3Error,
   discardBrowserS3MultipartCheckpoint,
@@ -73,6 +65,7 @@ import {
 import { pauseS3Upload } from "@/lib/s3/resumable-multipart";
 import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from "@/lib/s3/object-metadata";
 import type { S3UploadFile, S3UploadProgress } from "@/lib/s3/upload-batch";
+import { s3UploadFilesFor } from "@/lib/s3/upload-destination";
 import { s3UploadOperation } from "@/lib/s3/upload-operation-message";
 import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
 import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
@@ -102,13 +95,6 @@ type BrowserConnection = { scope: string; attempt: number } & (
   | { status: "ready"; session: DirectBrowserSession }
   | { status: "failed" }
 );
-
-function filePath(file: File) {
-  return (
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
-    file.name
-  );
-}
 
 function triggerNativeDownload(url: string) {
   const link = document.createElement("a");
@@ -163,8 +149,7 @@ export function DirectClient({
     S3MultipartCheckpoint[]
   >([]);
   const [checkpointBusy, setCheckpointBusy] = useState(false);
-  const [overwriteOpen, setOverwriteOpen] = useState(false);
-  const [overwriteKeys, setOverwriteKeys] = useState<string[]>([]);
+  const [overwritePlan, setOverwritePlan] = useState<UploadOverwritePlan | null>(null);
   const [folderName, setFolderName] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderMessage, setFolderMessage] = useState<string | null>(null);
@@ -236,6 +221,7 @@ export function DirectClient({
   );
   const pages = useS3ObjectPages(JSON.stringify(directObjectsKey));
   const downloadScope = JSON.stringify([pages.selectionScope, inspectKey]);
+  const uploadScope = JSON.stringify([connectionScope, credentialAttempt, pages.selectionScope]);
   const scopedDownloads =
     preparedDownloads?.scope === downloadScope && preparedDownloads.client === s3
       ? preparedDownloads
@@ -452,8 +438,7 @@ export function DirectClient({
     input.value = "";
     clearMessages();
     setUploadProgress(null);
-    setOverwriteOpen(false);
-    setOverwriteKeys([]);
+    setOverwritePlan(null);
     if (selectedFiles.length === 0) return;
 
     const nextFiles = [...uploadFiles, ...selectedFiles];
@@ -479,21 +464,15 @@ export function DirectClient({
     }
     setUploading(true);
     setUploadProgress(null);
-    if (confirmOverwrite) setOverwriteOpen(false);
+    setOverwritePlan(null);
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const progressSnapshot: { current: S3UploadProgress | null } = {
       current: null,
     };
 
-    const files =
-      selectedItems ??
-      sourceFiles.map((file) => ({
-        file,
-        key: browserUploadKey(prefix, filePath(file)),
-      }));
-
     try {
+      const files = selectedItems ?? s3UploadFilesFor(prefix, sourceFiles);
       if (!confirmOverwrite) {
         const conflicts = await findBrowserUploadConflicts(
           s3,
@@ -502,8 +481,7 @@ export function DirectClient({
           controller.signal,
         );
         if (conflicts.length > 0) {
-          setOverwriteKeys(conflicts);
-          setOverwriteOpen(true);
+          setOverwritePlan({ scope: uploadScope, conflicts, files });
           return;
         }
       }
@@ -994,56 +972,11 @@ export function DirectClient({
         ]}
       />
 
-      <Dialog
-        open={overwriteOpen}
-        onOpenChange={(open) => {
-          if (!uploading) setOverwriteOpen(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Overwrite existing objects?</DialogTitle>
-            <DialogDescription>
-              These direct upload targets already exist or repeat in the upload
-              queue. Confirm before replacing them.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-64 overflow-auto rounded-md border p-3 text-sm">
-            {overwriteKeys.slice(0, 10).map((key) => (
-              <div key={key} className="break-all font-mono text-xs">
-                {key}
-              </div>
-            ))}
-            {overwriteKeys.length > 10 && (
-              <div className="mt-2 text-muted-foreground">
-                and {overwriteKeys.length - 10} more
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={uploading}
-              onClick={() => setOverwriteOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={uploading}
-              onClick={() => void handleUpload(true)}
-            >
-              <Upload className="h-4 w-4" />
-              {uploading
-                ? uploadProgress === null
-                  ? "Uploading"
-                  : `Uploading ${uploadProgress.batchPercentage}%`
-                : "Overwrite"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <UploadOverwriteDialog
+        plan={s3 && overwritePlan?.scope === uploadScope ? overwritePlan : null}
+        onCancel={() => setOverwritePlan(null)}
+        onConfirm={(files) => void handleUpload(true, files)}
+      />
 
       <ObjectRemovalDialog removal={removal} />
 
