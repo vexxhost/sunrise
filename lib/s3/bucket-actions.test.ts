@@ -453,11 +453,27 @@ describe('S3 deletion readback', () => {
     expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
-  it('stays unconfirmed when the exact name appears, even on a later page', async () => {
+  it('confirms absence from an explicitly empty owner listing', async () => {
     mocks.send
       .mockRejectedValueOnce(s3Error('NotFound', 404))
-      .mockResolvedValueOnce({ Owner: owner, Buckets: [], ContinuationToken: 'next' })
-      .mockResolvedValueOnce({ Owner: owner, Buckets: [{ Name: 'project-artifacts' }] });
+      .mockResolvedValueOnce({ Owner: owner, Buckets: [] });
+    await expect(check()).resolves.toMatchObject({ ok: true, data: 'absent' });
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays unconfirmed when the exact name appears, even before an invalid continuation', async () => {
+    mocks.send
+      .mockRejectedValueOnce(s3Error('NotFound', 404))
+      .mockResolvedValueOnce({
+        Owner: owner,
+        Buckets: [{ Name: 'project-artifacts-copy' }],
+        ContinuationToken: 'next',
+      })
+      .mockResolvedValueOnce({
+        Owner: owner,
+        Buckets: [{ Name: 'project-artifacts' }],
+        ContinuationToken: 'next',
+      });
     await expect(check()).resolves.toMatchObject({ ok: true, data: 'present' });
     expect(mocks.send).toHaveBeenCalledTimes(3);
   });
@@ -476,17 +492,64 @@ describe('S3 deletion readback', () => {
   });
 
   it.each([
-    [{ Buckets: [] }],
-    [{ Owner: owner, Buckets: [{ Name: '' }] }],
-    [{ Owner: owner, Prefix: 'filtered', Buckets: [] }],
-    [{ Owner: owner, ContinuationToken: 'next' }, { Owner: { ID: 'other' } }],
-    [{ Owner: owner, ContinuationToken: 'next' }, { Owner: owner, ContinuationToken: 'next' }],
-  ])('does not trust an ambiguous listing: %j', async (...pages) => {
+    { fault: 'missing owner', pages: [{ Buckets: [] }] },
+    { fault: 'missing bucket collection', pages: [{ Owner: owner }] },
+    { fault: 'blank bucket name', pages: [{ Owner: owner, Buckets: [{ Name: '' }] }] },
+    { fault: 'filtered page', pages: [{ Owner: owner, Prefix: 'filtered', Buckets: [] }] },
+    {
+      fault: 'missing bucket collection on a continuation',
+      pages: [
+        { Owner: owner, Buckets: [{ Name: 'other' }], ContinuationToken: 'next' },
+        { Owner: owner },
+      ],
+    },
+    {
+      fault: 'changed owner',
+      pages: [
+        { Owner: owner, Buckets: [], ContinuationToken: 'next' },
+        { Owner: { ID: 'another-owner' }, Buckets: [] },
+      ],
+    },
+    {
+      fault: 'repeated continuation',
+      pages: [
+        { Owner: owner, Buckets: [], ContinuationToken: 'next' },
+        { Owner: owner, Buckets: [], ContinuationToken: 'next' },
+      ],
+    },
+    {
+      fault: 'repeated bucket name',
+      pages: [
+        { Owner: owner, Buckets: [{ Name: 'other' }], ContinuationToken: 'next' },
+        { Owner: owner, Buckets: [{ Name: 'other' }] },
+      ],
+    },
+  ])('does not confirm absence on $fault', async ({ pages }) => {
     mocks.send.mockRejectedValueOnce(s3Error('NotFound', 404));
     for (const page of pages) mocks.send.mockResolvedValueOnce(page);
     await expect(check()).resolves.toMatchObject({ ok: false, error: { code: 'invalid-response' } });
+    expect(mocks.send).toHaveBeenCalledTimes(pages.length + 1);
     expect(mocks.send.mock.calls.every(([command]) =>
       command instanceof HeadBucketCommand || command instanceof ListBucketsCommand)).toBe(true);
+  });
+
+  it.each([true, false])('requires completion within 20 list pages (complete: %s)', async (complete) => {
+    mocks.send.mockRejectedValueOnce(s3Error('NotFound', 404));
+    for (let page = 1; page <= 20; page++) {
+      mocks.send.mockResolvedValueOnce({
+        Owner: owner,
+        Buckets: [],
+        ContinuationToken: complete && page === 20 ? undefined : String(page),
+      });
+    }
+
+    await expect(check()).resolves.toMatchObject(
+      complete
+        ? { ok: true, data: 'absent' }
+        : { ok: false, error: { code: 'invalid-response' } },
+    );
+    expect(mocks.send).toHaveBeenCalledTimes(21);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
   it('rejects a stale project or region before attempting readback', async () => {

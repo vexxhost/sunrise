@@ -12,7 +12,6 @@ import {
   GetBucketPolicyCommand,
   GetBucketVersioningCommand,
   HeadBucketCommand,
-  ListBucketsCommand,
   PutBucketCorsCommand,
   PutBucketLifecycleConfigurationCommand,
   PutBucketPolicyCommand,
@@ -38,6 +37,7 @@ import {
   type MutationScope,
 } from '@/lib/mutations';
 import { bucketArn } from '@/lib/s3/arn';
+import { IncompleteBucketListError, readBucketListPages } from '@/lib/s3/bucket-listing';
 import { removeSavedResourcePreferences } from '@/lib/resource-preference-store';
 import { validateBucketName } from '@/lib/s3/bucket-validation';
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
@@ -552,11 +552,6 @@ export async function checkBucketDeletion(
     message: 'A bucket with this name is still present. Deletion is unconfirmed.',
     scope,
   });
-  const unverified = () => mutationFailure({
-    code: 'invalid-response',
-    message: 'Object Storage did not return a complete, verifiable bucket listing.',
-    retryable: true,
-  }, scope);
   try {
     try {
       await client.send(new HeadBucketCommand({ Bucket: bucket }));
@@ -569,34 +564,22 @@ export async function checkBucketDeletion(
 
     // HEAD can hide an inaccessible bucket. Require a complete owner listing
     // with no exact name match before treating a 404 as absence.
-    const seenTokens = new Set<string>();
-    let token: string | undefined;
-    let owner: string | undefined;
-    for (let page = 0; page < 20; page++) {
-      const listing = await client.send(new ListBucketsCommand(
-        token ? { ContinuationToken: token } : {},
-      ));
-      const currentOwner = listing.Owner?.ID?.trim();
-      const buckets = listing.Buckets ?? [];
-      if (!currentOwner || listing.Prefix || (owner && owner !== currentOwner) ||
-          buckets.some(({ Name }) => !Name?.trim())) {
-        return unverified();
-      }
-      if (buckets.some(({ Name }) => Name === bucket)) return present();
-      token = listing.ContinuationToken;
-      if (!token) {
-        return mutationSuccess({
-          data: 'absent',
-          message: 'Bucket removal confirmed.',
-          scope,
-        });
-      }
-      if (seenTokens.has(token)) return unverified();
-      seenTokens.add(token);
-      owner = currentOwner;
+    for await (const { buckets } of readBucketListPages(client)) {
+      if (buckets.some(({ name }) => name === bucket)) return present();
     }
-    return unverified();
+    return mutationSuccess({
+      data: 'absent',
+      message: 'Bucket removal confirmed.',
+      scope,
+    });
   } catch (error) {
+    if (error instanceof IncompleteBucketListError) {
+      return mutationFailure({
+        code: 'invalid-response',
+        message: 'Object Storage did not return a complete, verifiable bucket listing.',
+        retryable: true,
+      }, scope);
+    }
     return mutationFailure(s3MutationError(error, 'list buckets to verify deletion'), scope);
   } finally {
     client.destroy();
