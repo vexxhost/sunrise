@@ -1,5 +1,7 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
+import { getServicePolicy } from "@/lib/deployment-config";
 import { microversionSupport } from "@/lib/openstack/capabilities";
 import {
   CINDER_BASELINE_MICROVERSION,
@@ -11,15 +13,23 @@ import {
 import { guardMutationContext } from "@/lib/mutation-context";
 import { parseInput, validationFailure } from "@/lib/mutation-input";
 import { executeOpenStackMutation } from "@/lib/openstack/mutations";
+import {
+  OpenStackConnectionError,
+  OpenStackRequestError,
+} from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import {
+  mutationErrorForStatus,
   mutationFailure,
+  normalizeMutationProjectId,
   type MutationResult,
   type MutationScope,
 } from "@/lib/mutations";
+import { isServiceEnabled } from "@/lib/service-policy";
 import type { Snapshot, Volume } from "@/types/openstack";
 import { z } from "zod";
 import { volumeMetadataSchema } from "./cinder-volume-metadata";
+import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
 
 const CINDER_SERVICE = {
   serviceType: "volumev3",
@@ -34,13 +44,28 @@ const NOVA_API_VERSION = "compute 2.79";
 
 const resourceIdSchema = z.string().trim().min(1).max(255);
 const optionalText = z.string().trim().max(255).optional();
-const volumeCreateSchema = z.object({
-  name: z.string().trim().min(1).max(255),
-  description: z.string().trim().max(255).optional(),
-  size: z.coerce.number().int().min(1).max(1_048_576),
-  availabilityZone: optionalText,
-  volumeType: optionalText,
-  metadata: volumeMetadataSchema.optional(),
+const volumeCreateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(255),
+    description: z.string().trim().max(255).optional(),
+    size: z.coerce.number().pipe(cinderVolumeSize),
+    availabilityZone: optionalText,
+    volumeType: optionalText,
+    metadata: volumeMetadataSchema.optional(),
+    snapshotId: z.uuid().toLowerCase().optional(),
+  })
+  .refine(
+    ({ snapshotId, volumeType, availabilityZone }) =>
+      !snapshotId || (!volumeType && !availabilityZone),
+    "Volumes created from snapshots use the source type and availability zone.",
+  );
+const volumeCreationSourceSchema = z.object({
+  snapshot: z.object({
+    id: z.uuid().toLowerCase(),
+    status: z.string(),
+    size: z.int().positive(),
+    "os-extended-snapshot-attributes:project_id": z.string().nullish(),
+  }),
 });
 const volumeUpdateSchema = z.object({
   name: z.string().trim().min(1).max(255),
@@ -176,6 +201,96 @@ async function snapshotRequestOptions(scope: MutationScope, volumeId: string) {
   } as const;
 }
 
+async function verifyVolumeCreationSnapshot(
+  scope: MutationScope,
+  id: string,
+  size: number,
+) {
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), "volume", regionId)) {
+    return {
+      ok: false,
+      result: unsupportedCapability(
+        active,
+        "Block Storage is unavailable in this region.",
+      ),
+    } as const;
+  }
+  try {
+    const { snapshot } = volumeCreationSourceSchema.parse(
+      await openstackRequest({
+        ...CINDER_SERVICE,
+        regionId,
+        apiVersion: CINDER_API_VERSION,
+        path: `/snapshots/${id}`,
+        errorMode: "throw",
+      }),
+    );
+    const owner = snapshot["os-extended-snapshot-attributes:project_id"];
+    if (
+      snapshot.id !== id ||
+      (owner != null &&
+        normalizeMutationProjectId(owner) !==
+          normalizeMutationProjectId(active.projectId))
+    ) {
+      return {
+        ok: false,
+        result: mutationFailure(
+          mutationErrorForStatus(404, "read the source snapshot"),
+          active,
+        ),
+      } as const;
+    }
+    if (snapshot.status !== "available") {
+      return {
+        ok: false,
+        result: mutationFailure(
+          {
+            code: "conflict",
+            message:
+              "The source snapshot must be available to create a volume.",
+            retryable: true,
+          },
+          active,
+        ),
+      } as const;
+    }
+    if (size < snapshot.size) {
+      return {
+        ok: false,
+        result: validationFailure(
+          active,
+          `Enter a capacity of at least ${snapshot.size} GiB.`,
+        ),
+      } as const;
+    }
+
+    return { ok: true, scope: active } as const;
+  } catch (error) {
+    unstable_rethrow(error);
+    return {
+      ok: false,
+      result: mutationFailure(
+        error instanceof OpenStackRequestError
+          ? mutationErrorForStatus(error.status, "read the source snapshot")
+          : {
+              code:
+                error instanceof OpenStackConnectionError
+                  ? "network-error"
+                  : "invalid-response",
+              message:
+                "Could not verify the source snapshot. Refresh and try again.",
+              retryable: true,
+            },
+        active,
+      ),
+    } as const;
+  }
+}
+
 export async function createVolumeAction(
   scope: MutationScope,
   input: CreateVolumeInput,
@@ -183,10 +298,20 @@ export async function createVolumeAction(
   const parsed = parseInput(volumeCreateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
+  let activeScope = scope;
+  if (value.snapshotId) {
+    const verified = await verifyVolumeCreationSnapshot(
+      scope,
+      value.snapshotId,
+      value.size,
+    );
+    if (!verified.ok) return verified.result;
+    activeScope = verified.scope;
+  }
 
   return executeOpenStackMutation<{ volumeId?: string }>({
     actionLabel: "create a volume",
-    scope,
+    scope: activeScope,
     ...CINDER_SERVICE,
     path: "/volumes",
     method: "POST",
@@ -198,8 +323,13 @@ export async function createVolumeAction(
         size: value.size,
         availability_zone: value.availabilityZone || undefined,
         volume_type: value.volumeType || undefined,
+        ...(value.snapshotId ? { snapshot_id: value.snapshotId } : {}),
         ...(value.metadata?.length
-          ? { metadata: Object.fromEntries(value.metadata.map(({ key, value }) => [key, value])) }
+          ? {
+              metadata: Object.fromEntries(
+                value.metadata.map(({ key, value }) => [key, value]),
+              ),
+            }
           : {}),
       },
     },

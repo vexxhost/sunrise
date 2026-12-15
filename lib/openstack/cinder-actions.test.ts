@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   discoverBlockStorageCapabilities: vi.fn(),
   discoverComputeCapabilities: vi.fn(),
   executeOpenStackMutation: vi.fn(),
+  getServicePolicy: vi.fn(),
   guardMutationContext: vi.fn(),
   openstackRequest: vi.fn(),
 }));
@@ -21,6 +22,9 @@ vi.mock("@/lib/openstack/capabilities-server", () => ({
 vi.mock("@/lib/mutation-context", () => ({
   guardMutationContext: mocks.guardMutationContext,
 }));
+vi.mock("@/lib/deployment-config", () => ({
+  getServicePolicy: mocks.getServicePolicy,
+}));
 vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
@@ -33,12 +37,17 @@ import {
   detachVolumeAction,
   updateVolumeAttachmentAction,
 } from "@/lib/openstack/cinder-actions";
+import { OpenStackRequestError } from "@/lib/openstack/request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 
 describe("Cinder mutation actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getServicePolicy.mockReturnValue({
+      disabledServices: [],
+      disabledServicesByRegion: {},
+    });
     mocks.guardMutationContext.mockResolvedValue({
       ok: true,
       context: {
@@ -107,6 +116,123 @@ describe("Cinder mutation actions", () => {
     ).toEqual({ volumeId });
     expect(transform({ volume: { id: "invalid" } })).toEqual({
       volumeId: undefined,
+    });
+  });
+
+  describe("creating a volume from a Cinder snapshot", () => {
+    const snapshotId = "3735a710-d548-4138-8bda-8a0a6037f67d";
+    const snapshot = { id: snapshotId, status: "available", size: 12 };
+    const input = { name: "database copy", snapshotId, size: 12 };
+
+    it("verifies the scoped source and sends its ID with the requested size", async () => {
+      mocks.openstackRequest.mockResolvedValueOnce({ snapshot });
+
+      await expect(
+        createVolumeAction(scope, {
+          ...input,
+          snapshotId: snapshotId.toUpperCase(),
+          size: 15,
+          metadata: [{ key: "team", value: "storage" }],
+        }),
+      ).resolves.toMatchObject({ ok: true });
+
+      expect(mocks.guardMutationContext).toHaveBeenCalledExactlyOnceWith(scope);
+      expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith({
+        path: `/snapshots/${snapshotId}`,
+        serviceType: "volumev3",
+        serviceName: "cinder",
+        apiVersion: "volume 3.0",
+        regionId: scope.regionId,
+        errorMode: "throw",
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          path: "/volumes",
+          method: "POST",
+          scope,
+          body: {
+            volume: {
+              name: input.name,
+              size: 15,
+              snapshot_id: snapshotId,
+              metadata: { team: "storage" },
+            },
+          },
+        }),
+      );
+    });
+
+    it.each([
+      [{ status: "deleting" }, "conflict"],
+      [{ size: 13 }, "validation-failed"],
+      [{ id: "fad6716f-302b-45d2-8d35-f5c693020745" }, "not-found"],
+      [
+        { "os-extended-snapshot-attributes:project_id": "project-b" },
+        "not-found",
+      ],
+      [{ size: "12" }, "invalid-response"],
+    ])(
+      "stops before creating on an invalid source: %j",
+      async (patch, code) => {
+        mocks.openstackRequest.mockResolvedValueOnce({
+          snapshot: { ...snapshot, ...patch },
+        });
+        await expect(createVolumeAction(scope, input)).resolves.toMatchObject({
+          ok: false,
+          error: { code },
+        });
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { snapshotId: "../other" },
+      { availabilityZone: "RegionOther" },
+      { volumeType: "other-type" },
+    ])(
+      "rejects malformed or overridden snapshot inputs before contacting Cinder: %j",
+      async (patch) => {
+        await expect(
+          createVolumeAction(scope, { ...input, ...patch }),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: "validation-failed" },
+        });
+        expect(mocks.openstackRequest).not.toHaveBeenCalled();
+        expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it("stops a denied source read and does not fall back to a blank volume", async () => {
+      mocks.openstackRequest.mockRejectedValueOnce(
+        new OpenStackRequestError(403, "Forbidden"),
+      );
+      await expect(createVolumeAction(scope, input)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "permission-denied" },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it("does not read or write after scope change or service disablement", async () => {
+      mocks.guardMutationContext.mockResolvedValueOnce({
+        ok: false,
+        result: { ok: false, error: { code: "context-changed" }, scope },
+      });
+      await expect(createVolumeAction(scope, input)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "context-changed" },
+      });
+      mocks.getServicePolicy.mockReturnValueOnce({
+        disabledServices: ["volume"],
+        disabledServicesByRegion: {},
+      });
+      await expect(createVolumeAction(scope, input)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "service-unavailable" },
+      });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
     });
   });
 

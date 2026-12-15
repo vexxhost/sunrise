@@ -10,6 +10,7 @@ import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
 import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolumeLink";
 import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
+import { VolumeActions } from "@/components/Volume/VolumeActions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
@@ -75,6 +76,7 @@ export function SnapshotDetailClient({
         <div className="min-w-0 space-y-1">
           <h1
             ref={headingRef}
+            id="volume-snapshot-heading"
             tabIndex={-1}
             className="truncate text-2xl font-semibold tracking-tight"
           >
@@ -85,6 +87,13 @@ export function SnapshotDetailClient({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <VolumeActions
+            key={JSON.stringify([regionId, projectId, snapshot.id])}
+            focusAfterCloseId="volume-snapshot-heading"
+            projectId={projectId}
+            regionId={regionId}
+            sourceSnapshot={snapshot}
+          />
           {snapshot.status === "available" && projectId && regionId ? (
             <Link
               className={buttonVariants({ variant: "outline", size: "lg" })}
