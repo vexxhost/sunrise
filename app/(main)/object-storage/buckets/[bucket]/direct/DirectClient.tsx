@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { makeBrowserS3Client } from "@/lib/s3/browser-client";
 import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
+import { verifyMultipartObject } from "@/lib/s3/multipart-completion-read";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import { serverObjectBrowserPath } from "@/lib/s3/direct-route";
 import {
@@ -87,7 +88,7 @@ interface DirectClientProps {
 
 interface DirectBrowserSession {
   client: S3Client;
-  getDeletionClient: () => S3Client;
+  getWriteOnceClient: () => S3Client;
   endpoint: string;
 }
 
@@ -236,7 +237,7 @@ export function DirectClient({
   useEffect(() => {
     let cancelled = false;
     let client: S3Client | null = null;
-    let deletionClient: S3Client | undefined;
+    let writeOnceClient: S3Client | undefined;
     const requestCredentials = () =>
       getStsCredentialsForBrowser({
         projectId: activeProjectId,
@@ -291,7 +292,7 @@ export function DirectClient({
         status: "ready",
         session: {
           client,
-          getDeletionClient: () => (deletionClient ??= makeClient(1)),
+          getWriteOnceClient: () => (writeOnceClient ??= makeClient(1)),
           endpoint: result.endpoint,
         },
       });
@@ -299,7 +300,7 @@ export function DirectClient({
     return () => {
       cancelled = true;
       client?.destroy();
-      deletionClient?.destroy();
+      writeOnceClient?.destroy();
     };
   }, [activeProjectId, activeRegionId, connectionScope, credentialAttempt]);
 
@@ -401,7 +402,7 @@ export function DirectClient({
         keys = await planS3ObjectRemoval(activeBrowserSession.client, bucket, targets, signal);
         signal.throwIfAborted();
         if (!keys.length) return { ok: true, deleted: 0, errors: [] };
-        deletionClient = activeBrowserSession.getDeletionClient();
+        deletionClient = activeBrowserSession.getWriteOnceClient();
       } catch (error) {
         return { ok: false, needsAuth: false, error: removalPreflightMessage(error) };
       }
@@ -455,7 +456,8 @@ export function DirectClient({
     selectedItems?: S3UploadFile[],
   ) => {
     const sourceFiles = selectedItems?.map((item) => item.file) ?? uploadFiles;
-    if (!s3 || sourceFiles.length === 0 || uploading) return;
+    if (!activeBrowserSession || sourceFiles.length === 0 || uploading) return;
+    const { client: s3, getWriteOnceClient } = activeBrowserSession;
     clearMessages();
     const limitError = s3WebUploadLimitError(sourceFiles);
     if (limitError) {
@@ -489,6 +491,7 @@ export function DirectClient({
       const result = await uploadBrowserFiles(
         s3,
         bucket,
+        getWriteOnceClient,
         checkpointScope,
         files,
         (progress) => {
@@ -928,9 +931,18 @@ export function DirectClient({
       <ObjectRemovalNotice removal={removal} />
 
       <ResumableUploadNotice
+        key={JSON.stringify(checkpointScope)}
         checkpoints={uploadCheckpoints}
         busy={checkpointBusy || uploading}
         onResume={resumeUpload}
+        onCheck={async (checkpoint) => s3 && checkpoint.completionToken
+          ? verifyMultipartObject(s3, bucket, checkpoint.key, checkpoint.fileSize, checkpoint.completionToken)
+          : false}
+        onRecovery={async (confirmed) => {
+          setUploadError(null);
+          setUploadCheckpoints(await loadUploadCheckpoints());
+          if (confirmed) await refreshObjects();
+        }}
         onDiscard={(checkpoint) => {
           void discardUpload(checkpoint);
         }}

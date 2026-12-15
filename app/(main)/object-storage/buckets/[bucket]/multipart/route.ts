@@ -6,8 +6,12 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { z } from "zod";
+import { getS3Client } from "@/lib/s3/client";
+import { S3_UPLOAD_COMPLETION_METADATA, S3MultipartCompletionUnconfirmedError, isMultipartCompletionToken } from "@/lib/s3/multipart-completion";
+import { verifyMultipartObject } from "@/lib/s3/multipart-completion-read";
 import { readMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
 import {
+  guardS3MultipartRequest,
   prepareS3MultipartMutation,
   s3MultipartBucketName,
   s3MultipartInvalidInput,
@@ -16,6 +20,7 @@ import {
   type S3MultipartRouteContext,
 } from "@/lib/s3/multipart-server";
 
+const completionToken = z.string().refine(isMultipartCompletionToken);
 const postInput = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("check"),
@@ -25,6 +30,13 @@ const postInput = z.discriminatedUnion("action", [
     action: z.literal("initiate"),
     key: s3MultipartObjectKey,
     contentType: z.string().max(255).optional(),
+    completionToken,
+  }),
+  z.object({
+    action: z.literal("verify"),
+    key: s3MultipartObjectKey,
+    size: z.number().safe().nonnegative(),
+    completionToken,
   }),
   z.object({
     action: z.literal("list"),
@@ -103,17 +115,22 @@ async function checkConflicts(
 }
 
 export async function POST(request: Request, context: S3MultipartRouteContext) {
-  const prepared = await prepareS3MultipartMutation(request);
-  if (!prepared.ok) return prepared.response;
+  const guarded = await guardS3MultipartRequest(request);
+  if (!guarded.ok) return guarded.response;
 
+  let client: S3Client | undefined;
   try {
     const parsed = postInput.safeParse(await request.json());
     if (!parsed.success) return s3MultipartInvalidInput(parsed.error);
     const bucket = await s3MultipartBucketName(context);
+    client = await getS3Client({
+      allowCredentialRefresh: true,
+      ...(parsed.data.action === "complete" ? { maxAttempts: 1 } : {}),
+    });
 
     if (parsed.data.action === "check") {
       const existingKeys = await checkConflicts(
-        prepared.client,
+        client,
         bucket,
         parsed.data.keys,
       );
@@ -121,11 +138,12 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
     }
 
     if (parsed.data.action === "initiate") {
-      const response = await prepared.client.send(
+      const response = await client.send(
         new CreateMultipartUploadCommand({
           Bucket: bucket,
           Key: parsed.data.key,
           ContentType: parsed.data.contentType || undefined,
+          Metadata: { [S3_UPLOAD_COMPLETION_METADATA]: parsed.data.completionToken },
         }),
       );
       if (!response.UploadId) {
@@ -134,9 +152,16 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
       return Response.json({ ok: true, uploadId: response.UploadId });
     }
 
+    if (parsed.data.action === "verify") {
+      const confirmed = await verifyMultipartObject(
+        client, bucket, parsed.data.key, parsed.data.size, parsed.data.completionToken, request.signal,
+      );
+      return Response.json({ ok: true, confirmed });
+    }
+
     if (parsed.data.action === "list") {
       const parts = await readMultipartPartInventory(
-        prepared.client, bucket, parsed.data.key, parsed.data.uploadId, request.signal,
+        client, bucket, parsed.data.key, parsed.data.uploadId, request.signal,
       );
       return Response.json({ ok: true, parts });
     }
@@ -144,7 +169,7 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
     const parts = [...parsed.data.parts]
       .sort((left, right) => left.partNumber - right.partNumber)
       .map((part) => ({ ETag: part.etag, PartNumber: part.partNumber }));
-    const response = await prepared.client.send(
+    const response = await client.send(
       new CompleteMultipartUploadCommand({
         Bucket: bucket,
         Key: parsed.data.key,
@@ -152,11 +177,12 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
         MultipartUpload: { Parts: parts },
       }),
     );
-    return Response.json({ ok: true, etag: response.ETag ?? null });
+    if (!response.ETag?.trim()) throw new S3MultipartCompletionUnconfirmedError();
+    return Response.json({ ok: true, etag: response.ETag });
   } catch (error) {
     return s3MultipartUploadError(error);
   } finally {
-    prepared.client.destroy();
+    client?.destroy();
   }
 }
 

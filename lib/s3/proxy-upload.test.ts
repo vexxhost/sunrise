@@ -5,6 +5,10 @@ import {
 } from "@/lib/s3/proxy-upload";
 import { S3_WEB_UPLOAD_MAX_FILE_SIZE_BYTES } from "@/lib/s3/web-upload-limits";
 
+vi.mock(import("@/lib/s3/multipart-checkpoints"), async (original) => ({
+  ...await original(), saveS3MultipartCheckpoint: vi.fn(async () => true),
+}));
+
 const fetchMock = vi.fn();
 
 class FakeXMLHttpRequest {

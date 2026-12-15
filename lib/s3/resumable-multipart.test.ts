@@ -22,6 +22,8 @@ vi.mock("@/lib/s3/multipart-checkpoints", () => ({
 
 import {
   assertNoPendingS3MultipartUpload,
+  discardS3MultipartCheckpoint,
+  forgetMultipartCompletion,
   pauseS3Upload,
   S3MultipartFileMismatchError,
   uploadResumableS3Multipart,
@@ -32,6 +34,7 @@ import type {
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
 import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
+import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 
 const scope: S3MultipartCheckpointScope = {
   identityScope: "identity-a",
@@ -112,7 +115,7 @@ describe("uploadResumableS3Multipart", () => {
     checkpointMocks.isExpired.mockReturnValue(false);
     checkpointMocks.matches.mockReturnValue(true);
     checkpointMocks.save.mockResolvedValue(true);
-    checkpointMocks.delete.mockResolvedValue(undefined);
+    checkpointMocks.delete.mockResolvedValue(true);
     checkpointMocks.create.mockImplementation(
       ({ scope: inputScope, key, uploadId, partSize, file, fileFingerprint }) =>
         checkpoint({
@@ -162,7 +165,7 @@ describe("uploadResumableS3Multipart", () => {
         { partNumber: 3, etag: '"part-3"', size: 4 },
       ],
     );
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-a");
     expect(input.onProgress).toHaveBeenLastCalledWith(12);
   });
 
@@ -191,7 +194,7 @@ describe("uploadResumableS3Multipart", () => {
     ).rejects.toBeInstanceOf(S3MultipartFileMismatchError);
   });
 
-  it("starts a new upload when the saved upload no longer exists", async () => {
+  it("does not start a new upload when the saved upload no longer exists", async () => {
     checkpointMocks.get.mockResolvedValue(checkpoint());
     const missing = new Error("missing upload");
     const multipartTransport = transport({
@@ -201,15 +204,11 @@ describe("uploadResumableS3Multipart", () => {
       isMissingUpload: vi.fn((error) => error === missing),
     });
 
-    await uploadResumableS3Multipart(uploadInput(multipartTransport));
-
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
-    expect(multipartTransport.initiate).toHaveBeenCalledTimes(1);
-    expect(multipartTransport.complete).toHaveBeenCalledWith(
-      "images/disk.raw",
-      "upload-new",
-      expect.any(Array),
-    );
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toThrow("Discard its checkpoint before starting a new upload");
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
   });
 
   it("preserves the checkpoint and performs no upload writes on an incomplete parts listing", async () => {
@@ -253,7 +252,7 @@ describe("uploadResumableS3Multipart", () => {
       "images/disk.raw",
       "upload-a",
     );
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-a");
     expect(multipartTransport.listParts).not.toHaveBeenCalled();
     expect(multipartTransport.initiate).not.toHaveBeenCalled();
   });
@@ -306,7 +305,7 @@ describe("uploadResumableS3Multipart", () => {
       "images/disk.raw",
       "upload-a",
     );
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-a");
     expect(multipartTransport.uploadPart).not.toHaveBeenCalled();
   });
 
@@ -393,7 +392,7 @@ describe("uploadResumableS3Multipart", () => {
       "images/disk.raw",
       "upload-new",
     );
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
   });
 
   it("preserves an upload paused while initiation is in progress", async () => {
@@ -462,39 +461,69 @@ describe("uploadResumableS3Multipart", () => {
 
     await expect(uploading).resolves.toBeUndefined();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
     expect(input.onProgress).toHaveBeenLastCalledWith(12);
   });
 
-  it("aborts an upload on navigation when its checkpoint could not persist", async () => {
-    checkpointMocks.save.mockResolvedValue(false);
+  it.each(["cancel", "pause"])("sends completion once when %s arrives while the completion marker is committing", async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<boolean>();
     const controller = new AbortController();
-    const started = Promise.withResolvers<void>();
-    const multipartTransport = transport({
-      uploadPart: vi.fn(
-        async (_key, _uploadId, _partNumber, _body, _onProgress, signal) => {
-          started.resolve();
-          await new Promise<void>((_resolve, reject) => {
-            signal.addEventListener(
-              "abort",
-              () => reject(new Error("paused")),
-              {
-                once: true,
-              },
-            );
-          });
-          return "unreachable";
-        },
-      ),
+    const multipartTransport = transport();
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      if (!current.completionAttempted) return true;
+      entered.resolve();
+      return persisted.promise;
     });
-    const uploading = uploadResumableS3Multipart(
-      uploadInput(multipartTransport, controller.signal),
-    );
-    await started.promise;
 
-    pauseS3Upload(controller);
+    const uploading = uploadResumableS3Multipart(uploadInput(multipartTransport, controller.signal));
+    await entered.promise;
+    if (action === "pause") pauseS3Upload(controller);
+    else controller.abort();
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    persisted.resolve(true);
 
-    await expect(uploading).rejects.toThrow("paused");
+    await expect(uploading).resolves.toBeUndefined();
+    expect(checkpointMocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ completionAttempted: true }), controller.signal);
+    expect(multipartTransport.complete).toHaveBeenCalledOnce();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
+  });
+
+  it.each(["cancel", "pause"])("does not send completion when %s rolls back the completion marker save", async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<boolean>();
+    const controller = new AbortController();
+    const multipartTransport = transport();
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      if (!current.completionAttempted) return true;
+      entered.resolve();
+      return persisted.promise;
+    });
+
+    const uploading = uploadResumableS3Multipart(uploadInput(multipartTransport, controller.signal));
+    await entered.promise;
+    if (action === "pause") pauseS3Upload(controller);
+    else controller.abort();
+    persisted.resolve(false);
+
+    await expect(uploading).rejects.toMatchObject({ name: "AbortError" });
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    if (action === "pause") {
+      expect(multipartTransport.abort).not.toHaveBeenCalled();
+      expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    } else {
+      expect(multipartTransport.abort).toHaveBeenCalledWith("images/disk.raw", "upload-new");
+      expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
+    }
+  });
+
+  it("aborts before sending parts when its checkpoint could not persist", async () => {
+    checkpointMocks.save.mockResolvedValue(false);
+    const multipartTransport = transport();
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport))).rejects.toThrow("Allow browser storage");
+    expect(multipartTransport.uploadPart).not.toHaveBeenCalled();
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
     expect(multipartTransport.abort).toHaveBeenCalledWith(
       "images/disk.raw",
       "upload-new",
@@ -531,6 +560,51 @@ describe("uploadResumableS3Multipart", () => {
       "images/disk.raw",
       "upload-new",
     );
-    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a");
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
+  });
+
+  it("saves the completion attempt before sending it and preserves it when the response is lost", async () => {
+    const controller = new AbortController();
+    let stored: S3MultipartCheckpoint | undefined;
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      stored = structuredClone(current);
+      return true;
+    });
+    const multipartTransport = transport({ complete: vi.fn(async () => {
+      expect(stored?.completionAttempted).toBe(true);
+      // Even an explicit cancellation at this point cannot undo the request.
+      controller.abort();
+      throw new Error("connection lost");
+    }) });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport, controller.signal)))
+      .rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    expect(multipartTransport.complete).toHaveBeenCalledOnce();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+  });
+
+  it("sends no completion when it cannot persist the completion attempt", async () => {
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => !current.completionAttempted);
+    const multipartTransport = transport();
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport))).rejects.toThrow("Completion was not sent");
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+  });
+
+  it("cannot resume, overwrite, or abort an unconfirmed upload through the normal upload controls", async () => {
+    const pending = checkpoint({ completionAttempted: true });
+    checkpointMocks.get.mockResolvedValue(pending);
+    const multipartTransport = transport();
+    const input = uploadInput(multipartTransport);
+    await expect(uploadResumableS3Multipart(input)).rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    await expect(assertNoPendingS3MultipartUpload(scope, input.item)).rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    await expect(discardS3MultipartCheckpoint(multipartTransport, pending)).rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    expect(multipartTransport.listParts).not.toHaveBeenCalled();
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    await forgetMultipartCompletion(pending);
+    expect(checkpointMocks.delete).toHaveBeenCalledWith(pending.id, pending.uploadId);
   });
 });

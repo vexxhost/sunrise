@@ -49,6 +49,7 @@ import {
   findProxyUploadConflicts,
   ProxyS3AuthRequiredError,
   uploadProxyFiles,
+  verifyProxyMultipartCompletion,
 } from "@/lib/s3/proxy-upload";
 import {
   isS3MultipartCheckpointExpired,
@@ -575,9 +576,16 @@ export function ObjectsClient({
       <ObjectRemovalNotice removal={removal} />
 
       <ResumableUploadNotice
+        key={JSON.stringify(checkpointScope)}
         checkpoints={uploadCheckpoints}
         busy={checkpointBusy || uploading}
         onResume={resumeUpload}
+        onCheck={(checkpoint) => verifyProxyMultipartCompletion(activeProjectId, bucket, checkpoint)}
+        onRecovery={async (confirmed) => {
+          setUploadError(null);
+          setUploadCheckpoints(await loadUploadCheckpoints());
+          if (confirmed) await refreshObjects();
+        }}
         onDiscard={(checkpoint) => {
           void discardUpload(checkpoint);
         }}

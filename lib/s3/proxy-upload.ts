@@ -9,6 +9,7 @@ import type {
   S3MultipartCheckpoint,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 import { parseMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
 import {
   assertNoPendingS3MultipartUpload,
@@ -373,11 +374,12 @@ function proxyMultipartTransport(
   bucket: string,
 ): S3MultipartTransport {
   return {
-    initiate: async (item) => {
+    initiate: async (item, completionToken) => {
       const initiated = await multipartRequest(projectId, bucket, {
         action: "initiate",
         key: item.key,
         contentType: item.file.type || undefined,
+        completionToken,
       });
       if (typeof initiated.uploadId !== "string") {
         throw new ProxyUploadRequestError(
@@ -407,7 +409,7 @@ function proxyMultipartTransport(
         signal,
       ),
     complete: async (key, uploadId, parts) => {
-      await multipartRequest(projectId, bucket, {
+      const { etag } = await multipartRequest(projectId, bucket, {
         action: "complete",
         key,
         uploadId,
@@ -416,11 +418,24 @@ function proxyMultipartTransport(
           etag: part.etag,
         })),
       });
+      if (typeof etag !== "string" || !etag.trim()) throw new S3MultipartCompletionUnconfirmedError();
     },
     abort: (key, uploadId) => abortMultipart(projectId, bucket, key, uploadId),
     isMissingUpload: (error) =>
       error instanceof ProxyUploadRequestError && error.code === "NoSuchUpload",
   };
+}
+
+export async function verifyProxyMultipartCompletion(
+  projectId: string,
+  bucket: string,
+  checkpoint: S3MultipartCheckpoint,
+) {
+  if (!checkpoint.completionToken) return false;
+  const { confirmed } = await multipartRequest(projectId, bucket, {
+    action: "verify", key: checkpoint.key, size: checkpoint.fileSize, completionToken: checkpoint.completionToken,
+  });
+  return confirmed === true;
 }
 
 export function discardProxyS3MultipartCheckpoint(

@@ -35,6 +35,7 @@ import {
 import { PUT } from "@/app/(main)/object-storage/buckets/[bucket]/multipart/part/route";
 
 const context = { params: Promise.resolve({ bucket: "test-bucket" }) };
+const completionToken = "00000000-1111-4222-8333-444444444444";
 
 function request(method: string, body?: unknown) {
   return new Request("http://localhost/multipart", {
@@ -59,6 +60,7 @@ describe("S3 multipart proxy route", () => {
     const key = "/images//100% # caf\u00e9.raw";
     mocks.send.mockImplementation(async (command: unknown) => {
       if (command instanceof CreateMultipartUploadCommand) {
+        expect(command.input.Metadata).toEqual({ "sunrise-upload-attempt": completionToken });
         return { UploadId: "upload-a" };
       }
       if (command instanceof UploadPartCommand) return { ETag: '"part-a"' };
@@ -87,6 +89,7 @@ describe("S3 multipart proxy route", () => {
         action: "initiate",
         key,
         contentType: "application/octet-stream",
+        completionToken,
       }),
       context,
     );
@@ -136,6 +139,7 @@ describe("S3 multipart proxy route", () => {
       context,
     );
     expect(await completed.json()).toEqual({ ok: true, etag: '"object-a"' });
+    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, maxAttempts: 1 });
 
     const aborted = await DELETE(
       request("DELETE", {
@@ -160,8 +164,32 @@ describe("S3 multipart proxy route", () => {
     expect(mocks.send.mock.calls.map(([command]) => command.input.Key)).toEqual([exact, neighbor]);
   });
 
+  it("checks completion with HEAD only and requires proof of this exact upload", async () => {
+    const key = "/exact//finished% #.raw";
+    mocks.send.mockResolvedValueOnce({ ContentLength: 42, Metadata: {} })
+      .mockResolvedValueOnce({ ContentLength: 42, Metadata: { "sunrise-upload-attempt": completionToken } });
+    const check = () => POST(request("POST", { action: "verify", key, size: 42, completionToken }), context);
+    expect(await (await check()).json()).toEqual({ ok: true, confirmed: false });
+    expect(await (await check()).json()).toEqual({ ok: true, confirmed: true });
+    expect(mocks.send.mock.calls).toHaveLength(2);
+    for (const [command] of mocks.send.mock.calls) {
+      expect(command).toBeInstanceOf(HeadObjectCommand);
+      expect(command.input).toEqual({ Bucket: "test-bucket", Key: key });
+    }
+  });
+
+  it("does not report success when the completion reply lacks an ETag", async () => {
+    mocks.send.mockResolvedValueOnce({});
+    const result = await POST(request("POST", {
+      action: "complete", key: "file.raw", uploadId: "upload-a", parts: [{ partNumber: 1, etag: '"part"' }],
+    }), context);
+    expect(result.status).toBe(502);
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, maxAttempts: 1 });
+  });
+
   it("rejects keys that would traverse a dot segment before sending requests", async () => {
-    const response = await POST(request("POST", { action: "initiate", key: "target/../neighbor.txt" }), context);
+    const response = await POST(request("POST", { action: "initiate", key: "target/../neighbor.txt", completionToken }), context);
     expect(response.status).toBe(400);
     expect(mocks.send).not.toHaveBeenCalled();
   });

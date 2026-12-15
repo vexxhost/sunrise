@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@aws-sdk/s3-request-presigner", () => ({
   getSignedUrl: mocks.getSignedUrl,
 }));
+vi.mock(import("@/lib/s3/multipart-checkpoints"), async (original) => ({
+  ...await original(), saveS3MultipartCheckpoint: vi.fn(async () => true),
+}));
 
 import {
   findBrowserUploadConflicts,
@@ -136,6 +139,7 @@ describe("uploadBrowserFiles", () => {
     const result = await uploadBrowserFiles(
       client,
       "tadas",
+      () => client,
       directCheckpointScope,
       [
         { file: first, key: firstKey },
@@ -170,11 +174,12 @@ describe("uploadBrowserFiles", () => {
         expect(command.input.Key).toBe(key);
         return { UploadId: "upload-a" };
       }
-      if (command instanceof CompleteMultipartUploadCommand) {
-        expect(command.input.Key).toBe(key);
-        return {};
-      }
       throw new Error("Unexpected S3 command");
+    });
+    const writeOnceClient = clientWithSend(async (command) => {
+      if (!(command instanceof CompleteMultipartUploadCommand)) throw new Error("Unexpected S3 command");
+      expect(command.input.Key).toBe(key);
+      return { ETag: '"completed-object"' };
     });
     const file = largeFile(100 * 1024 * 1024);
     const progress: number[] = [];
@@ -182,6 +187,7 @@ describe("uploadBrowserFiles", () => {
     const result = await uploadBrowserFiles(
       client,
       "tadas",
+      () => writeOnceClient,
       directCheckpointScope,
       [{ file, key }],
       (update) => progress.push(update.batchPercentage),
@@ -196,7 +202,8 @@ describe("uploadBrowserFiles", () => {
       ),
     ).toBe(true);
     expect(FakeXMLHttpRequest.requests).toHaveLength(7);
-    expect(client.send).toHaveBeenCalledTimes(2);
+    expect(client.send).toHaveBeenCalledOnce();
+    expect(writeOnceClient.send).toHaveBeenCalledOnce();
     expect(progress.at(-1)).toBe(100);
   });
 
@@ -208,6 +215,7 @@ describe("uploadBrowserFiles", () => {
       uploadBrowserFiles(
         client,
         "tadas",
+        () => client,
         directCheckpointScope,
         [{ file, key: "too-large.raw" }],
         () => undefined,
@@ -228,9 +236,11 @@ describe("uploadBrowserFiles", () => {
     const controller = new AbortController();
     const file = new File([new Uint8Array(4)], "cancelled.bin");
 
+    const client = clientWithSend(async () => ({}));
     const result = uploadBrowserFiles(
-      clientWithSend(async () => ({})),
+      client,
       "tadas",
+      () => client,
       directCheckpointScope,
       [{ file, key: "cancelled.bin" }],
       () => undefined,

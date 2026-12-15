@@ -1,3 +1,5 @@
+import { S3MultipartCompletionUnconfirmedError } from "./multipart-completion";
+
 export type S3UploadFileState =
   "pending" | "uploading" | "complete" | "failed" | "cancelled";
 
@@ -139,7 +141,7 @@ export async function runS3UploadBatch(
       uploaded += 1;
       emit();
     } catch (error) {
-      if (isUploadAbortError(error) || signal.aborted) {
+      if (!(error instanceof S3MultipartCompletionUnconfirmedError) && (isUploadAbortError(error) || signal.aborted)) {
         state.state = "cancelled";
         state.durationSeconds =
           Math.max(0, performance.now() - startedAt) / 1000;

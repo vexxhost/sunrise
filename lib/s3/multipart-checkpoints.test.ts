@@ -73,5 +73,6 @@ describe("S3 multipart checkpoint metadata", () => {
     expect(
       isS3MultipartCheckpointExpired(checkpoint, checkpoint.expiresAt),
     ).toBe(true);
+    expect(isS3MultipartCheckpointExpired({ ...checkpoint, completionAttempted: true }, checkpoint.expiresAt)).toBe(false);
   });
 });
