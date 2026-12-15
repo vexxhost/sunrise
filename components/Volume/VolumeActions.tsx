@@ -38,7 +38,13 @@ import { createVolumeAction } from "@/lib/openstack/cinder-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { VOLUME_LIST_ID } from "@/lib/resource-detail-paths";
+import { normalizeMutationProjectId } from "@/lib/mutations";
+import {
+  cinderVolumeSize,
+  MAX_CINDER_VOLUME_SIZE_GIB,
+} from "@/lib/openstack/cinder-volume-extend-receipt";
 import { volumeMetadataSchema } from "@/lib/openstack/cinder-volume-metadata";
+import type { Snapshot } from "@/types/openstack";
 import {
   VolumeMetadataFields,
   type VolumeMetadataIssue,
@@ -51,9 +57,18 @@ import {
 } from "@/lib/openstack/quota-impact";
 
 interface VolumeActionsProps {
+  focusAfterCloseId?: string;
   initiallyOpen?: boolean;
   projectId?: string;
   regionId?: string;
+  sourceSnapshot?: Pick<
+    Snapshot,
+    | "id"
+    | "name"
+    | "size"
+    | "status"
+    | "os-extended-snapshot-attributes:project_id"
+  >;
 }
 
 const INITIAL_FORM = {
@@ -65,38 +80,56 @@ const INITIAL_FORM = {
 };
 
 export function VolumeActions({
+  focusAfterCloseId = VOLUME_LIST_ID,
   initiallyOpen = false,
   projectId,
   regionId,
+  sourceSnapshot,
 }: VolumeActionsProps) {
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
-    document.getElementById(VOLUME_LIST_ID),
+    document.getElementById(focusAfterCloseId),
   );
+  const minimumSize = sourceSnapshot?.size ?? 1;
+  const sourceOwner =
+    sourceSnapshot?.["os-extended-snapshot-attributes:project_id"];
+  const activeProject = normalizeMutationProjectId(projectId);
+  const sourceReady =
+    !sourceSnapshot ||
+    (sourceSnapshot.status === "available" &&
+      cinderVolumeSize.safeParse(sourceSnapshot.size).success &&
+      Boolean(activeProject) &&
+      normalizeMutationProjectId(sourceOwner) === activeProject);
   const [open, setOpen] = useState(initiallyOpen);
-  const [form, setForm] = useState(INITIAL_FORM);
+  const [form, setForm] = useState(() => ({
+    ...INITIAL_FORM,
+    size: String(minimumSize),
+  }));
   const [metadata, setMetadata] = useState<VolumeMetadataRow[]>([]);
-  const [metadataIssue, setMetadataIssue] = useState<VolumeMetadataIssue | null>(null);
+  const [metadataIssue, setMetadataIssue] =
+    useState<VolumeMetadataIssue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const types = useQuery({
     ...volumeTypesQueryOptions(regionId, projectId),
-    enabled: open && Boolean(regionId),
+    enabled: open && !sourceSnapshot && Boolean(regionId),
   });
   const zones = useQuery({
     ...volumeAvailabilityZonesQueryOptions(regionId, projectId),
-    enabled: open && Boolean(regionId),
+    enabled: open && !sourceSnapshot && Boolean(regionId),
   });
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
     enabled: open && Boolean(regionId && projectId),
   });
   const size = Number(form.size);
-  const selectedType = (types.data ?? []).find(
-    ({ id }) => id === form.volumeType,
-  );
+  const sizeValid =
+    cinderVolumeSize.safeParse(size).success && size >= minimumSize;
+  const selectedType = sourceSnapshot
+    ? undefined
+    : types.data?.find(({ id }) => id === form.volumeType);
   const quotaMetrics =
     quota.data?.status === "available" ? quota.data.metrics : [];
   const quotaImpacts = cinderVolumeQuotaImpacts(
@@ -120,10 +153,10 @@ export function VolumeActions({
 
   const setDialogOpen = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (!nextOpen) clearCreateActionIntent();
+    if (!nextOpen && !sourceSnapshot) clearCreateActionIntent();
     setError(null);
     if (nextOpen) {
-      setForm(INITIAL_FORM);
+      setForm({ ...INITIAL_FORM, size: String(minimumSize) });
       setMetadata([]);
       setMetadataIssue(null);
     }
@@ -131,14 +164,27 @@ export function VolumeActions({
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isPending || !projectId || !regionId) return;
+    if (
+      isPending ||
+      !projectId ||
+      !regionId ||
+      !sourceReady ||
+      !sizeValid ||
+      quotaIssues.length
+    )
+      return;
     const parsedMetadata = volumeMetadataSchema.safeParse(metadata);
     if (!parsedMetadata.success) {
-      const { message, path: [index, field] } = parsedMetadata.error.issues[0];
+      const {
+        message,
+        path: [index, field],
+      } = parsedMetadata.error.issues[0];
       if (typeof index === "number" && (field === "key" || field === "value")) {
         setMetadataIssue({ index, field, message });
         event.currentTarget
-          .querySelector<HTMLInputElement>(`[data-volume-metadata-${field}="${index}"]`)
+          .querySelector<HTMLInputElement>(
+            `[data-volume-metadata-${field}="${index}"]`,
+          )
           ?.focus();
       } else {
         setMetadataIssue({ message });
@@ -155,12 +201,17 @@ export function VolumeActions({
           description: form.description || undefined,
           size: form.size,
           volumeType:
-            form.volumeType === "default" ? undefined : form.volumeType,
+            sourceSnapshot || form.volumeType === "default"
+              ? undefined
+              : form.volumeType,
           availabilityZone:
-            form.availabilityZone === "default"
+            sourceSnapshot || form.availabilityZone === "default"
               ? undefined
               : form.availabilityZone,
-          metadata: parsedMetadata.data.length ? parsedMetadata.data : undefined,
+          metadata: parsedMetadata.data.length
+            ? parsedMetadata.data
+            : undefined,
+          snapshotId: sourceSnapshot?.id,
         },
       );
 
@@ -195,7 +246,8 @@ export function VolumeActions({
   return (
     <>
       <Button
-        disabled={!projectId || !regionId}
+        disabled={!projectId || !regionId || !sourceReady}
+        variant={sourceSnapshot ? "outline" : "default"}
         aria-haspopup="dialog"
         onClick={(event) => {
           triggerRef.current = event.currentTarget;
@@ -203,7 +255,11 @@ export function VolumeActions({
         }}
         size="lg"
       >
-        <Plus className="size-4" />
+        {sourceSnapshot ? (
+          <HardDrive className="size-4" />
+        ) : (
+          <Plus className="size-4" />
+        )}
         Create volume
       </Button>
 
@@ -220,15 +276,27 @@ export function VolumeActions({
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <HardDrive className="size-5" />
-                Create volume
+                {sourceSnapshot
+                  ? "Create volume from snapshot"
+                  : "Create volume"}
               </DialogTitle>
               <DialogDescription>
-                Provision project block storage. Cinder selects the default type
-                and availability zone unless you override them.
+                {sourceSnapshot
+                  ? "Cinder creates a separate volume and selects its type and availability zone."
+                  : "Provision project block storage. Cinder selects the default type and availability zone unless you override them."}
               </DialogDescription>
             </DialogHeader>
 
             <div className="grid gap-4 md:grid-cols-2">
+              {sourceSnapshot ? (
+                <dl className="min-w-0 space-y-1 md:col-span-2">
+                  <dt className="text-sm font-medium">Source snapshot</dt>
+                  <dd className="text-sm text-muted-foreground wrap-anywhere">
+                    {sourceSnapshot.name || sourceSnapshot.id} (
+                    {sourceSnapshot.size} GiB)
+                  </dd>
+                </dl>
+              ) : null}
               <div className="space-y-1.5 md:col-span-2">
                 <Label htmlFor="volume-name">Name</Label>
                 <Input
@@ -250,8 +318,17 @@ export function VolumeActions({
                 <Label htmlFor="volume-size">Capacity (GiB)</Label>
                 <Input
                   id="volume-size"
+                  aria-describedby={
+                    sourceSnapshot ? "volume-size-minimum" : undefined
+                  }
+                  aria-invalid={
+                    Boolean(
+                      sourceSnapshot && form.size && size < minimumSize,
+                    ) || undefined
+                  }
                   type="number"
-                  min={1}
+                  min={minimumSize}
+                  max={MAX_CINDER_VOLUME_SIZE_GIB}
                   step={1}
                   value={form.size}
                   onChange={(event) =>
@@ -263,67 +340,79 @@ export function VolumeActions({
                   disabled={isPending}
                   required
                 />
+                {sourceSnapshot ? (
+                  <p
+                    id="volume-size-minimum"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Minimum {minimumSize} GiB
+                  </p>
+                ) : null}
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="volume-type">Type</Label>
-                <Select
-                  value={form.volumeType}
-                  onValueChange={(volumeType) =>
-                    setForm((current) => ({ ...current, volumeType }))
-                  }
-                  disabled={isPending || types.isLoading}
-                >
-                  <SelectTrigger id="volume-type">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="default">Project default</SelectItem>
-                    {(types.data ?? []).map((type) => {
-                      const reason = typeQuotaReasons.get(type.id);
-                      return (
-                        <SelectItem
-                          key={type.id}
-                          value={type.id}
-                          textValue={type.name}
-                          disabled={Boolean(reason)}
-                          className="py-2"
-                        >
-                          <span className="flex min-w-0 flex-col">
-                            <span className="truncate">{type.name}</span>
-                            {reason ? (
-                              <span className="truncate text-xs text-status-danger">
-                                {reason}
-                              </span>
-                            ) : null}
-                          </span>
+              {!sourceSnapshot ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="volume-type">Type</Label>
+                  <Select
+                    value={form.volumeType}
+                    onValueChange={(volumeType) =>
+                      setForm((current) => ({ ...current, volumeType }))
+                    }
+                    disabled={isPending || types.isLoading}
+                  >
+                    <SelectTrigger id="volume-type">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">Project default</SelectItem>
+                      {(types.data ?? []).map((type) => {
+                        const reason = typeQuotaReasons.get(type.id);
+                        return (
+                          <SelectItem
+                            key={type.id}
+                            value={type.id}
+                            textValue={type.name}
+                            disabled={Boolean(reason)}
+                            className="py-2"
+                          >
+                            <span className="flex min-w-0 flex-col">
+                              <span className="truncate">{type.name}</span>
+                              {reason ? (
+                                <span className="truncate text-xs text-status-danger">
+                                  {reason}
+                                </span>
+                              ) : null}
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              {!sourceSnapshot ? (
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label htmlFor="volume-zone">Availability zone</Label>
+                  <Select
+                    value={form.availabilityZone}
+                    onValueChange={(availabilityZone) =>
+                      setForm((current) => ({ ...current, availabilityZone }))
+                    }
+                    disabled={isPending || zones.isLoading}
+                  >
+                    <SelectTrigger id="volume-zone">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">Scheduler default</SelectItem>
+                      {(zones.data ?? []).map((zone) => (
+                        <SelectItem key={zone.zoneName} value={zone.zoneName}>
+                          {zone.zoneName}
                         </SelectItem>
-                      );
-                    })}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5 md:col-span-2">
-                <Label htmlFor="volume-zone">Availability zone</Label>
-                <Select
-                  value={form.availabilityZone}
-                  onValueChange={(availabilityZone) =>
-                    setForm((current) => ({ ...current, availabilityZone }))
-                  }
-                  disabled={isPending || zones.isLoading}
-                >
-                  <SelectTrigger id="volume-zone">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="default">Scheduler default</SelectItem>
-                    {(zones.data ?? []).map((zone) => (
-                      <SelectItem key={zone.zoneName} value={zone.zoneName}>
-                        {zone.zoneName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
               <div className="space-y-1.5 md:col-span-2">
                 <Label htmlFor="volume-description">Description</Label>
                 <Textarea
@@ -355,10 +444,20 @@ export function VolumeActions({
               impacts={quotaImpacts}
               loading={quota.isLoading}
               unavailableMessage={quotaUnavailableMessage}
-              description="The request must fit aggregate Block Storage quotas and any limits configured for the selected volume type."
+              description={
+                sourceSnapshot
+                  ? "Cinder also checks quotas for the inherited volume type."
+                  : "The request must fit aggregate Block Storage quotas and any limits configured for the selected volume type."
+              }
             />
 
             {error ? <MutationAlert>{error}</MutationAlert> : null}
+
+            {!sourceReady ? (
+              <MutationAlert>
+                The source snapshot is not available for volume creation.
+              </MutationAlert>
+            ) : null}
 
             {quotaIssues.length ? (
               <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
@@ -378,8 +477,8 @@ export function VolumeActions({
                 loading={isPending}
                 disabled={
                   !form.name.trim() ||
-                  !Number.isInteger(size) ||
-                  size < 1 ||
+                  !sourceReady ||
+                  !sizeValid ||
                   quotaIssues.length > 0
                 }
               >
