@@ -3,7 +3,6 @@
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
 import { ArrowRight, Database, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
@@ -11,6 +10,7 @@ import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
+import { S3InventoryState } from "@/components/object-storage/S3InventoryState";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -24,14 +24,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { bucketsQueryOptions } from "@/hooks/queries/useBuckets";
+import { useS3Inventory, type InitialS3Inventory } from "@/hooks/queries/useS3Inventory";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { couldBeUnconfirmedWrite, type MutationScope } from "@/lib/mutations";
 import type {
   OperationMessage,
   OperationRegistrationOptions,
 } from "@/lib/operation-messages";
-import type { Bucket } from "@/lib/s3/actions";
+import { listBuckets, type Bucket, type ListBucketsResult } from "@/lib/s3/actions";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import {
   checkBucketDeletion,
@@ -41,10 +41,7 @@ import {
 import { validateBucketName } from "@/lib/s3/bucket-validation";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 
-type BucketsData = {
-  buckets: Bucket[];
-  accessDenied: boolean;
-};
+type BucketsData = Extract<ListBucketsResult, { ok: true }>;
 type BucketRemoval = Extract<OperationMessage, { kind: "s3-bucket-delete" }>;
 
 const COMPACT_BUCKET_LAYOUT: CompactTableLayout<Bucket> = {
@@ -56,26 +53,39 @@ const COMPACT_BUCKET_LAYOUT: CompactTableLayout<Bucket> = {
 export function BucketsClient({
   activeProjectId,
   activeRegionId,
+  activeRoleArn,
   initiallyCreateOpen = false,
-  initialData,
+  initialResult,
+  restrictedReadId,
 }: {
   activeProjectId: string;
   activeRegionId: string;
+  activeRoleArn: string;
   initiallyCreateOpen?: boolean;
-  initialData: BucketsData;
+  initialResult: InitialS3Inventory<BucketsData>;
+  restrictedReadId?: string;
 }) {
   const router = useRouter();
   const { messages, registerOperation, stopCheckingBucketRemoval } =
     useOperations();
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const inventoryScope = { projectId: activeProjectId, regionId: activeRegionId, roleArn: activeRoleArn };
   const {
-    data = initialData,
+    inventory,
+    failure: inventoryFailure,
+    status: inventoryStatus,
+    scopeUnavailable,
     refetch,
+    isFetching,
     isRefetching,
-  } = useQuery({
-    ...bucketsQueryOptions(activeProjectId),
-    initialData,
+  } = useS3Inventory<BucketsData>({
+    kind: "buckets",
+    scope: inventoryScope,
+    load: () => listBuckets(inventoryScope),
+    initialResult,
+    restrictedReadId,
   });
+  const canUseRows = inventoryStatus === "ready";
   const [bucketName, setBucketName] = useState("");
   const [createOpen, setCreateOpen] = useState(initiallyCreateOpen);
   const [createIntent, setCreateIntent] = useState(initiallyCreateOpen);
@@ -129,8 +139,8 @@ export function BucketsClient({
   const unconfirmed = unconfirmedNames.has(normalizedCreateName);
   const bucketListed =
     unconfirmed &&
-    !data.accessDenied &&
-    data.buckets.some(({ name }) => name === normalizedCreateName);
+    canUseRows &&
+    inventory?.buckets.some(({ name }) => name === normalizedCreateName);
 
   if (createIntent !== initiallyCreateOpen) {
     setCreateIntent(initiallyCreateOpen);
@@ -154,7 +164,7 @@ export function BucketsClient({
         enableHiding: false,
         cell: ({ row }) => (
           <ResourceNameCell
-            href={resourceDetailHref("bucket", row.original.name)}
+            href={canUseRows ? resourceDetailHref("bucket", row.original.name) : undefined}
             value={row.original.name}
           />
         ),
@@ -176,7 +186,8 @@ export function BucketsClient({
             size="icon-sm"
             variant="ghost"
             aria-label={`Delete bucket ${row.original.name}`}
-            title={`Delete bucket ${row.original.name}`}
+            title={canUseRows ? `Delete bucket ${row.original.name}` : "Refresh the bucket list before deleting"}
+            disabled={!canUseRows}
             data-dialog-focus-key={`s3-bucket-remove:${row.original.name}`}
             onClick={(event) => {
               deleteTriggerRef.current = event.currentTarget;
@@ -192,17 +203,18 @@ export function BucketsClient({
         meta: { fieldType: "string", visible: true },
       },
     ],
-    [deleteTriggerRef],
+    [canUseRows, deleteTriggerRef],
   );
 
   const open = () => {
     const trimmed = bucketName.trim();
-    if (!trimmed) return;
+    if (!trimmed || scopeUnavailable) return;
     router.push(`/object-storage/buckets/${encodeURIComponent(trimmed)}`);
   };
 
   const handleCreate = async () => {
     if (
+      scopeUnavailable ||
       createInFlight.current ||
       !normalizedCreateName ||
       createValidation ||
@@ -254,7 +266,7 @@ export function BucketsClient({
   };
 
   const checkCreate = async () => {
-    if (createInFlight.current || !unconfirmed) return;
+    if (scopeUnavailable || createInFlight.current || !unconfirmed) return;
     createInFlight.current = true;
     setCreatePending("check");
     setError(null);
@@ -309,7 +321,7 @@ export function BucketsClient({
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget || deleteInFlight.current) return;
+    if (!deleteTarget || scopeUnavailable || deleteInFlight.current || (!removalReceipt && !canUseRows)) return;
     const bucket = deleteTarget.name;
     deleteInFlight.current = true;
     setDeleting(true);
@@ -399,6 +411,7 @@ export function BucketsClient({
         <Button
           ref={createTrigger}
           type="button"
+          disabled={scopeUnavailable}
           onClick={() => {
             setError(null);
             handleCreateOpenChange(true);
@@ -427,7 +440,7 @@ export function BucketsClient({
             autoComplete="off"
           />
         </div>
-        <Button type="submit" variant="outline" disabled={!bucketName.trim()}>
+        <Button type="submit" variant="outline" disabled={scopeUnavailable || !bucketName.trim()}>
           Open
           <ArrowRight className="size-4" />
         </Button>
@@ -438,14 +451,7 @@ export function BucketsClient({
       ) : null}
       {error && !createOpen ? <MutationAlert>{error}</MutationAlert> : null}
 
-      {data.accessDenied && (
-        <MutationAlert variant="warning" title="Bucket listing not permitted">
-          Your role does not have <code>s3:ListAllMyBuckets</code>. You can
-          still open any bucket that the role can access by entering its name
-          above.
-        </MutationAlert>
-      )}
-      {[...pendingRemovals.values()].map((receipt) => (
+      {(!scopeUnavailable ? [...pendingRemovals.values()] : []).map((receipt) => (
         <MutationAlert key={receipt.key} variant="warning">
           <div className="flex flex-wrap items-center gap-2">
             <p className="min-w-0 wrap-anywhere">
@@ -470,19 +476,41 @@ export function BucketsClient({
         </MutationAlert>
       ))}
 
-      <DataTable
-        compactLayout={COMPACT_BUCKET_LAYOUT}
-        getRowId={({ name }) => name}
-        columns={columns}
-        data={data.buckets}
-        refetch={refetch}
-        isRefetching={isRefetching}
-        resourceName="bucket"
-        emptyIcon={Database}
-      />
+      <S3InventoryState
+        resource="Bucket"
+        status={inventoryStatus}
+        failure={inventoryFailure}
+        onRetry={() => void refetch()}
+        isFetching={isFetching}
+        deniedDetail={
+          <p>
+            Your role does not have <code>s3:ListAllMyBuckets</code>. You can
+            still open buckets that your role can access by entering their names.
+          </p>
+        }
+        staleDetail={
+          <p>
+            Showing the last complete bucket list. Refresh before opening or
+            deleting buckets from this list.
+          </p>
+        }
+      >
+        {inventory ? (
+          <DataTable
+            compactLayout={COMPACT_BUCKET_LAYOUT}
+            getRowId={({ name }) => name}
+            columns={columns}
+            data={inventory.buckets}
+            refetch={refetch}
+            isRefetching={isRefetching}
+            resourceName="bucket"
+            emptyIcon={Database}
+          />
+        ) : null}
+      </S3InventoryState>
 
       <Dialog
-        open={createOpen}
+        open={createOpen && !scopeUnavailable}
         onOpenChange={(nextOpen) => {
           if (createInFlight.current) return;
           handleCreateOpenChange(nextOpen);
@@ -577,13 +605,14 @@ export function BucketsClient({
       </Dialog>
 
       <MutationConfirmationDialog
-        open={deleteTarget !== null}
+        open={deleteTarget !== null && !scopeUnavailable}
         onCloseAutoFocus={onDeleteCloseAutoFocus}
         onOpenChange={(nextOpen) => {
           if (!nextOpen && !deleteInFlight.current) setDeleteTarget(null);
         }}
         onConfirm={handleDelete}
         pending={deleting}
+        confirmDisabled={scopeUnavailable || (!removalReceipt && !canUseRows)}
         title={
           removalReceipt ? "Bucket deletion unconfirmed" : "Delete bucket?"
         }

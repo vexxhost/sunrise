@@ -32,6 +32,15 @@ describe("resource table cells", () => {
     expect(html).not.toContain("href=");
   });
 
+  it("shows a read-only name without a link or an action", () => {
+    const html = renderToStaticMarkup(
+      <ResourceNameCell value="last-listed-bucket" />,
+    );
+    expect(html).toContain('title="last-listed-bucket"');
+    expect(html).not.toContain("href=");
+    expect(html).not.toContain("<button");
+  });
+
   it("only links an ID when an explicit destination is present", () => {
     const value = "b93e8c2f-146d-4181-9977-57ea64d71b21";
     const href = `/compute/instances/${value}/overview`;

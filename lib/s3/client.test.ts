@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/session', () => ({
   getActiveS3Credentials: mocks.getActiveS3Credentials,
   getSession: mocks.getSession,
+  normalizeProjectId: (id?: string) => id?.replace(/-/g, '').toLowerCase() ?? '',
 }));
 
 vi.mock('@/lib/s3/endpoint', () => ({
@@ -33,6 +34,13 @@ vi.mock('@/lib/s3/session', () => ({
 }));
 
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
+import { S3InventoryScopeError } from '@/lib/s3/inventory-scope';
+
+const expectedScope = {
+  projectId: 'projectid',
+  regionId: 'RegionOne',
+  roleArn: 'arn:aws:iam::RGW1:role/InventoryRole',
+};
 
 const credentials = {
   accessKeyId: 'access-key',
@@ -170,6 +178,44 @@ describe('getS3Client', () => {
 
     await expect(getS3Client()).rejects.toBeInstanceOf(S3AuthRequiredError);
     expect(mocks.ensureActiveProjectS3Credentials).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { projectId: 'otherproject' },
+    { regionId: 'RegionTwo' },
+    { roleArn: 'arn:aws:iam::RGW1:role/OtherRole' },
+  ])('does not open a client for a stale inventory scope: %j', async (changed) => {
+    mocks.getSession.mockResolvedValue({
+      projectId: 'project-id',
+      regionId: expectedScope.regionId,
+      s3ProjectRoles: { projectid: expectedScope.roleArn },
+    });
+
+    await expect(getS3Client({
+      allowCredentialRefresh: true,
+      expectedScope: { ...expectedScope, ...changed },
+    })).rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(mocks.ensureActiveProjectS3Credentials).not.toHaveBeenCalled();
+    expect(mocks.getS3Endpoint).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the inventory role after refreshing credentials', async () => {
+    const session = {
+      projectId: 'project-id',
+      regionId: expectedScope.regionId,
+      s3ProjectRoles: { projectid: expectedScope.roleArn },
+    };
+    mocks.getSession.mockResolvedValue(session);
+    mocks.ensureActiveProjectS3Credentials.mockImplementation(async () => {
+      session.s3ProjectRoles.projectid = 'arn:aws:iam::RGW1:role/RefreshedRole';
+      return credentials;
+    });
+
+    await expect(getS3Client({
+      allowCredentialRefresh: true,
+      expectedScope,
+    })).rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(mocks.getS3Endpoint).not.toHaveBeenCalled();
   });
 
   it('routes a revoked project role through credential recovery', async () => {

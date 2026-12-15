@@ -15,10 +15,12 @@ vi.mock('@/lib/s3/client', () => ({
 import {
   getBucketInfo,
   headObjectForRender,
+  listBuckets,
   listBucketsForRender,
   listObjects,
   listObjectsForRender,
 } from '@/lib/s3/actions';
+import { S3InventoryScopeError } from '@/lib/s3/inventory-scope';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 
 describe('S3 read actions', () => {
@@ -26,6 +28,23 @@ describe('S3 read actions', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
+  });
+
+  it('reports an inventory scope change without sending a bucket request', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    mocks.getS3Client.mockRejectedValue(new S3InventoryScopeError('Scope changed.'));
+
+    await expect(listBuckets(scope)).resolves.toEqual({
+      ok: false,
+      needsAuth: false,
+      error: 'Scope changed.',
+      scopeChanged: true,
+    });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({
+      allowCredentialRefresh: true,
+      expectedScope: scope,
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('returns an authoritative empty bucket list and closes the client', async () => {
