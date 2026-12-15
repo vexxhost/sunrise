@@ -6,7 +6,7 @@ import {
   shouldUseS3MultipartUpload,
 } from "@/lib/s3/multipart-policy";
 import {
-  isS3MultipartCheckpointInScope,
+  isS3MultipartCheckpointVisibleInScope,
   isUnboundProxyCheckpoint,
   type S3MultipartCheckpoint,
   type S3MultipartCheckpointScope,
@@ -443,12 +443,12 @@ export async function verifyProxyMultipartCompletion(
   scope: S3ProxyCheckpointScope,
   checkpoint: S3MultipartCheckpoint,
 ) {
-  if (!isS3MultipartCheckpointInScope(checkpoint, scope)) {
+  if (!isS3MultipartCheckpointVisibleInScope(checkpoint, scope)) {
     throw new S3InventoryScopeError(S3_PROXY_UPLOAD_SCOPE_MESSAGE);
   }
   if (!checkpoint.completionToken) return false;
-  // A legacy record can prove completion with its token and size, but must
-  // never replay or abort a multipart operation with the current role.
+  // A read from the current role can prove completion with the exact key,
+  // token and size without replaying or aborting another role's upload.
   const { confirmed } = await multipartRequest(scope, {
     action: "verify", key: checkpoint.key, size: checkpoint.fileSize, completionToken: checkpoint.completionToken,
   });

@@ -55,7 +55,7 @@ import {
 } from "@/lib/s3/proxy-upload";
 import {
   isS3MultipartCheckpointExpired,
-  isS3MultipartCheckpointInScope,
+  isS3MultipartCheckpointVisibleInScope,
   isUnboundProxyCheckpoint,
   listS3MultipartCheckpoints,
   s3MultipartCheckpointScopeKey,
@@ -579,7 +579,8 @@ export function ObjectsClient({
 
       <ResumableUploadNotice
         key={s3MultipartCheckpointScopeKey(checkpointScope)}
-        checkpoints={uploadCheckpoints.filter((checkpoint) => isS3MultipartCheckpointInScope(checkpoint, checkpointScope))}
+        checkpoints={uploadCheckpoints.filter((checkpoint) => isS3MultipartCheckpointVisibleInScope(checkpoint, checkpointScope))}
+        activeProxyRoleArn={activeRoleArn}
         busy={checkpointBusy || uploading}
         onResume={resumeUpload}
         onCheck={(checkpoint) => verifyProxyMultipartCompletion(checkpointScope, checkpoint)}

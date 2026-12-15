@@ -321,6 +321,9 @@ export async function uploadResumableS3Multipart(
     if (!await saveS3MultipartCheckpoint(checkpoint, input.signal)) {
       delete checkpoint.completionAttempted;
       throwIfUploadAborted(input.signal);
+      if ((await getS3MultipartCheckpoint(input.scope, input.item.key))?.completionAttempted) {
+        throw new S3MultipartCompletionUnconfirmedError();
+      }
       throw new Error("Could not save the upload checkpoint. Completion was not sent.");
     }
     // The durable marker is the commit boundary. Once saved, dispatch completion even if cancellation arrived concurrently.

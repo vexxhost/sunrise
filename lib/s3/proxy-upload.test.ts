@@ -223,6 +223,28 @@ describe("proxy S3 multipart upload", () => {
     });
   });
 
+  it("verifies another role's unresolved completion using the current authorized scope", async () => {
+    const checkpoint = createS3MultipartCheckpoint({
+      scope: { ...proxyCheckpointScope, roleArn: "arn:aws:iam::RGW:role/Previous" },
+      key: "/folder//disk.raw", uploadId: "previous", partSize: 4,
+      file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+      completionToken: "00000000-1111-4222-8333-444444444444",
+    });
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: false }));
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, { ...checkpoint, completionAttempted: true }))
+      .resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, request] = fetchMock.mock.calls[0];
+    expectUploadScope(request.headers);
+    expect(JSON.parse(request.body)).toEqual({
+      action: "verify", key: checkpoint.key, size: 4, completionToken: checkpoint.completionToken,
+    });
+  });
+
   it("stops a batch when the proxy rejects a scoped single-part upload", async () => {
     FakeXMLHttpRequest.response = { status: 409, body: { ok: false, code: "context-changed" } };
     const items = ["first", "second"].map((key) => ({ key, file: new File(["data"], key) }));

@@ -10,6 +10,7 @@ import { forgetMultipartCheckpoint } from "@/lib/s3/resumable-multipart";
 
 interface ResumableUploadNoticeProps {
   checkpoints: S3MultipartCheckpoint[];
+  activeProxyRoleArn?: string;
   busy?: boolean;
   onResume: (checkpoint: S3MultipartCheckpoint, file: File) => void;
   onDiscard: (checkpoint: S3MultipartCheckpoint) => void;
@@ -26,6 +27,7 @@ function uploadedBytes(checkpoint: S3MultipartCheckpoint) {
 
 export function ResumableUploadNotice({
   checkpoints,
+  activeProxyRoleArn,
   busy = false,
   onResume,
   onDiscard,
@@ -104,6 +106,9 @@ export function ResumableUploadNotice({
                       {bytes(checkpoint.fileSize, { unitSeparator: " " })} uploaded</>
                   )}
                 </div>
+                {activeProxyRoleArn && checkpoint.roleArn && checkpoint.roleArn !== activeProxyRoleArn && (
+                  <div className="text-xs text-muted-foreground">Started with another role</div>
+                )}
               </div>
               {checkpoint.completionAttempted || unbound ? <>
                 {checkpoint.completionAttempted && (!unbound || checkpoint.completionToken) && (

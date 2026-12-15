@@ -143,14 +143,26 @@ function legacyProxyScope(scope: S3MultipartCheckpointScope) {
   return { ...scope, roleArn: undefined };
 }
 
-export function isS3MultipartCheckpointInScope(
+export function isS3MultipartCheckpointVisibleInScope(
   checkpoint: S3MultipartCheckpoint,
   scope: S3MultipartCheckpointScope,
 ) {
   if (checkpoint.scope === s3MultipartCheckpointScopeKey(scope)) return true;
   const legacy = legacyProxyScope(scope);
-  return Boolean(legacy && isUnboundProxyCheckpoint(checkpoint) &&
-    checkpoint.scope === s3MultipartCheckpointScopeKey(legacy));
+  if (!legacy) return false;
+  const bucketScope = s3MultipartCheckpointScopeKey(legacy);
+  if (isUnboundProxyCheckpoint(checkpoint)) return checkpoint.scope === bucketScope;
+  return Boolean(checkpoint.completionAttempted && checkpoint.scope.startsWith(`${bucketScope}|`));
+}
+
+function proxyRoleCheckpointRecords(store: IDBObjectStore, bucketScope: S3MultipartCheckpointScope) {
+  const base = s3MultipartCheckpointScopeKey(bucketScope);
+  // The encoded scope uses "|" as a separator; "}" is its next code point.
+  return store.index(SCOPE_INDEX).getAll(IDBKeyRange.bound(`${base}|`, `${base}}`, false, true));
+}
+
+function isPendingCompletion(value: unknown, key: string): value is S3MultipartCheckpoint {
+  return isCheckpoint(value) && value.key === key && value.completionAttempted === true;
 }
 
 function requestResult<T>(request: IDBRequest<T>) {
@@ -279,23 +291,26 @@ export function isS3MultipartCheckpointExpired(
 export async function getS3MultipartCheckpoint(
   scope: S3MultipartCheckpointScope,
   key: string,
-) {
+): Promise<S3MultipartCheckpoint | null> {
   try {
     const database = await openDatabase();
     if (!database) return null;
     const transaction = database.transaction(STORE_NAME, "readonly");
     const store = transaction.objectStore(STORE_NAME);
     const legacy = legacyProxyScope(scope);
-    const [current, previous] = await Promise.all([
+    const [current, previous, siblings] = await Promise.all([
       requestResult<unknown>(store.get(s3MultipartCheckpointId(scope, key))),
       legacy ? requestResult<unknown>(store.get(s3MultipartCheckpointId(legacy, key))) : null,
+      legacy ? requestResult<unknown[]>(proxyRoleCheckpointRecords(store, legacy)) : Promise.resolve<unknown[]>([]),
     ]);
     const scoped = isCheckpoint(current) ? current : null;
     const unbound = isCheckpoint(previous) && isUnboundProxyCheckpoint(previous) ? previous : null;
-    // A legacy Complete may still land on the same object, even if a scoped
-    // checkpoint for that key also exists.
-    return scoped?.completionAttempted ? scoped :
-      unbound?.completionAttempted ? unbound : scoped ?? unbound;
+    // Resuming parts is role-specific, but Complete can still land on the
+    // same object after the role changes.
+    if (scoped?.completionAttempted) return scoped;
+    if (unbound?.completionAttempted) return unbound;
+    const pending = siblings.find((record): record is S3MultipartCheckpoint => isPendingCompletion(record, key));
+    return pending ?? scoped ?? unbound;
   } catch {
     return null;
   }
@@ -308,15 +323,18 @@ export async function listS3MultipartCheckpoints(
     const database = await openDatabase();
     if (!database) return [];
     const transaction = database.transaction(STORE_NAME, "readonly");
-    const index = transaction.objectStore(STORE_NAME).index(SCOPE_INDEX);
+    const store = transaction.objectStore(STORE_NAME);
+    const index = store.index(SCOPE_INDEX);
     const legacy = legacyProxyScope(scope);
     const [records, previous] = await Promise.all([
-      requestResult<unknown[]>(index.getAll(s3MultipartCheckpointScopeKey(scope))),
+      requestResult<unknown[]>(legacy
+        ? proxyRoleCheckpointRecords(store, legacy)
+        : index.getAll(s3MultipartCheckpointScopeKey(scope))),
       legacy ? requestResult<unknown[]>(index.getAll(s3MultipartCheckpointScopeKey(legacy))) : [],
     ]);
     return [...records, ...previous]
       .filter(isCheckpoint)
-      .filter((checkpoint) => isS3MultipartCheckpointInScope(checkpoint, scope))
+      .filter((checkpoint) => isS3MultipartCheckpointVisibleInScope(checkpoint, scope))
       .sort((left, right) => right.updatedAt - left.updatedAt);
   } catch {
     return [];
@@ -354,8 +372,12 @@ async function writeS3MultipartCheckpoint(
     const transaction = database.transaction(STORE_NAME, "readwrite");
     const store = transaction.objectStore(STORE_NAME);
     const request = store.get(checkpoint.id);
+    const legacy = checkpoint.completionAttempted ? legacyProxyScope(checkpoint) : null;
+    const previous = legacy && store.get(s3MultipartCheckpointId(legacy, checkpoint.key));
+    const siblings = legacy && proxyRoleCheckpointRecords(store, legacy);
+    const lastRead = siblings ?? request;
     let saved = false;
-    request.onsuccess = () => {
+    lastRead.onsuccess = () => {
       const current: unknown = request.result;
       // Another tab must not overwrite an in-flight completion or claim it again.
       const existing = isCheckpoint(current) ? current : null;
@@ -363,6 +385,10 @@ async function writeS3MultipartCheckpoint(
         if (!existing?.completionAttempted || existing.uploadId !== checkpoint.uploadId) return;
       } else if (existing?.completionAttempted || (existing && existing.uploadId !== checkpoint.uploadId) ||
           (checkpoint.completionAttempted && existing?.uploadId !== checkpoint.uploadId)) return;
+      // Check other roles in the same transaction that claims Complete, so two
+      // already-running uploads cannot claim the same destination concurrently.
+      if (isPendingCompletion(previous?.result, checkpoint.key) ||
+          siblings?.result.some((record) => isPendingCompletion(record, checkpoint.key))) return;
       store.put({
         ...checkpoint,
         completedParts: [...checkpoint.completedParts].sort(

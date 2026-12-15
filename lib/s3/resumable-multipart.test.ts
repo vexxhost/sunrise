@@ -636,6 +636,25 @@ describe("uploadResumableS3Multipart", () => {
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
   });
 
+  it("leaves a transfer paused when a different role claims completion before this transfer does", async () => {
+    const pending = checkpoint({
+      roleArn: "arn:aws:iam::RGW:role/Other",
+      uploadId: "other-upload",
+      completionAttempted: true,
+    });
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      if (!current.completionAttempted) return true;
+      checkpointMocks.get.mockResolvedValue(pending);
+      return false;
+    });
+    const multipartTransport = transport();
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+  });
+
   it("cannot resume, overwrite, or abort an unconfirmed upload through the normal upload controls", async () => {
     const pending = checkpoint({ completionAttempted: true });
     checkpointMocks.get.mockResolvedValue(pending);
