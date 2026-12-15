@@ -1,29 +1,12 @@
 import type { ReactNode } from 'react';
 import bytes from 'bytes';
-
-export interface ObjectMetadataDetailsData {
-  bucket: string;
-  key: string;
-  size: number | null;
-  lastModified: string | null;
-  etag: string | null;
-  contentType: string | null;
-  contentEncoding: string | null;
-  contentDisposition: string | null;
-  contentLanguage: string | null;
-  cacheControl: string | null;
-  storageClass: string | null;
-  versionId: string | null;
-  serverSideEncryption: string | null;
-  sseKmsKeyId: string | null;
-  metadata: Record<string, string>;
-}
+import type { ObjectMetadata } from '@/lib/s3/object-metadata';
 
 function Field({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="grid grid-cols-[200px_1fr] gap-4 border-b py-2 last:border-b-0">
-      <div className="text-sm text-muted-foreground">{label}</div>
-      <div className="break-all font-mono text-sm">{value ?? '-'}</div>
+    <div className="grid gap-1 border-b py-2 last:border-b-0 sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)] sm:gap-4">
+      <dt className="wrap-anywhere text-sm text-muted-foreground">{label}</dt>
+      <dd className="wrap-anywhere font-mono text-sm">{value ?? '-'}</dd>
     </div>
   );
 }
@@ -31,11 +14,11 @@ function Field({ label, value }: { label: string; value: ReactNode }) {
 export function ObjectMetadataDetails({
   data,
 }: {
-  data: ObjectMetadataDetailsData;
+  data: ObjectMetadata;
 }) {
   return (
     <>
-      <div className="rounded-md border p-4">
+      <dl className="rounded-md border p-4">
         <Field label="Bucket" value={data.bucket} />
         <Field label="Key" value={data.key} />
         <Field
@@ -60,16 +43,16 @@ export function ObjectMetadataDetails({
           value={data.serverSideEncryption}
         />
         <Field label="SSE-KMS Key ID" value={data.sseKmsKeyId} />
-      </div>
+      </dl>
 
       {Object.keys(data.metadata).length > 0 && (
         <div>
           <h3 className="mb-2 text-sm font-semibold">User Metadata</h3>
-          <div className="rounded-md border p-4">
+          <dl className="rounded-md border p-4">
             {Object.entries(data.metadata).map(([key, value]) => (
               <Field key={key} label={`x-amz-meta-${key}`} value={value} />
             ))}
-          </div>
+          </dl>
         </div>
       )}
     </>

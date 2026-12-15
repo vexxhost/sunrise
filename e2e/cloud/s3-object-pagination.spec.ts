@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
 const PREFIX = "sunrise-object-pagination-fixture/";
@@ -8,14 +9,7 @@ function objectXml(key: string) {
   return `<Contents><Key>${key}</Key><Size>42</Size></Contents>`;
 }
 
-test("direct S3 pages recover the current folder and keep opaque tokens and selections scoped to it", async ({
-  page,
-}) => {
-  const bucket = process.env.SUNRISE_E2E_CLOUD_OBJECT_BUCKET;
-  test.skip(
-    !bucket,
-    "Set SUNRISE_E2E_CLOUD_OBJECT_BUCKET to an accessible test bucket",
-  );
+async function selectBucketProject(page: Page) {
   const project = process.env.SUNRISE_E2E_CLOUD_BUCKET_PROJECT;
   if (project) {
     const trigger = page.getByRole("button", { name: /^Project: / });
@@ -30,6 +24,17 @@ test("direct S3 pages recover the current folder and keep opaque tokens and sele
       );
     }
   }
+}
+
+test("direct S3 pages recover the current folder and keep opaque tokens and selections scoped to it", async ({
+  page,
+}) => {
+  const bucket = process.env.SUNRISE_E2E_CLOUD_OBJECT_BUCKET;
+  test.skip(
+    !bucket,
+    "Set SUNRISE_E2E_CLOUD_OBJECT_BUCKET to an accessible test bucket",
+  );
+  await selectBucketProject(page);
 
   const requests: { prefix: string; token: string | null }[] = [];
   let repeatToken = false;
@@ -227,4 +232,63 @@ test("direct S3 pages recover the current folder and keep opaque tokens and sele
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBe(320);
+});
+
+test("direct S3 metadata retries the exact key without leaving a denied or failed object", async ({
+  page,
+}) => {
+  const bucket = process.env.SUNRISE_E2E_CLOUD_OBJECT_BUCKET;
+  test.skip(
+    !bucket,
+    "Set SUNRISE_E2E_CLOUD_OBJECT_BUCKET to an accessible test bucket",
+  );
+  await selectBucketProject(page);
+  const name = "fixture %2F and 10% #1.txt";
+  const key = PREFIX + name;
+  const encoded = key.split("/").map(encodeURIComponent).join("/");
+  let status = 403;
+  const reads: string[] = [];
+  await page.route(
+    (url) => url.pathname.endsWith("/" + encoded),
+    async (route) => {
+      if (route.request().method() !== "HEAD") {
+        await route.fallback();
+        return;
+      }
+      reads.push(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        status,
+        headers: {
+          "access-control-allow-origin": "*",
+          "content-type": "text/plain",
+        },
+      });
+    },
+  );
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.goto(
+    `/object-storage/buckets/${encodeURIComponent(bucket!)}/direct/object/${encoded}`,
+  );
+  const objectUrl = page.url();
+  const metadata = page.getByRole("region", { name: "Object metadata" });
+  const retry = metadata.getByRole("button", { name: "Retry metadata" });
+  const refresh = metadata.getByRole("button", { name: "Refresh metadata" });
+  const contents = metadata.getByText("text/plain", { exact: true });
+
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(metadata.getByText("Object metadata access denied")).toBeVisible();
+  await expect(contents).toHaveCount(0);
+  status = 200;
+  await retry.press("Enter");
+  await expect(contents).toBeVisible();
+  status = 500;
+  await refresh.click();
+  await expect(metadata.getByText("Object metadata unavailable")).toBeVisible();
+  await expect(contents).toHaveCount(0);
+  await expect(page).toHaveURL(objectUrl);
+  status = 200;
+  await retry.click();
+  await expect(contents).toBeVisible();
+  expect(reads.length).toBeGreaterThanOrEqual(4);
+  expect(new Set(reads).size).toBe(1);
 });

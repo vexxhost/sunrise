@@ -14,6 +14,7 @@ vi.mock('@/lib/s3/client', () => ({
 
 import {
   getBucketInfo,
+  headObject,
   headObjectForRender,
   listBuckets,
   listBucketsForRender,
@@ -182,13 +183,46 @@ describe('S3 read actions', () => {
 
     const result = await headObjectForRender('bucket', 'removed.txt');
 
-    expect(result).toEqual({
-      ok: false,
-      needsAuth: false,
-      notFound: true,
-      error: 'Object could not be found or accessed.',
-    });
+    expect(result).toEqual({ status: 'missing' });
     expect(consoleError).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes a forbidden HEAD from missing metadata without returning upstream details', async () => {
+    mocks.send.mockRejectedValueOnce(Object.assign(new Error('private upstream detail'), {
+      name: 'UnknownError',
+      $metadata: { httpStatusCode: 403 },
+    }));
+    await expect(headObjectForRender('bucket', 'exact%20/name')).resolves.toEqual({
+      status: 'denied',
+    });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('re-reads the exact key in the same project, region and role', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    const key = 'archive/10% #1.txt';
+    mocks.send.mockResolvedValueOnce({ ContentLength: 0, ContentType: 'text/plain' });
+    await expect(headObject('bucket', key, scope)).resolves.toMatchObject({
+      status: 'ready',
+      data: { key, size: 0, contentType: 'text/plain' },
+    });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({
+      allowCredentialRefresh: true,
+      expectedScope: scope,
+    });
+    expect(mocks.send.mock.calls[0][0].input).toEqual({ Bucket: 'bucket', Key: key });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('does not send a metadata read when the active scope changed', async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError('Scope changed.'));
+    await expect(headObject('bucket', 'name', {
+      projectId: 'project',
+      regionId: 'RegionOne',
+      roleArn: 'role-arn',
+    })).resolves.toEqual({ status: 'unavailable' });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('does not log successful read operations or resource names', async () => {

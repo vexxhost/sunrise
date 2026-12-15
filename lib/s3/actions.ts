@@ -14,8 +14,8 @@ import { IncompleteBucketListError, readBucketListPages } from '@/lib/s3/bucket-
 import { guardMutationContext } from '@/lib/mutation-context';
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
 import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory-scope';
-import { normalizeStorageClass } from '@/lib/s3/storage-class';
 import { s3FailureLogFields } from '@/lib/s3/logging';
+import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from '@/lib/s3/object-metadata';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 import { removeS3ObjectKeys, type RemoveSelectionResult } from '@/lib/s3/object-removal';
 
@@ -58,13 +58,6 @@ function isNoSuchBucket(e: unknown): boolean {
   const name = anyErr?.name || anyErr?.Code;
   const status = anyErr?.$metadata?.httpStatusCode;
   return name === 'NoSuchBucket' || status === 404;
-}
-
-function isNoSuchObject(e: unknown): boolean {
-  const anyErr = e as any;
-  const name = anyErr?.name || anyErr?.Code;
-  const status = anyErr?.$metadata?.httpStatusCode;
-  return name === 'NotFound' || name === 'NoSuchKey' || status === 404;
 }
 
 function isNoSuchBucketPolicy(e: unknown): boolean {
@@ -293,89 +286,50 @@ export async function listObjectsForRender(
   );
 }
 
-export type S3ObjectMetadata = {
-  bucket: string;
-  key: string;
-  size: number | null;
-  lastModified: string | null;
-  etag: string | null;
-  contentType: string | null;
-  contentEncoding: string | null;
-  contentDisposition: string | null;
-  contentLanguage: string | null;
-  cacheControl: string | null;
-  storageClass: string | null;
-  versionId: string | null;
-  serverSideEncryption: string | null;
-  sseKmsKeyId: string | null;
-  metadata: Record<string, string>;
-};
-
-export type HeadObjectResult =
-  | { ok: true; data: S3ObjectMetadata }
-  | { ok: false; needsAuth: true }
-  | { ok: false; needsAuth: false; error: string; notFound?: boolean };
-
 async function headObjectWithCredentialRefresh(
   bucket: string,
   key: string,
-  allowCredentialRefresh: boolean
-): Promise<HeadObjectResult> {
+  allowCredentialRefresh: boolean,
+  expectedScope?: S3InventoryScope,
+): Promise<ObjectMetadataRead> {
+  let client: Awaited<ReturnType<typeof getS3Client>> | undefined;
   try {
-    const client = await getS3Client({ allowCredentialRefresh });
+    client = await getS3Client({
+      allowCredentialRefresh,
+      ...(expectedScope ? { expectedScope } : {}),
+    });
     const res = await client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: key })
     );
-    return {
-      ok: true,
-      data: {
-        bucket,
-        key,
-        size: typeof res.ContentLength === 'number' ? res.ContentLength : null,
-        lastModified: res.LastModified ? res.LastModified.toISOString() : null,
-        etag: res.ETag ?? null,
-        contentType: res.ContentType ?? null,
-        contentEncoding: res.ContentEncoding ?? null,
-        contentDisposition: res.ContentDisposition ?? null,
-        contentLanguage: res.ContentLanguage ?? null,
-        cacheControl: res.CacheControl ?? null,
-        storageClass: normalizeStorageClass(res.StorageClass),
-        versionId: res.VersionId ?? null,
-        serverSideEncryption: res.ServerSideEncryption ?? null,
-        sseKmsKeyId: res.SSEKMSKeyId ?? null,
-        metadata: res.Metadata ?? {},
-      },
-    };
+    return { status: 'ready', data: objectMetadata(bucket, key, res) };
   } catch (e) {
-    if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
-    if (isNoSuchObject(e)) {
-      return {
-        ok: false,
-        needsAuth: false,
-        notFound: true,
-        error: 'Object could not be found or accessed.',
-      };
+    if (e instanceof S3AuthRequiredError) return { status: 'needs-auth' };
+    if (e instanceof S3InventoryScopeError) return { status: 'unavailable' };
+    const status = objectMetadataFailure(e);
+    if (status === 'unavailable') {
+      logger.error('request-failed', {
+        operation: 'head-object',
+        ...(await s3FailureLogFields(e)),
+      });
     }
-    const detail = describeAwsError(e);
-    logger.error('request-failed', {
-      operation: 'head-object',
-      ...(await s3FailureLogFields(e)),
-    });
-    return { ok: false, needsAuth: false, error: detail };
+    return { status };
+  } finally {
+    client?.destroy();
   }
 }
 
 export async function headObject(
   bucket: string,
-  key: string
-): Promise<HeadObjectResult> {
-  return headObjectWithCredentialRefresh(bucket, key, true);
+  key: string,
+  scope: S3InventoryScope,
+): Promise<ObjectMetadataRead> {
+  return headObjectWithCredentialRefresh(bucket, key, true, scope);
 }
 
 export async function headObjectForRender(
   bucket: string,
   key: string
-): Promise<HeadObjectResult> {
+): Promise<ObjectMetadataRead> {
   return headObjectWithCredentialRefresh(bucket, key, false);
 }
 

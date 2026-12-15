@@ -17,15 +17,12 @@ import {
 import bytes from "bytes";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
+import { ObjectMetadataPanel } from "@/components/object-storage/ObjectMetadataPanel";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
-import {
-  ObjectMetadataDetails,
-  type ObjectMetadataDetailsData,
-} from "@/components/ObjectMetadataDetails";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Badge } from "@/components/ui/badge";
@@ -67,7 +64,7 @@ import {
   type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
 import { pauseS3Upload } from "@/lib/s3/resumable-multipart";
-import { normalizeStorageClass } from "@/lib/s3/storage-class";
+import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from "@/lib/s3/object-metadata";
 import type { S3UploadFile, S3UploadProgress } from "@/lib/s3/upload-batch";
 import { s3UploadOperation } from "@/lib/s3/upload-operation-message";
 import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
@@ -337,19 +334,34 @@ export function DirectClient({
       activeProjectId,
       "head",
       activeRegionId,
+      browserStorageIdentityScope,
       bucket,
       inspectKey,
     ],
     enabled: !!s3 && !!inspectKey,
+    gcTime: 0,
     retry: false,
-    queryFn: () =>
-      s3!.send(new HeadObjectCommand({ Bucket: bucket, Key: inspectKey })),
+    queryFn: async ({ signal }): Promise<ObjectMetadataRead> => {
+      try {
+        const headers = await s3!.send(
+          new HeadObjectCommand({ Bucket: bucket, Key: inspectKey }),
+          { abortSignal: signal },
+        );
+        return { status: "ready", data: objectMetadata(bucket, inspectKey, headers) };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return { status: objectMetadataFailure(error) };
+      }
+    },
   });
+  const headStatus = headQuery.data?.status;
 
   useEffect(() => {
     if (!s3) return;
-    const error = inspectKey ? headQuery.error : listQuery.error;
-    if (!error || !isBrowserObjectNotFound(error)) return;
+    const missing = inspectKey
+      ? headStatus === "missing"
+      : isBrowserObjectNotFound(listQuery.error);
+    if (!missing) return;
 
     router.replace(
       resourceRecoveryPath(
@@ -363,7 +375,7 @@ export function DirectClient({
           : { kind: "bucket", id: bucket },
       ),
     );
-  }, [bucket, headQuery.error, inspectKey, listQuery.error, router, s3]);
+  }, [bucket, headStatus, inspectKey, listQuery.error, router, s3]);
   const refreshObjectPages = useMutationRefresh(directObjectsKey);
   const refreshObjects = async () => {
     pages.reset();
@@ -402,32 +414,6 @@ export function DirectClient({
   );
   const inspectedFileName =
     inspectSegments[inspectSegments.length - 1] ?? inspectKey;
-  const inspectedMetadata = useMemo<ObjectMetadataDetailsData | null>(() => {
-    if (!headQuery.data || !inspectKey) return null;
-    return {
-      bucket,
-      key: inspectKey,
-      size:
-        typeof headQuery.data.ContentLength === "number"
-          ? headQuery.data.ContentLength
-          : null,
-      lastModified: headQuery.data.LastModified
-        ? headQuery.data.LastModified.toISOString()
-        : null,
-      etag: headQuery.data.ETag ?? null,
-      contentType: headQuery.data.ContentType ?? null,
-      contentEncoding: headQuery.data.ContentEncoding ?? null,
-      contentDisposition: headQuery.data.ContentDisposition ?? null,
-      contentLanguage: headQuery.data.ContentLanguage ?? null,
-      cacheControl: headQuery.data.CacheControl ?? null,
-      storageClass: normalizeStorageClass(headQuery.data.StorageClass),
-      versionId: headQuery.data.VersionId ?? null,
-      serverSideEncryption: headQuery.data.ServerSideEncryption ?? null,
-      sseKmsKeyId: headQuery.data.SSEKMSKeyId ?? null,
-      metadata: headQuery.data.Metadata ?? {},
-    };
-  }, [bucket, headQuery.data, inspectKey]);
-
   const clearMessages = useCallback(() => {
     setUploadMessage(null);
     setUploadError(null);
@@ -754,16 +740,12 @@ export function DirectClient({
           </p>
         </div>
         {!s3 && connectionPrompt}
-        {s3 && headQuery.isLoading && (
-          <div className="text-sm text-muted-foreground">Loading metadata</div>
-        )}
-        {s3 && headQuery.error && !isBrowserObjectNotFound(headQuery.error) && (
-          <div className="rounded-md border border-status-danger-border bg-status-danger-soft p-3 text-sm text-destructive">
-            {describeBrowserS3Error(headQuery.error)}
-          </div>
-        )}
-        {s3 && inspectedMetadata && (
-          <ObjectMetadataDetails data={inspectedMetadata} />
+        {s3 && (
+          <ObjectMetadataPanel
+            result={headQuery.isError ? { status: "unavailable" } : headQuery.data}
+            refreshing={headQuery.isFetching}
+            onRefresh={headQuery.refetch}
+          />
         )}
       </div>
     );

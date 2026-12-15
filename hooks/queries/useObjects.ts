@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { listObjects, headObject } from '@/lib/s3/actions';
 import { startObjectStorageCredentialRefresh } from '@/lib/s3/auth-navigation';
+import type { S3InventoryScope } from '@/lib/s3/inventory-scope';
 
 export function objectsQueryKey(projectId: string, regionId: string, bucket: string, prefix: string) {
   return ['s3', projectId, 'objects', regionId, bucket, prefix] as const;
@@ -31,25 +32,13 @@ export function objectsQueryOptions(
 }
 
 export function objectMetadataQueryOptions(
-  projectId: string,
+  scope: S3InventoryScope,
   bucket: string,
   key: string
 ) {
   return queryOptions({
-    queryKey: ['s3', projectId, 'object', bucket, key],
-    queryFn: async () => {
-      const res = await headObject(bucket, key);
-      if (!res.ok) {
-        if (res.needsAuth) {
-          if (typeof window !== 'undefined') {
-            startObjectStorageCredentialRefresh();
-          }
-          throw new Error('S3 authentication required');
-        }
-        throw new Error(res.error);
-      }
-      return res.data;
-    },
+    queryKey: ['s3', scope.projectId, 'object', scope.regionId, scope.roleArn, bucket, key],
+    queryFn: () => headObject(bucket, key, scope),
     retry: false,
   });
 }
