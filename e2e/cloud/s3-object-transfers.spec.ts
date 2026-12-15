@@ -142,7 +142,9 @@ async function uploadSmallFiles(page: Page, mode: Mode, bucket: string) {
     await expect(dialog.getByRole("status")).toContainText(
       `Requested ${FILES.length} of ${FILES.length} downloads`,
     );
-    await expect(downloadAll).toBeDisabled();
+    await expect(
+      dialog.getByRole("button", { name: "All requested", exact: true }),
+    ).toBeDisabled();
     await expect(individualLinks).toHaveCount(FILES.length);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();

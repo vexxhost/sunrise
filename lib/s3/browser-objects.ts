@@ -38,6 +38,12 @@ import {
 } from "@/lib/s3/upload-batch";
 import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
 import { S3_OBJECT_PAGE_SIZE } from "@/lib/s3/object-pagination";
+import {
+  DIRECT_DOWNLOAD_LINK_MARGIN_MS,
+  DIRECT_DOWNLOAD_URL_TTL_SECONDS,
+  MAX_DIRECT_DOWNLOADS_PER_CLICK,
+  type DirectDownloadLink,
+} from "@/lib/s3/direct-downloads";
 import { removeS3ObjectKeys, type ObjectRemovalResult } from "@/lib/s3/object-removal";
 
 export type BrowserObjectRow =
@@ -755,21 +761,40 @@ export async function getBrowserBucketPolicy(
   }
 }
 
-export async function getBrowserDownloadUrl(
+export async function prepareBrowserDownloadLinks(
   client: S3Client,
   bucket: string,
-  key: string,
-) {
-  const fileName = key.split("/").filter(Boolean).pop() ?? key;
-  return getSignedUrl(
-    client,
-    new GetObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(
-        fileName,
-      )}`,
-    }),
-    { expiresIn: 300 },
+  keys: readonly string[],
+): Promise<DirectDownloadLink[]> {
+  if (keys.length > MAX_DIRECT_DOWNLOADS_PER_CLICK) {
+    throw new Error("Too many download links requested at once.");
+  }
+  if (!keys.length) return [];
+
+  const credentials = await client.config.credentials();
+  const signingTime = Math.floor(Date.now() / 1000) * 1000;
+  const signingDate = new Date(signingTime);
+  const expiresIn = Math.min(
+    DIRECT_DOWNLOAD_URL_TTL_SECONDS,
+    credentials.expiration
+      ? Math.floor((credentials.expiration.getTime() - signingTime) / 1000)
+      : DIRECT_DOWNLOAD_URL_TTL_SECONDS,
   );
+  if (!Number.isFinite(expiresIn) || expiresIn * 1000 <= DIRECT_DOWNLOAD_LINK_MARGIN_MS) {
+    throw new Error("Object Storage credentials are too close to expiration.");
+  }
+  const expiresAt = signingTime + expiresIn * 1000;
+  return Promise.all(keys.map(async (key) => {
+    const fileName = key.split("/").filter(Boolean).pop() ?? key;
+    const url = await getSignedUrl(
+      client,
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      }),
+      { expiresIn, signingDate },
+    );
+    return { key, url, expiresAt };
+  }));
 }

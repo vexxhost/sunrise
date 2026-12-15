@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import bytes from "bytes";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
+import { DirectDownloadDialog } from "@/components/object-storage/DirectDownloadDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectMetadataPanel } from "@/components/object-storage/ObjectMetadataPanel";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
@@ -26,7 +27,7 @@ import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -41,8 +42,9 @@ import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import { serverObjectBrowserPath } from "@/lib/s3/direct-route";
 import {
+  isDirectDownloadLinkFresh,
   MAX_DIRECT_DOWNLOADS_PER_CLICK,
-  requestDirectDownloadBatch,
+  type DirectDownloadLink,
 } from "@/lib/s3/direct-downloads";
 import {
   browserUploadKey,
@@ -52,10 +54,10 @@ import {
   describeBrowserS3Error,
   discardBrowserS3MultipartCheckpoint,
   findBrowserUploadConflicts,
-  getBrowserDownloadUrl,
   isBrowserAccessDenied,
   isBrowserObjectNotFound,
   listBrowserObjects,
+  prepareBrowserDownloadLinks,
   removeBrowserSelection,
   uploadBrowserFiles,
   type BrowserObjectRow,
@@ -89,11 +91,6 @@ interface DirectClientProps {
 }
 
 type SizeState = BrowserSizeResult & { label: string };
-
-interface DirectDownload {
-  key: string;
-  url: string;
-}
 
 interface DirectBrowserSession {
   client: S3Client;
@@ -178,17 +175,12 @@ export function DirectClient({
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [downloadOpen, setDownloadOpen] = useState(false);
   const [preparedDownloads, setPreparedDownloads] = useState<{
     scope: string;
     client: S3Client;
-    links: DirectDownload[];
+    keys: string[];
+    links: DirectDownloadLink[];
   } | null>(null);
-  const [batchRequested, setBatchRequested] = useState(0);
-  const closeDownloadsRef = useRef<HTMLButtonElement>(null);
-  const [startedDownloads, setStartedDownloads] = useState<Set<string>>(
-    () => new Set(),
-  );
   const connectionScope = JSON.stringify([
     browserStorageIdentityScope,
     activeProjectId,
@@ -244,7 +236,6 @@ export function DirectClient({
     preparedDownloads?.scope === downloadScope && preparedDownloads.client === s3
       ? preparedDownloads
       : null;
-  const downloadQueue = scopedDownloads?.links ?? [];
 
   useEffect(() => {
     let cancelled = false;
@@ -631,10 +622,7 @@ export function DirectClient({
   const downloadRows = useCallback(async (selectedRows: BrowserObjectRow[]) => {
     if (!s3 || selectedRows.length === 0 || downloadBusy) return;
     clearMessages();
-    setDownloadOpen(false);
     setPreparedDownloads(null);
-    setBatchRequested(0);
-    setStartedDownloads(new Set());
     setDownloadBusy(true);
     try {
       const keys = Array.from(
@@ -650,18 +638,21 @@ export function DirectClient({
         return;
       }
 
-      const downloads: DirectDownload[] = [];
-      for (const key of keys) {
-        const url = await getBrowserDownloadUrl(s3, bucket, key);
-        downloads.push({ key, url });
-      }
+      const links = await prepareBrowserDownloadLinks(
+        s3,
+        bucket,
+        keys.slice(0, MAX_DIRECT_DOWNLOADS_PER_CLICK),
+      );
 
-      if (downloads.length === 1) {
-        triggerNativeDownload(downloads[0].url);
-        setDownloadMessage("Started 1 direct download.");
+      if (keys.length === 1) {
+        if (!isDirectDownloadLinkFresh(links[0], Date.now())) {
+          setDownloadError("The download link expired. Try downloading the file again.");
+          return;
+        }
+        triggerNativeDownload(links[0].url);
+        setDownloadMessage("Requested 1 direct download.");
       } else {
-        setPreparedDownloads({ scope: downloadScope, client: s3, links: downloads });
-        setDownloadOpen(true);
+        setPreparedDownloads({ scope: downloadScope, client: s3, keys, links });
       }
     } catch (error) {
       setDownloadError(describeBrowserS3Error(error));
@@ -669,22 +660,6 @@ export function DirectClient({
       setDownloadBusy(false);
     }
   }, [bucket, clearMessages, downloadBusy, downloadScope, s3]);
-
-  const nextBatchEnd = Math.min(
-    batchRequested + MAX_DIRECT_DOWNLOADS_PER_CLICK,
-    downloadQueue.length,
-  );
-  const nextBatchSize = nextBatchEnd - batchRequested;
-  const requestNextBatch = () => {
-    if (nextBatchSize <= 0) return;
-    requestDirectDownloadBatch(
-      downloadQueue.slice(batchRequested, nextBatchEnd).map(({ url }) => url),
-    );
-    setBatchRequested(nextBatchEnd);
-    if (nextBatchEnd === downloadQueue.length) {
-      closeDownloadsRef.current?.focus();
-    }
-  };
 
   const directNotice = s3 && (
     <div className="rounded-md border border-status-info-border bg-status-info-soft p-3 text-sm">
@@ -1048,87 +1023,15 @@ export function DirectClient({
 
       <ObjectRemovalDialog removal={removal} />
 
-      <Dialog
-        open={downloadOpen && !!scopedDownloads}
-        onOpenChange={setDownloadOpen}
-      >
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader className="pr-6 text-left">
-            <DialogTitle>Download selected objects</DialogTitle>
-            <DialogDescription>
-              Files download individually from Object Storage. Your browser may
-              ask whether to allow multiple downloads.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-80 space-y-2 overflow-auto rounded-md border p-2">
-            {downloadQueue.map((download) => {
-              const started = startedDownloads.has(download.key);
-              return (
-                <div
-                  key={download.key}
-                  className="grid min-w-0 gap-2 rounded-sm px-2 py-1.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-                >
-                  <span
-                    className="min-w-0 wrap-anywhere font-mono text-xs"
-                    title={download.key}
-                  >
-                    {download.key}
-                  </span>
-                  <a
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                      className: "justify-self-end",
-                    })}
-                    href={download.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() =>
-                      setStartedDownloads((current) => {
-                        const next = new Set(current);
-                        next.add(download.key);
-                        return next;
-                      })
-                    }
-                  >
-                    <Download className="h-4 w-4" />
-                    {started ? "Download again" : "Download"}
-                  </a>
-                </div>
-              );
-            })}
-          </div>
-          {batchRequested > 0 && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Requested {batchRequested} of {downloadQueue.length} downloads.
-              Check your browser&apos;s downloads and use the individual buttons
-              for any missing files.
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              ref={closeDownloadsRef}
-              type="button"
-              variant="outline"
-              onClick={() => setDownloadOpen(false)}
-            >
-              Close
-            </Button>
-            <Button
-              type="button"
-              onClick={requestNextBatch}
-              disabled={nextBatchSize <= 0}
-            >
-              <Download aria-hidden />
-              {downloadQueue.length <= MAX_DIRECT_DOWNLOADS_PER_CLICK
-                ? "Download all"
-                : nextBatchSize > 0
-                  ? `Download next ${nextBatchSize}`
-                  : "All requested"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {scopedDownloads && (
+        <DirectDownloadDialog
+          client={scopedDownloads.client}
+          bucket={bucket}
+          keys={scopedDownloads.keys}
+          initialLinks={scopedDownloads.links}
+          onClose={() => setPreparedDownloads(null)}
+        />
+      )}
     </div>
   );
 }
