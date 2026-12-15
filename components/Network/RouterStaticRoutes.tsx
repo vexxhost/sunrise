@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Route } from "lucide-react";
 
+import { OperatorAdvisory } from "@/components/cloud/OperatorAdvisory";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -87,9 +88,14 @@ export function RouterStaticRoutes({
         {canManage && <AddRouterRouteAction {...scope} routes={routes} />}
       </div>
       {support.status === "unsupported" && (
-        <MutationAlert variant="info" title="Static route changes unavailable">
-          {support.message}
-        </MutationAlert>
+        <OperatorAdvisory
+          id="networking.static-route-changes-unsupported"
+          regionId={scope.regionId}
+        >
+          <MutationAlert variant="info" title="Static route changes unavailable">
+            {support.message}
+          </MutationAlert>
+        </OperatorAdvisory>
       )}
       <RelatedResourcesTable
         columns={routeColumns}

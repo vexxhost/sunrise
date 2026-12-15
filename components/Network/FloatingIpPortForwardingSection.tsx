@@ -4,6 +4,7 @@ import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 
+import { OperatorAdvisory } from "@/components/cloud/OperatorAdvisory";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Badge } from "@/components/ui/badge";
@@ -281,14 +282,19 @@ export function FloatingIpPortForwardingSection({
 
   if (baseSupport.status === "unsupported") {
     return (
-      <section aria-labelledby={headingId} className="space-y-3">
-        <h3 id={headingId} className="text-sm font-semibold">
-          Port forwarding
-        </h3>
-        <MutationAlert variant="info" title="Port forwarding unavailable">
-          {baseSupport.message}
-        </MutationAlert>
-      </section>
+      <OperatorAdvisory
+        id="networking.port-forwarding-unsupported"
+        regionId={regionId}
+      >
+        <section aria-labelledby={headingId} className="space-y-3">
+          <h3 id={headingId} className="text-sm font-semibold">
+            Port forwarding
+          </h3>
+          <MutationAlert variant="info" title="Port forwarding unavailable">
+            {baseSupport.message}
+          </MutationAlert>
+        </section>
+      </OperatorAdvisory>
     );
   }
 

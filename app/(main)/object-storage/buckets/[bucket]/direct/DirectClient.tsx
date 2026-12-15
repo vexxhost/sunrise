@@ -19,6 +19,7 @@ import { DirectDownloadDialog } from "@/components/object-storage/DirectDownload
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectMetadataPanel } from "@/components/object-storage/ObjectMetadataPanel";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
+import { OperatorAdvisory } from "@/components/cloud/OperatorAdvisory";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
@@ -673,15 +674,17 @@ export function DirectClient({
   );
 
   const directNotice = s3 && (
-    <div className="rounded-md border border-status-info-border bg-status-info-soft p-3 text-sm">
-      <div className="font-medium">Direct browser mode</div>
-      <div className="text-muted-foreground">
+    <OperatorAdvisory
+      id="object-storage.direct-browser-cors"
+      regionId={activeRegionId}
+    >
+      <MutationAlert variant="info" title="Direct browser mode">
         S3 operations on this page go from your browser straight to{" "}
         <code className="wrap-anywhere">{endpoint || "the S3 endpoint"}</code>.
         RGW must allow this Sunrise origin through either its global CORS
         policy or a compatible CORS configuration on this bucket.
-      </div>
-    </div>
+      </MutationAlert>
+    </OperatorAdvisory>
   );
 
   const currentPrefix = inspectKey

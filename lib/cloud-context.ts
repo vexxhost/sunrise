@@ -17,7 +17,11 @@ import { readPrefs } from "@/lib/prefs";
 import { preferenceIdentityFromSession } from "@/lib/preference-identity";
 import { getSession } from "@/lib/session";
 import type { SunriseAppearance } from "@/lib/theme-preference";
-import { getServicePolicy } from "@/lib/deployment-config";
+import {
+  getOperatorAdvisoryPolicy,
+  getServicePolicy,
+} from "@/lib/deployment-config";
+import { enabledOperatorAdvisoryGroups } from "@/lib/operator-advisory-policy";
 
 export type CloudContext = {
   keystoneToken?: string;
@@ -71,6 +75,10 @@ export async function loadCloudContextUncached(): Promise<CloudContext> {
       userName: knownUserName ?? userInfo?.name,
       catalog,
       servicePolicy,
+      operatorAdvisoryGroups: enabledOperatorAdvisoryGroups(
+        getOperatorAdvisoryPolicy(),
+        session.regionId,
+      ),
     }),
   };
 }

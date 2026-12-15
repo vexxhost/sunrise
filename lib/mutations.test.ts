@@ -42,6 +42,7 @@ function cloudContext(
     ],
     destinations: [],
     favoriteDestinations: [],
+    operatorAdvisoryGroups: [],
     notificationPreferences: { muted: false, rules: { services: [], outcomes: [] }, canSave: true },
     createActions: [],
     personalResources: { pinned: [], recent: [] },

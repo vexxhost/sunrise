@@ -11,6 +11,7 @@ import {
   type NavigationDestination,
   type NavigationDestinationId,
 } from "@/lib/navigation-destinations";
+import type { OperatorAdvisoryGroup } from "@/lib/operator-advisory-policy";
 import type { SunrisePrefs } from "@/lib/prefs";
 import { emptyNotificationMuteRules, type NotificationMuteRules } from "@/lib/notification-preferences";
 import { preferenceIdentityFromSession } from "@/lib/preference-identity";
@@ -71,6 +72,7 @@ export type CloudContextSnapshot = {
   services: ServiceDirectoryItem[];
   destinations: NavigationDestination[];
   favoriteDestinations: NavigationDestinationId[];
+  operatorAdvisoryGroups: readonly OperatorAdvisoryGroup[];
   notificationPreferences: { muted: boolean; rules: NotificationMuteRules; canSave: boolean };
   createActions: CreateAction[];
   personalResources: {
@@ -87,6 +89,7 @@ type BuildCloudContextInput = {
   userName?: string | null;
   catalog: OpenStackCatalogService[] | null;
   servicePolicy?: ServicePolicy;
+  operatorAdvisoryGroups?: readonly OperatorAdvisoryGroup[];
 };
 
 function activeRole(
@@ -231,6 +234,7 @@ export function buildCloudContextSnapshot({
   userName,
   catalog,
   servicePolicy = defaultServicePolicy,
+  operatorAdvisoryGroups = [],
 }: BuildCloudContextInput): CloudContextSnapshot {
   const selectedProject = projects.find(
     (project) => project.id === session.projectId,
@@ -329,6 +333,7 @@ export function buildCloudContextSnapshot({
     favoriteDestinations: parseFavoriteDestinationIds(
       prefs.favoriteDestinations,
     ),
+    operatorAdvisoryGroups,
     notificationPreferences: {
       muted: prefs.notificationsMuted === true,
       rules: prefs.notificationMuteRules ?? emptyNotificationMuteRules,
