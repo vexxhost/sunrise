@@ -25,7 +25,7 @@ import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects";
+import { objectsQueryKey, objectsQueryOptions, refreshFirstObjectPage } from "@/hooks/queries/useObjects";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
@@ -154,6 +154,7 @@ export function ObjectsClient({
   const initialPage =
     pages.pageNumber === 1 && prefix === initialPrefix ? initialResult : undefined;
   // Do not let a cached first page mask a newer failed server read.
+  const firstPageReadId = prefix === initialPrefix ? initialReadId : undefined;
   const readId = initialPage ? initialReadId : undefined;
   const deniedRead = !!(initialPage?.ok && initialPage.accessDenied && readId);
   useEffect(() => {
@@ -164,7 +165,7 @@ export function ObjectsClient({
       });
     }
   }, [deniedRead, objectListKey, queryClient, readId]);
-  const queryOptions = objectsQueryOptions(objectListKey, pages.continuationToken);
+  const queryOptions = objectsQueryOptions(objectListKey, pages.continuationToken, readId);
   const {
     data,
     error: listError,
@@ -172,7 +173,6 @@ export function ObjectsClient({
     isFetching,
   } = useQuery({
     ...queryOptions,
-    queryKey: readId ? [...queryOptions.queryKey, readId] : queryOptions.queryKey,
     initialData: initialPage?.ok ? initialPage : undefined,
     enabled: (query) => initialPage?.ok !== false || query.state.data !== undefined,
   });
@@ -441,7 +441,7 @@ export function ObjectsClient({
       setFolderDraft((current) => current === draft ? null : current);
       feedback("success", `Created ${result.key}`);
       pages.reset();
-      await queryClient.invalidateQueries({ queryKey: objectListKey }, { throwOnError: true }).catch(() => {
+      await refreshFirstObjectPage(queryClient, objectListKey, firstPageReadId).catch(() => {
         feedback("success", `Created ${result.key}. Refresh the list to see it.`);
       });
     } catch {
