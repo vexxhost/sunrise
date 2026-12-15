@@ -11,6 +11,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { putS3FolderMarker } from "@/lib/s3/folder-marker";
 import type {
   S3MultipartCheckpoint,
   S3MultipartCheckpointScope,
@@ -568,13 +569,7 @@ export async function createBrowserFolder(
   folderName: string,
 ) {
   const key = s3FolderMarkerKey(prefix, folderName);
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: new Uint8Array(0),
-    }),
-  );
+  await putS3FolderMarker(client, bucket, key);
   return key;
 }
 

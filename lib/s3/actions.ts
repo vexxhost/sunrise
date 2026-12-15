@@ -3,17 +3,16 @@
 import {
   ListObjectsV2Command,
   HeadObjectCommand,
-  PutObjectCommand,
   GetBucketPolicyCommand,
   GetBucketLocationCommand,
 } from '@aws-sdk/client-s3';
-import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { createLogger } from '@/lib/logging';
 import { bucketArn } from '@/lib/s3/arn';
 import { IncompleteBucketListError, readBucketListPages } from '@/lib/s3/bucket-listing';
 import { guardMutationContext } from '@/lib/mutation-context';
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
+import { putS3FolderMarker, S3FolderMarkerError } from '@/lib/s3/folder-marker';
 import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory-scope';
 import { s3FailureLogFields } from '@/lib/s3/logging';
 import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from '@/lib/s3/object-metadata';
@@ -406,24 +405,24 @@ export async function createFolder(
   try {
     const guarded = await guardS3ProxyScope(scopeStamp);
     if (!guarded.ok) return scopeChanged;
-    client = await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope });
-    await client.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: key,
-        Body: Buffer.alloc(0),
-      })
-    );
+    client = await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope, maxAttempts: 1 });
+    await putS3FolderMarker(client, bucket, key);
     return { ok: true, key };
   } catch (e) {
     if (e instanceof S3InventoryScopeError) return scopeChanged;
     if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
-    const detail = describeAwsError(e);
+    if (e instanceof S3FolderMarkerError && (e.problem === 'exists' || e.problem === 'conflict')) {
+      return { ok: false, needsAuth: false, error: e.message };
+    }
     logger.error('request-failed', {
       operation: 'create-folder',
-      ...(await s3FailureLogFields(e)),
+      ...(await s3FailureLogFields(e instanceof S3FolderMarkerError ? e.cause : e)),
     });
-    return { ok: false, needsAuth: false, error: detail };
+    return {
+      ok: false,
+      needsAuth: false,
+      error: e instanceof S3FolderMarkerError ? e.message : 'Could not connect to Object Storage to create the folder.',
+    };
   } finally {
     client?.destroy();
   }

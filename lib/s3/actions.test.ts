@@ -317,10 +317,21 @@ describe('S3 createFolder', () => {
   it('creates exactly the zero-byte folder marker in the validated scope and destroys the client', async () => {
     await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual({ ok: true, key });
     expect(mocks.getS3Client).toHaveBeenCalledExactlyOnceWith({
-      allowCredentialRefresh: true, expectedScope: scope,
+      allowCredentialRefresh: true, expectedScope: scope, maxAttempts: 1,
     });
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.any(PutObjectCommand));
-    expect(mocks.send.mock.calls[0][0].input).toEqual({ Bucket: bucket, Key: key, Body: Buffer.alloc(0) });
+    expect(mocks.send.mock.calls[0][0].input).toEqual({
+      Bucket: bucket, Key: key, Body: new Uint8Array(0), IfNoneMatch: '*',
+    });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('reports an existing folder path without retrying or overwriting', async () => {
+    mocks.send.mockRejectedValueOnce({ $metadata: { httpStatusCode: 412 } });
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual({
+      ok: false, needsAuth: false, error: 'A folder or object already exists at that path. Nothing was overwritten.',
+    });
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.any(PutObjectCommand));
     expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 

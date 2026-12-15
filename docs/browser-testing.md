@@ -115,6 +115,15 @@ For multipart completion recovery in direct mode, allow the request header
 `x-amz-meta-sunrise-upload-attempt` and expose the same response header on
 `HEAD` (alongside the existing `ETag` requirement for multipart parts).
 
+For S3 folder creation, both browser modes require the object gateway to
+enforce [conditional `PutObject` with `If-None-Match: *`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html#AmazonS3-PutObject-request-header-IfNoneMatch).
+Preserve the header through any ingress or proxy. Direct mode must also allow
+`If-None-Match` in the effective RGW CORS policy if it restricts request
+headers. Before relying on the protection, verify on a disposable bucket
+that a repeated create is rejected and leaves the existing bytes intact.
+Test versioned buckets too if used; [Ceph RGW 21.2 checks the current version](https://github.com/ceph/ceph/blob/v21.2.0/src/rgw/driver/rados/rgw_rados.cc#L3109-L3124).
+Sunrise does not retry the marker write or fall back to an unconditional PUT.
+
 Run mutation checks only with a disposable test identity and project. An
 interrupted process cannot guarantee cleanup, so confirm that no key pair whose
 name starts with `sunrise-e2e-` and no bucket whose name starts with

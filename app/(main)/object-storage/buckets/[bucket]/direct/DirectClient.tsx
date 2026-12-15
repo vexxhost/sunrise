@@ -32,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { makeBrowserS3Client } from "@/lib/s3/browser-client";
 import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
 import { verifyMultipartObject } from "@/lib/s3/multipart-completion-read";
+import { S3FolderMarkerError } from "@/lib/s3/folder-marker";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import { serverObjectBrowserPath } from "@/lib/s3/direct-route";
 import {
@@ -568,16 +569,16 @@ export function DirectClient({
   };
 
   const handleCreateFolder = async () => {
-    if (!s3 || !folderName.trim() || folderBusy) return;
+    if (!activeBrowserSession || !folderName.trim() || folderBusy) return;
     clearMessages();
     setFolderBusy(true);
     try {
-      const key = await createBrowserFolder(s3, bucket, prefix, folderName);
+      const key = await createBrowserFolder(activeBrowserSession.getWriteOnceClient(), bucket, prefix, folderName);
       setFolderName("");
       setFolderMessage(`Created ${key} directly in RGW.`);
       await refreshObjects();
     } catch (error) {
-      setFolderError(describeBrowserS3Error(error));
+      setFolderError(error instanceof S3FolderMarkerError ? error.message : describeBrowserS3Error(error));
     } finally {
       setFolderBusy(false);
     }

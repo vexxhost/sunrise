@@ -45,6 +45,7 @@ import {
 } from "@/lib/s3/auth-navigation";
 import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
 import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { S3_FOLDER_MARKER_UNCONFIRMED } from "@/lib/s3/folder-marker";
 import {
   discardProxyS3MultipartCheckpoint,
   findProxyUploadConflicts,
@@ -445,7 +446,7 @@ export function ObjectsClient({
         feedback("success", `Created ${result.key}. Refresh the list to see it.`);
       });
     } catch {
-      feedback("error", "Could not confirm folder creation. Refresh the object list before trying again.");
+      feedback("error", S3_FOLDER_MARKER_UNCONFIRMED);
     } finally {
       folderCreateInFlight.current = false;
       setFolderBusy(false);
