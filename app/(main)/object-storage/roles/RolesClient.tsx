@@ -1,8 +1,9 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
@@ -25,16 +26,17 @@ import {
   deleteIamRole,
   listRoles,
   type IamRoleSummary,
+  type ListRolesResult,
 } from "@/lib/s3/role-actions";
 
 type RoleRemoval = Extract<IamRoleRecovery, { action: "delete" }>;
 
-type RolesData = {
-  roles: IamRoleSummary[];
-  activeRoleArn: string;
-  accessDenied: boolean;
-  denialRequestId?: string;
-};
+type InitialRolesResult = Exclude<
+  ListRolesResult,
+  { ok: false; needsAuth: true }
+>;
+
+class RoleInventoryScopeError extends Error {}
 
 function formatSessionDuration(seconds: number | null) {
   if (seconds === null) return "-";
@@ -49,40 +51,69 @@ function formatSessionDuration(seconds: number | null) {
 export function RolesClient({
   activeProjectId,
   activeRegionId,
+  activeRoleArn,
   initiallyCreateOpen = false,
-  initialData,
+  initialResult,
+  restrictedReadId,
 }: {
   activeProjectId: string;
   activeRegionId: string;
+  activeRoleArn: string;
   initiallyCreateOpen?: boolean;
-  initialData: RolesData;
+  initialResult: InitialRolesResult;
+  restrictedReadId?: string;
 }) {
   const clearCreateActionIntent = useClearCreateActionIntent();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const inventoryKey = useMemo(
+    () => ["s3", activeProjectId, "roles", activeRegionId, activeRoleArn],
+    [activeProjectId, activeRegionId, activeRoleArn],
+  );
+  useEffect(() => {
+    // A server-side denial supersedes any inventory cached during prior access.
+    if (restrictedReadId) {
+      queryClient.removeQueries({ queryKey: inventoryKey, exact: true });
+    }
+  }, [inventoryKey, queryClient, restrictedReadId]);
   const {
-    data = initialData,
+    data: cachedInventory,
+    error: inventoryError,
+    isFetchedAfterMount,
+    isFetching,
     refetch,
     isRefetching,
   } = useQuery({
-    queryKey: ["s3", activeProjectId, "roles", activeRegionId],
+    queryKey: restrictedReadId
+      ? [...inventoryKey, restrictedReadId]
+      : inventoryKey,
     queryFn: async () => {
       const result = await listRoles();
       if (!result.ok) {
         if (result.needsAuth) {
           startObjectStorageCredentialRefresh();
-          throw new Error("S3 authentication required");
+          throw new RoleInventoryScopeError("Object Storage sign-in is required.");
         }
         throw new Error(result.error);
       }
-      return {
-        roles: result.roles,
-        activeRoleArn: result.activeRoleArn,
-        accessDenied: result.accessDenied,
-        denialRequestId: result.denialRequestId,
-      };
+      if (result.activeRoleArn !== activeRoleArn) {
+        router.refresh();
+        throw new RoleInventoryScopeError("The active Object Storage role changed.");
+      }
+      return result;
     },
-    initialData,
+    initialData: initialResult.ok ? initialResult : undefined,
+    refetchOnMount: initialResult.ok ? true : "always",
     retry: false,
   });
+  const scopeUnavailable =
+    !activeRoleArn || inventoryError instanceof RoleInventoryScopeError;
+  const inventory = scopeUnavailable ? undefined : cachedInventory;
+  const inventoryFailure =
+    inventoryError?.message ??
+    (!initialResult.ok && !isFetchedAfterMount ? initialResult.error : null);
+  const staleInventory = !!inventoryFailure && !!inventory && !inventory.accessDenied;
+  const canEditInventory = !!inventory && !inventory.accessDenied && !staleInventory;
   const [createOpen, setCreateOpen] = useState(initiallyCreateOpen);
   const [createIntent, setCreateIntent] = useState(initiallyCreateOpen);
   const [deleteTarget, setDeleteTarget] = useState<RoleRemoval | null>(null);
@@ -101,11 +132,13 @@ export function RolesClient({
     projectId: activeProjectId,
     regionId: activeRegionId,
   }), [activeProjectId, activeRegionId]);
-  const { entries, find, remember, forget } = useIamRoleRecovery(scope, data.activeRoleArn);
+  const { entries, find, remember, forget } = useIamRoleRecovery(scope, activeRoleArn);
   const recovery = deleteTarget ? find("delete", deleteTarget.name) : undefined;
-  const pendingRemovals = [...(entries?.values() ?? [])].filter(
-    (entry): entry is RoleRemoval => entry.action === "delete",
-  );
+  const pendingRemovals = scopeUnavailable
+    ? []
+    : [...(entries?.values() ?? [])].filter(
+        (entry): entry is RoleRemoval => entry.action === "delete",
+      );
   if (createIntent !== initiallyCreateOpen) {
     setCreateIntent(initiallyCreateOpen);
     setCreateOpen(initiallyCreateOpen);
@@ -138,8 +171,12 @@ export function RolesClient({
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget || deleteInFlight.current ||
-        (!recovery && deleteConfirmation !== deleteTarget.name)) {
+    if (
+      scopeUnavailable ||
+      !deleteTarget ||
+      deleteInFlight.current ||
+      (!recovery && (!canEditInventory || deleteConfirmation !== deleteTarget.name))
+    ) {
       return;
     }
     deleteInFlight.current = true;
@@ -199,11 +236,11 @@ export function RolesClient({
     <RoleDetailsDialog
       roleName={role.name}
       roleArn={role.arn}
-      scope={scope}
+      scope={canEditInventory ? scope : undefined}
       trigger={trigger}
       onChanged={() => handleChanged()}
     />
-  ), [handleChanged, scope]);
+  ), [canEditInventory, handleChanged, scope]);
 
   const columns = useMemo<ColumnDef<IamRoleSummary>[]>(() => [
     {
@@ -279,9 +316,10 @@ export function RolesClient({
             row.original.isActive
               ? "The current access role cannot be deleted"
               : !row.original.id ? "Role ID unavailable"
+              : !canEditInventory ? "Refresh the role list before deleting"
               : `Delete ${row.original.name}`
           }
-          disabled={row.original.isActive || !row.original.id}
+          disabled={!canEditInventory || row.original.isActive || !row.original.id}
           data-dialog-focus-key={`s3-iam-role-remove:${row.original.id}`}
           onClick={(event) => {
             if (row.original.id) openDelete({
@@ -297,7 +335,20 @@ export function RolesClient({
       ),
       meta: { fieldType: "string", visible: true },
     },
-  ], [roleDialog, openDelete]);
+  ], [canEditInventory, roleDialog, openDelete]);
+
+  const retryListing = (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      loading={isFetching}
+      onClick={() => void refetch()}
+    >
+      <RefreshCw />
+      Retry role listing
+    </Button>
+  );
 
   return (
     <div className="space-y-4">
@@ -311,6 +362,7 @@ export function RolesClient({
         <Button
           ref={createTriggerRef}
           type="button"
+          disabled={scopeUnavailable}
           onClick={() => {
             setError(null);
             setCreateOpen(true);
@@ -344,7 +396,25 @@ export function RolesClient({
         </MutationAlert>
       ))}
 
-      {data.accessDenied && (
+      {staleInventory ? (
+        <MutationAlert variant="warning" title="Role list could not be refreshed">
+          <p>
+            Showing the last complete role list. Refresh before editing or
+            deleting roles.
+          </p>
+        </MutationAlert>
+      ) : null}
+      {!inventory || (inventory.accessDenied && inventoryFailure) ? (
+        <MutationAlert
+          variant={inventoryFailure ? "error" : "info"}
+          title={inventoryFailure ? "Role list unavailable" : "Loading roles"}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {inventoryFailure ? <p>{inventoryFailure}</p> : null}
+            {retryListing}
+          </div>
+        </MutationAlert>
+      ) : inventory.accessDenied ? (
         <div className="flex gap-2 rounded-md border border-status-warning-border bg-status-warning-soft p-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
           <div>
@@ -352,32 +422,35 @@ export function RolesClient({
             <div className="text-muted-foreground">
               RGW denied <code>iam:ListRoles</code> for the active role.
             </div>
-            {data.denialRequestId && (
+            {inventory.denialRequestId && (
               <div className="mt-1 font-mono text-xs text-muted-foreground">
-                Request ID: {data.denialRequestId}
+                Request ID: {inventory.denialRequestId}
               </div>
             )}
+            <div className="mt-2">{retryListing}</div>
           </div>
         </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={inventory.roles}
+          refetch={refetch}
+          isRefetching={isRefetching}
+          resourceName="role"
+          emptyIcon={ShieldCheck}
+        />
       )}
 
-      <DataTable
-        columns={columns}
-        data={data.roles}
-        refetch={refetch}
-        isRefetching={isRefetching}
-        resourceName="role"
-        emptyIcon={ShieldCheck}
-      />
-
-      <IamRoleCreateSheet
-        activeRoleArn={data.activeRoleArn}
-        open={createOpen}
-        onOpenChange={handleCreateOpenChange}
-        scope={scope}
-        onChanged={handleChanged}
-        onCloseAutoFocus={onCreateCloseAutoFocus}
-      />
+      {!scopeUnavailable ? (
+        <IamRoleCreateSheet
+          activeRoleArn={activeRoleArn}
+          open={createOpen}
+          onOpenChange={handleCreateOpenChange}
+          scope={scope}
+          onChanged={handleChanged}
+          onCloseAutoFocus={onCreateCloseAutoFocus}
+        />
+      ) : null}
 
       <MutationConfirmationDialog
         open={deleteTarget !== null}
@@ -397,7 +470,10 @@ export function RolesClient({
           : "The role must have no inline or attached policies. Deletion cannot be undone."}
         confirmLabel={recovery ? "Check removal status" : "Delete role"}
         pendingLabel={recovery ? "Checking removal status" : "Deleting role"}
-        confirmDisabled={!recovery && deleteConfirmation !== deleteTarget?.name}
+        confirmDisabled={
+          scopeUnavailable ||
+          (!recovery && (!canEditInventory || deleteConfirmation !== deleteTarget?.name))
+        }
         error={deleteTarget ? error : null}
         variant={recovery ? "default" : "destructive"}
       >
