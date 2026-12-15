@@ -26,11 +26,21 @@ import { POST } from "./route";
 
 const bucket = "test-bucket";
 const url = `https://sunrise.example.test/object-storage/buckets/${bucket}/download-selected`;
+const receiptId = "febf127a-1300-4b6a-8739-824f939e43ea";
+const receiptName = `sunrise-zip-${receiptId}`;
 const context = { params: Promise.resolve({ bucket }) };
 
 function request(entries: unknown, signal?: AbortSignal) {
   const body = new URLSearchParams({ entries: JSON.stringify(entries) });
   return new Request(url, { method: "POST", body, signal });
+}
+
+function inlineRequest(entries: unknown, id = receiptId) {
+  const body = new URLSearchParams({ entries: JSON.stringify(entries) });
+  return new Request(`${url}?downloadId=${encodeURIComponent(id)}`, {
+    method: "POST",
+    body,
+  });
 }
 
 const object = (fullPath: string) => ({ kind: "object", fullPath });
@@ -176,7 +186,9 @@ describe("proxy ZIP downloads", () => {
     });
     const response = await POST(request([folder("reports")]), context);
     expect(response.status).toBe(413);
-    expect(await response.text()).toContain("64 MiB");
+    const message = await response.text();
+    expect(message).toContain("64 MiB total and 1,000 files");
+    expect(message).toContain("For a larger file, use Download on its row.");
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
       expect.any(ListObjectsV2Command),
       expect.any(Object),
@@ -303,5 +315,51 @@ describe("proxy ZIP downloads", () => {
       `/object-storage/buckets/${bucket}`,
     );
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("returns a native attachment and a scoped acknowledgement for inline requests", async () => {
+    mocks.send.mockResolvedValueOnce({
+      Body: Readable.from([Buffer.from("one")]),
+    });
+    const response = await POST(inlineRequest([object("one.txt")]), context);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toContain("attachment");
+    const receipt = response.headers.get("set-cookie");
+    expect(receipt).toContain(`${receiptName}=ready`);
+    expect(receipt).toContain("Path=/object-storage/buckets");
+    expect(receipt).toContain("Max-Age=180");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(3);
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it("returns a typed failure receipt without an attachment", async () => {
+    mocks.send.mockResolvedValueOnce({
+      IsTruncated: false,
+      Contents: [{ Key: "reports/large", Size: 64 * 1024 * 1024 }],
+    });
+    const response = await POST(inlineRequest([folder("reports/")]), context);
+    expect(response.status).toBe(413);
+    expect(response.headers.get("set-cookie")).toContain(
+      `${receiptName}=too-large`,
+    );
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it("keeps credential renewal out of the download frame", async () => {
+    mocks.getClient.mockRejectedValueOnce(new mocks.S3AuthRequiredError());
+    const response = await POST(inlineRequest([object("file.txt")]), context);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("set-cookie")).toContain(
+      `${receiptName}=needs-auth`,
+    );
+  });
+
+  it("does not put untrusted receipt IDs into cookie names", async () => {
+    const response = await POST(inlineRequest([], "arbitrary;name"), context);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("set-cookie")).toBeNull();
   });
 });

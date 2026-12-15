@@ -1,9 +1,20 @@
 import type { S3Client } from "@aws-sdk/client-s3";
+import { NextResponse } from "next/server";
 import { createLogger } from "@/lib/logging";
+import { getRequestRedirectOrigin } from "@/lib/request-origin";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
 import { objectStorageAuthRefreshHref } from "@/lib/s3/auth-navigation";
 import { s3FailureLogFields } from "@/lib/s3/logging";
 import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
+import {
+  ZIP_DOWNLOAD_COOKIE_PATH,
+  ZIP_DOWNLOAD_PROBLEMS,
+  ZIP_DOWNLOAD_RECEIPT_PARAM,
+  ZIP_PREPARATION_TIMEOUT_MS,
+  zipDownloadReceiptName,
+  type ZipDownloadProblem,
+  type ZipDownloadReceipt,
+} from "@/lib/s3/selection-zip-feedback";
 import {
   prepareSelectionZip,
   readZipSelection,
@@ -11,7 +22,6 @@ import {
 } from "@/lib/s3/selection-zip";
 
 const logger = createLogger("s3.download");
-const ARCHIVE_PREPARATION_TIMEOUT_MS = 120_000;
 
 interface RouteContext {
   params: Promise<{ bucket: string }>;
@@ -22,12 +32,41 @@ function zipFileName(bucket: string): string {
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
+  const url = new URL(request.url);
+  const receiptName = zipDownloadReceiptName(
+    url.searchParams.get(ZIP_DOWNLOAD_RECEIPT_PARAM),
+  );
+  const respond = (
+    body: BodyInit,
+    init: ResponseInit,
+    receipt: ZipDownloadReceipt,
+  ) => {
+    if (!receiptName) return new Response(body, init);
+    const response = new NextResponse(body, init);
+    const origin = getRequestRedirectOrigin(
+      request,
+      process.env.SUNRISE_DASHBOARD_URL,
+      process.env.SUNRISE_ALLOWED_DASHBOARD_ORIGINS,
+    );
+    response.headers.set("Cache-Control", "private, no-store");
+    response.cookies.set(receiptName, receipt, {
+      maxAge: 180,
+      path: ZIP_DOWNLOAD_COOKIE_PATH,
+      sameSite: "strict",
+      secure: origin.startsWith("https:"),
+    });
+    return response;
+  };
+  const fail = (receipt: ZipDownloadProblem) => {
+    const { message, status } = ZIP_DOWNLOAD_PROBLEMS[receipt];
+    return respond(message, { status }, receipt);
+  };
   const unavailable = await unavailableS3RouteResponse(request);
-  if (unavailable) return unavailable;
+  if (unavailable) return receiptName ? fail("unavailable") : unavailable;
 
   const { bucket: rawBucket } = await params;
   const bucket = decodeURIComponent(rawBucket);
-  const timeout = AbortSignal.timeout(ARCHIVE_PREPARATION_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(ZIP_PREPARATION_TIMEOUT_MS);
   const signal = AbortSignal.any([request.signal, timeout]);
   let client: S3Client | undefined;
   try {
@@ -41,30 +80,25 @@ export async function POST(request: Request, { params }: RouteContext) {
       signal,
     );
     const fileName = zipFileName(bucket);
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-        "Content-Length": String(byteLength),
+    return respond(
+      stream,
+      {
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          "Content-Length": String(byteLength),
+        },
       },
-    });
+      "ready",
+    );
   } catch (e) {
     if (request.signal.aborted) {
       return new Response("ZIP download canceled.", { status: 499 });
     }
-    if (timeout.aborted) {
-      return new Response(
-        "ZIP preparation timed out. Select fewer objects and try again.",
-        {
-          status: 504,
-        },
-      );
-    }
-    if (e instanceof SelectionZipError) {
-      return new Response(e.message, { status: e.status });
-    }
+    if (timeout.aborted) return fail("timeout");
+    if (e instanceof SelectionZipError) return fail(e.problem);
     if (e instanceof S3AuthRequiredError) {
-      const url = new URL(request.url);
+      if (receiptName) return fail("needs-auth");
       const bucketPath = `/object-storage/buckets/${encodeURIComponent(bucket)}`;
       return new Response(null, {
         status: 303,
@@ -80,10 +114,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       operation: "download-selection",
       ...(await s3FailureLogFields(e)),
     });
-    return new Response(
-      "Unable to download selected objects. Please try again.",
-      { status: 502 },
-    );
+    return fail("failed");
   } finally {
     client?.destroy();
   }

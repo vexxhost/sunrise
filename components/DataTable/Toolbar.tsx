@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { RefreshCw, Filter as FilterIcon, ChevronDown } from "lucide-react";
 import { FilterBuilder } from "./FilterBuilder";
 import { ActiveTableFilters } from "./ActiveFilters";
@@ -56,6 +56,7 @@ export function DataTableToolbar<TData>({
   const showRefetching = isHydrated && isRefetching;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const rowActionsTrigger = useRef<HTMLButtonElement>(null);
+  const actionId = useId();
   const filterControls =
     hasTable &&
     (serverPageNavigation === undefined || filterLabel !== undefined) &&
@@ -112,6 +113,9 @@ export function DataTableToolbar<TData>({
               <DropdownMenuContent align="end">
                 {rowActions.map((action, index) => {
                   const Icon = action.icon;
+                  const descriptionId = action.description
+                    ? `${actionId}-action-${index}`
+                    : undefined;
                   const selectedRows = hasTable
                     ? table
                         .getFilteredSelectedRowModel()
@@ -120,6 +124,9 @@ export function DataTableToolbar<TData>({
                   return (
                     <DropdownMenuItem
                       key={index}
+                      aria-label={action.description ? action.label : undefined}
+                      aria-describedby={descriptionId}
+                      textValue={action.description ? action.label : undefined}
                       variant={
                         action.variant === "destructive"
                           ? "destructive"
@@ -134,10 +141,26 @@ export function DataTableToolbar<TData>({
                           );
                         }
                       }}
-                      className="gap-2 cursor-pointer"
+                      className={
+                        action.description
+                          ? "cursor-pointer items-start [&_svg]:mt-0.5"
+                          : "gap-2 cursor-pointer"
+                      }
                     >
-                      {Icon && <Icon className="h-4 w-4" />}
-                      {action.label}
+                      {Icon && <Icon aria-hidden className="h-4 w-4" />}
+                      {action.description ? (
+                        <span className="block min-w-0">
+                          <span className="block">{action.label}</span>
+                          <span
+                            id={descriptionId}
+                            className="mt-0.5 block max-w-56 wrap-anywhere text-xs leading-snug text-muted-foreground"
+                          >
+                            {action.description}
+                          </span>
+                        </span>
+                      ) : (
+                        action.label
+                      )}
                     </DropdownMenuItem>
                   );
                 })}

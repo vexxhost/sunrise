@@ -161,9 +161,45 @@ test("compact Objects keeps navigation, details, selection and upload queue in r
   await expect(actions).toBeFocused();
   await expect(selection).toBeChecked();
   await actions.click();
-  await expect(
-    page.getByRole("menuitem", { name: "Download selected", exact: true }),
-  ).toBeEnabled();
+  const downloadSelected = page.getByRole("menuitem", {
+    name: "Download selected",
+    exact: true,
+  });
+  await expect(downloadSelected).toBeEnabled();
+  if (!new URL(page.url()).pathname.endsWith("/direct")) {
+    await expect(downloadSelected).toHaveAccessibleDescription(
+      /64 MiB total and 1,000 files\. For a larger file, use Download on its row\./,
+    );
+    const bucketUrl = page.url();
+    const zipPath = new URL(bucketUrl).pathname + "/download-selected";
+    let submissions = 0;
+    await page.route(
+      (url) => url.pathname === zipPath,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        submissions++;
+        const id = new URL(route.request().url()).searchParams.get("downloadId");
+        expect(id).toMatch(/^[a-f0-9-]{36}$/);
+        await route.fulfill({
+          status: 413,
+          body: "Synthetic rejected archive",
+          headers: {
+            "content-type": "text/plain",
+            "set-cookie": `sunrise-zip-${id}=too-large; Path=/object-storage/buckets; SameSite=Strict; Max-Age=180`,
+          },
+        });
+      },
+    );
+    await downloadSelected.press("Enter");
+    const rejection = page.getByRole("alert").filter({ hasText: "ZIP download unavailable" });
+    await expect(rejection).toContainText("For a larger file, use Download on its row.");
+    await expect(page).toHaveURL(bucketUrl);
+    await expect(selection).toBeChecked();
+    expect(submissions).toBe(1);
+    await page.getByRole("button", { name: "Dismiss ZIP message" }).click();
+    await expect(rejection).toHaveCount(0);
+    await actions.press("Enter");
+  }
   await page
     .getByRole("menuitem", { name: "Calculate size", exact: true })
     .click();
