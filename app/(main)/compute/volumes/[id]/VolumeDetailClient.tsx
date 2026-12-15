@@ -20,6 +20,7 @@ import {
   VolumeMutationDialog,
   type VolumeMutationKind,
 } from "@/components/Volume/VolumeMutationDialog";
+import { VolumeSnapshots } from "@/components/Volume/VolumeSnapshots";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -82,13 +83,18 @@ export function VolumeDetailClient({
       normalizeMutationProjectId(volume["os-vol-tenant-attr:tenant_id"]),
   );
   const refreshAfterAction = useCallback(async () => {
+    if (action === "snapshot") {
+      await queryClient.invalidateQueries({
+        queryKey: [regionId, projectId, "volume-snapshots", volume.id],
+      });
+    }
     if (action !== "delete") {
       await queryClient.invalidateQueries({ queryKey: query.queryKey });
     }
     await queryClient.invalidateQueries({
       queryKey: [regionId, projectId, "volumes"],
     });
-  }, [action, projectId, query.queryKey, queryClient, regionId]);
+  }, [action, projectId, query.queryKey, queryClient, regionId, volume.id]);
   function navigateAfterDelete() {
     skipFocusReturn();
     router.replace(volumeListHref());
@@ -194,6 +200,14 @@ export function VolumeDetailClient({
 
       <VolumeSummary volume={volume} />
       <VolumeRelatedResources volume={volume} />
+      {regionId && projectId ? (
+        <VolumeSnapshots
+          key={JSON.stringify([regionId, projectId, volume.id])}
+          regionId={regionId}
+          projectId={projectId}
+          volumeId={volume.id}
+        />
+      ) : null}
       <VolumeDiagnostics volume={volume} />
 
       {action ? (
