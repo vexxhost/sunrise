@@ -15,6 +15,7 @@ import type {
   S3MultipartCheckpoint,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { S3_UPLOAD_COMPLETION_METADATA, S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 import {
   IncompleteMultipartPartListingError,
   readMultipartPartInventory,
@@ -408,14 +409,16 @@ async function uploadBrowserPartWithRetry(
 function browserMultipartTransport(
   client: S3Client,
   bucket: string,
+  getWriteOnceClient?: () => S3Client,
 ): S3MultipartTransport {
   return {
-    initiate: async (item) => {
+    initiate: async (item, completionToken) => {
       const response = await client.send(
         new CreateMultipartUploadCommand({
           Bucket: bucket,
           Key: item.key,
           ContentType: item.file.type || undefined,
+          Metadata: { [S3_UPLOAD_COMPLETION_METADATA]: completionToken },
         }),
       );
       if (!response.UploadId) {
@@ -438,7 +441,8 @@ function browserMultipartTransport(
         signal,
       ),
     complete: async (key, uploadId, parts) => {
-      await client.send(
+      if (!getWriteOnceClient) throw new S3MultipartCompletionUnconfirmedError();
+      const { ETag } = await getWriteOnceClient().send(
         new CompleteMultipartUploadCommand({
           Bucket: bucket,
           Key: key,
@@ -451,6 +455,7 @@ function browserMultipartTransport(
           },
         }),
       );
+      if (!ETag?.trim()) throw new S3MultipartCompletionUnconfirmedError();
     },
     abort: async (key, uploadId) => {
       await client.send(
@@ -482,6 +487,7 @@ export function discardBrowserS3MultipartCheckpoint(
 async function uploadBrowserMultipartFile(
   client: S3Client,
   bucket: string,
+  getWriteOnceClient: () => S3Client,
   checkpointScope: S3MultipartCheckpointScope,
   item: S3UploadFile,
   onProgress: (uploadedBytes: number) => void,
@@ -492,7 +498,7 @@ async function uploadBrowserMultipartFile(
     item,
     partSize: s3MultipartPartSize(item.file.size),
     concurrency: S3_MULTIPART_CONCURRENCY,
-    transport: browserMultipartTransport(client, bucket),
+    transport: browserMultipartTransport(client, bucket, getWriteOnceClient),
     onProgress,
     signal,
   });
@@ -502,6 +508,7 @@ function describeBrowserUploadError(error: unknown) {
   if (
     error instanceof S3MultipartFileMismatchError ||
     error instanceof IncompleteMultipartPartListingError ||
+    error instanceof S3MultipartCompletionUnconfirmedError ||
     error instanceof DirectMultipartRequestError
   ) {
     return error.message;
@@ -516,6 +523,7 @@ function describeBrowserUploadError(error: unknown) {
 export async function uploadBrowserFiles(
   client: S3Client,
   bucket: string,
+  getWriteOnceClient: () => S3Client,
   checkpointScope: S3MultipartCheckpointScope,
   files: S3UploadFile[],
   onProgress: (progress: S3UploadProgress) => void,
@@ -531,6 +539,7 @@ export async function uploadBrowserFiles(
         ? uploadBrowserMultipartFile(
             client,
             bucket,
+            getWriteOnceClient,
             checkpointScope,
             item,
             report,

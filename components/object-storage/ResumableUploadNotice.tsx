@@ -1,16 +1,20 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import bytes from "bytes";
-import { RotateCcw, Trash2 } from "lucide-react";
+import { RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Button } from "@/components/ui/button";
 import type { S3MultipartCheckpoint } from "@/lib/s3/multipart-checkpoints";
+import { forgetMultipartCompletion } from "@/lib/s3/resumable-multipart";
 
 interface ResumableUploadNoticeProps {
   checkpoints: S3MultipartCheckpoint[];
   busy?: boolean;
   onResume: (checkpoint: S3MultipartCheckpoint, file: File) => void;
   onDiscard: (checkpoint: S3MultipartCheckpoint) => void;
+  onCheck: (checkpoint: S3MultipartCheckpoint) => Promise<boolean>;
+  onRecovery: (confirmed: boolean) => Promise<void>;
 }
 
 function uploadedBytes(checkpoint: S3MultipartCheckpoint) {
@@ -25,11 +29,42 @@ export function ResumableUploadNotice({
   busy = false,
   onResume,
   onDiscard,
+  onCheck,
+  onRecovery,
 }: ResumableUploadNoticeProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const selectedCheckpointRef = useRef<S3MultipartCheckpoint | null>(null);
+  const [forget, setForget] = useState<S3MultipartCheckpoint | null>(null);
+  const [checking, setChecking] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const pending = useRef(false);
 
-  if (checkpoints.length === 0) return null;
+  async function recover(checkpoint: S3MultipartCheckpoint, verify: boolean) {
+    if (busy || pending.current) return;
+    pending.current = true;
+    setChecking(checkpoint.id);
+    setMessage(null);
+    try {
+      if (verify && !await onCheck(checkpoint)) {
+        setMessage("Completion is still unconfirmed. No upload was restarted.");
+        return;
+      }
+      await forgetMultipartCompletion(checkpoint);
+      setForget(null);
+      const result = verify ? "Upload completion confirmed." : "Local checkpoint forgotten. No remote data was changed.";
+      setMessage(result);
+      await onRecovery(verify).catch(() => setMessage(`${result} The object list could not be refreshed.`));
+    } catch (error) {
+      setMessage(verify ? "Could not confirm upload completion. The checkpoint was kept."
+        : error instanceof Error ? error.message : "Could not forget the upload checkpoint.");
+    } finally {
+      pending.current = false;
+      setChecking(null);
+    }
+  }
+
+  if (checkpoints.length === 0)
+    return message ? <p role="status" className="text-sm text-muted-foreground">{message}</p> : null;
 
   return (
     <div className="border-y border-status-warning-border bg-status-warning-soft px-3 py-2 text-sm">
@@ -46,10 +81,7 @@ export function ResumableUploadNotice({
         }}
       />
       <div className="font-medium">Interrupted uploads</div>
-      <div className="mt-0.5 text-muted-foreground">
-        Reselect the original file to continue its missing parts. Sunrise does
-        not retain local file contents.
-      </div>
+      {message && <p role="status" className="mt-1 text-muted-foreground">{message}</p>}
       <div className="mt-2 divide-y divide-status-warning-border">
         {checkpoints.map((checkpoint) => {
           const uploaded = uploadedBytes(checkpoint);
@@ -66,15 +98,33 @@ export function ResumableUploadNotice({
                   {checkpoint.key}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {bytes(uploaded, { unitSeparator: " " })} of{" "}
-                  {bytes(checkpoint.fileSize, { unitSeparator: " " })} uploaded
+                  {checkpoint.completionAttempted ? "Completion unconfirmed" : (
+                    <>{bytes(uploaded, { unitSeparator: " " })} of{" "}
+                      {bytes(checkpoint.fileSize, { unitSeparator: " " })} uploaded</>
+                  )}
                 </div>
               </div>
-              <Button
+              {checkpoint.completionAttempted ? <>
+                <Button type="button" variant="outline" size="sm"
+                  disabled={busy || checking !== null}
+                  loading={checking === checkpoint.id && !forget}
+                  onClick={() => void recover(checkpoint, true)}
+                >
+                  <RefreshCw aria-hidden />
+                  Check status
+                </Button>
+                <Button type="button" variant="ghost" size="sm"
+                  disabled={busy || checking !== null}
+                  onClick={() => { setMessage(null); setForget(checkpoint); }}
+                >
+                  <X aria-hidden />
+                  Forget
+                </Button>
+              </> : <><Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={busy}
+                disabled={busy || checking !== null}
                 onClick={() => {
                   selectedCheckpointRef.current = checkpoint;
                   inputRef.current?.click();
@@ -88,16 +138,26 @@ export function ResumableUploadNotice({
                 variant="ghost"
                 tone="danger"
                 size="sm"
-                disabled={busy}
+                disabled={busy || checking !== null}
                 onClick={() => onDiscard(checkpoint)}
               >
                 <Trash2 className="h-4 w-4" />
                 Discard
-              </Button>
+              </Button></>}
             </div>
           );
         })}
       </div>
+      <MutationConfirmationDialog
+        open={forget !== null}
+        onOpenChange={(open) => { if (!open) setForget(null); }}
+        onConfirm={() => { if (forget) void recover(forget, false); }}
+        pending={checking !== null}
+        title="Forget this upload checkpoint?"
+        description="This removes the local record without changing the remote upload. Its completion is still unconfirmed."
+        confirmLabel="Forget checkpoint"
+        error={forget ? message : null}
+      />
     </div>
   );
 }

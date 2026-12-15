@@ -1,5 +1,7 @@
 "use client";
 
+import { isMultipartCompletionToken } from "./multipart-completion";
+
 export type S3MultipartMode = "direct" | "proxy";
 
 export interface S3MultipartCheckpointScope {
@@ -34,6 +36,8 @@ export interface S3MultipartCheckpoint {
   fileLastModified: number;
   fileFingerprint: string;
   completedParts: S3MultipartCheckpointPart[];
+  completionToken?: string;
+  completionAttempted?: true;
   createdAt: number;
   updatedAt: number;
   expiresAt: number;
@@ -47,6 +51,7 @@ export interface CreateS3MultipartCheckpoint {
   file: File;
   fileFingerprint: string;
   completedParts?: S3MultipartCheckpointPart[];
+  completionToken?: string;
   createdAt?: number;
 }
 
@@ -96,6 +101,8 @@ function isCheckpoint(value: unknown): value is S3MultipartCheckpoint {
     typeof checkpoint.fileType === "string" &&
     typeof checkpoint.fileLastModified === "number" &&
     typeof checkpoint.fileFingerprint === "string" &&
+    (checkpoint.completionToken === undefined || isMultipartCompletionToken(checkpoint.completionToken)) &&
+    (checkpoint.completionAttempted === undefined || checkpoint.completionAttempted === true) &&
     Array.isArray(checkpoint.completedParts) &&
     checkpoint.completedParts.every(isCheckpointPart) &&
     typeof checkpoint.createdAt === "number" &&
@@ -221,6 +228,7 @@ export function createS3MultipartCheckpoint(
     fileType: input.file.type,
     fileLastModified: input.file.lastModified,
     fileFingerprint: input.fileFingerprint,
+    ...(input.completionToken ? { completionToken: input.completionToken } : {}),
     completedParts: [...(input.completedParts ?? [])].sort(
       (left, right) => left.partNumber - right.partNumber,
     ),
@@ -248,7 +256,7 @@ export function isS3MultipartCheckpointExpired(
   checkpoint: S3MultipartCheckpoint,
   now = Date.now(),
 ) {
-  return checkpoint.expiresAt <= now;
+  return !checkpoint.completionAttempted && checkpoint.expiresAt <= now;
 }
 
 export async function getS3MultipartCheckpoint(
@@ -301,27 +309,45 @@ export async function saveS3MultipartCheckpoint(
     checkpoint.updatedAt = now;
     checkpoint.expiresAt = now + CHECKPOINT_LIFETIME_MS;
     const transaction = database.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).put({
-      ...checkpoint,
-      completedParts: [...checkpoint.completedParts].sort(
-        (left, right) => left.partNumber - right.partNumber,
-      ),
-    });
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get(checkpoint.id);
+    let saved = false;
+    request.onsuccess = () => {
+      const current: unknown = request.result;
+      // Another tab must not overwrite an in-flight completion or claim it again.
+      const existing = isCheckpoint(current) ? current : null;
+      if (existing?.completionAttempted || (existing && existing.uploadId !== checkpoint.uploadId) ||
+          (checkpoint.completionAttempted && existing?.uploadId !== checkpoint.uploadId)) return;
+      store.put({
+        ...checkpoint,
+        completedParts: [...checkpoint.completedParts].sort(
+          (left, right) => left.partNumber - right.partNumber,
+        ),
+      });
+      saved = true;
+    };
     await transactionDone(transaction);
-    return true;
+    return saved;
   } catch {
     return false;
   }
 }
 
-export async function deleteS3MultipartCheckpoint(id: string) {
+export async function deleteS3MultipartCheckpoint(id: string, uploadId: string) {
   try {
     const database = await openDatabase();
     if (!database) return false;
     const transaction = database.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).delete(id);
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get(id);
+    let removed = false;
+    request.onsuccess = () => {
+      const current: unknown = request.result;
+      removed = current === undefined || (isCheckpoint(current) && current.uploadId === uploadId);
+      if (removed && current !== undefined) store.delete(id);
+    };
     await transactionDone(transaction);
-    return true;
+    return removed;
   } catch {
     return false;
   }

@@ -55,7 +55,7 @@ export function s3MultipartUploadError(error: unknown) {
   );
 }
 
-export async function prepareS3MultipartMutation(request: Request) {
+export async function guardS3MultipartRequest(request: Request) {
   const expectedProjectId = request.headers.get("x-sunrise-project-id") ?? "";
   const guarded = await guardMutationContext(
     { projectId: expectedProjectId },
@@ -85,7 +85,12 @@ export async function prepareS3MultipartMutation(request: Request) {
 
   const unavailable = await unavailableS3RouteResponse(request);
   if (unavailable) return { ok: false as const, response: unavailable };
+  return { ok: true as const };
+}
 
+export async function prepareS3MultipartMutation(request: Request) {
+  const guarded = await guardS3MultipartRequest(request);
+  if (!guarded.ok) return guarded;
   try {
     return {
       ok: true as const,

@@ -111,6 +111,9 @@ pnpm test:e2e:cloud e2e/cloud/s3-object-transfers.spec.ts
 
 Without the proxy origin, only the direct case runs. The direct case uses
 the base URL and requires the RGW CORS policy to allow that origin.
+For multipart completion recovery in direct mode, allow the request header
+`x-amz-meta-sunrise-upload-attempt` and expose the same response header on
+`HEAD` (alongside the existing `ETag` requirement for multipart parts).
 
 Run mutation checks only with a disposable test identity and project. An
 interrupted process cannot guarantee cleanup, so confirm that no key pair whose

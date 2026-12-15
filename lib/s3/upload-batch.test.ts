@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { runS3UploadBatch, uploadAbortError } from "@/lib/s3/upload-batch";
+import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 
 function file(name: string, size: number) {
   return new File([new Uint8Array(size)], name);
@@ -63,6 +64,21 @@ describe("runS3UploadBatch", () => {
 
     expect(result.cancelled).toBe(true);
     expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves an unconfirmed completion even if cancellation stopped the batch", async () => {
+    const controller = new AbortController();
+    const upload = vi.fn(async () => {
+      controller.abort();
+      throw new S3MultipartCompletionUnconfirmedError();
+    });
+    const result = await runS3UploadBatch(
+      [{ file: file("first", 1), key: "first" }, { file: file("second", 1), key: "second" }],
+      upload, (error) => (error as Error).message, () => undefined, controller.signal,
+    );
+    expect(result.cancelled).toBe(true);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([{ key: "first", error: expect.stringContaining("unconfirmed") }]);
   });
 
   it("reports rolling upload throughput", async () => {

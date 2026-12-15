@@ -12,6 +12,7 @@ import {
   type S3MultipartCheckpointPart,
   type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 import {
   throwIfUploadAborted,
   uploadAbortError,
@@ -21,7 +22,7 @@ import {
 const PAUSE_REASON = "sunrise:s3-upload-paused";
 
 export interface S3MultipartTransport {
-  initiate: (item: S3UploadFile) => Promise<string>;
+  initiate: (item: S3UploadFile, completionToken: string) => Promise<string>;
   listParts: (
     key: string,
     uploadId: string,
@@ -76,6 +77,7 @@ export async function assertNoPendingS3MultipartUpload(
   item: S3UploadFile,
 ) {
   const checkpoint = await getS3MultipartCheckpoint(scope, item.key);
+  if (checkpoint?.completionAttempted) throw new S3MultipartCompletionUnconfirmedError();
   if (checkpoint) throw new S3MultipartFileMismatchError(checkpoint);
 }
 
@@ -106,12 +108,16 @@ async function discardRemoteCheckpoint(
   transport: S3MultipartTransport,
   checkpoint: S3MultipartCheckpoint,
 ) {
+  if (checkpoint.completionAttempted) throw new S3MultipartCompletionUnconfirmedError();
+  const stored = await getS3MultipartCheckpoint(checkpoint, checkpoint.key);
+  if (stored?.uploadId === checkpoint.uploadId && stored.completionAttempted)
+    throw new S3MultipartCompletionUnconfirmedError();
   try {
     await transport.abort(checkpoint.key, checkpoint.uploadId);
   } catch (error) {
     if (!transport.isMissingUpload(error)) throw error;
   }
-  await deleteS3MultipartCheckpoint(checkpoint.id);
+  await deleteS3MultipartCheckpoint(checkpoint.id, checkpoint.uploadId);
 }
 
 async function cleanupExplicitCancellation(
@@ -123,9 +129,11 @@ async function cleanupExplicitCancellation(
     knownCheckpoint ??
     (await getS3MultipartCheckpoint(input.scope, input.item.key));
   if (!checkpoint) return true;
+  if (checkpoint.completionAttempted) return false;
   try {
     await discardRemoteCheckpoint(input.transport, checkpoint);
-  } catch {
+  } catch (error) {
+    if (error instanceof S3MultipartCompletionUnconfirmedError) return false;
     // Keep the checkpoint so the user can retry cleanup explicitly.
   }
   return true;
@@ -138,13 +146,20 @@ export async function discardS3MultipartCheckpoint(
   await discardRemoteCheckpoint(transport, checkpoint);
 }
 
+export async function forgetMultipartCompletion(checkpoint: S3MultipartCheckpoint) {
+  if (!checkpoint.completionAttempted) return;
+  if (!await deleteS3MultipartCheckpoint(checkpoint.id, checkpoint.uploadId))
+    throw new Error("Could not remove the local upload checkpoint.");
+}
+
 async function initiateCheckpoint(
   input: ResumableMultipartInput,
   fingerprint: string,
 ) {
   throwIfUploadAborted(input.signal);
+  const completionToken = crypto.randomUUID();
   // Wait for the upload ID so cancellation can address the remote upload.
-  const uploadId = await input.transport.initiate(input.item);
+  const uploadId = await input.transport.initiate(input.item, completionToken);
   const checkpoint = createS3MultipartCheckpoint({
     scope: input.scope,
     key: input.item.key,
@@ -152,9 +167,14 @@ async function initiateCheckpoint(
     partSize: input.partSize,
     file: input.item.file,
     fileFingerprint: fingerprint,
+    completionToken,
   });
-  const persisted = await saveS3MultipartCheckpoint(checkpoint);
-  return { checkpoint, persisted };
+  if (!await saveS3MultipartCheckpoint(checkpoint)) {
+    await input.transport.abort(checkpoint.key, checkpoint.uploadId).catch(() => undefined);
+    throwIfUploadAborted(input.signal);
+    throw new Error("Could not save an upload checkpoint. Allow browser storage and try again.");
+  }
+  return checkpoint;
 }
 
 async function loadCheckpoint(
@@ -163,6 +183,7 @@ async function loadCheckpoint(
 ) {
   let checkpoint = await getS3MultipartCheckpoint(input.scope, input.item.key);
   throwIfUploadAborted(input.signal);
+  if (checkpoint?.completionAttempted) throw new S3MultipartCompletionUnconfirmedError();
   if (checkpoint && isS3MultipartCheckpointExpired(checkpoint)) {
     await discardRemoteCheckpoint(input.transport, checkpoint);
     checkpoint = null;
@@ -188,33 +209,29 @@ async function loadCheckpoint(
       checkpoint.partSize,
     );
     await saveS3MultipartCheckpoint(checkpoint);
-    return { checkpoint, persisted: true };
+    return checkpoint;
   } catch (error) {
     if (input.signal.aborted) throw error;
     if (!input.transport.isMissingUpload(error)) throw error;
-    await deleteS3MultipartCheckpoint(checkpoint.id);
-    throwIfUploadAborted(input.signal);
-    return initiateCheckpoint(input, fingerprint);
+    throw new Error("Object Storage no longer has this multipart upload. Discard its checkpoint before starting a new upload.");
   }
 }
 
 export async function uploadResumableS3Multipart(
   input: ResumableMultipartInput,
 ) {
-  let loaded: Awaited<ReturnType<typeof loadCheckpoint>> | undefined;
+  let checkpoint: S3MultipartCheckpoint;
   try {
     throwIfUploadAborted(input.signal);
     const fingerprint = await fingerprintS3UploadFile(input.item.file);
     throwIfUploadAborted(input.signal);
-    loaded = await loadCheckpoint(input, fingerprint);
+    checkpoint = await loadCheckpoint(input, fingerprint);
   } catch (error) {
-    if (await cleanupExplicitCancellation(input, loaded?.checkpoint)) {
+    if (await cleanupExplicitCancellation(input)) {
       throw uploadAbortError();
     }
     throw error;
   }
-  const checkpoint = loaded.checkpoint;
-  let persisted = loaded.persisted;
   const partCount = Math.ceil(input.item.file.size / checkpoint.partSize);
   const completed = new Map(
     checkpoint.completedParts.map((part) => [part.partNumber, part]),
@@ -245,7 +262,7 @@ export async function uploadResumableS3Multipart(
       (left, right) => left.partNumber - right.partNumber,
     );
     checkpointWrite = checkpointWrite.then(async () => {
-      persisted = (await saveS3MultipartCheckpoint(checkpoint)) || persisted;
+      await saveS3MultipartCheckpoint(checkpoint);
     });
     return checkpointWrite;
   };
@@ -292,9 +309,18 @@ export async function uploadResumableS3Multipart(
     const parts = Array.from(completed.values()).sort(
       (left, right) => left.partNumber - right.partNumber,
     );
-    // Completion is a commit boundary; aborting its response leaves the result unknown.
-    await input.transport.complete(input.item.key, checkpoint.uploadId, parts);
-    await deleteS3MultipartCheckpoint(checkpoint.id);
+    checkpoint.completionAttempted = true;
+    if (!await saveS3MultipartCheckpoint(checkpoint)) {
+      delete checkpoint.completionAttempted;
+      throw new Error("Could not save the upload checkpoint. Completion was not sent.");
+    }
+    if (input.signal.aborted) throw new S3MultipartCompletionUnconfirmedError();
+    try {
+      await input.transport.complete(input.item.key, checkpoint.uploadId, parts);
+    } catch (error) {
+      throw new S3MultipartCompletionUnconfirmedError({ cause: error });
+    }
+    await deleteS3MultipartCheckpoint(checkpoint.id, checkpoint.uploadId);
     input.onProgress(input.item.file.size);
   } catch (error) {
     partsController.abort(input.signal.reason);
@@ -302,11 +328,6 @@ export async function uploadResumableS3Multipart(
     await checkpointWrite.catch(() => undefined);
     if (await cleanupExplicitCancellation(input, checkpoint)) {
       throw uploadAbortError();
-    }
-    if (!persisted) {
-      await input.transport
-        .abort(checkpoint.key, checkpoint.uploadId)
-        .catch(() => undefined);
     }
     throw error;
   } finally {
