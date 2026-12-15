@@ -44,18 +44,22 @@ import {
   startObjectStorageCredentialRefresh,
 } from "@/lib/s3/auth-navigation";
 import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 import {
   discardProxyS3MultipartCheckpoint,
   findProxyUploadConflicts,
   ProxyS3AuthRequiredError,
   uploadProxyFiles,
   verifyProxyMultipartCompletion,
+  type S3ProxyCheckpointScope,
 } from "@/lib/s3/proxy-upload";
 import {
   isS3MultipartCheckpointExpired,
+  isS3MultipartCheckpointVisibleInScope,
+  isUnboundProxyCheckpoint,
   listS3MultipartCheckpoints,
+  s3MultipartCheckpointScopeKey,
   type S3MultipartCheckpoint,
-  type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
 import { pauseS3Upload } from "@/lib/s3/resumable-multipart";
 import { ZIP_DOWNLOAD_PROBLEMS } from "@/lib/s3/selection-zip-feedback";
@@ -123,15 +127,16 @@ export function ObjectsClient({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
-  const checkpointScope = useMemo<S3MultipartCheckpointScope>(
+  const checkpointScope = useMemo<S3ProxyCheckpointScope>(
     () => ({
       identityScope: browserStorageIdentityScope,
       projectId: activeProjectId,
       regionId: activeRegionId,
+      roleArn: activeRoleArn,
       mode: "proxy",
       bucket,
     }),
-    [activeProjectId, activeRegionId, browserStorageIdentityScope, bucket],
+    [activeProjectId, activeRegionId, activeRoleArn, browserStorageIdentityScope, bucket],
   );
   const objectListKey = useMemo(
     () => objectsQueryKey(activeProjectId, activeRegionId, bucket, prefix),
@@ -220,18 +225,14 @@ export function ObjectsClient({
   const [folderError, setFolderError] = useState<string | null>(null);
 
   const loadUploadCheckpoints = useCallback(async () => {
-    let checkpoints = await listS3MultipartCheckpoints(checkpointScope);
+    const checkpoints = await listS3MultipartCheckpoints(checkpointScope);
     for (const checkpoint of checkpoints.filter((item) =>
-      isS3MultipartCheckpointExpired(item),
+      !isUnboundProxyCheckpoint(item) && isS3MultipartCheckpointExpired(item),
     )) {
-      await discardProxyS3MultipartCheckpoint(
-        activeProjectId,
-        bucket,
-        checkpoint,
-      ).catch(() => undefined);
+      await discardProxyS3MultipartCheckpoint(checkpoint).catch(() => undefined);
     }
     return listS3MultipartCheckpoints(checkpointScope);
-  }, [activeProjectId, bucket, checkpointScope]);
+  }, [checkpointScope]);
 
   useEffect(() => {
     let cancelled = false;
@@ -317,8 +318,7 @@ export function ObjectsClient({
       const files = selectedItems ?? s3UploadFilesFor(prefix, sourceFiles);
       if (!confirmOverwrite) {
         const conflicts = await findProxyUploadConflicts(
-          activeProjectId,
-          bucket,
+          checkpointScope,
           files.map(({ key }) => key),
           controller.signal,
         );
@@ -329,8 +329,6 @@ export function ObjectsClient({
       }
 
       const result = await uploadProxyFiles(
-        activeProjectId,
-        bucket,
         checkpointScope,
         files,
         (progress) => {
@@ -373,6 +371,14 @@ export function ObjectsClient({
     } catch (error) {
       if (error instanceof ProxyS3AuthRequiredError) {
         startObjectStorageCredentialRefresh();
+      } else if (error instanceof S3InventoryScopeError) {
+        setUploadError(error.message);
+        const files = progressSnapshot.current?.files;
+        if (files) {
+          setUploadFiles(
+            files.filter((progress) => progress.state !== "complete").map((progress) => sourceFiles[progress.index]),
+          );
+        }
       } else if (controller.signal.aborted) {
         setUploadMessage("Upload cancelled.");
       } else {
@@ -396,11 +402,7 @@ export function ObjectsClient({
     setCheckpointBusy(true);
     setUploadError(null);
     try {
-      await discardProxyS3MultipartCheckpoint(
-        activeProjectId,
-        bucket,
-        checkpoint,
-      );
+      await discardProxyS3MultipartCheckpoint(checkpoint);
       setUploadMessage(`Discarded interrupted upload ${checkpoint.key}.`);
       setUploadCheckpoints(await loadUploadCheckpoints());
     } catch (error) {
@@ -576,11 +578,12 @@ export function ObjectsClient({
       <ObjectRemovalNotice removal={removal} />
 
       <ResumableUploadNotice
-        key={JSON.stringify(checkpointScope)}
-        checkpoints={uploadCheckpoints}
+        key={s3MultipartCheckpointScopeKey(checkpointScope)}
+        checkpoints={uploadCheckpoints.filter((checkpoint) => isS3MultipartCheckpointVisibleInScope(checkpoint, checkpointScope))}
+        activeProxyRoleArn={activeRoleArn}
         busy={checkpointBusy || uploading}
         onResume={resumeUpload}
-        onCheck={(checkpoint) => verifyProxyMultipartCompletion(activeProjectId, bucket, checkpoint)}
+        onCheck={(checkpoint) => verifyProxyMultipartCompletion(checkpointScope, checkpoint)}
         onRecovery={async (confirmed) => {
           setUploadError(null);
           setUploadCheckpoints(await loadUploadCheckpoints());

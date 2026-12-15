@@ -1,10 +1,10 @@
 import "server-only";
 
 import { z } from "zod";
-import { guardMutationContext } from "@/lib/mutation-context";
-import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
+import { guardS3ProxyUpload, s3ProxyUploadScopeChangedResponse } from "@/lib/s3/proxy-upload-server";
 import { describeS3UploadError } from "@/lib/s3/upload-error";
 import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
@@ -28,6 +28,7 @@ export function s3MultipartInvalidInput(error: z.ZodError) {
 }
 
 export function s3MultipartUploadError(error: unknown) {
+  if (error instanceof S3InventoryScopeError) return s3ProxyUploadScopeChangedResponse();
   if (error instanceof S3AuthRequiredError) {
     return Response.json({ ok: false, needsAuth: true }, { status: 401 });
   }
@@ -55,46 +56,13 @@ export function s3MultipartUploadError(error: unknown) {
   );
 }
 
-export async function guardS3MultipartRequest(request: Request) {
-  const expectedProjectId = request.headers.get("x-sunrise-project-id") ?? "";
-  const guarded = await guardMutationContext(
-    { projectId: expectedProjectId },
-    { requireProjectToken: false, requireRegion: false },
-  );
-  if (!guarded.ok) {
-    const { error } = guarded.result;
-    return {
-      ok: false as const,
-      response: Response.json(
-        {
-          ok: false,
-          needsAuth: error.code === "authentication-required",
-          error: error.message,
-        },
-        {
-          status:
-            error.code === "authentication-required"
-              ? 401
-              : error.code === "context-changed"
-                ? 409
-                : 400,
-        },
-      ),
-    };
-  }
-
-  const unavailable = await unavailableS3RouteResponse(request);
-  if (unavailable) return { ok: false as const, response: unavailable };
-  return { ok: true as const };
-}
-
 export async function prepareS3MultipartMutation(request: Request) {
-  const guarded = await guardS3MultipartRequest(request);
+  const guarded = await guardS3ProxyUpload(request);
   if (!guarded.ok) return guarded;
   try {
     return {
       ok: true as const,
-      client: await getS3Client({ allowCredentialRefresh: true }),
+      client: await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope }),
     };
   } catch (error) {
     return { ok: false as const, response: s3MultipartUploadError(error) };

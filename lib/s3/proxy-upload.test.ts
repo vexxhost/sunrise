@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  discardProxyS3MultipartCheckpoint,
   findProxyUploadConflicts,
   uploadProxyFiles,
+  verifyProxyMultipartCompletion,
 } from "@/lib/s3/proxy-upload";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { createS3MultipartCheckpoint } from "@/lib/s3/multipart-checkpoints";
 import { S3_WEB_UPLOAD_MAX_FILE_SIZE_BYTES } from "@/lib/s3/web-upload-limits";
 
 vi.mock(import("@/lib/s3/multipart-checkpoints"), async (original) => ({
@@ -13,6 +17,7 @@ const fetchMock = vi.fn();
 
 class FakeXMLHttpRequest {
   static requests: FakeXMLHttpRequest[] = [];
+  static response = { status: 200, body: { ok: true, etag: '"part"' } as Record<string, unknown> };
 
   readonly upload: {
     onprogress: ((event: ProgressEvent) => void) | null;
@@ -21,6 +26,7 @@ class FakeXMLHttpRequest {
   url = "";
   status = 200;
   responseText = "";
+  headers = new Headers();
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onabort: (() => void) | null = null;
@@ -34,7 +40,9 @@ class FakeXMLHttpRequest {
     this.url = url;
   }
 
-  setRequestHeader() {}
+  setRequestHeader(name: string, value: string) {
+    this.headers.append(name, value);
+  }
 
   send(body: XMLHttpRequestBodyInit | Document | null) {
     const size = (body as Blob).size;
@@ -43,10 +51,8 @@ class FakeXMLHttpRequest {
       loaded: size,
       total: size,
     } as ProgressEvent);
-    this.responseText = JSON.stringify({
-      ok: true,
-      etag: `\"part-${FakeXMLHttpRequest.requests.length}\"`,
-    });
+    this.status = FakeXMLHttpRequest.response.status;
+    this.responseText = JSON.stringify(FakeXMLHttpRequest.response.body);
     this.onload?.();
   }
 
@@ -78,13 +84,22 @@ const proxyCheckpointScope = {
   identityScope: "user-a",
   projectId: "project-a",
   regionId: "RegionOne",
+  roleArn: "arn:aws:iam::RGW:role/Writer",
   mode: "proxy" as const,
   bucket: "bucket-a",
 };
 
+function expectUploadScope(headers: HeadersInit | undefined) {
+  const actual = new Headers(headers);
+  expect(actual.get("X-Sunrise-Project-Id")).toBe(proxyCheckpointScope.projectId);
+  expect(actual.get("X-Sunrise-Region-Id")).toBe(proxyCheckpointScope.regionId);
+  expect(actual.get("X-Sunrise-S3-Role-Arn")).toBe(proxyCheckpointScope.roleArn);
+}
+
 describe("proxy S3 multipart upload", () => {
   beforeEach(() => {
     FakeXMLHttpRequest.requests = [];
+    FakeXMLHttpRequest.response = { status: 200, body: { ok: true, etag: '"part"' } };
     fetchMock.mockImplementation(async (_input, init: RequestInit) => {
       const body = JSON.parse(String(init.body ?? "{}")) as {
         action?: string;
@@ -114,8 +129,6 @@ describe("proxy S3 multipart upload", () => {
     const progress: number[] = [];
 
     const result = await uploadProxyFiles(
-      "project-a",
-      "bucket-a",
       proxyCheckpointScope,
       [{ file, key: "large.raw" }],
       (update) => progress.push(update.batchPercentage),
@@ -141,6 +154,8 @@ describe("proxy S3 multipart upload", () => {
       parts: unknown[];
     };
     expect(completeBody.parts).toHaveLength(3);
+    for (const [, init] of fetchMock.mock.calls) expectUploadScope(init.headers);
+    for (const request of FakeXMLHttpRequest.requests) expectUploadScope(request.headers);
     expect(progress.at(-1)).toBe(100);
   });
 
@@ -161,9 +176,83 @@ describe("proxy S3 multipart upload", () => {
     });
 
     await expect(
-      findProxyUploadConflicts("project-a", "bucket-a", keys),
+      findProxyUploadConflicts(proxyCheckpointScope, keys),
     ).resolves.toEqual(expect.arrayContaining(["file-0", "file-1000"]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) expectUploadScope(init.headers);
+  });
+
+  it("uses the checkpoint destination for both verification and discard", async () => {
+    const checkpoint = createS3MultipartCheckpoint({
+      scope: proxyCheckpointScope, key: "folder/disk.raw", uploadId: "upload-a",
+      partSize: 4, file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+      completionToken: "00000000-1111-4222-8333-444444444444",
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: true }));
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint)).resolves.toBe(true);
+    await discardProxyS3MultipartCheckpoint(checkpoint);
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "DELETE"]);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toBe("/object-storage/buckets/bucket-a/multipart");
+      expectUploadScope(init.headers);
+    }
+  });
+
+  it("only sends read-only verification for a roleless checkpoint from the same bucket scope", async () => {
+    const checkpoint = {
+      ...createS3MultipartCheckpoint({
+        scope: { ...proxyCheckpointScope, roleArn: undefined },
+        key: "/folder//disk.raw", uploadId: "legacy", partSize: 4,
+        file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+        completionToken: "00000000-1111-4222-8333-444444444444",
+      }),
+      completionAttempted: true as const,
+    };
+    await expect(verifyProxyMultipartCompletion({ ...proxyCheckpointScope, regionId: "RegionTwo" }, checkpoint))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    await expect(discardProxyS3MultipartCheckpoint(checkpoint)).rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: true }));
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, request] = fetchMock.mock.calls[0];
+    expectUploadScope(request.headers);
+    expect(JSON.parse(request.body)).toEqual({
+      action: "verify", key: checkpoint.key, size: 4, completionToken: checkpoint.completionToken,
+    });
+  });
+
+  it("verifies another role's unresolved completion using the current authorized scope", async () => {
+    const checkpoint = createS3MultipartCheckpoint({
+      scope: { ...proxyCheckpointScope, roleArn: "arn:aws:iam::RGW:role/Previous" },
+      key: "/folder//disk.raw", uploadId: "previous", partSize: 4,
+      file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+      completionToken: "00000000-1111-4222-8333-444444444444",
+    });
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: false }));
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, { ...checkpoint, completionAttempted: true }))
+      .resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, request] = fetchMock.mock.calls[0];
+    expectUploadScope(request.headers);
+    expect(JSON.parse(request.body)).toEqual({
+      action: "verify", key: checkpoint.key, size: 4, completionToken: checkpoint.completionToken,
+    });
+  });
+
+  it("stops a batch when the proxy rejects a scoped single-part upload", async () => {
+    FakeXMLHttpRequest.response = { status: 409, body: { ok: false, code: "context-changed" } };
+    const items = ["first", "second"].map((key) => ({ key, file: new File(["data"], key) }));
+    await expect(uploadProxyFiles(proxyCheckpointScope, items, vi.fn(), new AbortController().signal))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(FakeXMLHttpRequest.requests).toHaveLength(1);
+    expectUploadScope(FakeXMLHttpRequest.requests[0].headers);
+    expect(FakeXMLHttpRequest.requests[0].url).toBe("/object-storage/buckets/bucket-a/upload");
   });
 
   it("rejects files over 100 GB before initiating a multipart upload", () => {
@@ -171,8 +260,6 @@ describe("proxy S3 multipart upload", () => {
 
     expect(() =>
       uploadProxyFiles(
-        "project-a",
-        "bucket-a",
         proxyCheckpointScope,
         [{ file, key: "large.raw" }],
         () => undefined,

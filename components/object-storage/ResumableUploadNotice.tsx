@@ -5,11 +5,12 @@ import bytes from "bytes";
 import { RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { Button } from "@/components/ui/button";
-import type { S3MultipartCheckpoint } from "@/lib/s3/multipart-checkpoints";
-import { forgetMultipartCompletion } from "@/lib/s3/resumable-multipart";
+import { isUnboundProxyCheckpoint, type S3MultipartCheckpoint } from "@/lib/s3/multipart-checkpoints";
+import { forgetMultipartCheckpoint } from "@/lib/s3/resumable-multipart";
 
 interface ResumableUploadNoticeProps {
   checkpoints: S3MultipartCheckpoint[];
+  activeProxyRoleArn?: string;
   busy?: boolean;
   onResume: (checkpoint: S3MultipartCheckpoint, file: File) => void;
   onDiscard: (checkpoint: S3MultipartCheckpoint) => void;
@@ -26,6 +27,7 @@ function uploadedBytes(checkpoint: S3MultipartCheckpoint) {
 
 export function ResumableUploadNotice({
   checkpoints,
+  activeProxyRoleArn,
   busy = false,
   onResume,
   onDiscard,
@@ -49,7 +51,7 @@ export function ResumableUploadNotice({
         setMessage("Completion is still unconfirmed. No upload was restarted.");
         return;
       }
-      await forgetMultipartCompletion(checkpoint);
+      await forgetMultipartCheckpoint(checkpoint);
       setForget(null);
       const result = verify ? "Upload completion confirmed." : "Local checkpoint forgotten. No remote data was changed.";
       setMessage(result);
@@ -85,6 +87,7 @@ export function ResumableUploadNotice({
       <div className="mt-2 divide-y divide-status-warning-border">
         {checkpoints.map((checkpoint) => {
           const uploaded = uploadedBytes(checkpoint);
+          const unbound = isUnboundProxyCheckpoint(checkpoint);
           return (
             <div
               key={checkpoint.id}
@@ -98,21 +101,26 @@ export function ResumableUploadNotice({
                   {checkpoint.key}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {checkpoint.completionAttempted ? "Completion unconfirmed" : (
+                  {checkpoint.completionAttempted ? "Completion unconfirmed" : unbound ? "Original role unknown" : (
                     <>{bytes(uploaded, { unitSeparator: " " })} of{" "}
                       {bytes(checkpoint.fileSize, { unitSeparator: " " })} uploaded</>
                   )}
                 </div>
+                {activeProxyRoleArn && checkpoint.roleArn && checkpoint.roleArn !== activeProxyRoleArn && (
+                  <div className="text-xs text-muted-foreground">Started with another role</div>
+                )}
               </div>
-              {checkpoint.completionAttempted ? <>
-                <Button type="button" variant="outline" size="sm"
-                  disabled={busy || checking !== null}
-                  loading={checking === checkpoint.id && !forget}
-                  onClick={() => void recover(checkpoint, true)}
-                >
-                  <RefreshCw aria-hidden />
-                  Check status
-                </Button>
+              {checkpoint.completionAttempted || unbound ? <>
+                {checkpoint.completionAttempted && (!unbound || checkpoint.completionToken) && (
+                  <Button type="button" variant="outline" size="sm"
+                    disabled={busy || checking !== null}
+                    loading={checking === checkpoint.id && !forget}
+                    onClick={() => void recover(checkpoint, true)}
+                  >
+                    <RefreshCw aria-hidden />
+                    Check status
+                  </Button>
+                )}
                 <Button type="button" variant="ghost" size="sm"
                   disabled={busy || checking !== null}
                   onClick={() => { setMessage(null); setForget(checkpoint); }}
@@ -154,7 +162,9 @@ export function ResumableUploadNotice({
         onConfirm={() => { if (forget) void recover(forget, false); }}
         pending={checking !== null}
         title="Forget this upload checkpoint?"
-        description="This removes the local record without changing the remote upload. Its completion is still unconfirmed."
+        description={forget?.completionAttempted
+          ? "This removes the local record without changing the remote upload. Its completion is still unconfirmed."
+          : "This removes the local record without changing the remote upload. Sunrise cannot resume it without knowing its original role."}
         confirmLabel="Forget checkpoint"
         error={forget ? message : null}
       />

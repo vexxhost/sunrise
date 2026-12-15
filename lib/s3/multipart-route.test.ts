@@ -7,9 +7,11 @@ import {
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { s3ProxyUploadScopeHeaders } from "@/lib/s3/proxy-upload-scope";
 
 const mocks = vi.hoisted(() => ({
-  guardMutationContext: vi.fn(),
+  getSession: vi.fn(),
   getS3Client: vi.fn(),
   send: vi.fn(),
   destroy: vi.fn(),
@@ -17,8 +19,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/mutation-context", () => ({
-  guardMutationContext: mocks.guardMutationContext,
+vi.mock("@/lib/session", () => ({
+  getSession: mocks.getSession, normalizeProjectId: (id: string) => id,
 }));
 vi.mock("@/lib/object-storage/route-guard", () => ({
   unavailableS3RouteResponse: mocks.unavailableS3RouteResponse,
@@ -36,13 +38,15 @@ import { PUT } from "@/app/(main)/object-storage/buckets/[bucket]/multipart/part
 
 const context = { params: Promise.resolve({ bucket: "test-bucket" }) };
 const completionToken = "00000000-1111-4222-8333-444444444444";
+const scope = { projectId: "projecta", regionId: "RegionOne", roleArn: "arn:aws:iam::RGW:role/Writer" };
+const session = { ...scope, s3ProjectRoles: { projecta: scope.roleArn } };
 
 function request(method: string, body?: unknown) {
   return new Request("http://localhost/multipart", {
     method,
     headers: {
       "Content-Type": "application/json",
-      "X-Sunrise-Project-Id": "project-a",
+      ...s3ProxyUploadScopeHeaders(scope),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -51,7 +55,7 @@ function request(method: string, body?: unknown) {
 describe("S3 multipart proxy route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.guardMutationContext.mockResolvedValue({ ok: true });
+    mocks.getSession.mockResolvedValue(session);
     mocks.unavailableS3RouteResponse.mockResolvedValue(null);
     mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
   });
@@ -103,7 +107,7 @@ describe("S3 multipart proxy route", () => {
           headers: {
             "Content-Type": "application/octet-stream",
             "X-Sunrise-Part-Size": "4",
-            "X-Sunrise-Project-Id": "project-a",
+            ...s3ProxyUploadScopeHeaders(scope),
           },
           body: new Uint8Array([1, 2, 3, 4]),
           duplex: "half",
@@ -139,7 +143,7 @@ describe("S3 multipart proxy route", () => {
       context,
     );
     expect(await completed.json()).toEqual({ ok: true, etag: '"object-a"' });
-    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, maxAttempts: 1 });
+    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, expectedScope: scope, maxAttempts: 1 });
 
     const aborted = await DELETE(
       request("DELETE", {
@@ -185,7 +189,7 @@ describe("S3 multipart proxy route", () => {
     }), context);
     expect(result.status).toBe(502);
     expect(mocks.send).toHaveBeenCalledOnce();
-    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, maxAttempts: 1 });
+    expect(mocks.getS3Client).toHaveBeenLastCalledWith({ allowCredentialRefresh: true, expectedScope: scope, maxAttempts: 1 });
   });
 
   it("rejects keys that would traverse a dot segment before sending requests", async () => {
@@ -271,28 +275,51 @@ describe("S3 multipart proxy route", () => {
     expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
-  it("rejects stale project context before reading the request body", async () => {
-    mocks.guardMutationContext.mockResolvedValue({
-      ok: false,
-      result: {
-        ok: false,
-        status: "error",
-        error: {
-          code: "context-changed",
-          message: "The active project changed.",
-        },
-      },
-    });
+  it.each([
+    { method: "POST", action: "check", handler: POST },
+    { method: "POST", action: "initiate", handler: POST },
+    { method: "POST", action: "list", handler: POST },
+    { method: "POST", action: "complete", handler: POST },
+    { method: "POST", action: "verify", handler: POST },
+    { method: "PUT", action: "part", handler: PUT },
+    { method: "DELETE", action: "abort", handler: DELETE },
+  ])("rejects stale multipart scope before reading the $action body", async ({ method, action, handler }) => {
+    mocks.getSession.mockResolvedValue({ ...session, s3ProjectRoles: {} });
     const staleRequest = new Request("http://localhost/multipart", {
-      method: "POST",
-      headers: { "X-Sunrise-Project-Id": "project-a" },
-      body: JSON.stringify({ action: "initiate", key: "disk.raw" }),
+      method,
+      headers: s3ProxyUploadScopeHeaders(scope),
+      body: JSON.stringify({ action }),
     });
-    const response = await POST(staleRequest, context);
+    const response = await handler(staleRequest, context);
 
     expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "context-changed", needsAuth: false });
+    expect(mocks.unavailableS3RouteResponse).not.toHaveBeenCalled();
     expect(mocks.getS3Client).not.toHaveBeenCalled();
     expect(staleRequest.bodyUsed).toBe(false);
+  });
+
+  it("requires the region and role instead of using the current session by default", async () => {
+    const response = await POST(new Request("http://localhost/multipart", {
+      method: "POST",
+      headers: { "X-Sunrise-Project-Id": scope.projectId },
+    }), context);
+    expect(response.status).toBe(400);
+    expect(mocks.getSession).not.toHaveBeenCalled();
+  });
+
+  it("reports a scope change during credential refresh before sending Complete", async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError());
+    const response = await POST(request("POST", {
+      action: "complete", key: "disk.raw", uploadId: "upload-a",
+      parts: [{ partNumber: 1, etag: '"part"' }],
+    }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "context-changed", needsAuth: false });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({
+      allowCredentialRefresh: true, expectedScope: scope, maxAttempts: 1,
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("rejects an upload part with a mismatched declared size", async () => {
@@ -304,7 +331,7 @@ describe("S3 multipart proxy route", () => {
           headers: {
             "Content-Length": "4",
             "X-Sunrise-Part-Size": "3",
-            "X-Sunrise-Project-Id": "project-a",
+            ...s3ProxyUploadScopeHeaders(scope),
           },
           body: new Uint8Array([1, 2, 3, 4]),
           duplex: "half",

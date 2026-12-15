@@ -7,23 +7,26 @@ const checkpointMocks = vi.hoisted(() => ({
   get: vi.fn(),
   isExpired: vi.fn(),
   matches: vi.fn(),
+  restoreRejectedCompletion: vi.fn(),
   save: vi.fn(),
 }));
 
-vi.mock("@/lib/s3/multipart-checkpoints", () => ({
+vi.mock(import("@/lib/s3/multipart-checkpoints"), async (original) => ({
+  ...await original(),
   createS3MultipartCheckpoint: checkpointMocks.create,
   deleteS3MultipartCheckpoint: checkpointMocks.delete,
   fingerprintS3UploadFile: checkpointMocks.fingerprint,
   getS3MultipartCheckpoint: checkpointMocks.get,
   isS3MultipartCheckpointExpired: checkpointMocks.isExpired,
   matchesS3MultipartCheckpointFile: checkpointMocks.matches,
+  restoreS3MultipartCheckpointAfterRejectedCompletion: checkpointMocks.restoreRejectedCompletion,
   saveS3MultipartCheckpoint: checkpointMocks.save,
 }));
 
 import {
   assertNoPendingS3MultipartUpload,
   discardS3MultipartCheckpoint,
-  forgetMultipartCompletion,
+  forgetMultipartCheckpoint,
   pauseS3Upload,
   S3MultipartFileMismatchError,
   uploadResumableS3Multipart,
@@ -35,6 +38,7 @@ import type {
 } from "@/lib/s3/multipart-checkpoints";
 import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
 import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 
 const scope: S3MultipartCheckpointScope = {
   identityScope: "identity-a",
@@ -42,6 +46,7 @@ const scope: S3MultipartCheckpointScope = {
   regionId: "RegionOne",
   mode: "proxy",
   bucket: "bucket-a",
+  roleArn: "arn:aws:iam::RGW:role/Writer",
 };
 
 function uploadFile() {
@@ -115,6 +120,7 @@ describe("uploadResumableS3Multipart", () => {
     checkpointMocks.isExpired.mockReturnValue(false);
     checkpointMocks.matches.mockReturnValue(true);
     checkpointMocks.save.mockResolvedValue(true);
+    checkpointMocks.restoreRejectedCompletion.mockResolvedValue(true);
     checkpointMocks.delete.mockResolvedValue(true);
     checkpointMocks.create.mockImplementation(
       ({ scope: inputScope, key, uploadId, partSize, file, fileFingerprint }) =>
@@ -581,12 +587,69 @@ describe("uploadResumableS3Multipart", () => {
     expect(multipartTransport.complete).toHaveBeenCalledOnce();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(checkpointMocks.restoreRejectedCompletion).not.toHaveBeenCalled();
+  });
+
+  it("keeps all saved parts resumable when the proxy rejected Complete before dispatch", async () => {
+    let stored: S3MultipartCheckpoint | undefined;
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      stored = structuredClone(current);
+      return true;
+    });
+    checkpointMocks.get.mockImplementation(async () => stored ? structuredClone(stored) : null);
+    checkpointMocks.restoreRejectedCompletion.mockImplementation(async (current) => {
+      expect(current.uploadId).toBe(stored?.uploadId);
+      expect(stored?.completionAttempted).toBe(true);
+      delete stored?.completionAttempted;
+      return true;
+    });
+    const complete = vi.fn().mockRejectedValueOnce(new S3InventoryScopeError()).mockResolvedValueOnce(undefined);
+    const multipartTransport = transport({ complete, listParts: vi.fn(async () => stored!.completedParts) });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(checkpointMocks.restoreRejectedCompletion).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+
+    await uploadResumableS3Multipart(uploadInput(multipartTransport));
+    expect(complete.mock.calls[0]).toEqual(complete.mock.calls[1]);
+    expect(multipartTransport.initiate).toHaveBeenCalledOnce();
+    expect(multipartTransport.uploadPart).toHaveBeenCalledTimes(3);
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
+  });
+
+  it("keeps completion unconfirmed if the rejected marker could not be restored", async () => {
+    checkpointMocks.restoreRejectedCompletion.mockResolvedValue(false);
+    const multipartTransport = transport({ complete: vi.fn().mockRejectedValue(new S3InventoryScopeError()) });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
   });
 
   it("sends no completion when it cannot persist the completion attempt", async () => {
     checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => !current.completionAttempted);
     const multipartTransport = transport();
     await expect(uploadResumableS3Multipart(uploadInput(multipartTransport))).rejects.toThrow("Completion was not sent");
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+  });
+
+  it("leaves a transfer paused when a different role claims completion before this transfer does", async () => {
+    const pending = checkpoint({
+      roleArn: "arn:aws:iam::RGW:role/Other",
+      uploadId: "other-upload",
+      completionAttempted: true,
+    });
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      if (!current.completionAttempted) return true;
+      checkpointMocks.get.mockResolvedValue(pending);
+      return false;
+    });
+    const multipartTransport = transport();
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
     expect(multipartTransport.complete).not.toHaveBeenCalled();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
@@ -604,7 +667,24 @@ describe("uploadResumableS3Multipart", () => {
     expect(multipartTransport.initiate).not.toHaveBeenCalled();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
-    await forgetMultipartCompletion(pending);
+    await forgetMultipartCheckpoint(pending);
     expect(checkpointMocks.delete).toHaveBeenCalledWith(pending.id, pending.uploadId);
+  });
+
+  it("does not resume, replace, expire, or abort a legacy checkpoint whose role is unknown", async () => {
+    const previous = checkpoint({ roleArn: undefined, expiresAt: 1 });
+    checkpointMocks.get.mockResolvedValue(previous);
+    checkpointMocks.isExpired.mockReturnValue(true);
+    const multipartTransport = transport();
+    const input = uploadInput(multipartTransport);
+    await expect(uploadResumableS3Multipart(input)).rejects.toThrow("no recorded role");
+    await expect(assertNoPendingS3MultipartUpload(scope, input.item)).rejects.toThrow("no recorded role");
+    await expect(discardS3MultipartCheckpoint(multipartTransport, previous)).rejects.toThrow("no recorded role");
+    expect(multipartTransport.listParts).not.toHaveBeenCalled();
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    await forgetMultipartCheckpoint(previous);
+    expect(checkpointMocks.delete).toHaveBeenCalledWith(previous.id, previous.uploadId);
   });
 });

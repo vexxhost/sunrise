@@ -39,6 +39,7 @@ vi.mock("@/lib/session-store", () => ({
 
 import {
   ensureActiveProjectS3Credentials,
+  refreshActiveProjectS3Credentials,
   S3ProjectRoleUnavailableError,
 } from "@/lib/s3/session";
 import { metricsRegistry, resetMetricsForTests } from "@/lib/metrics";
@@ -167,6 +168,20 @@ describe("Object Storage credential renewal", () => {
 
     expect(current.keycloakRefreshToken).toBe("rotated-primary-refresh-token");
     expect(current.save).toHaveBeenCalledOnce();
+  });
+
+  it("does not preserve credentials for an old role when STS rejects its replacement", async () => {
+    const current = { ...session(), s3Credentials: credentials };
+    const newRole = "arn:aws:iam::account:role/new-access";
+    mocks.tryExtractRgwProjectRoles.mockReturnValue({ project1: newRole });
+    mocks.assumeRoleWithIdToken.mockImplementation(async () => {
+      expect(current.s3Credentials).toBeUndefined();
+      expect(current.save).toHaveBeenCalledTimes(2);
+      throw new Error("STS temporarily unavailable");
+    });
+    await expect(refreshActiveProjectS3Credentials(current as never)).rejects.toThrow("STS temporarily unavailable");
+    expect(current.s3ProjectRoles.project1).toBe(newRole);
+    expect(current.s3Credentials).toBeUndefined();
   });
 
   it("does not merge STS credentials over a completed continuation", async () => {

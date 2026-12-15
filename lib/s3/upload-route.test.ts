@@ -1,12 +1,14 @@
 import { HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { s3ProxyUploadScopeHeaders } from "@/lib/s3/proxy-upload-scope";
 
 const mocks = vi.hoisted(() => ({
-  guard: vi.fn(), getClient: vi.fn(), send: vi.fn(), destroy: vi.fn(),
+  getSession: vi.fn(), getClient: vi.fn(), send: vi.fn(), destroy: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/mutation-context", () => ({ guardMutationContext: mocks.guard }));
+vi.mock("@/lib/session", () => ({ getSession: mocks.getSession, normalizeProjectId: (id: string) => id }));
 vi.mock("@/lib/object-storage/route-guard", () => ({ unavailableS3RouteResponse: async () => null }));
 vi.mock("@/lib/s3/client", () => ({ getS3Client: mocks.getClient, S3AuthRequiredError: class extends Error {} }));
 
@@ -15,6 +17,8 @@ import { POST } from "@/app/(main)/object-storage/buckets/[bucket]/upload/route"
 const context = { params: Promise.resolve({ bucket: "fixture-bucket" }) };
 const exact = "/images//100% # caf\u00e9.txt";
 const neighbor = "images/100% # caf\u00e9.txt";
+const scope = { projectId: "projecta", regionId: "RegionOne", roleArn: "arn:aws:iam::RGW:role/Writer" };
+const session = { ...scope, s3ProjectRoles: { projecta: scope.roleArn } };
 
 function upload(keys: string[], confirm = false) {
   const body = new FormData();
@@ -22,45 +26,45 @@ function upload(keys: string[], confirm = false) {
   for (const key of keys) body.append("keys", key);
   if (confirm) body.append("confirmOverwrite", "true");
   return POST(new Request("http://localhost/upload", {
-    method: "POST", headers: { "X-Sunrise-Project-Id": "project-a" }, body,
+    method: "POST", headers: s3ProxyUploadScopeHeaders(scope), body,
   }), context);
 }
 
 describe("single-part proxy upload destinations", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.guard.mockResolvedValue({ ok: true });
+    mocks.getSession.mockResolvedValue(session);
     mocks.getClient.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
   });
 
-  it("rejects a stale project before parsing the upload form", async () => {
-    mocks.guard.mockResolvedValue({
-      ok: false,
-      result: {
-        ok: false,
-        status: "error",
-        error: {
-          code: "context-changed",
-          message: "The active project changed while this page was open. Review the new project and try again.",
-          retryable: true,
-        },
-      },
-    });
-    const response = await POST(new Request("http://localhost/upload", {
+  it.each([
+    { projectId: "projectb" },
+    { regionId: "RegionTwo" },
+    { s3ProjectRoles: { projecta: "arn:aws:iam::RGW:role/Reader" } },
+  ])("rejects stale upload scope before reading the form: %j", async (changed) => {
+    mocks.getSession.mockResolvedValue({ ...session, ...changed });
+    const request = new Request("http://localhost/upload", {
       method: "POST",
-      headers: { "X-Sunrise-Project-Id": "project-a" },
-    }), context);
+      headers: s3ProxyUploadScopeHeaders(scope),
+      body: "not even a form",
+    });
+    const response = await POST(request, context);
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
       ok: false,
       needsAuth: false,
-      error: expect.stringContaining("active project changed"),
+      code: "context-changed",
     });
-    expect(mocks.guard).toHaveBeenCalledWith(
-      { projectId: "project-a" },
-      { requireProjectToken: false, requireRegion: false },
-    );
+    expect(request.bodyUsed).toBe(false);
     expect(mocks.getClient).not.toHaveBeenCalled();
+  });
+
+  it("does not mistake a scope change during client creation for an overwrite conflict", async () => {
+    mocks.getClient.mockRejectedValue(new S3InventoryScopeError());
+    const response = await upload([exact], true);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "context-changed", needsAuth: false });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("checks and writes the same exact key without touching a normalized neighbor", async () => {
@@ -70,6 +74,7 @@ describe("single-part proxy upload destinations", () => {
       return {};
     });
     const response = await upload([exact]);
+    expect(mocks.getClient).toHaveBeenCalledWith({ allowCredentialRefresh: true, expectedScope: scope });
     expect(await response.json()).toEqual({ ok: true, uploaded: 1, errors: [] });
     expect(mocks.send.mock.calls[0][0]).toBeInstanceOf(HeadObjectCommand);
     expect(mocks.send.mock.calls[1][0]).toBeInstanceOf(PutObjectCommand);
