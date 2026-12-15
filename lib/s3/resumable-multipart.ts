@@ -310,11 +310,12 @@ export async function uploadResumableS3Multipart(
       (left, right) => left.partNumber - right.partNumber,
     );
     checkpoint.completionAttempted = true;
-    if (!await saveS3MultipartCheckpoint(checkpoint)) {
+    if (!await saveS3MultipartCheckpoint(checkpoint, input.signal)) {
       delete checkpoint.completionAttempted;
+      throwIfUploadAborted(input.signal);
       throw new Error("Could not save the upload checkpoint. Completion was not sent.");
     }
-    if (input.signal.aborted) throw new S3MultipartCompletionUnconfirmedError();
+    // The durable marker is the commit boundary. Once saved, dispatch completion even if cancellation arrived concurrently.
     try {
       await input.transport.complete(input.item.key, checkpoint.uploadId, parts);
     } catch (error) {

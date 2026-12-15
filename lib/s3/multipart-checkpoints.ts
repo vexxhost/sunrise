@@ -301,10 +301,11 @@ export async function listS3MultipartCheckpoints(
 
 export async function saveS3MultipartCheckpoint(
   checkpoint: S3MultipartCheckpoint,
+  cancellation?: AbortSignal,
 ) {
   try {
     const database = await openDatabase();
-    if (!database) return false;
+    if (!database || cancellation?.aborted) return false;
     const now = Date.now();
     checkpoint.updatedAt = now;
     checkpoint.expiresAt = now + CHECKPOINT_LIFETIME_MS;
@@ -326,8 +327,20 @@ export async function saveS3MultipartCheckpoint(
       });
       saved = true;
     };
-    await transactionDone(transaction);
-    return saved;
+    const abort = () => {
+      try {
+        transaction.abort();
+      } catch {
+        // The transaction may have already committed; its result decides whether to complete.
+      }
+    };
+    cancellation?.addEventListener("abort", abort, { once: true });
+    try {
+      await transactionDone(transaction);
+      return saved;
+    } finally {
+      cancellation?.removeEventListener("abort", abort);
+    }
   } catch {
     return false;
   }
