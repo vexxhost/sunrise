@@ -12,6 +12,7 @@ const role: Extract<AccessRoleDetailsResult, { ok: true }> = {
   createdAt: null,
   maxSessionDuration: 3600,
   tagsAvailable: true,
+  tagsListingComplete: true,
   tags: [],
   assumeRolePolicy: "{}",
   inlinePoliciesAvailable: true,
@@ -50,7 +51,7 @@ describe("role editor readback", () => {
     expect(
       roleEditorReadback(
         role,
-        { ...role, tagsAvailable: false },
+        { ...role, tagsAvailable: true, tagsListingComplete: false },
         {
           draft: "tags",
           confirmed: false,

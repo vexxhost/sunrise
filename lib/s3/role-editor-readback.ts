@@ -22,7 +22,7 @@ export function roleEditorReadback(
   if (!draft) return "apply";
   if (draft === "duration")
     return next.maxSessionDuration !== null ? "apply" : "retry";
-  if (draft === "tags") return next.tagsAvailable ? "apply" : "retry";
+  if (draft === "tags") return next.tagsListingComplete ? "apply" : "retry";
   if (draft === "trust-policy")
     return next.assumeRolePolicy !== null ? "apply" : "retry";
   if (!next.inlinePoliciesAvailable) return "retry";
