@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseXML } from "@aws-sdk/xml-builder";
+import { IncompleteIamListError } from "@/lib/s3/iam-pagination";
 import {
   addCephUntagRoleParameter,
   normalizeCephListRoleTagsResponse,
@@ -45,13 +46,45 @@ describe("Ceph IAM role tag compatibility", () => {
     expect(normalizeCephListRoleTagsResponse(xml)).toBe(xml);
   });
 
-  it("does not rewrite an incomplete Ceph response", () => {
+  it.each(["", "<Tags/>", "<Tags></Tags><IsTruncated>false</IsTruncated>"])(
+    "accepts a legacy or modeled empty tag list: %s",
+    (result) => {
+      const xml = `<ListRoleTagsResponse><ListRoleTagsResult>${result}</ListRoleTagsResult></ListRoleTagsResponse>`;
+      expect(normalizeCephListRoleTagsResponse(xml)).toBe(xml);
+    },
+  );
+
+  it("preserves empty legacy tag values", () => {
     const xml =
       "<ListRoleTagsResponse><ListRoleTagsResult><Tags>" +
-      "<Key><Key>owner</Key></Key>" +
+      "<Key><Key>owner</Key></Key><Value><Value/></Value>" +
       "</Tags></ListRoleTagsResult></ListRoleTagsResponse>";
+    expect(normalizeCephListRoleTagsResponse(xml)).toContain(
+      "<Key>owner</Key><Value",
+    );
+  });
 
-    expect(normalizeCephListRoleTagsResponse(xml)).toBe(xml);
+  it.each([
+    "<Tags><Key><Key>owner</Key></Key></Tags>",
+    "<Tags><Key><Key>owner</Key></Key><Key/><Value><Value>platform</Value></Value></Tags>",
+    "<Tags><member><Key>owner</Key></member></Tags>",
+    "<Tags/><IsTruncated>false</IsTruncated><Marker><unknown/></Marker>",
+    "<Tags/><IsTruncated>unknown</IsTruncated>",
+    "<IsTruncated>false</IsTruncated>",
+  ])(
+    "rejects a malformed tag result instead of treating it as empty: %s",
+    (result) => {
+      const xml = `<ListRoleTagsResponse><ListRoleTagsResult>${result}</ListRoleTagsResult></ListRoleTagsResponse>`;
+      expect(() => normalizeCephListRoleTagsResponse(xml)).toThrow(
+        IncompleteIamListError,
+      );
+    },
+  );
+
+  it("rejects a successful response without a tag result", () => {
+    expect(() =>
+      normalizeCephListRoleTagsResponse("<ListRoleTagsResponse/>"),
+    ).toThrow(IncompleteIamListError);
   });
 
   it("adds the legacy Ceph unnumbered tag-key parameter", () => {

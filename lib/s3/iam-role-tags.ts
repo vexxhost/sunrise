@@ -8,6 +8,7 @@ import {
   type UntagRoleCommandOutput,
 } from "@aws-sdk/client-iam";
 import { parseXML, XmlNode } from "@aws-sdk/xml-builder";
+import { IncompleteIamListError } from "@/lib/s3/iam-pagination";
 
 type XmlRecord = Record<string, unknown>;
 
@@ -55,21 +56,59 @@ function childText(record: XmlRecord, key: string) {
  * SDK can continue to handle transport, metadata, and pagination.
  */
 export function normalizeCephListRoleTagsResponse(xml: string) {
-  const parsed = parseXML(xml) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = parseXML(xml);
+  } catch {
+    throw new IncompleteIamListError();
+  }
   const response = asRecord(asRecord(parsed)?.ListRoleTagsResponse);
-  const result = asRecord(response?.ListRoleTagsResult);
-  const tags = asRecord(result?.Tags);
+  const rawResult = response?.ListRoleTagsResult;
+  if (rawResult === "") return xml;
+  const result = asRecord(rawResult);
+  if (!result) throw new IncompleteIamListError();
+  const isTruncated = childText(result, "IsTruncated");
+  const marker = childText(result, "Marker");
+  if (
+    ("IsTruncated" in result &&
+      isTruncated !== "true" &&
+      isTruncated !== "false") ||
+    ("Marker" in result && marker === null)
+  ) {
+    throw new IncompleteIamListError();
+  }
+  if (result.Tags === "") return xml;
+  const tags = asRecord(result.Tags);
+  if (!tags) throw new IncompleteIamListError();
 
-  if (!response || !result || !tags || "member" in tags) return xml;
+  if ("member" in tags) {
+    if (
+      Object.keys(tags).length !== 1 ||
+      asArray(tags.member).some(
+        (member) =>
+          !nestedString(member, "Key") ||
+          nestedString(member, "Value") === null,
+      )
+    ) {
+      throw new IncompleteIamListError();
+    }
+    return xml;
+  }
 
-  const keys = asArray(tags.Key)
-    .map((value) => nestedString(value, "Key"))
-    .filter((value): value is string => value !== null);
-  const values = asArray(tags.Value)
-    .map((value) => nestedString(value, "Value"))
-    .filter((value): value is string => value !== null);
+  const keys = asArray(tags.Key).map((value) => nestedString(value, "Key"));
+  const values = asArray(tags.Value).map((value) =>
+    nestedString(value, "Value"),
+  );
 
-  if (keys.length === 0 || keys.length !== values.length) return xml;
+  if (
+    Object.keys(tags).length !== 2 ||
+    keys.length === 0 ||
+    keys.length !== values.length ||
+    !keys.every((key): key is string => !!key) ||
+    !values.every((value): value is string => value !== null)
+  ) {
+    throw new IncompleteIamListError();
+  }
 
   const tagsNode = new XmlNode("Tags");
   keys.forEach((key, index) => {
@@ -81,8 +120,6 @@ export function normalizeCephListRoleTagsResponse(xml: string) {
   });
 
   const resultNode = new XmlNode("ListRoleTagsResult").c(tagsNode);
-  const isTruncated = childText(result, "IsTruncated");
-  const marker = childText(result, "Marker");
   if (isTruncated !== null) {
     resultNode.c(XmlNode.of("IsTruncated", isTruncated));
   }
@@ -108,10 +145,12 @@ export async function listRoleTagsWithCephCompatibility(
   > = (next) => async (args) => {
     const middlewareResult = await next(args);
     const response = middlewareResult.response as {
+      statusCode: number;
       body?: Parameters<typeof client.config.streamCollector>[0];
     };
 
-    if (response.body !== undefined) {
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (response.body === undefined) throw new IncompleteIamListError();
       const bytes = await client.config.streamCollector(response.body);
       const xml = Buffer.from(bytes).toString("utf8");
       response.body = Buffer.from(normalizeCephListRoleTagsResponse(xml));

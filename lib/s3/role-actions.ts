@@ -35,6 +35,7 @@ import {
 import { S3AuthRequiredError } from "@/lib/s3/client";
 import { roleNameFromArn } from "@/lib/s3/arn";
 import { getActiveRoleIamContext } from "@/lib/s3/iam";
+import { iamDetailPageCursor, IncompleteIamListError } from "@/lib/s3/iam-pagination";
 import { s3FailureLogFields } from "@/lib/s3/logging";
 import {
   listRoleTagsWithCephCompatibility,
@@ -102,6 +103,7 @@ export type AccessRoleDetailsResult =
       createdAt: string | null;
       maxSessionDuration: number | null;
       tagsAvailable: boolean;
+      tagsListingComplete: boolean;
       tags: IamRoleTag[];
       assumeRolePolicy: string | null;
       inlinePoliciesAvailable: boolean;
@@ -213,6 +215,9 @@ async function roleDetailWarning(
     operation,
     ...(await s3FailureLogFields(error)),
   });
+  if (error instanceof IncompleteIamListError) {
+    return `${operation}: ${error.message}`;
+  }
   return isAccessDeniedError(error)
     ? accessDeniedMessage
     : `${operation}: ${describeAwsError(error)}`;
@@ -242,6 +247,7 @@ function formatPolicyDocument(document?: string): string | null {
 
 async function listIamRoleTags(client: IAMClient, roleName: string) {
   const tags: IamRoleTag[] = [];
+  const nextMarker = iamDetailPageCursor();
   let marker: string | undefined;
 
   do {
@@ -249,14 +255,11 @@ async function listIamRoleTags(client: IAMClient, roleName: string) {
       RoleName: roleName,
       Marker: marker,
     });
-    tags.push(
-      ...(response.Tags ?? []).flatMap((tag) =>
-        tag.Key !== undefined && tag.Value !== undefined
-          ? [{ key: tag.Key, value: tag.Value }]
-          : [],
-      ),
-    );
-    marker = response.IsTruncated ? response.Marker : undefined;
+    for (const tag of response.Tags ?? []) {
+      if (!tag.Key || tag.Value === undefined) throw new IncompleteIamListError();
+      tags.push({ key: tag.Key, value: tag.Value });
+    }
+    marker = nextMarker(response);
   } while (marker);
 
   return tags;
@@ -392,13 +395,14 @@ async function readInlineRolePolicy(
 
 async function readInlineRolePolicies(client: IAMClient, roleName: string) {
   const policyNames: string[] = [];
+  const nextMarker = iamDetailPageCursor();
   let marker: string | undefined;
   do {
     const response = await client.send(
       new ListRolePoliciesCommand({ RoleName: roleName, Marker: marker }),
     );
     policyNames.push(...(response.PolicyNames ?? []));
-    marker = response.IsTruncated ? response.Marker : undefined;
+    marker = nextMarker(response);
   } while (marker);
 
   const policies = new Array<InlineRolePolicy>(policyNames.length);
@@ -424,6 +428,7 @@ async function readInlineRolePolicies(client: IAMClient, roleName: string) {
 
 async function readAttachedRolePolicies(client: IAMClient, roleName: string) {
   const policies: AttachedRolePolicy[] = [];
+  const nextMarker = iamDetailPageCursor();
   try {
     let marker: string | undefined;
     do {
@@ -438,7 +443,7 @@ async function readAttachedRolePolicies(client: IAMClient, roleName: string) {
           policies.push({ name: policy.PolicyName, arn: policy.PolicyArn });
         }
       }
-      marker = response.IsTruncated ? response.Marker : undefined;
+      marker = nextMarker(response);
     } while (marker);
     return { policies, complete: true as const };
   } catch (error) {
@@ -465,6 +470,7 @@ async function readRoleDetails(
         readAttachedRolePolicies(client, roleName),
       ]);
 
+      const role = metadata.status === "fulfilled" ? metadata.value : null;
       const warnings: string[] = [];
       if (metadata.status === "rejected") {
         warnings.push(
@@ -474,15 +480,17 @@ async function readRoleDetails(
             metadata.reason,
           ),
         );
-        if (tagList.status === "rejected") {
-          warnings.push(
-            await roleDetailWarning(
-              "Unable to list role tags",
-              "You do not have permission to view role tags.",
-              tagList.reason,
-            ),
-          );
-        }
+      }
+      if (tagList.status === "rejected" && (
+        !role?.tags.length || tagList.reason instanceof IncompleteIamListError
+      )) {
+        warnings.push(
+          await roleDetailWarning(
+            "Unable to list role tags",
+            "You do not have permission to view role tags.",
+            tagList.reason,
+          ),
+        );
       }
       if (inline.status === "rejected") {
         warnings.push(
@@ -505,7 +513,6 @@ async function readRoleDetails(
         );
       }
 
-      const role = metadata.status === "fulfilled" ? metadata.value : null;
       const fallbackArn =
         knownRoleArn && roleNameFromArn(knownRoleArn) === roleName
           ? knownRoleArn
@@ -526,7 +533,8 @@ async function readRoleDetails(
         description: role?.description ?? null,
         createdAt: role?.createdAt ?? null,
         maxSessionDuration: role?.maxSessionDuration ?? null,
-        tagsAvailable: tagList.status === "fulfilled" || role !== null,
+        tagsAvailable: tagList.status === "fulfilled" || !!role?.tags.length,
+        tagsListingComplete: tagList.status === "fulfilled",
         tags: tagList.status === "fulfilled" ? tagList.value : (role?.tags ?? []),
         assumeRolePolicy: role?.assumeRolePolicy ?? null,
         inlinePoliciesAvailable: inline.status === "fulfilled",
@@ -862,6 +870,8 @@ export async function updateIamRoleTags(
     return roleValidationFailure(prepared.scope, validationError);
   }
 
+  let writeAttempted = false;
+  let verifyingSavedTags = false;
   try {
     const currentTags = await listIamRoleTags(
       prepared.client,
@@ -885,6 +895,7 @@ export async function updateIamRoleTags(
     );
     const tagsToAdd = normalizedTags.filter((tag) => changedKeys.has(tag.key));
 
+    writeAttempted = changedKeys.size > 0;
     if (keysToRemove.length > 0) {
       await untagRoleWithCephCompatibility(
         prepared.client,
@@ -901,7 +912,8 @@ export async function updateIamRoleTags(
       );
     }
 
-    if (changedKeys.size > 0) {
+    if (writeAttempted) {
+      verifyingSavedTags = true;
       const persistedTags = await listIamRoleTags(
         prepared.client,
         normalizedRoleName,
@@ -925,8 +937,25 @@ export async function updateIamRoleTags(
       scope: prepared.scope,
     });
   } catch (error) {
+    if (verifyingSavedTags || error instanceof IncompleteIamListError) {
+      return mutationFailure(
+        {
+          code: "invalid-response",
+          message: verifyingSavedTags
+            ? "RGW accepted the tag update, but Sunrise could not verify the saved tags."
+            : "RGW did not return a complete role tag list. No tag changes were sent.",
+          retryable: true,
+          requestId: getAwsRequestId(error),
+          ...(writeAttempted ? {} : { requestAttempted: false }),
+        },
+        prepared.scope,
+      );
+    }
     return mutationFailure(
-      iamMutationError(error, "save these role tags"),
+      {
+        ...iamMutationError(error, "save these role tags"),
+        ...(writeAttempted ? {} : { requestAttempted: false }),
+      },
       prepared.scope,
     );
   } finally {

@@ -286,7 +286,7 @@ export function RoleDetailsDialog({
     setTagEdits((current) => edit(current ?? savedTags ?? []));
   };
   const canMutate = Boolean(scope && details && !details.isActiveRole);
-  const canEditTags = Boolean(canMutate && details?.tagsAvailable);
+  const canEditTags = Boolean(canMutate && details?.tagsListingComplete);
   const trustValidation = validateIamTrustPolicyJson(trustDraft);
   const newPolicyValidation =
     validateIamPermissionPolicyJson(newPolicyDocument);
@@ -460,6 +460,11 @@ export function RoleDetailsDialog({
                       ) : null}
                     </div>
 
+                    {canMutate && details.tagsAvailable && !canEditTags ? (
+                      <p className="text-sm text-muted-foreground">
+                        Tags are read-only because the full tag list could not be loaded.
+                      </p>
+                    ) : null}
                     {!details.tagsAvailable ? (
                       <div className="rounded-md border p-3 text-sm text-muted-foreground">
                         Role tags are unavailable.

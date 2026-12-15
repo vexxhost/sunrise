@@ -306,7 +306,6 @@ describe("IAM role actions", () => {
             { Key: "project-access", Value: "project:readwrite" },
             { Key: "project-access", Value: "project:readwrite" },
             { Key: "presence-only", Value: "" },
-            { Key: "ignored-without-value" },
           ],
           IsTruncated: false,
         });
@@ -357,6 +356,7 @@ describe("IAM role actions", () => {
       createdAt: "2026-05-29T12:00:00.000Z",
       maxSessionDuration: 3600,
       tagsAvailable: true,
+      tagsListingComplete: true,
       tags: [
         { key: "project-access", value: "project:readwrite" },
         { key: "presence-only", value: "" },
@@ -570,6 +570,7 @@ describe("IAM role actions", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("Expected role details");
     expect(result.tagsAvailable).toBe(true);
+    expect(result.tagsListingComplete).toBe(false);
     expect(result.tags).toEqual([
       { key: "project-access", value: "project:readwrite" },
       { key: "presence-only", value: "" },
@@ -578,6 +579,61 @@ describe("IAM role actions", () => {
       "You do not have permission to view role tags.",
     );
   });
+
+  it.each([true, false])(
+    "does not trust truncated tags or policies with display fallback: %s",
+    async (hasFallback) => {
+      const client = prepareRoleClient();
+      const tagRequests: Array<string | undefined> = [];
+      const inlineRequests: Array<string | undefined> = [];
+      client.send.mockImplementation(async (command) => {
+        if (command instanceof GetRoleCommand) {
+          return {
+            Role: {
+              Arn: activeRoleArn,
+              ...(hasFallback ? { Tags: [{ Key: "fallback", Value: "shown" }] } : {}),
+            },
+          };
+        }
+        if (command instanceof ListRoleTagsCommand) {
+          tagRequests.push(command.input.Marker);
+          return { Tags: [{ Key: "partial", Value: "not complete" }], IsTruncated: true };
+        }
+        if (command instanceof ListRolePoliciesCommand) {
+          inlineRequests.push(command.input.Marker);
+          return { PolicyNames: ["ListedSoFar"], IsTruncated: true, Marker: "repeated" };
+        }
+        if (command instanceof ListAttachedRolePoliciesCommand) {
+          return {
+            AttachedPolicies: [
+              { PolicyName: "ListedSoFar", PolicyArn: "arn:aws:iam::RGW1:policy/ListedSoFar" },
+            ],
+            IsTruncated: true,
+          };
+        }
+        throw new Error("Unexpected IAM command");
+      });
+
+      await expect(getAccessRoleDetails()).resolves.toMatchObject({
+        ok: true,
+        tagsAvailable: hasFallback,
+        tagsListingComplete: false,
+        tags: hasFallback ? [{ key: "fallback", value: "shown" }] : [],
+        inlinePoliciesAvailable: false,
+        inlinePolicies: [],
+        attachedPoliciesAvailable: false,
+        warnings: [
+          expect.stringContaining("Unable to list role tags"),
+          expect.stringContaining("Unable to list inline role policies"),
+          expect.stringContaining("Unable to list attached role policies"),
+        ],
+      });
+      expect(tagRequests).toEqual([undefined]);
+      expect(inlineRequests).toEqual([undefined, "repeated"]);
+      expect(client.send.mock.calls.some(([command]) => command instanceof GetRolePolicyCommand)).toBe(false);
+      expect(client.destroy).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps partial role details and replaces Ceph diagnostics with friendly permission warnings", async () => {
     const client = createClient();
@@ -923,6 +979,54 @@ describe("IAM role actions", () => {
     expect(result.ok).toBe(true);
     expect(client.send).toHaveBeenCalledOnce();
     expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { page: { Tags: [], IsTruncated: true }, reads: 1 },
+    { page: { Tags: [], IsTruncated: true, Marker: "repeated" }, reads: 2 },
+    { page: { Tags: [{ Key: "incomplete" }], IsTruncated: false }, reads: 1 },
+  ])("prevents any tag writes when the dedicated listing is incomplete: %j", async ({ page, reads }) => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValue(page);
+
+    await expect(updateIamRoleTags(
+      scope,
+      "SunriseTestRole",
+      [{ key: "owner", value: "sunrise" }],
+    )).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "invalid-response",
+        message: expect.stringContaining("No tag changes were sent"),
+        requestAttempted: false,
+      },
+    });
+    expect(client.send).toHaveBeenCalledTimes(reads);
+    expect(client.send.mock.calls.every(([command]) => command instanceof ListRoleTagsCommand)).toBe(true);
+  });
+
+  it.each([
+    { Tags: [{ Key: "owner", Value: "sunrise" }], IsTruncated: true },
+    accessDeniedError(),
+  ])("does not report success when accepted tag writes cannot be verified: %j", async (readback) => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValueOnce({ Tags: [] }).mockResolvedValueOnce({});
+    if (readback instanceof Error) client.send.mockRejectedValueOnce(readback);
+    else client.send.mockResolvedValueOnce(readback);
+
+    const result = await updateIamRoleTags(
+      scope,
+      "SunriseTestRole",
+      [{ key: "owner", value: "sunrise" }],
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-response", message: expect.stringContaining("could not verify") },
+    });
+    if (result.ok) throw new Error("Expected unconfirmed tag update");
+    expect(result.error.requestAttempted).toBeUndefined();
+    expect(client.send).toHaveBeenCalledTimes(3);
+    expect(client.send.mock.calls[1][0]).toBeInstanceOf(TagRoleCommand);
   });
 
   it("reports when RGW accepts but does not persist role tags", async () => {
