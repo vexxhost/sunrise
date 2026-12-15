@@ -1,11 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Link2,
   LoaderCircle,
   Plus,
+  RefreshCw,
   Save,
   ShieldCheck,
   Trash2,
@@ -38,7 +39,11 @@ import {
   validateIamPermissionPolicyJson,
   validateIamTrustPolicyJson,
 } from "@/lib/json-document";
-import type { MutationResult, MutationScope } from "@/lib/mutations";
+import {
+  couldBeUnconfirmedWrite,
+  type MutationResult,
+  type MutationScope,
+} from "@/lib/mutations";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import {
   attachIamManagedRolePolicy,
@@ -53,6 +58,11 @@ import {
   type AccessRoleDetailsResult,
   type IamRoleTag,
 } from "@/lib/s3/role-actions";
+import {
+  roleEditorReadback,
+  type RoleRefresh,
+  type SavedRoleDraft,
+} from "@/lib/s3/role-editor-readback";
 import {
   defaultIamPermissionPolicy,
   RGW_MANAGED_POLICIES,
@@ -103,10 +113,12 @@ export function RoleDetailsDialog({
 }: RoleDetailsDialogProps) {
   const [open, setOpen] = useState(false);
   const [roleState, setRoleState] = useState<RoleState>({ status: "idle" });
-  const [trustDraft, setTrustDraft] = useState("");
-  const [durationDraft, setDurationDraft] = useState("3600");
-  const [tagDrafts, setTagDrafts] = useState<IamRoleTag[]>([]);
-  const [inlineDrafts, setInlineDrafts] = useState<Record<string, string>>({});
+  const [trustEdit, setTrustEdit] = useState<string>();
+  const [durationEdit, setDurationEdit] = useState<string>();
+  const [tagEdits, setTagEdits] = useState<IamRoleTag[]>();
+  const [inlineDrafts, setInlineDrafts] = useState(
+    () => new Map<string, string>(),
+  );
   const [newPolicyName, setNewPolicyName] = useState("");
   const [newPolicyDocument, setNewPolicyDocument] = useState(() =>
     defaultIamPermissionPolicy(),
@@ -114,52 +126,97 @@ export function RoleDetailsDialog({
   const [attachPolicyArn, setAttachPolicyArn] = useState("");
   const [deletePolicyName, setDeletePolicyName] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [refreshNeeded, setRefreshNeeded] = useState<RoleRefresh | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
+  const inFlight = useRef(false);
+  const openingRead = useRef(0);
   const isAccessRole = !roleName;
+  const details = roleState.status === "loaded" ? roleState.details : null;
 
-  const applyDetails = (details: LoadedRole) => {
-    setRoleState({ status: "loaded", details });
-    setTrustDraft(details.assumeRolePolicy ?? "");
-    setDurationDraft(String(details.maxSessionDuration ?? 3600));
-    setTagDrafts(details.tags.map((tag) => ({ ...tag })));
-    setInlineDrafts(
-      Object.fromEntries(
-        details.inlinePolicies.flatMap((policy) =>
-          policy.document ? [[policy.name, policy.document]] : [],
-        ),
-      ),
-    );
+  const clearSavedDraft = (draft: SavedRoleDraft | undefined) => {
+    if (draft === "duration") setDurationEdit(undefined);
+    else if (draft === "tags") setTagEdits(undefined);
+    else if (draft === "trust-policy") setTrustEdit(undefined);
+    else if (draft) {
+      setInlineDrafts((current) => {
+        const next = new Map(current);
+        next.delete(draft.policyName);
+        return next;
+      });
+    }
   };
 
-  const loadRole = async (showLoading = true) => {
-    if (showLoading) setRoleState({ status: "loading" });
-    const result = roleName
-      ? await getRoleDetails(roleName, roleArn ?? "")
-      : await getAccessRoleDetails();
+  const readRole = async (): Promise<
+    Extract<RoleState, { status: "loaded" | "error" }>
+  > => {
+    try {
+      const result = roleName
+        ? await getRoleDetails(roleName, roleArn ?? "")
+        : await getAccessRoleDetails();
+      if (result.ok) return { status: "loaded", details: result };
 
-    if (result.ok) {
-      applyDetails(result);
-      return;
+      return {
+        status: "error",
+        error: result.needsAuth
+          ? "Object storage credentials are missing or expired."
+          : result.error,
+      };
+    } catch {
+      return { status: "error", error: "Could not read IAM role details." };
+    }
+  };
+
+  const refreshRole = async (previous: LoadedRole, refresh: RoleRefresh) => {
+    const result = await readRole();
+    if (result.status === "error") {
+      setRefreshNeeded(refresh);
+      return false;
     }
 
-    setRoleState({
-      status: "error",
-      error: result.needsAuth
-        ? "Object storage credentials are missing or expired."
-        : result.error,
-    });
+    const readback = roleEditorReadback(previous, result.details, refresh);
+    if (readback === "replacement") {
+      setRoleState({
+        status: "error",
+        error:
+          "The role has changed. Close these details and reopen the role from the refreshed list.",
+      });
+      setRefreshNeeded(null);
+      return false;
+    }
+
+    if (readback === "retry") {
+      setRefreshNeeded(refresh);
+      return false;
+    }
+
+    setRoleState(result);
+    if (refresh.confirmed) clearSavedDraft(refresh.draft);
+    setRefreshNeeded(null);
+    return true;
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (pendingAction) return;
+    if (inFlight.current) return;
     setOpen(nextOpen);
+    const request = ++openingRead.current;
     if (nextOpen) {
       setChanged(false);
       setMessage(null);
       setError(null);
-      void loadRole();
+      setRefreshNeeded(null);
+      setTrustEdit(undefined);
+      setDurationEdit(undefined);
+      setTagEdits(undefined);
+      setInlineDrafts(new Map());
+      setNewPolicyName("");
+      setNewPolicyDocument(defaultIamPermissionPolicy());
+      setAttachPolicyArn("");
+      setRoleState({ status: "loading" });
+      void readRole().then((result) => {
+        if (request === openingRead.current) setRoleState(result);
+      });
     } else if (changed) {
       setChanged(false);
       void onChanged?.();
@@ -169,30 +226,65 @@ export function RoleDetailsDialog({
   const runMutation = async <T,>(
     actionName: string,
     action: () => Promise<MutationResult<T>>,
+    draft?: SavedRoleDraft,
   ) => {
-    if (pendingAction) return false;
+    if (inFlight.current || refreshNeeded || !details || details.isActiveRole)
+      return false;
+    inFlight.current = true;
     setPendingAction(actionName);
     setMessage(null);
     setError(null);
-    const result = await action();
-    setPendingAction(null);
-
-    if (!result.ok) {
-      if (result.error.code === "authentication-required") {
-        startObjectStorageCredentialRefresh();
+    try {
+      const result = await action();
+      if (!result.ok) {
+        if (result.error.code === "authentication-required") {
+          startObjectStorageCredentialRefresh();
+        } else {
+          setError(result.error.message);
+          if (couldBeUnconfirmedWrite(result.error)) {
+            setRefreshNeeded({ draft, confirmed: false });
+            setChanged(true);
+          }
+        }
         return false;
       }
-      setError(result.error.message);
-      return false;
-    }
 
-    setMessage(result.message);
-    setChanged(true);
-    await loadRole(false);
-    return true;
+      setMessage(result.message);
+      setChanged(true);
+      await refreshRole(details, { draft, confirmed: true });
+      return true;
+    } catch {
+      setError("Sunrise could not confirm the IAM update.");
+      setRefreshNeeded({ draft, confirmed: false });
+      setChanged(true);
+      return false;
+    } finally {
+      inFlight.current = false;
+      setPendingAction(null);
+    }
   };
 
-  const details = roleState.status === "loaded" ? roleState.details : null;
+  const retryRefresh = async () => {
+    if (!details || !refreshNeeded || inFlight.current) return;
+    inFlight.current = true;
+    setPendingAction("refresh");
+    try {
+      if (await refreshRole(details, refreshNeeded)) setError(null);
+    } finally {
+      inFlight.current = false;
+      setPendingAction(null);
+    }
+  };
+
+  const editorLocked = pendingAction !== null || refreshNeeded !== null;
+  const trustDraft = trustEdit ?? details?.assumeRolePolicy ?? "";
+  const durationDraft =
+    durationEdit ?? String(details?.maxSessionDuration ?? 3600);
+  const savedTags = details?.tags;
+  const tagDrafts = tagEdits ?? savedTags ?? [];
+  const editTags = (edit: (current: IamRoleTag[]) => IamRoleTag[]) => {
+    setTagEdits((current) => edit(current ?? savedTags ?? []));
+  };
   const canMutate = Boolean(scope && details && !details.isActiveRole);
   const canEditTags = Boolean(canMutate && details?.tagsAvailable);
   const trustValidation = validateIamTrustPolicyJson(trustDraft);
@@ -222,7 +314,10 @@ export function RoleDetailsDialog({
         )}
       </DialogTrigger>
 
-      <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-5xl">
+      <DialogContent
+        className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-5xl"
+        showCloseButton={pendingAction === null}
+      >
         <DialogHeader>
           <DialogTitle>
             {isAccessRole ? "Access role" : "Role details"}
@@ -274,7 +369,26 @@ export function RoleDetailsDialog({
             {message ? (
               <MutationAlert variant="success">{message}</MutationAlert>
             ) : null}
-            {error ? <MutationAlert>{error}</MutationAlert> : null}
+            {error && !deletePolicyName ? (
+              <MutationAlert>{error}</MutationAlert>
+            ) : null}
+            {refreshNeeded ? (
+              <MutationAlert variant="warning">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p>Refresh role details before saving another change.</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={pendingAction === "refresh"}
+                    onClick={() => void retryRefresh()}
+                  >
+                    <RefreshCw />
+                    Refresh details
+                  </Button>
+                </div>
+              </MutationAlert>
+            ) : null}
 
             <Tabs
               defaultValue="overview"
@@ -332,11 +446,9 @@ export function RoleDetailsDialog({
                         <Button
                           type="button"
                           variant="outline"
-                          disabled={
-                            pendingAction !== null || tagDrafts.length >= 50
-                          }
+                          disabled={editorLocked || tagDrafts.length >= 50}
                           onClick={() =>
-                            setTagDrafts((current) => [
+                            editTags((current) => [
                               ...current,
                               { key: "", value: "" },
                             ])
@@ -373,9 +485,9 @@ export function RoleDetailsDialog({
                                     id={`role-tag-key-${index}`}
                                     value={tag.key}
                                     autoComplete="off"
-                                    disabled={pendingAction !== null}
+                                    disabled={editorLocked}
                                     onChange={(event) =>
-                                      setTagDrafts((current) =>
+                                      editTags((current) =>
                                         current.map((item, itemIndex) =>
                                           itemIndex === index
                                             ? {
@@ -396,9 +508,9 @@ export function RoleDetailsDialog({
                                     id={`role-tag-value-${index}`}
                                     value={tag.value}
                                     autoComplete="off"
-                                    disabled={pendingAction !== null}
+                                    disabled={editorLocked}
                                     onChange={(event) =>
-                                      setTagDrafts((current) =>
+                                      editTags((current) =>
                                         current.map((item, itemIndex) =>
                                           itemIndex === index
                                             ? {
@@ -417,9 +529,9 @@ export function RoleDetailsDialog({
                                   variant="ghost"
                                   className="self-end"
                                   title="Remove tag"
-                                  disabled={pendingAction !== null}
+                                  disabled={editorLocked}
                                   onClick={() =>
-                                    setTagDrafts((current) =>
+                                    editTags((current) =>
                                       current.filter(
                                         (_, itemIndex) => itemIndex !== index,
                                       ),
@@ -440,16 +552,17 @@ export function RoleDetailsDialog({
                         <div className="flex justify-end">
                           <Button
                             type="button"
-                            disabled={
-                              pendingAction !== null || Boolean(tagError)
-                            }
+                            disabled={editorLocked || Boolean(tagError)}
                             onClick={() =>
-                              void runMutation("tags", () =>
-                                updateIamRoleTags(
-                                  scope,
-                                  details.roleName,
-                                  tagDrafts,
-                                ),
+                              void runMutation(
+                                "tags",
+                                () =>
+                                  updateIamRoleTags(
+                                    scope,
+                                    details.roleName,
+                                    tagDrafts,
+                                  ),
+                                "tags",
                               )
                             }
                             loading={pendingAction === "tags"}
@@ -494,10 +607,13 @@ export function RoleDetailsDialog({
                       <div className="flex flex-wrap items-center gap-2">
                         <Select
                           value={durationDraft}
-                          onValueChange={setDurationDraft}
-                          disabled={pendingAction !== null}
+                          onValueChange={setDurationEdit}
+                          disabled={editorLocked}
                         >
-                          <SelectTrigger className="w-44">
+                          <SelectTrigger
+                            aria-label="Maximum session duration"
+                            className="w-44"
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -510,14 +626,17 @@ export function RoleDetailsDialog({
                         </Select>
                         <Button
                           type="button"
-                          disabled={pendingAction !== null}
+                          disabled={editorLocked}
                           onClick={() =>
-                            void runMutation("duration", () =>
-                              updateIamRoleSessionDuration(
-                                scope,
-                                details.roleName,
-                                Number(durationDraft),
-                              ),
+                            void runMutation(
+                              "duration",
+                              () =>
+                                updateIamRoleSessionDuration(
+                                  scope,
+                                  details.roleName,
+                                  Number(durationDraft),
+                                ),
+                              "duration",
                             )
                           }
                           loading={pendingAction === "duration"}
@@ -536,27 +655,28 @@ export function RoleDetailsDialog({
                       <JsonEditor
                         label="Assume role policy JSON"
                         value={trustDraft}
-                        onChange={setTrustDraft}
+                        onChange={setTrustEdit}
                         errors={
                           trustValidation.ok ? [] : trustValidation.errors
                         }
-                        readOnly={!canMutate}
+                        readOnly={!canMutate || editorLocked}
                         height="400px"
                       />
                       {canMutate && scope ? (
                         <div className="flex justify-end">
                           <Button
                             type="button"
-                            disabled={
-                              pendingAction !== null || !trustValidation.ok
-                            }
+                            disabled={editorLocked || !trustValidation.ok}
                             onClick={() =>
-                              void runMutation("trust-policy", () =>
-                                updateIamRoleTrustPolicy(
-                                  scope,
-                                  details.roleName,
-                                  trustDraft,
-                                ),
+                              void runMutation(
+                                "trust-policy",
+                                () =>
+                                  updateIamRoleTrustPolicy(
+                                    scope,
+                                    details.roleName,
+                                    trustDraft,
+                                  ),
+                                "trust-policy",
                               )
                             }
                             loading={pendingAction === "trust-policy"}
@@ -593,7 +713,10 @@ export function RoleDetailsDialog({
                       </div>
                     ) : (
                       details.inlinePolicies.map((policy) => {
-                        const draft = inlineDrafts[policy.name] ?? "";
+                        const draft =
+                          inlineDrafts.get(policy.name) ??
+                          policy.document ??
+                          "";
                         const validation =
                           validateIamPermissionPolicyJson(draft);
                         return (
@@ -610,9 +733,7 @@ export function RoleDetailsDialog({
                                   <Button
                                     type="button"
                                     variant="outline"
-                                    disabled={
-                                      pendingAction !== null || !validation.ok
-                                    }
+                                    disabled={editorLocked || !validation.ok}
                                     onClick={() =>
                                       void runMutation(
                                         `inline:${policy.name}`,
@@ -623,9 +744,12 @@ export function RoleDetailsDialog({
                                             policy.name,
                                             draft,
                                           ),
+                                        { policyName: policy.name },
                                       )
                                     }
-                                    loading={pendingAction === `inline:${policy.name}`}
+                                    loading={
+                                      pendingAction === `inline:${policy.name}`
+                                    }
                                   >
                                     <Save />
                                     Save
@@ -633,10 +757,11 @@ export function RoleDetailsDialog({
                                   <Button
                                     type="button"
                                     variant="ghost"
-                                    disabled={pendingAction !== null}
-                                    onClick={() =>
-                                      setDeletePolicyName(policy.name)
-                                    }
+                                    disabled={editorLocked}
+                                    onClick={() => {
+                                      setError(null);
+                                      setDeletePolicyName(policy.name);
+                                    }}
                                     tone="danger"
                                   >
                                     <Trash2 />
@@ -650,13 +775,12 @@ export function RoleDetailsDialog({
                                 label={`${policy.name} policy JSON`}
                                 value={draft}
                                 onChange={(value) =>
-                                  setInlineDrafts((current) => ({
-                                    ...current,
-                                    [policy.name]: value,
-                                  }))
+                                  setInlineDrafts((current) =>
+                                    new Map(current).set(policy.name, value),
+                                  )
                                 }
                                 errors={validation.ok ? [] : validation.errors}
-                                readOnly={!canMutate}
+                                readOnly={!canMutate || editorLocked}
                                 height="260px"
                               />
                             ) : (
@@ -690,12 +814,14 @@ export function RoleDetailsDialog({
                             }
                             placeholder="ListApplicationBuckets"
                             autoComplete="off"
+                            disabled={editorLocked}
                           />
                         </div>
                         <JsonEditor
                           label="New inline policy JSON"
                           value={newPolicyDocument}
                           onChange={setNewPolicyDocument}
+                          readOnly={editorLocked}
                           errors={
                             newPolicyValidation.ok
                               ? []
@@ -707,7 +833,7 @@ export function RoleDetailsDialog({
                           <Button
                             type="button"
                             disabled={
-                              pendingAction !== null ||
+                              editorLocked ||
                               !!validateIamPolicyName(newPolicyName.trim()) ||
                               !newPolicyValidation.ok
                             }
@@ -773,7 +899,7 @@ export function RoleDetailsDialog({
                               <Button
                                 type="button"
                                 variant="outline"
-                                disabled={pendingAction !== null}
+                                disabled={editorLocked}
                                 onClick={() =>
                                   void runMutation(`detach:${policy.arn}`, () =>
                                     detachIamManagedRolePolicy(
@@ -783,7 +909,9 @@ export function RoleDetailsDialog({
                                     ),
                                   )
                                 }
-                                loading={pendingAction === `detach:${policy.arn}`}
+                                loading={
+                                  pendingAction === `detach:${policy.arn}`
+                                }
                               >
                                 <Unlink />
                                 Detach
@@ -802,7 +930,7 @@ export function RoleDetailsDialog({
                             value={attachPolicyArn}
                             onValueChange={setAttachPolicyArn}
                             disabled={
-                              pendingAction !== null ||
+                              editorLocked ||
                               availableManagedPolicies.length === 0
                             }
                           >
@@ -826,7 +954,7 @@ export function RoleDetailsDialog({
                         </div>
                         <Button
                           type="button"
-                          disabled={pendingAction !== null || !attachPolicyArn}
+                          disabled={editorLocked || !attachPolicyArn}
                           onClick={() =>
                             void runMutation("attach-policy", () =>
                               attachIamManagedRolePolicy(
@@ -856,20 +984,28 @@ export function RoleDetailsDialog({
       <MutationConfirmationDialog
         open={deletePolicyName !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setDeletePolicyName(null);
+          if (!nextOpen && !inFlight.current) {
+            setDeletePolicyName(null);
+            setError(null);
+          }
         }}
         onConfirm={async () => {
           if (!scope || !details || !deletePolicyName) return;
-          const deleted = await runMutation("delete-inline-policy", () =>
-            deleteIamInlineRolePolicy(
-              scope,
-              details.roleName,
-              deletePolicyName,
-            ),
+          const deleted = await runMutation(
+            "delete-inline-policy",
+            () =>
+              deleteIamInlineRolePolicy(
+                scope,
+                details.roleName,
+                deletePolicyName,
+              ),
+            { policyName: deletePolicyName, deleted: true },
           );
           if (deleted) setDeletePolicyName(null);
         }}
         pending={pendingAction === "delete-inline-policy"}
+        confirmDisabled={refreshNeeded !== null}
+        error={deletePolicyName ? error : null}
         title="Delete inline policy?"
         description={`Delete ${deletePolicyName ?? "this inline policy"} from ${details?.roleName ?? "this role"}? This cannot be undone.`}
         confirmLabel="Delete policy"
