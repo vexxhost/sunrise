@@ -92,7 +92,7 @@ export function SnapshotDetailClient({
             focusAfterCloseId="volume-snapshot-heading"
             projectId={projectId}
             regionId={regionId}
-            sourceSnapshot={snapshot}
+            source={{ kind: "snapshot", resource: snapshot }}
           />
           {snapshot.status === "available" && projectId && regionId ? (
             <Link

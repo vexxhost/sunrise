@@ -48,9 +48,11 @@ export function canDetachVolume(volume: Volume) {
   return volume.attachments.length > 0 && volume.status === "in-use";
 }
 
-export function canExtendVolume(volume: Pick<Volume, "status"> & { attachments: readonly unknown[] }) {
+export function isAvailableDetachedVolume(volume: Pick<Volume, "status"> & { attachments: readonly unknown[] }) {
   return volume.status === "available" && volume.attachments.length === 0;
 }
+
+export const canExtendVolume = isAvailableDetachedVolume;
 
 export function canSnapshotVolume(volume: Volume) {
   return volume.status === "available" || volume.status === "in-use";

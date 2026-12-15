@@ -30,6 +30,7 @@ import type { Snapshot, Volume } from "@/types/openstack";
 import { z } from "zod";
 import { volumeMetadataSchema } from "./cinder-volume-metadata";
 import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
+import { isAvailableDetachedVolume } from "./storage-lifecycle";
 
 const CINDER_SERVICE = {
   serviceType: "volumev3",
@@ -53,20 +54,48 @@ const volumeCreateSchema = z
     volumeType: optionalText,
     metadata: volumeMetadataSchema.optional(),
     snapshotId: z.uuid().toLowerCase().optional(),
+    sourceVolumeId: z.uuid().toLowerCase().optional(),
   })
   .refine(
-    ({ snapshotId, volumeType, availabilityZone }) =>
-      !snapshotId || (!volumeType && !availabilityZone),
-    "Cinder selects the volume type and availability zone when creating from a snapshot.",
+    ({ snapshotId, sourceVolumeId }) => !snapshotId || !sourceVolumeId,
+    "Select either a source volume or a snapshot.",
+  )
+  .refine(
+    ({ snapshotId, sourceVolumeId, volumeType, availabilityZone }) =>
+      (!snapshotId && !sourceVolumeId) || (!volumeType && !availabilityZone),
+    "Cinder selects the volume type and availability zone when creating from a source.",
   );
-const volumeCreationSourceSchema = z.object({
-  snapshot: z.object({
-    id: z.uuid().toLowerCase(),
-    status: z.string(),
-    size: z.int().positive(),
-    "os-extended-snapshot-attributes:project_id": z.string().nullish(),
-  }),
+const volumeCreationSourceFields = z.object({
+  id: z.uuid().toLowerCase(),
+  status: z.string(),
+  size: z.int().positive(),
 });
+const snapshotCreationSourceSchema = z
+  .object({
+    snapshot: volumeCreationSourceFields.extend({
+      "os-extended-snapshot-attributes:project_id": z.string().nullish(),
+    }),
+  })
+  .transform(({ snapshot }) => ({
+    id: snapshot.id,
+    size: snapshot.size,
+    owner: snapshot["os-extended-snapshot-attributes:project_id"],
+    ready: snapshot.status === "available",
+  }));
+const volumeCloneSourceSchema = z
+  .object({
+    volume: volumeCreationSourceFields.extend({
+      attachments: z.array(z.unknown()),
+      "os-vol-tenant-attr:tenant_id": z.string().nullish(),
+    }),
+  })
+  .transform(({ volume }) => ({
+    id: volume.id,
+    size: volume.size,
+    owner: volume["os-vol-tenant-attr:tenant_id"],
+    ready: isAvailableDetachedVolume(volume),
+  }));
+type VolumeCreationSource = { kind: "snapshot" | "volume"; id: string };
 const volumeUpdateSchema = z.object({
   name: z.string().trim().min(1).max(255),
   description: z.string().trim().max(255).default(""),
@@ -201,9 +230,9 @@ async function snapshotRequestOptions(scope: MutationScope, volumeId: string) {
   } as const;
 }
 
-async function verifyVolumeCreationSnapshot(
+async function verifyVolumeCreationSource(
   scope: MutationScope,
-  id: string,
+  source: VolumeCreationSource,
   size: number,
 ) {
   const guarded = await guardMutationContext(scope);
@@ -220,19 +249,22 @@ async function verifyVolumeCreationSnapshot(
     } as const;
   }
   try {
-    const { snapshot } = volumeCreationSourceSchema.parse(
+    const schema =
+      source.kind === "snapshot"
+        ? snapshotCreationSourceSchema
+        : volumeCloneSourceSchema;
+    const row = schema.parse(
       await openstackRequest({
         ...CINDER_SERVICE,
         regionId,
         apiVersion: CINDER_API_VERSION,
-        path: `/snapshots/${id}`,
+        path: `/${source.kind}s/${source.id}`,
         errorMode: "throw",
       }),
     );
-    const owner = snapshot["os-extended-snapshot-attributes:project_id"];
     if (
-      snapshot.id !== id ||
-      normalizeMutationProjectId(owner) !==
+      row.id !== source.id ||
+      normalizeMutationProjectId(row.owner) !==
         normalizeMutationProjectId(active.projectId)
     ) {
       return {
@@ -240,33 +272,35 @@ async function verifyVolumeCreationSnapshot(
         result: mutationFailure(
           {
             code: "not-found",
-            message: "Could not verify the source snapshot in this project.",
+            message: `Could not verify the source ${source.kind} in this project.`,
             retryable: false,
           },
           active,
         ),
       } as const;
     }
-    if (snapshot.status !== "available") {
+    if (!row.ready) {
       return {
         ok: false,
         result: mutationFailure(
           {
             code: "conflict",
             message:
-              "The source snapshot must be available to create a volume.",
+              source.kind === "snapshot"
+                ? "The source snapshot must be available to create a volume."
+                : "The source volume must be available and detached before it can be cloned.",
             retryable: true,
           },
           active,
         ),
       } as const;
     }
-    if (size < snapshot.size) {
+    if (size < row.size) {
       return {
         ok: false,
         result: validationFailure(
           active,
-          `Enter a capacity of at least ${snapshot.size} GiB.`,
+          `Enter a capacity of at least ${row.size} GiB.`,
         ),
       } as const;
     }
@@ -278,14 +312,16 @@ async function verifyVolumeCreationSnapshot(
       ok: false,
       result: mutationFailure(
         error instanceof OpenStackRequestError
-          ? mutationErrorForStatus(error.status, "read the source snapshot")
+          ? mutationErrorForStatus(
+              error.status,
+              `read the source ${source.kind}`,
+            )
           : {
               code:
                 error instanceof OpenStackConnectionError
                   ? "network-error"
                   : "invalid-response",
-              message:
-                "Could not verify the source snapshot. Refresh and try again.",
+              message: `Could not verify the source ${source.kind}. Refresh and try again.`,
               retryable: true,
             },
         active,
@@ -301,11 +337,16 @@ export async function createVolumeAction(
   const parsed = parseInput(volumeCreateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
+  const source: VolumeCreationSource | undefined = value.snapshotId
+    ? { kind: "snapshot", id: value.snapshotId }
+    : value.sourceVolumeId
+      ? { kind: "volume", id: value.sourceVolumeId }
+      : undefined;
   let activeScope = scope;
-  if (value.snapshotId) {
-    const verified = await verifyVolumeCreationSnapshot(
+  if (source) {
+    const verified = await verifyVolumeCreationSource(
       scope,
-      value.snapshotId,
+      source,
       value.size,
     );
     if (!verified.ok) return verified.result;
@@ -327,6 +368,7 @@ export async function createVolumeAction(
         availability_zone: value.availabilityZone || undefined,
         volume_type: value.volumeType || undefined,
         ...(value.snapshotId ? { snapshot_id: value.snapshotId } : {}),
+        ...(value.sourceVolumeId ? { source_volid: value.sourceVolumeId } : {}),
         ...(value.metadata?.length
           ? {
               metadata: Object.fromEntries(
