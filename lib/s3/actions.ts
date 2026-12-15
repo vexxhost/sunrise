@@ -8,6 +8,7 @@ import {
   GetBucketLocationCommand,
 } from '@aws-sdk/client-s3';
 import { Buffer } from 'node:buffer';
+import { z } from 'zod';
 import { createLogger } from '@/lib/logging';
 import { bucketArn } from '@/lib/s3/arn';
 import { IncompleteBucketListError, readBucketListPages } from '@/lib/s3/bucket-listing';
@@ -18,6 +19,7 @@ import { s3FailureLogFields } from '@/lib/s3/logging';
 import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from '@/lib/s3/object-metadata';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 import { removeS3ObjectKeys, type RemoveSelectionResult } from '@/lib/s3/object-removal';
+import { readSelectionSize, selectionSizeProblem, type SelectionSizeResult } from '@/lib/s3/selection-size';
 
 const logger = createLogger('s3');
 export type Bucket = {
@@ -405,117 +407,47 @@ export async function createFolder(
   }
 }
 
-export type SizeSelectionEntry =
-  | { kind: 'folder'; fullPath: string }
-  | { kind: 'object'; fullPath: string; size: number | null };
-
 export type RemoveSelectionEntry =
   | { kind: 'folder'; fullPath: string }
   | { kind: 'object'; fullPath: string };
 
-export type CalculateSelectionSizeResult =
-  | {
-      ok: true;
-      totalBytes: number;
-      objectCount: number;
-      folderCount: number;
-      scannedPrefixes: string[];
-    }
-  | { ok: false; needsAuth: true }
-  | { ok: false; needsAuth: false; error: string };
+const sizeSelectionKey = z.string().min(1).max(1024);
+const sizeSelectionSchema = z.array(z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('folder'), fullPath: sizeSelectionKey }),
+  z.object({ kind: z.literal('object'), fullPath: sizeSelectionKey, size: z.number().safe().nonnegative().nullable() }),
+])).min(1).max(S3_OBJECT_PAGE_SIZE);
 
 export async function calculateSelectionSize(
   bucket: string,
-  entries: SizeSelectionEntry[]
-): Promise<CalculateSelectionSizeResult> {
-  if (!bucket) {
-    return { ok: false, needsAuth: false, error: 'Missing bucket name' };
-  }
-  if (entries.length === 0) {
-    return { ok: false, needsAuth: false, error: 'No objects selected' };
-  }
+  entries: unknown,
+  expectedScope: S3InventoryScope,
+): Promise<SelectionSizeResult> {
+  if (
+    !expectedScope?.projectId ||
+    typeof expectedScope.regionId !== 'string' ||
+    typeof expectedScope.roleArn !== 'string'
+  ) return { ok: false, problem: 'scope-changed' };
+  if (Array.isArray(entries) && entries.length > S3_OBJECT_PAGE_SIZE)
+    return { ok: false, problem: 'too-large' };
+  const parsed = sizeSelectionSchema.safeParse(entries);
+  if (!bucket || !parsed.success) return { ok: false, problem: 'incomplete' };
 
+  let client: Awaited<ReturnType<typeof getS3Client>> | undefined;
   try {
-    const client = await getS3Client({ allowCredentialRefresh: true });
-    const folderPrefixes = Array.from(
-      new Set(
-        entries
-          .filter((entry): entry is Extract<SizeSelectionEntry, { kind: 'folder' }> => {
-            return entry.kind === 'folder';
-          })
-          .map((entry) => listedFolderPrefix(entry.fullPath))
-          .filter(Boolean)
-      )
-    )
-      .sort((a, b) => a.length - b.length)
-      .filter((prefix, index, prefixes) => {
-        return !prefixes
-          .slice(0, index)
-          .some((parentPrefix) => prefix.startsWith(parentPrefix));
-      });
-
-    let totalBytes = 0;
-    let objectCount = 0;
-    const countedKeys = new Set<string>();
-
-    for (const prefix of folderPrefixes) {
-      let continuationToken: string | undefined;
-      do {
-        const res = await client.send(
-          new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: prefix,
-            ContinuationToken: continuationToken,
-            MaxKeys: 1000,
-          })
-        );
-
-        for (const object of res.Contents ?? []) {
-          if (!object.Key || countedKeys.has(object.Key)) continue;
-          countedKeys.add(object.Key);
-          totalBytes += object.Size ?? 0;
-          objectCount += 1;
-        }
-
-        continuationToken = res.IsTruncated
-          ? res.NextContinuationToken
-          : undefined;
-      } while (continuationToken);
-    }
-
-    for (const entry of entries) {
-      if (entry.kind !== 'object') continue;
-      const key = entry.fullPath;
-      if (!key || countedKeys.has(key)) continue;
-      if (folderPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-
-      countedKeys.add(key);
-      if (typeof entry.size === 'number') {
-        totalBytes += entry.size;
-      } else {
-        const head = await client.send(
-          new HeadObjectCommand({ Bucket: bucket, Key: key })
-        );
-        totalBytes += head.ContentLength ?? 0;
-      }
-      objectCount += 1;
-    }
-
-    return {
-      ok: true,
-      totalBytes,
-      objectCount,
-      folderCount: folderPrefixes.length,
-      scannedPrefixes: folderPrefixes,
-    };
+    client = await getS3Client({ allowCredentialRefresh: true, expectedScope });
+    return { ok: true, size: await readSelectionSize(client, bucket, parsed.data) };
   } catch (e) {
-    if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
-    const detail = describeAwsError(e);
+    if (e instanceof S3AuthRequiredError) return { ok: false, problem: 'needs-auth' };
+    if (e instanceof S3InventoryScopeError) return { ok: false, problem: 'scope-changed' };
+    const problem = selectionSizeProblem(e);
     logger.error('request-failed', {
       operation: 'calculate-selection-size',
+      problem,
       ...(await s3FailureLogFields(e)),
     });
-    return { ok: false, needsAuth: false, error: detail };
+    return { ok: false, problem };
+  } finally {
+    client?.destroy();
   }
 }
 

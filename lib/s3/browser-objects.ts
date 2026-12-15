@@ -58,13 +58,6 @@ export type BrowserObjectRow =
       etag: string | null;
     };
 
-export interface BrowserSizeResult {
-  totalBytes: number;
-  objectCount: number;
-  folderCount: number;
-  scannedPrefixes: string[];
-}
-
 export interface BrowserBucketPolicyResult {
   bucketArn: string;
   policy: string | null;
@@ -659,50 +652,6 @@ export async function createBrowserFolder(
     }),
   );
   return key;
-}
-
-export async function calculateBrowserSelectionSize(
-  client: S3Client,
-  bucket: string,
-  rows: BrowserObjectRow[],
-): Promise<BrowserSizeResult> {
-  const folderPrefixes = uniqueFolderPrefixes(rows);
-  const countedKeys = new Set<string>();
-  let totalBytes = 0;
-  let objectCount = 0;
-
-  for (const prefix of folderPrefixes) {
-    for (const object of await listAllKeys(client, bucket, prefix)) {
-      if (countedKeys.has(object.key)) continue;
-      countedKeys.add(object.key);
-      totalBytes += object.size;
-      objectCount += 1;
-    }
-  }
-
-  for (const row of rows) {
-    if (row.kind !== "object" || countedKeys.has(row.fullPath)) continue;
-    if (folderPrefixes.some((prefix) => row.fullPath.startsWith(prefix)))
-      continue;
-
-    countedKeys.add(row.fullPath);
-    if (row.size !== null) {
-      totalBytes += row.size;
-    } else {
-      const head = await client.send(
-        new HeadObjectCommand({ Bucket: bucket, Key: row.fullPath }),
-      );
-      totalBytes += head.ContentLength ?? 0;
-    }
-    objectCount += 1;
-  }
-
-  return {
-    totalBytes,
-    objectCount,
-    folderCount: folderPrefixes.length,
-    scannedPrefixes: folderPrefixes,
-  };
 }
 
 export async function collectBrowserSelectionKeys(

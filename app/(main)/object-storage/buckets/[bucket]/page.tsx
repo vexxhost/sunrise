@@ -45,6 +45,7 @@ export default async function Page({ params, searchParams }: PageProps) {
       <ObjectsClient
         activeProjectId={activeProjectId}
         activeRegionId={activeRegionId}
+        activeRoleArn={session.s3ProjectRoles?.[activeProjectId] ?? ""}
         browserStorageIdentityScope={s3BrowserStorageIdentityScope(session)}
         bucket={bucket}
         initialPrefix={prefix}

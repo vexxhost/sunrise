@@ -13,6 +13,7 @@ vi.mock('@/lib/s3/client', () => ({
 }));
 
 import {
+  calculateSelectionSize,
   getBucketInfo,
   headObject,
   headObjectForRender,
@@ -223,6 +224,40 @@ describe('S3 read actions', () => {
       roleArn: 'role-arn',
     })).resolves.toEqual({ status: 'unavailable' });
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('calculates size in the expected scope and destroys the proxy client', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    mocks.send.mockResolvedValueOnce({ IsTruncated: false, Contents: [{ Key: '/exact//file', Size: 0 }] });
+    await expect(calculateSelectionSize('bucket', [{ kind: 'folder', fullPath: '/exact//' }], scope))
+      .resolves.toEqual({ ok: true, size: { totalBytes: 0, objectCount: 1, folderCount: 1 } });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true, expectedScope: scope });
+    expect(mocks.send.mock.calls[0][0].input).toMatchObject({ Bucket: 'bucket', Prefix: '/exact//' });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('closes the client when size metadata is incomplete', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    mocks.send.mockResolvedValueOnce({});
+    await expect(calculateSelectionSize('bucket', [{ kind: 'object', fullPath: 'file.txt', size: null }], scope))
+      .resolves.toEqual({ ok: false, problem: 'incomplete' });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('does not calculate size using a different project, region or role', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError('Scope changed.'));
+    await expect(calculateSelectionSize('bucket', [{ kind: 'folder', fullPath: 'files/' }], scope))
+      .resolves.toEqual({ ok: false, problem: 'scope-changed' });
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a size calculation beyond the page selection limit before creating a client', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    const entries = Array.from({ length: S3_OBJECT_PAGE_SIZE + 1 }, (_, i) => ({ kind: 'object', fullPath: `${i}`, size: 0 }));
+    await expect(calculateSelectionSize('bucket', entries, scope)).resolves.toEqual({ ok: false, problem: 'too-large' });
+    expect(mocks.getS3Client).not.toHaveBeenCalled();
   });
 
   it('does not log successful read operations or resource names', async () => {
