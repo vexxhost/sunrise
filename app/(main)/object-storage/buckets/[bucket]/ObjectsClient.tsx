@@ -103,6 +103,7 @@ interface ObjectsClientProps {
   activeProjectId: string;
   activeRegionId: string;
   activeRoleArn: string;
+  downloadScopeStamp: string;
   browserStorageIdentityScope: string;
   bucket: string;
   initialPrefix: string;
@@ -114,6 +115,7 @@ export function ObjectsClient({
   activeProjectId,
   activeRegionId,
   activeRoleArn,
+  downloadScopeStamp,
   browserStorageIdentityScope,
   bucket,
   initialPrefix,
@@ -139,13 +141,14 @@ export function ObjectsClient({
     [activeProjectId, activeRegionId, activeRoleArn, browserStorageIdentityScope, bucket],
   );
   const objectListKey = useMemo(
-    () => objectsQueryKey(activeProjectId, activeRegionId, bucket, prefix),
-    [activeProjectId, activeRegionId, bucket, prefix],
+    () => objectsQueryKey(checkpointScope, bucket, prefix, browserStorageIdentityScope),
+    [checkpointScope, bucket, prefix, browserStorageIdentityScope],
   );
   const pages = useS3ObjectPages(JSON.stringify(objectListKey));
   const zip = useProxyZipDownload(
     bucket,
-    JSON.stringify([browserStorageIdentityScope, ...objectListKey]),
+    downloadScopeStamp,
+    JSON.stringify(objectListKey),
   );
   const initialPage =
     pages.pageNumber === 1 && prefix === initialPrefix ? initialResult : undefined;
@@ -619,6 +622,15 @@ export function ObjectsClient({
                 Renew access
               </button>
             )}
+            {(zip.status === "scope-changed" || zip.status === "scope-required") && (
+              <button
+                type="button"
+                className="mt-1 block font-medium underline"
+                onClick={() => window.location.reload()}
+              >
+                Reload objects
+              </button>
+            )}
           </MutationAlert>
           <Button
             type="button"
@@ -634,6 +646,7 @@ export function ObjectsClient({
       <ObjectBrowserTable
         bucket={bucket}
         mode="proxy"
+        downloadScopeStamp={downloadScopeStamp}
         rows={rows}
         refetch={refetch}
         listingStatus={listingStatus}

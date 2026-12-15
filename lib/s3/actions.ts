@@ -184,13 +184,21 @@ export type ListObjectsResult =
   | { ok: false; needsAuth: false; error: string; notFound?: boolean };
 
 async function listObjectsWithCredentialRefresh(
+  expectedScope: S3InventoryScope,
   bucket: string,
   prefix: string,
   continuationToken: string | undefined,
   allowCredentialRefresh: boolean
 ): Promise<ListObjectsResult> {
+  const scopeChanged = {
+    ok: false,
+    needsAuth: false,
+    error: 'The active Object Storage scope changed. Reload the object list.',
+  } as const;
+  if (!expectedScope?.projectId || !expectedScope.regionId || !expectedScope.roleArn) return scopeChanged;
+  let client: Awaited<ReturnType<typeof getS3Client>> | undefined;
   try {
-    const client = await getS3Client({ allowCredentialRefresh });
+    client = await getS3Client({ allowCredentialRefresh, expectedScope });
     const res = await client.send(
       new ListObjectsV2Command({
         Bucket: bucket,
@@ -224,6 +232,7 @@ async function listObjectsWithCredentialRefresh(
       nextContinuationToken: res.NextContinuationToken ?? null,
     };
   } catch (e) {
+    if (e instanceof S3InventoryScopeError) return scopeChanged;
     if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
     if (isAccessDenied(e)) {
       logger.warn('access-denied', {
@@ -256,15 +265,19 @@ async function listObjectsWithCredentialRefresh(
       ...(await s3FailureLogFields(e)),
     });
     return { ok: false, needsAuth: false, error: detail };
+  } finally {
+    client?.destroy();
   }
 }
 
 export async function listObjects(
+  scope: S3InventoryScope,
   bucket: string,
   prefix = '',
   continuationToken?: string
 ): Promise<ListObjectsResult> {
   return listObjectsWithCredentialRefresh(
+    scope,
     bucket,
     prefix,
     continuationToken,
@@ -273,11 +286,13 @@ export async function listObjects(
 }
 
 export async function listObjectsForRender(
+  scope: S3InventoryScope,
   bucket: string,
   prefix = '',
   continuationToken?: string
 ): Promise<ListObjectsResult> {
   return listObjectsWithCredentialRefresh(
+    scope,
     bucket,
     prefix,
     continuationToken,

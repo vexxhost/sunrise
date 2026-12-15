@@ -11,7 +11,10 @@ import { createLogger } from "@/lib/logging";
 import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
 import { objectStorageAuthRefreshHref } from "@/lib/s3/auth-navigation";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 import { s3FailureLogFields } from "@/lib/s3/logging";
+import { S3_PROXY_DOWNLOAD_SCOPE_PROBLEMS } from "@/lib/s3/proxy-download";
+import { guardS3ProxyDownloadScope } from "@/lib/s3/proxy-download-scope";
 
 const logger = createLogger("s3.download");
 
@@ -37,6 +40,7 @@ function downloadHeaders(key: string, object: HeadObjectCommandOutput) {
   const rawFileName = objectFileName(key);
   const fileName = fallbackFileName(rawFileName);
   const headers = new Headers();
+  headers.set("Cache-Control", "private, no-store");
   headers.set(
     "Content-Disposition",
     `attachment; filename="${fileName}"; filename*=UTF-8''${encodeRfc5987(rawFileName)}`,
@@ -53,12 +57,10 @@ function downloadHeaders(key: string, object: HeadObjectCommandOutput) {
 }
 
 export async function GET(request: Request, { params }: RouteContext) {
-  const unavailable = await unavailableS3RouteResponse(request);
-  if (unavailable) return unavailable;
-
   const { bucket: rawBucket } = await params;
   const bucket = decodeURIComponent(rawBucket);
-  const key = new URL(request.url).searchParams.get("key");
+  const url = new URL(request.url);
+  const key = url.searchParams.get("key");
 
   if (!key) {
     return new Response("Missing object key", { status: 400 });
@@ -66,9 +68,20 @@ export async function GET(request: Request, { params }: RouteContext) {
 
   let client: S3Client | undefined;
   let upstreamBody: Readable | undefined;
+  const scopeFailure = (problem: keyof typeof S3_PROXY_DOWNLOAD_SCOPE_PROBLEMS) => {
+    const { message, status } = S3_PROXY_DOWNLOAD_SCOPE_PROBLEMS[problem];
+    return new Response(request.method === "HEAD" ? null : message, {
+      status,
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  };
   try {
     request.signal.throwIfAborted();
-    const upstream = await getS3Client({ allowCredentialRefresh: true });
+    const guarded = await guardS3ProxyDownloadScope(url);
+    if (!guarded.ok) return scopeFailure(guarded.problem);
+    const unavailable = await unavailableS3RouteResponse(request);
+    if (unavailable) return unavailable;
+    const upstream = await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope });
     client = upstream;
     const input = { Bucket: bucket, Key: key };
     const options = { abortSignal: request.signal };
@@ -109,8 +122,8 @@ export async function GET(request: Request, { params }: RouteContext) {
     client = undefined;
     return response;
   } catch (e) {
+    if (e instanceof S3InventoryScopeError) return scopeFailure("scope-changed");
     if (e instanceof S3AuthRequiredError) {
-      const url = new URL(request.url);
       redirect(objectStorageAuthRefreshHref(`${url.pathname}${url.search}`));
     }
     if (!request.signal.aborted) {

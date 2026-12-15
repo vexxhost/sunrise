@@ -12,6 +12,11 @@ vi.mock("@/lib/s3/client", () => ({
 vi.mock("@/lib/object-storage/route-guard", () => ({
   unavailableS3RouteResponse: mocks.unavailableS3RouteResponse,
 }));
+vi.mock("@/lib/s3/proxy-download-scope", () => ({
+  guardS3ProxyDownloadScope: async () => ({
+    ok: true, scope: { projectId: "project", regionId: "RegionOne", roleArn: "role-arn" },
+  }),
+}));
 
 import { GET as downloadObject } from "../../app/(main)/object-storage/buckets/[bucket]/download/route";
 import { POST as downloadSelected } from "../../app/(main)/object-storage/buckets/[bucket]/download-selected/route";

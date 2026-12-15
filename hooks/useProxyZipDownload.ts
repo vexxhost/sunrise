@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { S3_PROXY_DOWNLOAD_SCOPE_PARAM } from "@/lib/s3/proxy-download";
 import {
   parseZipDownloadReceipt,
   ZIP_DOWNLOAD_COOKIE_PATH,
@@ -24,7 +25,7 @@ function readReceipt(name: string) {
   return parseZipDownloadReceipt(cookie.slice(prefix.length));
 }
 
-export function useProxyZipDownload(bucket: string, scope: string) {
+export function useProxyZipDownload(bucket: string, downloadScopeStamp: string, scope: string) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const watch = useRef<number | null>(null);
   const [stored, setStored] = useState<{
@@ -56,6 +57,7 @@ export function useProxyZipDownload(bucket: string, scope: string) {
       window.location.origin,
     );
     url.searchParams.set(ZIP_DOWNLOAD_RECEIPT_PARAM, id);
+    url.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, downloadScopeStamp);
 
     // Keep the response in the native download flow, not a JS fetch or Blob.
     if (!frame.current) {

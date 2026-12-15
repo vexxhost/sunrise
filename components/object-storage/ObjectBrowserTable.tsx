@@ -22,6 +22,7 @@ import type { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
 import { directObjectPath } from "@/lib/s3/direct-route";
 import type { S3ObjectPageCursor } from "@/lib/s3/object-pagination";
+import { proxyObjectDownloadHref } from "@/lib/s3/proxy-download";
 
 const COMPACT_OBJECT_LAYOUT: CompactTableLayout<BrowserObjectRow> = {
   primary: { id: "name", label: "Name", includeInDetails: true },
@@ -69,8 +70,9 @@ type Props = {
       mode: "direct";
       onDownload: (rows: BrowserObjectRow[]) => void;
       downloadBusy: boolean;
+      downloadScopeStamp?: never;
     }
-  | { mode: "proxy"; onDownload?: never; downloadBusy?: never }
+  | { mode: "proxy"; downloadScopeStamp: string; onDownload?: never; downloadBusy?: never }
 );
 
 export function ObjectBrowserTable({
@@ -87,6 +89,7 @@ export function ObjectBrowserTable({
   regionRef,
   onDownload,
   downloadBusy,
+  downloadScopeStamp,
 }: Props) {
   const columns = useMemo<ColumnDef<BrowserObjectRow>[]>(() => {
     const root = `/object-storage/buckets/${encodeURIComponent(bucket)}`;
@@ -151,7 +154,7 @@ export function ObjectBrowserTable({
         cell: ({ row: { original: item } }) => (
           <div className="flex flex-wrap items-center gap-1">
             {item.kind === "object" &&
-              (onDownload ? (
+              (mode === "direct" ? (
                 <Button
                   type="button"
                   size="icon-sm"
@@ -169,7 +172,7 @@ export function ObjectBrowserTable({
                     size: "icon-sm",
                     variant: "ghost",
                   })}
-                  href={`${root}/download?key=${encodeURIComponent(item.fullPath)}`}
+                  href={proxyObjectDownloadHref(bucket, item.fullPath, downloadScopeStamp)}
                   title="Download"
                   aria-label="Download"
                 >
@@ -193,7 +196,7 @@ export function ObjectBrowserTable({
         meta: { fieldType: "string", visible: true },
       },
     ];
-  }, [bucket, mode, downloadBusy, onDownload, onRemove]);
+  }, [bucket, mode, downloadBusy, downloadScopeStamp, onDownload, onRemove]);
 
   const canList = listingStatus === "ready";
   const unavailable = canList ? undefined : unavailablePages[listingStatus];

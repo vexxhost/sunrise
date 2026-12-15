@@ -2,11 +2,13 @@ import {
   ZIP_DOWNLOAD_ALTERNATIVE,
   ZIP_SELECTION_LIMIT,
 } from "./selection-zip-limits";
+import { S3_PROXY_DOWNLOAD_SCOPE_PROBLEMS } from "./proxy-download";
 
 export const ZIP_PREPARATION_TIMEOUT_MS = 120_000;
 export const ZIP_DOWNLOAD_COOKIE_PATH = "/object-storage/buckets";
 export const ZIP_DOWNLOAD_RECEIPT_PARAM = "downloadId";
 export const ZIP_DOWNLOAD_PROBLEMS = {
+  ...S3_PROXY_DOWNLOAD_SCOPE_PROBLEMS,
   invalid: {
     status: 400,
     message: "Invalid selected entries. Select the objects again and retry.",

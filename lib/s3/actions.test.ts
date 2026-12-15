@@ -134,6 +134,7 @@ describe('S3 read actions', () => {
   });
 
   it('continues a proxy listing with the same bucket, prefix, and delimiter', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
     mocks.send.mockResolvedValue({
       IsTruncated: true,
       NextContinuationToken: 'next/+ token',
@@ -141,7 +142,7 @@ describe('S3 read actions', () => {
       CommonPrefixes: [{ Prefix: 'archive/nested/' }],
     });
 
-    await expect(listObjects('test-bucket', 'archive/', 'opaque/+ token')).resolves.toMatchObject({
+    await expect(listObjects(scope, 'test-bucket', 'archive/', 'opaque/+ token')).resolves.toMatchObject({
       ok: true,
       objects: [{ key: 'archive/readme.txt', size: 42 }],
       folders: [{ prefix: 'archive/nested/' }],
@@ -155,7 +156,17 @@ describe('S3 read actions', () => {
       ContinuationToken: 'opaque/+ token',
       MaxKeys: S3_OBJECT_PAGE_SIZE,
     });
-    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true, expectedScope: scope });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('does not use an old page cursor against a different role', async () => {
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError());
+    await expect(listObjects(scope, 'bucket', 'archive/', 'old-cursor')).resolves.toMatchObject({
+      ok: false, needsAuth: false, error: expect.stringContaining('scope changed'),
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('returns an expected not-found state without logging an application error', async () => {
@@ -166,7 +177,8 @@ describe('S3 read actions', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.send.mockRejectedValue(error);
 
-    const result = await listObjectsForRender('missing-bucket');
+    const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+    const result = await listObjectsForRender(scope, 'missing-bucket');
 
     expect(result).toEqual({
       ok: false,
@@ -268,7 +280,7 @@ describe('S3 read actions', () => {
     mocks.send.mockResolvedValue({ Buckets: [], Owner: { ID: 'fixture-owner' } });
 
     await listBucketsForRender();
-    await listObjectsForRender('private-bucket');
+    await listObjectsForRender({ projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' }, 'private-bucket');
     await headObjectForRender('private-bucket', 'private-object.txt');
     await getBucketInfo('private-bucket');
 
