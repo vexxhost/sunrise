@@ -3,19 +3,19 @@ import { listObjects, headObject } from '@/lib/s3/actions';
 import { startObjectStorageCredentialRefresh } from '@/lib/s3/auth-navigation';
 import type { S3InventoryScope } from '@/lib/s3/inventory-scope';
 
-export function objectsQueryKey(projectId: string, regionId: string, bucket: string, prefix: string) {
-  return ['s3', projectId, 'objects', regionId, bucket, prefix] as const;
+export function objectsQueryKey(scope: S3InventoryScope, bucket: string, prefix: string, identityScope: string) {
+  return ['s3', scope.projectId, 'objects', scope.regionId, bucket, prefix, scope.roleArn, identityScope] as const;
 }
 
 export function objectsQueryOptions(
   scopeKey: ReturnType<typeof objectsQueryKey>,
   continuationToken?: string,
 ) {
-  const [, , , , bucket, prefix] = scopeKey;
+  const [, projectId, , regionId, bucket, prefix, roleArn] = scopeKey;
   return queryOptions({
     queryKey: [...scopeKey, continuationToken ?? null],
     queryFn: async () => {
-      const res = await listObjects(bucket, prefix, continuationToken);
+      const res = await listObjects({ projectId, regionId, roleArn }, bucket, prefix, continuationToken);
       if (!res.ok) {
         if (res.needsAuth) {
           if (typeof window !== 'undefined') {

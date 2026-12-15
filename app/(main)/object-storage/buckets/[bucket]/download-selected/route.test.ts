@@ -2,12 +2,17 @@ import { PassThrough, Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 import { GetObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { s3BrowserStorageIdentityScope } from "@/lib/s3/browser-storage-scope";
+import { S3_PROXY_DOWNLOAD_SCOPE_PARAM } from "@/lib/s3/proxy-download";
+import { s3ProxyDownloadScopeStamp } from "@/lib/s3/proxy-download-scope";
 
 const mocks = vi.hoisted(() => ({
   getClient: vi.fn(),
   send: vi.fn(),
   destroy: vi.fn(),
   unavailable: vi.fn(),
+  getSession: vi.fn(),
   S3AuthRequiredError: class S3AuthRequiredError extends Error {},
 }));
 
@@ -21,11 +26,18 @@ vi.mock("@/lib/object-storage/route-guard", () => ({
 vi.mock("@/lib/s3/logging", () => ({
   s3FailureLogFields: vi.fn().mockResolvedValue({}),
 }));
+vi.mock(import("@/lib/session"), async (original) => ({
+  ...await original(),
+  getSession: mocks.getSession,
+}));
 
 import { POST } from "./route";
 
 const bucket = "test-bucket";
-const url = `https://sunrise.example.test/object-storage/buckets/${bucket}/download-selected`;
+const scope = { projectId: "projecta", regionId: "RegionOne", roleArn: "arn:aws:iam::RGW:role/Reader" };
+const session = { ...scope, s3ProjectRoles: { projecta: scope.roleArn }, sessionId: "browser-session" };
+const url = new URL(`https://sunrise.example.test/object-storage/buckets/${bucket}/download-selected`);
+url.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, s3ProxyDownloadScopeStamp(scope, s3BrowserStorageIdentityScope(session)));
 const receiptId = "febf127a-1300-4b6a-8739-824f939e43ea";
 const receiptName = `sunrise-zip-${receiptId}`;
 const context = { params: Promise.resolve({ bucket }) };
@@ -37,7 +49,9 @@ function request(entries: unknown, signal?: AbortSignal) {
 
 function inlineRequest(entries: unknown, id = receiptId) {
   const body = new URLSearchParams({ entries: JSON.stringify(entries) });
-  return new Request(`${url}?downloadId=${encodeURIComponent(id)}`, {
+  const target = new URL(url);
+  target.searchParams.set("downloadId", id);
+  return new Request(target, {
     method: "POST",
     body,
   });
@@ -55,6 +69,7 @@ describe("proxy ZIP downloads", () => {
       destroy: mocks.destroy,
     });
     mocks.unavailable.mockResolvedValue(null);
+    mocks.getSession.mockResolvedValue(session);
   });
 
   it("uses the exact cursor, ignores directory markers, and writes each selected file once", async () => {
@@ -86,6 +101,8 @@ describe("proxy ZIP downloads", () => {
       context,
     );
     expect(response.status).toBe(200);
+    expect(mocks.getClient).toHaveBeenCalledWith({ allowCredentialRefresh: true, expectedScope: scope });
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("content-disposition")).toContain(
       "test-bucket-selected.zip",
     );
@@ -355,6 +372,42 @@ describe("proxy ZIP downloads", () => {
     expect(response.headers.get("set-cookie")).toContain(
       `${receiptName}=needs-auth`,
     );
+  });
+
+  it.each([
+    { projectId: "projectb", s3ProjectRoles: { projectb: scope.roleArn } },
+    { regionId: "RegionTwo" },
+    { s3ProjectRoles: { projecta: "arn:aws:iam::RGW:role/Other" } },
+    { sessionId: "different-browser-identity" },
+  ])("rejects a stale ZIP without parsing entries or listing folders: %j", async (changed) => {
+    mocks.getSession.mockResolvedValue({ ...session, ...changed });
+    const req = inlineRequest([folder("reports/"), object("reports/file.txt")]);
+    const response = await POST(req, context);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("set-cookie")).toContain(`${receiptName}=scope-changed`);
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(req.bodyUsed).toBe(false);
+    expect(mocks.unavailable).not.toHaveBeenCalled();
+    expect(mocks.getClient).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("returns an inline reload message when an older page sends no scope", async () => {
+    const target = new URL(url);
+    target.searchParams.delete(S3_PROXY_DOWNLOAD_SCOPE_PARAM);
+    target.searchParams.set("downloadId", receiptId);
+    const response = await POST(new Request(target, { method: "POST" }), context);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("set-cookie")).toContain(`${receiptName}=scope-required`);
+    expect(mocks.getClient).not.toHaveBeenCalled();
+  });
+
+  it("returns a scope-change receipt if credential refresh changed the role", async () => {
+    mocks.getClient.mockRejectedValueOnce(new S3InventoryScopeError());
+    const response = await POST(inlineRequest([folder("reports/")]), context);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("set-cookie")).toContain(`${receiptName}=scope-changed`);
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("does not put untrusted receipt IDs into cookie names", async () => {

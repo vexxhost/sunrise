@@ -20,6 +20,7 @@ function renderPage(
   return renderToStaticMarkup(
     <ObjectBrowserTable
       mode="proxy"
+      downloadScopeStamp="fixture-scope"
       bucket="fixture-bucket"
       rows={rows}
       refetch={() => {}}
@@ -65,5 +66,14 @@ describe("object browser page states", () => {
 
   it("uses the empty message only for a successfully loaded empty page", () => {
     expect(renderPage("ready", [])).toContain("No objects found.");
+  });
+
+  it("uses a native scoped download link for the exact object key", () => {
+    const fullPath = "/folder//caf\u00e9 #%.png";
+    const markup = renderPage("ready", [{ ...row, fullPath }]);
+    expect(markup).toContain(
+      'href="/object-storage/buckets/fixture-bucket/download?key=%2Ffolder%2F%2Fcaf%C3%A9+%23%25.png&amp;scope=fixture-scope"',
+    );
+    expect(markup).toContain('aria-label="Download"');
   });
 });

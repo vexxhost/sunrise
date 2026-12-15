@@ -1,12 +1,17 @@
 import { PassThrough, Readable } from "node:stream";
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { s3BrowserStorageIdentityScope } from "@/lib/s3/browser-storage-scope";
+import { S3_PROXY_DOWNLOAD_SCOPE_PARAM } from "@/lib/s3/proxy-download";
+import { s3ProxyDownloadScopeStamp } from "@/lib/s3/proxy-download-scope";
 
 const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
   send: vi.fn(),
   destroy: vi.fn(),
   unavailable: vi.fn(),
+  getSession: vi.fn(),
   S3AuthRequiredError: class S3AuthRequiredError extends Error {},
 }));
 
@@ -20,15 +25,22 @@ vi.mock("@/lib/object-storage/route-guard", () => ({
 vi.mock("@/lib/s3/logging", () => ({
   s3FailureLogFields: vi.fn().mockResolvedValue({}),
 }));
+vi.mock(import("@/lib/session"), async (original) => ({
+  ...await original(),
+  getSession: mocks.getSession,
+}));
 
 import { GET, HEAD } from "./route";
 
 const bucket = "test-bucket";
+const scope = { projectId: "projecta", regionId: "RegionOne", roleArn: "arn:aws:iam::RGW:role/Reader" };
+const session = { ...scope, s3ProjectRoles: { projecta: scope.roleArn }, sessionId: "browser-session" };
 const key = "reports/caf\u00e9 10% #1.txt";
 const url = new URL(
   `https://sunrise.example.test/object-storage/buckets/${bucket}/download`,
 );
 url.searchParams.set("key", key);
+url.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, s3ProxyDownloadScopeStamp(scope, s3BrowserStorageIdentityScope(session)));
 const context = { params: Promise.resolve({ bucket }) };
 
 describe("proxy object download", () => {
@@ -40,6 +52,7 @@ describe("proxy object download", () => {
       destroy: mocks.destroy,
     });
     mocks.unavailable.mockResolvedValue(null);
+    mocks.getSession.mockResolvedValue(session);
   });
 
   it("streams the exact key and keeps the filename, metadata, and client through EOF", async () => {
@@ -60,6 +73,7 @@ describe("proxy object download", () => {
     );
     expect(response.headers.get("content-length")).toBe("3");
     expect(response.headers.get("content-type")).toBe("text/plain");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("etag")).toBe('"fixture"');
     expect(response.headers.get("last-modified")).toBe(
       "Tue, 15 Dec 2026 10:00:00 GMT",
@@ -71,6 +85,7 @@ describe("proxy object download", () => {
       Bucket: bucket,
       Key: key,
     });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: true, expectedScope: scope });
 
     const reader = response.body!.getReader();
     body.write(Buffer.of(1));
@@ -177,6 +192,43 @@ describe("proxy object download", () => {
       Key: key,
     });
     expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { projectId: "projectb", s3ProjectRoles: { projectb: scope.roleArn } },
+    { regionId: "RegionTwo" },
+    { s3ProjectRoles: { projecta: "arn:aws:iam::RGW:role/Other" } },
+    { sessionId: "different-browser-identity" },
+  ])("returns no object or metadata from a stale scope: %j", async (changed) => {
+    mocks.getSession.mockResolvedValue({ ...session, ...changed });
+    const body = await GET(new Request(url), context);
+    const head = await HEAD(new Request(url, { method: "HEAD" }), context);
+    expect(body.status).toBe(409);
+    expect(await body.text()).toContain("Reload the object list");
+    expect(head.status).toBe(409);
+    expect(head.body).toBeNull();
+    expect(body.headers.get("content-disposition")).toBeNull();
+    expect(mocks.unavailable).not.toHaveBeenCalled();
+    expect(mocks.getS3Client).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("requires a scope on old or malformed URLs", async () => {
+    const unscoped = new URL(url);
+    unscoped.searchParams.delete(S3_PROXY_DOWNLOAD_SCOPE_PARAM);
+    expect((await GET(new Request(unscoped), context)).status).toBe(400);
+    unscoped.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, "invalid");
+    expect((await GET(new Request(unscoped), context)).status).toBe(400);
+    expect(mocks.getSession).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("rejects a scope change while credentials are refreshed", async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError());
+    const response = await GET(new Request(url), context);
+    expect(response.status).toBe(409);
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("rejects a non-streaming response without buffering the object", async () => {
