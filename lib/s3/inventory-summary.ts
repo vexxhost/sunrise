@@ -11,3 +11,19 @@ export function summarizeS3Inventory<Key extends string>(
   if (result.accessDenied) return { count: null, listing: "Denied" } as const;
   return { count: result[key].length, listing: "Allowed" } as const;
 }
+
+export type S3InventoryStatus =
+  | "ready"
+  | "stale"
+  | "denied"
+  | "unavailable"
+  | "loading";
+
+export function s3InventoryStatus(
+  inventory: { accessDenied?: boolean } | undefined,
+  failure: string | null,
+): S3InventoryStatus {
+  if (!inventory) return failure ? "unavailable" : "loading";
+  if (inventory.accessDenied) return failure ? "unavailable" : "denied";
+  return failure ? "stale" : "ready";
+}

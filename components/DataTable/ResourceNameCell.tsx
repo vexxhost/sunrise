@@ -5,7 +5,7 @@ import {
 } from "@/components/resources/ResourceLink";
 
 type ResourceNameCellProps = { value: string; icon?: ReactNode } & (
-  | { href: string; renderTrigger?: never }
+  | { href?: string; renderTrigger?: never }
   | { href?: never; renderTrigger: (trigger: ReactElement) => ReactNode }
 );
 
@@ -32,6 +32,14 @@ export function ResourceNameCell({
         {icon}
         {name}
       </ResourceLinkButton>,
+    );
+  }
+  if (!href) {
+    return (
+      <span className={className}>
+        {icon}
+        {name}
+      </span>
     );
   }
   return (

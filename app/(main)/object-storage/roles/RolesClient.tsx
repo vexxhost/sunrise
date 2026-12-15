@@ -1,20 +1,20 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { IamRoleCreateSheet } from "@/components/object-storage/IamRoleCreateSheet";
+import { S3InventoryState } from "@/components/object-storage/S3InventoryState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useS3Inventory, type InitialS3Inventory } from "@/hooks/queries/useS3Inventory";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useIamRoleRecovery, type IamRoleRecovery } from "@/hooks/useIamRoleRecovery";
@@ -31,12 +31,7 @@ import {
 
 type RoleRemoval = Extract<IamRoleRecovery, { action: "delete" }>;
 
-type InitialRolesResult = Exclude<
-  ListRolesResult,
-  { ok: false; needsAuth: true }
->;
-
-class RoleInventoryScopeError extends Error {}
+type RolesData = Extract<ListRolesResult, { ok: true }>;
 
 function formatSessionDuration(seconds: number | null) {
   if (seconds === null) return "-";
@@ -60,60 +55,27 @@ export function RolesClient({
   activeRegionId: string;
   activeRoleArn: string;
   initiallyCreateOpen?: boolean;
-  initialResult: InitialRolesResult;
+  initialResult: InitialS3Inventory<RolesData>;
   restrictedReadId?: string;
 }) {
   const clearCreateActionIntent = useClearCreateActionIntent();
-  const router = useRouter();
-  const queryClient = useQueryClient();
-  const inventoryKey = useMemo(
-    () => ["s3", activeProjectId, "roles", activeRegionId, activeRoleArn],
-    [activeProjectId, activeRegionId, activeRoleArn],
-  );
-  useEffect(() => {
-    // A server-side denial supersedes any inventory cached during prior access.
-    if (restrictedReadId) {
-      queryClient.removeQueries({ queryKey: inventoryKey, exact: true });
-    }
-  }, [inventoryKey, queryClient, restrictedReadId]);
   const {
-    data: cachedInventory,
-    error: inventoryError,
-    isFetchedAfterMount,
+    inventory,
+    failure: inventoryFailure,
+    status: inventoryStatus,
+    scopeUnavailable: scopeChanged,
     isFetching,
     refetch,
     isRefetching,
-  } = useQuery({
-    queryKey: restrictedReadId
-      ? [...inventoryKey, restrictedReadId]
-      : inventoryKey,
-    queryFn: async () => {
-      const result = await listRoles();
-      if (!result.ok) {
-        if (result.needsAuth) {
-          startObjectStorageCredentialRefresh();
-          throw new RoleInventoryScopeError("Object Storage sign-in is required.");
-        }
-        throw new Error(result.error);
-      }
-      if (result.activeRoleArn !== activeRoleArn) {
-        router.refresh();
-        throw new RoleInventoryScopeError("The active Object Storage role changed.");
-      }
-      return result;
-    },
-    initialData: initialResult.ok ? initialResult : undefined,
-    refetchOnMount: initialResult.ok ? true : "always",
-    retry: false,
+  } = useS3Inventory<RolesData>({
+    kind: "roles",
+    scope: { projectId: activeProjectId, regionId: activeRegionId, roleArn: activeRoleArn },
+    load: listRoles,
+    initialResult,
+    restrictedReadId,
   });
-  const scopeUnavailable =
-    !activeRoleArn || inventoryError instanceof RoleInventoryScopeError;
-  const inventory = scopeUnavailable ? undefined : cachedInventory;
-  const inventoryFailure =
-    inventoryError?.message ??
-    (!initialResult.ok && !isFetchedAfterMount ? initialResult.error : null);
-  const staleInventory = !!inventoryFailure && !!inventory && !inventory.accessDenied;
-  const canEditInventory = !!inventory && !inventory.accessDenied && !staleInventory;
+  const scopeUnavailable = !activeRoleArn || scopeChanged;
+  const canEditInventory = !scopeUnavailable && inventoryStatus === "ready";
   const [createOpen, setCreateOpen] = useState(initiallyCreateOpen);
   const [createIntent, setCreateIntent] = useState(initiallyCreateOpen);
   const [deleteTarget, setDeleteTarget] = useState<RoleRemoval | null>(null);
@@ -337,19 +299,6 @@ export function RolesClient({
     },
   ], [canEditInventory, roleDialog, openDelete]);
 
-  const retryListing = (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      loading={isFetching}
-      onClick={() => void refetch()}
-    >
-      <RefreshCw />
-      Retry role listing
-    </Button>
-  );
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -396,50 +345,42 @@ export function RolesClient({
         </MutationAlert>
       ))}
 
-      {staleInventory ? (
-        <MutationAlert variant="warning" title="Role list could not be refreshed">
+      <S3InventoryState
+        resource="Role"
+        status={inventoryStatus}
+        failure={inventoryFailure}
+        onRetry={() => void refetch()}
+        isFetching={isFetching}
+        staleDetail={
           <p>
             Showing the last complete role list. Refresh before editing or
             deleting roles.
           </p>
-        </MutationAlert>
-      ) : null}
-      {!inventory || (inventory.accessDenied && inventoryFailure) ? (
-        <MutationAlert
-          variant={inventoryFailure ? "error" : "info"}
-          title={inventoryFailure ? "Role list unavailable" : "Loading roles"}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            {inventoryFailure ? <p>{inventoryFailure}</p> : null}
-            {retryListing}
-          </div>
-        </MutationAlert>
-      ) : inventory.accessDenied ? (
-        <div className="flex gap-2 rounded-md border border-status-warning-border bg-status-warning-soft p-3 text-sm">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
-          <div>
-            <div className="font-medium">Role listing not permitted</div>
-            <div className="text-muted-foreground">
+        }
+        deniedDetail={
+          <>
+            <p>
               RGW denied <code>iam:ListRoles</code> for the active role.
-            </div>
-            {inventory.denialRequestId && (
+            </p>
+            {inventory?.denialRequestId ? (
               <div className="mt-1 font-mono text-xs text-muted-foreground">
                 Request ID: {inventory.denialRequestId}
               </div>
-            )}
-            <div className="mt-2">{retryListing}</div>
-          </div>
-        </div>
-      ) : (
-        <DataTable
-          columns={columns}
-          data={inventory.roles}
-          refetch={refetch}
-          isRefetching={isRefetching}
-          resourceName="role"
-          emptyIcon={ShieldCheck}
-        />
-      )}
+            ) : null}
+          </>
+        }
+      >
+        {inventory ? (
+          <DataTable
+            columns={columns}
+            data={inventory.roles}
+            refetch={refetch}
+            isRefetching={isRefetching}
+            resourceName="role"
+            emptyIcon={ShieldCheck}
+          />
+        ) : null}
+      </S3InventoryState>
 
       {!scopeUnavailable ? (
         <IamRoleCreateSheet

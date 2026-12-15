@@ -14,6 +14,7 @@ export default async function Page({
   const session = await getSession();
   const activeProjectId = normalizeProjectId(session.projectId);
   const activeRegionId = session.regionId ?? "";
+  const activeRoleArn = session.s3ProjectRoles?.[activeProjectId] ?? "";
   const createRequested = isCreateActionRequested(
     (await searchParams).create,
     "bucket",
@@ -24,20 +25,17 @@ export default async function Page({
   if (!probe.ok && probe.needsAuth) {
     return <ObjectStorageAuthRedirect />;
   }
-  if (!probe.ok) {
-    throw new Error(probe.error);
-  }
-
   return (
     <BucketsClient
-      key={JSON.stringify([activeProjectId, activeRegionId])}
+      key={JSON.stringify([activeProjectId, activeRegionId, activeRoleArn])}
       activeProjectId={activeProjectId}
       activeRegionId={activeRegionId}
+      activeRoleArn={activeRoleArn}
       initiallyCreateOpen={createRequested}
-      initialData={{
-        buckets: probe.buckets,
-        accessDenied: probe.accessDenied ?? false,
-      }}
+      initialResult={probe}
+      restrictedReadId={
+        probe.ok && probe.accessDenied ? crypto.randomUUID() : undefined
+      }
     />
   );
 }

@@ -13,6 +13,7 @@ import { createLogger } from '@/lib/logging';
 import { bucketArn } from '@/lib/s3/arn';
 import { guardMutationContext } from '@/lib/mutation-context';
 import { getS3Client, S3AuthRequiredError } from '@/lib/s3/client';
+import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory-scope';
 import { normalizeStorageClass } from '@/lib/s3/storage-class';
 import { s3FailureLogFields } from '@/lib/s3/logging';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
@@ -41,7 +42,7 @@ export type ListBucketsResult =
       accessDenied?: boolean;
   }
   | { ok: false; needsAuth: true }
-  | { ok: false; needsAuth: false; error: string };
+  | { ok: false; needsAuth: false; error: string; scopeChanged?: true };
 
 function describeAwsError(e: unknown): string {
   if (e instanceof Error) {
@@ -108,19 +109,25 @@ function listedFolderPrefix(prefix: string): string {
 }
 
 async function listBucketsWithCredentialRefresh(
-  allowCredentialRefresh: boolean
+  allowCredentialRefresh: boolean,
+  expectedScope?: S3InventoryScope,
 ): Promise<ListBucketsResult> {
   let client;
   try {
-    client = await getS3Client({ allowCredentialRefresh });
+    client = await getS3Client({
+      allowCredentialRefresh,
+      ...(expectedScope ? { expectedScope } : {}),
+    });
   } catch (e) {
     if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
-    const detail = describeAwsError(e);
+    if (e instanceof S3InventoryScopeError) {
+      return { ok: false, needsAuth: false, error: e.message, scopeChanged: true };
+    }
     logger.error('client-acquisition-failed', {
       operation: 'list-buckets',
       ...(await s3FailureLogFields(e)),
     });
-    return { ok: false, needsAuth: false, error: detail };
+    return { ok: false, needsAuth: false, error: 'Object Storage could not list buckets.' };
   }
 
   try {
@@ -164,7 +171,9 @@ async function listBucketsWithCredentialRefresh(
       });
       return { ok: true, buckets: [], owner: {}, accessDenied: true };
     }
-    const detail = e instanceof IncompleteBucketListError ? e.message : describeAwsError(e);
+    const detail = e instanceof IncompleteBucketListError
+      ? e.message
+      : 'Object Storage could not list buckets.';
     logger.error('request-failed', {
       operation: 'list-buckets',
       ...(await s3FailureLogFields(e)),
@@ -175,8 +184,10 @@ async function listBucketsWithCredentialRefresh(
   }
 }
 
-export async function listBuckets(): Promise<ListBucketsResult> {
-  return listBucketsWithCredentialRefresh(true);
+export async function listBuckets(
+  expectedScope?: S3InventoryScope,
+): Promise<ListBucketsResult> {
+  return listBucketsWithCredentialRefresh(true, expectedScope);
 }
 
 export async function listBucketsForRender(): Promise<ListBucketsResult> {

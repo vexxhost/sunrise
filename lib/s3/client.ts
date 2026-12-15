@@ -1,8 +1,9 @@
 import { S3Client } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { Agent } from 'https';
-import { getActiveS3Credentials, getSession } from '@/lib/session';
+import { getActiveS3Credentials, getSession, normalizeProjectId } from '@/lib/session';
 import { getS3Endpoint, S3_REGION } from '@/lib/s3/endpoint';
+import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory-scope';
 import {
   ensureActiveProjectS3Credentials,
   S3ProjectRoleUnavailableError,
@@ -19,13 +20,27 @@ export class S3AuthRequiredError extends Error {
 type GetS3ClientOptions = {
   allowCredentialRefresh?: boolean;
   maxAttempts?: number;
+  expectedScope?: S3InventoryScope;
 };
 
 export async function getS3Client({
   allowCredentialRefresh = false,
   maxAttempts,
+  expectedScope,
 }: GetS3ClientOptions = {}): Promise<S3Client> {
   const session = await getSession();
+  const assertScope = () => {
+    if (!expectedScope) return;
+    const projectId = normalizeProjectId(session.projectId);
+    if (
+      projectId !== expectedScope.projectId ||
+      (session.regionId ?? '') !== expectedScope.regionId ||
+      (session.s3ProjectRoles?.[projectId] ?? '') !== expectedScope.roleArn
+    ) {
+      throw new S3InventoryScopeError('The active Object Storage scope changed.');
+    }
+  };
+  assertScope();
   let creds;
   try {
     creds = allowCredentialRefresh
@@ -37,6 +52,7 @@ export async function getS3Client({
     }
     throw error;
   }
+  assertScope();
 
   if (!creds) {
     throw new S3AuthRequiredError();
