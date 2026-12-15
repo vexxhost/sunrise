@@ -34,7 +34,12 @@ describe("conditional S3 folder marker creation", () => {
       const path = new URL(request.url!, "http://127.0.0.1").pathname;
       const exactKey = decodeURIComponent(path.slice(`/${bucket}/`.length));
       const condition = request.headers["if-none-match"];
-      const signed = /SignedHeaders=[^,]*\bif-none-match\b/.test(request.headers.authorization ?? "");
+      const signedHeaders = request.headers.authorization
+        ?.split(",")
+        .map((field) => field.trimStart())
+        .find((field) => field.startsWith("SignedHeaders="));
+      const signed = signedHeaders?.slice("SignedHeaders=".length)
+        .split(";").includes("if-none-match") ?? false;
       calls.push({ key: exactKey, method: request.method, condition, signed });
       if (request.method !== "PUT" || condition !== "*" || !signed) {
         return response.writeHead(400).end();
