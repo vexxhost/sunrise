@@ -8,7 +8,7 @@ function objectXml(key: string) {
   return `<Contents><Key>${key}</Key><Size>42</Size></Contents>`;
 }
 
-test("direct S3 pages keep opaque tokens and selections scoped to the current folder", async ({
+test("direct S3 pages recover the current folder and keep opaque tokens and selections scoped to it", async ({
   page,
 }) => {
   const bucket = process.env.SUNRISE_E2E_CLOUD_OBJECT_BUCKET;
@@ -83,10 +83,39 @@ test("direct S3 pages keep opaque tokens and selections scoped to the current fo
     },
   );
 
-  await page.setViewportSize({ width: 320, height: 900 });
-  await page.goto(
-    `/object-storage/buckets/${encodeURIComponent(bucket!)}/direct?prefix=${encodeURIComponent(PREFIX)}`,
+  const directPath = `/object-storage/buckets/${encodeURIComponent(bucket!)}/direct`;
+  let interrupted = false;
+  await page.route(
+    (url) => url.pathname === directPath,
+    async (route) => {
+      const request = route.request();
+      if (
+        !interrupted &&
+        request.method() === "POST" &&
+        request.headers()["next-action"]
+      ) {
+        interrupted = true;
+        await route.abort();
+      } else {
+        await route.fallback();
+      }
+    },
   );
+  await page.setViewportSize({ width: 320, height: 900 });
+  const folderUrl = `${directPath}?prefix=${encodeURIComponent(PREFIX)}`;
+  await page.goto(folderUrl);
+  const currentUrl = page.url();
+  const path = page.getByRole("navigation", { name: "Bucket path" });
+  const retry = page.getByRole("button", { name: "Retry connection" });
+  await expect(
+    page.getByText("Direct browser unavailable", { exact: true }),
+  ).toBeVisible();
+  await expect(path.getByRole("link", { name: PREFIX.slice(0, -1) })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
+  expect(requests).toEqual([]);
+  await retry.press("Enter");
+  await expect(page).toHaveURL(currentUrl);
+  await expect(page.getByRole("group", { name: "Object location" })).toBeFocused();
   const objects = page.getByRole("table", { name: "objects", exact: true });
   const first = objects.getByRole("link", { name: "first.txt", exact: true });
   const previous = page.getByRole("button", { name: "Previous object page" });
