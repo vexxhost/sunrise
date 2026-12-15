@@ -64,7 +64,7 @@ export function canDeleteVolume(volume: Volume) {
   );
 }
 
-export function isSnapshotTransitioning(snapshot: Snapshot) {
+export function isSnapshotTransitioning(snapshot: Pick<Snapshot, "status">) {
   return SNAPSHOT_TRANSITION_STATUSES.has(snapshot.status.toLowerCase());
 }
 

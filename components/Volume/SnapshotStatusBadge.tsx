@@ -4,7 +4,7 @@ import { isSnapshotTransitioning } from "@/lib/openstack/storage-lifecycle";
 import { formatSnapshotStatus } from "@/lib/openstack/storage-status";
 import type { Snapshot } from "@/types/openstack";
 
-export function SnapshotStatusBadge({ snapshot }: { snapshot: Snapshot }) {
+export function SnapshotStatusBadge({ snapshot }: { snapshot: Pick<Snapshot, "status"> }) {
   const label = formatSnapshotStatus(snapshot.status);
   const className = "max-w-full whitespace-normal text-left wrap-anywhere";
 
