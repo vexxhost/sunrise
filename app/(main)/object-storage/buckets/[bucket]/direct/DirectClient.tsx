@@ -47,9 +47,12 @@ import {
   type DirectDownloadLink,
 } from "@/lib/s3/direct-downloads";
 import {
+  collectDirectDownloadKeys,
+  DirectDownloadListingError,
+} from "@/lib/s3/direct-download-selection";
+import {
   browserUploadKey,
   calculateBrowserSelectionSize,
-  collectBrowserSelectionKeys,
   createBrowserFolder,
   describeBrowserS3Error,
   discardBrowserS3MultipartCheckpoint,
@@ -174,7 +177,14 @@ export function DirectClient({
   const [sizeError, setSizeError] = useState<string | null>(null);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const downloadRequest = useRef<AbortController | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    scope: string;
+    client: S3Client;
+    title: string;
+    message: string;
+    retry?: BrowserObjectRow[];
+  } | null>(null);
   const [preparedDownloads, setPreparedDownloads] = useState<{
     scope: string;
     client: S3Client;
@@ -231,11 +241,17 @@ export function DirectClient({
     [activeProjectId, activeRegionId, bucket, prefix],
   );
   const pages = useS3ObjectPages(JSON.stringify(directObjectsKey));
-  const downloadScope = pages.selectionScope;
+  const downloadScope = JSON.stringify([pages.selectionScope, inspectKey]);
   const scopedDownloads =
     preparedDownloads?.scope === downloadScope && preparedDownloads.client === s3
       ? preparedDownloads
       : null;
+  const scopedDownloadError =
+    downloadError?.scope === downloadScope && downloadError.client === s3
+      ? downloadError
+      : null;
+
+  useEffect(() => () => downloadRequest.current?.abort(), [downloadScope, s3]);
 
   useEffect(() => {
     let cancelled = false;
@@ -619,47 +635,85 @@ export function DirectClient({
     }
   };
 
-  const downloadRows = useCallback(async (selectedRows: BrowserObjectRow[]) => {
-    if (!s3 || selectedRows.length === 0 || downloadBusy) return;
-    clearMessages();
-    setPreparedDownloads(null);
-    setDownloadBusy(true);
-    try {
-      const keys = Array.from(
-        new Set(
-          (await collectBrowserSelectionKeys(s3, bucket, selectedRows)).filter(
-            (key) => !key.endsWith("/"),
-          ),
-        ),
-      );
-
-      if (keys.length === 0) {
-        setDownloadError("No downloadable objects were found.");
-        return;
-      }
-
-      const links = await prepareBrowserDownloadLinks(
-        s3,
-        bucket,
-        keys.slice(0, MAX_DIRECT_DOWNLOADS_PER_CLICK),
-      );
-
-      if (keys.length === 1) {
-        if (!isDirectDownloadLinkFresh(links[0], Date.now())) {
-          setDownloadError("The download link expired. Try downloading the file again.");
+  const downloadRows = useCallback(
+    async (selectedRows: BrowserObjectRow[], retryListing = false) => {
+      if (!s3 || selectedRows.length === 0 || downloadRequest.current) return;
+      const request = new AbortController();
+      downloadRequest.current = request;
+      const scope = { scope: downloadScope, client: s3 };
+      if (!retryListing) clearMessages();
+      setPreparedDownloads(null);
+      setDownloadBusy(true);
+      let listed = false;
+      try {
+        const keys = await collectDirectDownloadKeys(
+          s3, bucket, selectedRows, request.signal,
+        );
+        request.signal.throwIfAborted();
+        listed = true;
+        if (keys.length === 0) {
+          setDownloadError({
+            ...scope,
+            title: "No files to download",
+            message: "No downloadable objects were found in this selection.",
+          });
           return;
         }
-        triggerNativeDownload(links[0].url);
-        setDownloadMessage("Requested 1 direct download.");
-      } else {
-        setPreparedDownloads({ scope: downloadScope, client: s3, keys, links });
+
+        const links = await prepareBrowserDownloadLinks(
+          s3,
+          bucket,
+          keys.slice(0, MAX_DIRECT_DOWNLOADS_PER_CLICK),
+        );
+        request.signal.throwIfAborted();
+        if (
+          keys.length === 1 &&
+          !retryListing &&
+          selectedRows.every((row) => row.kind === "object")
+        ) {
+          if (!isDirectDownloadLinkFresh(links[0], Date.now())) {
+            setDownloadError({
+              ...scope,
+              title: "Download link expired",
+              message: "Try downloading the file again.",
+            });
+            return;
+          }
+          triggerNativeDownload(links[0].url);
+          setDownloadMessage("Requested 1 direct download.");
+        } else {
+          setPreparedDownloads({ ...scope, keys, links });
+        }
+        setDownloadError(null);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (error instanceof DirectDownloadListingError && error.problem === "too-large") {
+          setDownloadError({ ...scope, title: "Selection is too large", message: error.message });
+        } else if (!listed) {
+          setDownloadError({
+            ...scope,
+            title: "Could not list files for download",
+            message: error instanceof DirectDownloadListingError
+              ? error.message
+              : isBrowserAccessDenied(error)
+                ? "You do not have permission to list the selected folders. No downloads were started."
+                : "Object Storage could not list the selected folders. No downloads were started.",
+            retry: selectedRows,
+          });
+        } else {
+          setDownloadError({
+            ...scope,
+            title: "Could not prepare download links",
+            message: "Try downloading the selection again.",
+          });
+        }
+      } finally {
+        downloadRequest.current = null;
+        setDownloadBusy(false);
       }
-    } catch (error) {
-      setDownloadError(describeBrowserS3Error(error));
-    } finally {
-      setDownloadBusy(false);
-    }
-  }, [bucket, clearMessages, downloadBusy, downloadScope, s3]);
+    },
+    [bucket, clearMessages, downloadScope, s3],
+  );
 
   const directNotice = s3 && (
     <div className="rounded-md border border-status-info-border bg-status-info-soft p-3 text-sm">
@@ -882,8 +936,7 @@ export function DirectClient({
         uploadError ||
         folderMessage ||
         folderError ||
-        downloadMessage ||
-        downloadError) && (
+        downloadMessage) && (
         <div className="space-y-1 text-sm">
           {uploadMessage && (
             <div className="text-muted-foreground">{uploadMessage}</div>
@@ -896,10 +949,28 @@ export function DirectClient({
           )}
           {uploadError && <div className="text-destructive">{uploadError}</div>}
           {folderError && <div className="text-destructive">{folderError}</div>}
-          {downloadError && (
-            <div className="text-destructive">{downloadError}</div>
-          )}
         </div>
+      )}
+      {scopedDownloadError && (
+        <MutationAlert title={scopedDownloadError.title}>
+          <p>{scopedDownloadError.message}</p>
+          {scopedDownloadError.retry && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              loading={downloadBusy}
+              onClick={() => {
+                if (scopedDownloadError.retry)
+                  void downloadRows(scopedDownloadError.retry, true);
+              }}
+            >
+              <RefreshCw aria-hidden />
+              Retry listing
+            </Button>
+          )}
+        </MutationAlert>
       )}
       <ObjectRemovalNotice removal={removal} />
 

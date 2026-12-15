@@ -132,9 +132,11 @@ export function DirectDownloadDialog({
         ? "Refresh links"
         : !ready
           ? "Prepare next links"
-          : keys.length <= MAX_DIRECT_DOWNLOADS_PER_CLICK
-            ? "Download all"
-            : `Download next ${nextKeys.length}`;
+          : keys.length === 1
+            ? "Download file"
+            : keys.length <= MAX_DIRECT_DOWNLOADS_PER_CLICK
+              ? "Download all"
+              : `Download next ${nextKeys.length}`;
 
   return (
     <Dialog
