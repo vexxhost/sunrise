@@ -18,6 +18,7 @@ import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory
 import { s3FailureLogFields } from '@/lib/s3/logging';
 import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from '@/lib/s3/object-metadata';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
+import { guardS3ProxyScope } from '@/lib/s3/proxy-scope';
 import {
   planS3ObjectRemoval,
   removalPreflightMessage,
@@ -380,15 +381,12 @@ export type CreateFolderResult =
   | { ok: false; needsAuth: false; error: string };
 
 export async function createFolder(
-  expectedProjectId: string,
+  scopeStamp: string,
   bucket: string,
   prefix: string,
   folderName: string
 ): Promise<CreateFolderResult> {
-  const contextError = await s3MutationContextError(expectedProjectId);
-  if (contextError) return contextError;
-
-  if (!bucket) {
+  if (typeof bucket !== 'string' || !bucket) {
     return { ok: false, needsAuth: false, error: 'Missing bucket name' };
   }
 
@@ -399,8 +397,16 @@ export async function createFolder(
     return { ok: false, needsAuth: false, error: INVALID_S3_UPLOAD_KEY };
   }
 
+  const scopeChanged = {
+    ok: false,
+    needsAuth: false,
+    error: 'Folder not created. The active Object Storage scope changed. Return to the original project, region, and role or reload the object list.',
+  } as const;
+  let client: Awaited<ReturnType<typeof getS3Client>> | undefined;
   try {
-    const client = await getS3Client({ allowCredentialRefresh: true });
+    const guarded = await guardS3ProxyScope(scopeStamp);
+    if (!guarded.ok) return scopeChanged;
+    client = await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope });
     await client.send(
       new PutObjectCommand({
         Bucket: bucket,
@@ -410,6 +416,7 @@ export async function createFolder(
     );
     return { ok: true, key };
   } catch (e) {
+    if (e instanceof S3InventoryScopeError) return scopeChanged;
     if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
     const detail = describeAwsError(e);
     logger.error('request-failed', {
@@ -417,6 +424,8 @@ export async function createFolder(
       ...(await s3FailureLogFields(e)),
     });
     return { ok: false, needsAuth: false, error: detail };
+  } finally {
+    client?.destroy();
   }
 }
 

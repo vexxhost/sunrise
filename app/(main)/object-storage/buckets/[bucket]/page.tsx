@@ -9,7 +9,7 @@ import { s3BrowserStorageIdentityScope } from "@/lib/s3/browser-storage-scope";
 import { s3DirectBrowser } from "@/lib/s3/browser-mode";
 import { directBucketPath } from "@/lib/s3/direct-route";
 import { getSession } from "@/lib/session";
-import { s3ProxyDownloadScopeStamp } from "@/lib/s3/proxy-download-scope";
+import { s3ProxyScopeStamp } from "@/lib/s3/proxy-scope";
 import { s3SessionInventoryScope } from "@/lib/s3/session-scope";
 import { recoverMissingResource } from "@/lib/resource-recovery-server";
 
@@ -33,7 +33,7 @@ export default async function Page({ params, searchParams }: PageProps) {
   const scope = s3SessionInventoryScope(session);
   if (!scope.roleArn) return <ObjectStorageAuthRedirect />;
   const browserStorageIdentityScope = s3BrowserStorageIdentityScope(session);
-  const downloadScopeStamp = s3ProxyDownloadScopeStamp(scope, browserStorageIdentityScope);
+  const proxyScopeStamp = s3ProxyScopeStamp(scope, browserStorageIdentityScope);
 
   const probe = await listObjectsForRender(scope, bucket, prefix);
   if (!probe.ok && probe.needsAuth) {
@@ -47,12 +47,12 @@ export default async function Page({ params, searchParams }: PageProps) {
       <RecentResourceTracker kind="bucket" id={bucket} name={bucket} />
       <DataTableHeader resourceName="object" actions={undefined} />
       <ObjectsClient
-        key={downloadScopeStamp}
+        key={proxyScopeStamp}
         activeProjectId={scope.projectId}
         activeRegionId={scope.regionId}
         activeRoleArn={scope.roleArn}
         browserStorageIdentityScope={browserStorageIdentityScope}
-        downloadScopeStamp={downloadScopeStamp}
+        proxyScopeStamp={proxyScopeStamp}
         bucket={bucket}
         initialPrefix={prefix}
         initialResult={probe}

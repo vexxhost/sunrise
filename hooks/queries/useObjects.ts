@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { listObjects, headObject } from '@/lib/s3/actions';
 import { startObjectStorageCredentialRefresh } from '@/lib/s3/auth-navigation';
 import type { S3InventoryScope } from '@/lib/s3/inventory-scope';
@@ -10,10 +10,11 @@ export function objectsQueryKey(scope: S3InventoryScope, bucket: string, prefix:
 export function objectsQueryOptions(
   scopeKey: ReturnType<typeof objectsQueryKey>,
   continuationToken?: string,
+  readId?: string,
 ) {
   const [, projectId, , regionId, bucket, prefix, roleArn] = scopeKey;
   return queryOptions({
-    queryKey: [...scopeKey, continuationToken ?? null],
+    queryKey: [...scopeKey, continuationToken ?? null, ...(readId ? [readId] : [])],
     queryFn: async () => {
       const res = await listObjects({ projectId, regionId, roleArn }, bucket, prefix, continuationToken);
       if (!res.ok) {
@@ -29,6 +30,17 @@ export function objectsQueryOptions(
     },
     retry: false,
   });
+}
+
+export async function refreshFirstObjectPage(
+  queryClient: QueryClient,
+  scopeKey: ReturnType<typeof objectsQueryKey>,
+  readId?: string,
+) {
+  // Invalidate cached cursors without fetching the page we are leaving.
+  await queryClient.invalidateQueries({ queryKey: scopeKey, refetchType: 'none' });
+  // An initial server error leaves the first-page observer disabled until it has data.
+  return queryClient.fetchQuery(objectsQueryOptions(scopeKey, undefined, readId));
 }
 
 export function objectMetadataQueryOptions(

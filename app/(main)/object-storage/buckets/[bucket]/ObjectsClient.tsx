@@ -25,7 +25,7 @@ import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects";
+import { objectsQueryKey, objectsQueryOptions, refreshFirstObjectPage } from "@/hooks/queries/useObjects";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
@@ -103,7 +103,7 @@ interface ObjectsClientProps {
   activeProjectId: string;
   activeRegionId: string;
   activeRoleArn: string;
-  downloadScopeStamp: string;
+  proxyScopeStamp: string;
   browserStorageIdentityScope: string;
   bucket: string;
   initialPrefix: string;
@@ -115,7 +115,7 @@ export function ObjectsClient({
   activeProjectId,
   activeRegionId,
   activeRoleArn,
-  downloadScopeStamp,
+  proxyScopeStamp,
   browserStorageIdentityScope,
   bucket,
   initialPrefix,
@@ -128,6 +128,7 @@ export function ObjectsClient({
   const prefix = searchParams.get("prefix") ?? "";
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const folderCreateInFlight = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const checkpointScope = useMemo<S3ProxyCheckpointScope>(
     () => ({
@@ -147,12 +148,13 @@ export function ObjectsClient({
   const pages = useS3ObjectPages(JSON.stringify(objectListKey));
   const zip = useProxyZipDownload(
     bucket,
-    downloadScopeStamp,
+    proxyScopeStamp,
     JSON.stringify(objectListKey),
   );
   const initialPage =
     pages.pageNumber === 1 && prefix === initialPrefix ? initialResult : undefined;
   // Do not let a cached first page mask a newer failed server read.
+  const firstPageReadId = prefix === initialPrefix ? initialReadId : undefined;
   const readId = initialPage ? initialReadId : undefined;
   const deniedRead = !!(initialPage?.ok && initialPage.accessDenied && readId);
   useEffect(() => {
@@ -163,7 +165,7 @@ export function ObjectsClient({
       });
     }
   }, [deniedRead, objectListKey, queryClient, readId]);
-  const queryOptions = objectsQueryOptions(objectListKey, pages.continuationToken);
+  const queryOptions = objectsQueryOptions(objectListKey, pages.continuationToken, readId);
   const {
     data,
     error: listError,
@@ -171,7 +173,6 @@ export function ObjectsClient({
     isFetching,
   } = useQuery({
     ...queryOptions,
-    queryKey: readId ? [...queryOptions.queryKey, readId] : queryOptions.queryKey,
     initialData: initialPage?.ok ? initialPage : undefined,
     enabled: (query) => initialPage?.ok !== false || query.state.data !== undefined,
   });
@@ -222,10 +223,16 @@ export function ObjectsClient({
   const [checkpointBusy, setCheckpointBusy] = useState(false);
   const [overwritePlan, setOverwritePlan] = useState<UploadOverwritePlan | null>(null);
   const uploadScope = JSON.stringify([browserStorageIdentityScope, activeRoleArn, pages.selectionScope]);
-  const [folderName, setFolderName] = useState("");
+  const folderLocation = JSON.stringify([proxyScopeStamp, bucket, prefix]);
+  const [folderDraft, setFolderDraft] = useState<{ location: string; name: string } | null>(null);
   const [folderBusy, setFolderBusy] = useState(false);
-  const [folderMessage, setFolderMessage] = useState<string | null>(null);
-  const [folderError, setFolderError] = useState<string | null>(null);
+  const [folderFeedback, setFolderFeedback] = useState<{
+    location: string;
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+  const folderName = folderDraft?.location === folderLocation ? folderDraft.name : "";
+  const folderStatus = folderFeedback?.location === folderLocation ? folderFeedback : null;
 
   const loadUploadCheckpoints = useCallback(async () => {
     const checkpoints = await listS3MultipartCheckpoints(checkpointScope);
@@ -416,31 +423,33 @@ export function ObjectsClient({
   };
 
   const handleCreateFolder = async () => {
-    if (!folderName.trim() || folderBusy) return;
+    const draft = folderDraft;
+    if (draft?.location !== folderLocation || !draft.name.trim() || folderCreateInFlight.current) return;
+    folderCreateInFlight.current = true;
     setFolderBusy(true);
-    setFolderMessage(null);
-    setFolderError(null);
+    setFolderFeedback(null);
+    const feedback = (kind: "success" | "error", message: string) =>
+      setFolderFeedback({ location: draft.location, kind, message });
 
-    const result = await createFolder(
-      activeProjectId,
-      bucket,
-      prefix,
-      folderName,
-    );
-    setFolderBusy(false);
-
-    if (!result.ok) {
-      if (result.needsAuth) {
-        startObjectStorageCredentialRefresh();
+    try {
+      const result = await createFolder(proxyScopeStamp, bucket, prefix, draft.name);
+      if (!result.ok) {
+        if (result.needsAuth) startObjectStorageCredentialRefresh();
+        else feedback("error", result.error);
         return;
       }
-      setFolderError(result.error);
-      return;
+      setFolderDraft((current) => current === draft ? null : current);
+      feedback("success", `Created ${result.key}`);
+      pages.reset();
+      await refreshFirstObjectPage(queryClient, objectListKey, firstPageReadId).catch(() => {
+        feedback("success", `Created ${result.key}. Refresh the list to see it.`);
+      });
+    } catch {
+      feedback("error", "Could not confirm folder creation. Refresh the object list before trying again.");
+    } finally {
+      folderCreateInFlight.current = false;
+      setFolderBusy(false);
     }
-
-    setFolderName("");
-    setFolderMessage(`Created ${result.key}`);
-    await refreshObjects();
   };
 
   return (
@@ -528,33 +537,35 @@ export function ObjectsClient({
           </Button>
         ) : null}
 
-        <div className="flex min-w-0 max-w-full items-center gap-2">
+        <form
+          className="flex min-w-0 max-w-full items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleCreateFolder();
+          }}
+        >
           <Input
             value={folderName}
-            onChange={(event) => setFolderName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void handleCreateFolder();
-              }
+            readOnly={folderBusy}
+            onChange={(event) => {
+              setFolderDraft({ location: folderLocation, name: event.target.value });
+              setFolderFeedback(null);
             }}
             placeholder="Folder name"
             aria-label="Folder name"
             className="w-48 min-w-0"
           />
           <Button
-            type="button"
+            type="submit"
             variant="outline"
             size="sm"
-            onClick={() => {
-              void handleCreateFolder();
-            }}
-            disabled={!folderName.trim() || folderBusy}
+            disabled={!folderName.trim()}
+            loading={folderBusy}
           >
             <Folder className="h-4 w-4" />
             Create
           </Button>
-        </div>
+        </form>
 
         <BucketSettingsDialog
           key={JSON.stringify([activeProjectId, activeRegionId, bucket])}
@@ -565,17 +576,20 @@ export function ObjectsClient({
 
       {(uploadMessage ||
         uploadError ||
-        folderMessage ||
-        folderError) && (
+        folderStatus) && (
         <div className="space-y-1 text-sm">
           {uploadMessage && (
             <div className="text-muted-foreground">{uploadMessage}</div>
           )}
-          {folderMessage && (
-            <div className="text-muted-foreground">{folderMessage}</div>
-          )}
           {uploadError && <div className="text-destructive">{uploadError}</div>}
-          {folderError && <div className="text-destructive">{folderError}</div>}
+          {folderStatus && (
+            <div
+              role={folderStatus.kind === "error" ? "alert" : "status"}
+              className={folderStatus.kind === "error" ? "text-destructive" : "text-muted-foreground"}
+            >
+              {folderStatus.message}
+            </div>
+          )}
         </div>
       )}
       <ObjectRemovalNotice removal={removal} />
@@ -646,7 +660,7 @@ export function ObjectsClient({
       <ObjectBrowserTable
         bucket={bucket}
         mode="proxy"
-        downloadScopeStamp={downloadScopeStamp}
+        downloadScopeStamp={proxyScopeStamp}
         rows={rows}
         refetch={refetch}
         listingStatus={listingStatus}
