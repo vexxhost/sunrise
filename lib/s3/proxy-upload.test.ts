@@ -189,13 +189,38 @@ describe("proxy S3 multipart upload", () => {
       completionToken: "00000000-1111-4222-8333-444444444444",
     });
     fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: true }));
-    await expect(verifyProxyMultipartCompletion(checkpoint)).resolves.toBe(true);
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint)).resolves.toBe(true);
     await discardProxyS3MultipartCheckpoint(checkpoint);
     expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "DELETE"]);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url).toBe("/object-storage/buckets/bucket-a/multipart");
       expectUploadScope(init.headers);
     }
+  });
+
+  it("only sends read-only verification for a roleless checkpoint from the same bucket scope", async () => {
+    const checkpoint = {
+      ...createS3MultipartCheckpoint({
+        scope: { ...proxyCheckpointScope, roleArn: undefined },
+        key: "/folder//disk.raw", uploadId: "legacy", partSize: 4,
+        file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+        completionToken: "00000000-1111-4222-8333-444444444444",
+      }),
+      completionAttempted: true as const,
+    };
+    await expect(verifyProxyMultipartCompletion({ ...proxyCheckpointScope, regionId: "RegionTwo" }, checkpoint))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    await expect(discardProxyS3MultipartCheckpoint(checkpoint)).rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, confirmed: true }));
+    await expect(verifyProxyMultipartCompletion(proxyCheckpointScope, checkpoint)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, request] = fetchMock.mock.calls[0];
+    expectUploadScope(request.headers);
+    expect(JSON.parse(request.body)).toEqual({
+      action: "verify", key: checkpoint.key, size: 4, completionToken: checkpoint.completionToken,
+    });
   });
 
   it("stops a batch when the proxy rejects a scoped single-part upload", async () => {

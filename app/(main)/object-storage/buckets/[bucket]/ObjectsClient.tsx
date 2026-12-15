@@ -55,6 +55,8 @@ import {
 } from "@/lib/s3/proxy-upload";
 import {
   isS3MultipartCheckpointExpired,
+  isS3MultipartCheckpointInScope,
+  isUnboundProxyCheckpoint,
   listS3MultipartCheckpoints,
   s3MultipartCheckpointScopeKey,
   type S3MultipartCheckpoint,
@@ -225,7 +227,7 @@ export function ObjectsClient({
   const loadUploadCheckpoints = useCallback(async () => {
     const checkpoints = await listS3MultipartCheckpoints(checkpointScope);
     for (const checkpoint of checkpoints.filter((item) =>
-      isS3MultipartCheckpointExpired(item),
+      !isUnboundProxyCheckpoint(item) && isS3MultipartCheckpointExpired(item),
     )) {
       await discardProxyS3MultipartCheckpoint(checkpoint).catch(() => undefined);
     }
@@ -577,10 +579,10 @@ export function ObjectsClient({
 
       <ResumableUploadNotice
         key={s3MultipartCheckpointScopeKey(checkpointScope)}
-        checkpoints={uploadCheckpoints.filter((checkpoint) => checkpoint.scope === s3MultipartCheckpointScopeKey(checkpointScope))}
+        checkpoints={uploadCheckpoints.filter((checkpoint) => isS3MultipartCheckpointInScope(checkpoint, checkpointScope))}
         busy={checkpointBusy || uploading}
         onResume={resumeUpload}
-        onCheck={verifyProxyMultipartCompletion}
+        onCheck={(checkpoint) => verifyProxyMultipartCompletion(checkpointScope, checkpoint)}
         onRecovery={async (confirmed) => {
           setUploadError(null);
           setUploadCheckpoints(await loadUploadCheckpoints());

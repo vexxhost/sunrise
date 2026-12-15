@@ -134,6 +134,25 @@ export function s3MultipartCheckpointId(
   return `${s3MultipartCheckpointScopeKey(scope)}|${encoded(key)}`;
 }
 
+export function isUnboundProxyCheckpoint(checkpoint: S3MultipartCheckpoint) {
+  return checkpoint.mode === "proxy" && !checkpoint.roleArn;
+}
+
+function legacyProxyScope(scope: S3MultipartCheckpointScope) {
+  if (scope.mode !== "proxy" || !scope.roleArn) return null;
+  return { ...scope, roleArn: undefined };
+}
+
+export function isS3MultipartCheckpointInScope(
+  checkpoint: S3MultipartCheckpoint,
+  scope: S3MultipartCheckpointScope,
+) {
+  if (checkpoint.scope === s3MultipartCheckpointScopeKey(scope)) return true;
+  const legacy = legacyProxyScope(scope);
+  return Boolean(legacy && isUnboundProxyCheckpoint(checkpoint) &&
+    checkpoint.scope === s3MultipartCheckpointScopeKey(legacy));
+}
+
 function requestResult<T>(request: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -265,12 +284,18 @@ export async function getS3MultipartCheckpoint(
     const database = await openDatabase();
     if (!database) return null;
     const transaction = database.transaction(STORE_NAME, "readonly");
-    const result = await requestResult<unknown>(
-      transaction
-        .objectStore(STORE_NAME)
-        .get(s3MultipartCheckpointId(scope, key)),
-    );
-    return isCheckpoint(result) ? result : null;
+    const store = transaction.objectStore(STORE_NAME);
+    const legacy = legacyProxyScope(scope);
+    const [current, previous] = await Promise.all([
+      requestResult<unknown>(store.get(s3MultipartCheckpointId(scope, key))),
+      legacy ? requestResult<unknown>(store.get(s3MultipartCheckpointId(legacy, key))) : null,
+    ]);
+    const scoped = isCheckpoint(current) ? current : null;
+    const unbound = isCheckpoint(previous) && isUnboundProxyCheckpoint(previous) ? previous : null;
+    // A legacy Complete may still land on the same object, even if a scoped
+    // checkpoint for that key also exists.
+    return scoped?.completionAttempted ? scoped :
+      unbound?.completionAttempted ? unbound : scoped ?? unbound;
   } catch {
     return null;
   }
@@ -283,14 +308,15 @@ export async function listS3MultipartCheckpoints(
     const database = await openDatabase();
     if (!database) return [];
     const transaction = database.transaction(STORE_NAME, "readonly");
-    const records = await requestResult<unknown[]>(
-      transaction
-        .objectStore(STORE_NAME)
-        .index(SCOPE_INDEX)
-        .getAll(s3MultipartCheckpointScopeKey(scope)),
-    );
-    return records
+    const index = transaction.objectStore(STORE_NAME).index(SCOPE_INDEX);
+    const legacy = legacyProxyScope(scope);
+    const [records, previous] = await Promise.all([
+      requestResult<unknown[]>(index.getAll(s3MultipartCheckpointScopeKey(scope))),
+      legacy ? requestResult<unknown[]>(index.getAll(s3MultipartCheckpointScopeKey(legacy))) : [],
+    ]);
+    return [...records, ...previous]
       .filter(isCheckpoint)
+      .filter((checkpoint) => isS3MultipartCheckpointInScope(checkpoint, scope))
       .sort((left, right) => right.updatedAt - left.updatedAt);
   } catch {
     return [];

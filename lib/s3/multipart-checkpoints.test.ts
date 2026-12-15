@@ -3,6 +3,8 @@ import {
   createS3MultipartCheckpoint,
   fingerprintS3UploadFile,
   isS3MultipartCheckpointExpired,
+  isS3MultipartCheckpointInScope,
+  isUnboundProxyCheckpoint,
   matchesS3MultipartCheckpointFile,
   s3MultipartCheckpointId,
   s3MultipartCheckpointScopeKey,
@@ -89,5 +91,26 @@ describe("S3 multipart checkpoint metadata", () => {
       scope: writer, key, uploadId: "upload-a", partSize: 4,
       file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
     })).toMatchObject({ roleArn: writer.roleArn, id: s3MultipartCheckpointId(writer, key) });
+  });
+
+  it("exposes legacy proxy checkpoints only within the original identity, project, region and bucket", () => {
+    const legacy = { ...scope, mode: "proxy" as const };
+    const current = { ...legacy, roleArn: "arn:aws:iam::RGW:role/Writer" };
+    const checkpoint = createS3MultipartCheckpoint({
+      scope: legacy, key: "disk.raw", uploadId: "legacy", partSize: 4,
+      file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+    });
+    expect(isUnboundProxyCheckpoint(checkpoint)).toBe(true);
+    expect(isS3MultipartCheckpointInScope(checkpoint, current)).toBe(true);
+    for (const changed of [
+      { identityScope: "different-user" }, { projectId: "different-project" },
+      { regionId: "RegionTwo" }, { bucket: "other-bucket" }, { mode: "direct" as const },
+    ]) {
+      expect(isS3MultipartCheckpointInScope(checkpoint, { ...current, ...changed })).toBe(false);
+    }
+    const scoped = {
+      ...checkpoint, ...current, scope: s3MultipartCheckpointScopeKey(current),
+    };
+    expect(isS3MultipartCheckpointInScope(scoped, { ...current, roleArn: "different-role" })).toBe(false);
   });
 });

@@ -5,9 +5,11 @@ import {
   s3MultipartPartSize,
   shouldUseS3MultipartUpload,
 } from "@/lib/s3/multipart-policy";
-import type {
-  S3MultipartCheckpoint,
-  S3MultipartCheckpointScope,
+import {
+  isS3MultipartCheckpointInScope,
+  isUnboundProxyCheckpoint,
+  type S3MultipartCheckpoint,
+  type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
 import { S3InventoryScopeError, type S3InventoryScope } from "@/lib/s3/inventory-scope";
 import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
@@ -437,9 +439,17 @@ function checkpointDestination(checkpoint: S3MultipartCheckpoint): ProxyDestinat
   return { ...checkpoint, roleArn: checkpoint.roleArn };
 }
 
-export async function verifyProxyMultipartCompletion(checkpoint: S3MultipartCheckpoint) {
+export async function verifyProxyMultipartCompletion(
+  scope: S3ProxyCheckpointScope,
+  checkpoint: S3MultipartCheckpoint,
+) {
+  if (!isS3MultipartCheckpointInScope(checkpoint, scope)) {
+    throw new S3InventoryScopeError(S3_PROXY_UPLOAD_SCOPE_MESSAGE);
+  }
   if (!checkpoint.completionToken) return false;
-  const { confirmed } = await multipartRequest(checkpointDestination(checkpoint), {
+  // A legacy record can prove completion with its token and size, but must
+  // never replay or abort a multipart operation with the current role.
+  const { confirmed } = await multipartRequest(scope, {
     action: "verify", key: checkpoint.key, size: checkpoint.fileSize, completionToken: checkpoint.completionToken,
   });
   return confirmed === true;

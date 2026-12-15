@@ -11,7 +11,8 @@ const checkpointMocks = vi.hoisted(() => ({
   save: vi.fn(),
 }));
 
-vi.mock("@/lib/s3/multipart-checkpoints", () => ({
+vi.mock(import("@/lib/s3/multipart-checkpoints"), async (original) => ({
+  ...await original(),
   createS3MultipartCheckpoint: checkpointMocks.create,
   deleteS3MultipartCheckpoint: checkpointMocks.delete,
   fingerprintS3UploadFile: checkpointMocks.fingerprint,
@@ -25,7 +26,7 @@ vi.mock("@/lib/s3/multipart-checkpoints", () => ({
 import {
   assertNoPendingS3MultipartUpload,
   discardS3MultipartCheckpoint,
-  forgetMultipartCompletion,
+  forgetMultipartCheckpoint,
   pauseS3Upload,
   S3MultipartFileMismatchError,
   uploadResumableS3Multipart,
@@ -45,6 +46,7 @@ const scope: S3MultipartCheckpointScope = {
   regionId: "RegionOne",
   mode: "proxy",
   bucket: "bucket-a",
+  roleArn: "arn:aws:iam::RGW:role/Writer",
 };
 
 function uploadFile() {
@@ -646,7 +648,24 @@ describe("uploadResumableS3Multipart", () => {
     expect(multipartTransport.initiate).not.toHaveBeenCalled();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
-    await forgetMultipartCompletion(pending);
+    await forgetMultipartCheckpoint(pending);
     expect(checkpointMocks.delete).toHaveBeenCalledWith(pending.id, pending.uploadId);
+  });
+
+  it("does not resume, replace, expire, or abort a legacy checkpoint whose role is unknown", async () => {
+    const previous = checkpoint({ roleArn: undefined, expiresAt: 1 });
+    checkpointMocks.get.mockResolvedValue(previous);
+    checkpointMocks.isExpired.mockReturnValue(true);
+    const multipartTransport = transport();
+    const input = uploadInput(multipartTransport);
+    await expect(uploadResumableS3Multipart(input)).rejects.toThrow("no recorded role");
+    await expect(assertNoPendingS3MultipartUpload(scope, input.item)).rejects.toThrow("no recorded role");
+    await expect(discardS3MultipartCheckpoint(multipartTransport, previous)).rejects.toThrow("no recorded role");
+    expect(multipartTransport.listParts).not.toHaveBeenCalled();
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    await forgetMultipartCheckpoint(previous);
+    expect(checkpointMocks.delete).toHaveBeenCalledWith(previous.id, previous.uploadId);
   });
 });
