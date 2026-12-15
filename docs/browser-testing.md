@@ -115,11 +115,37 @@ For multipart completion recovery in direct mode, allow the request header
 `x-amz-meta-sunrise-upload-attempt` and expose the same response header on
 `HEAD` (alongside the existing `ETag` requirement for multipart parts).
 
+For S3 folder creation, both browser modes require the object gateway to
+enforce [conditional `PutObject` with `If-None-Match: *`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html#AmazonS3-PutObject-request-header-IfNoneMatch).
+Preserve the header through any ingress or proxy. Direct mode must also allow
+`If-None-Match` in the effective RGW CORS policy if it restricts request
+headers. Before relying on the protection, verify on a disposable bucket
+that a repeated create is rejected and leaves the existing bytes intact.
+Test versioned buckets too if used; [Ceph RGW 21.2 checks the current version](https://github.com/ceph/ceph/blob/v21.2.0/src/rgw/driver/rados/rgw_rados.cc#L3109-L3124).
+Sunrise does not retry the marker write or fall back to an unconditional PUT.
+
+The opt-in folder-marker check creates a single disposable bucket in the
+selected project. It uses Sunrise to attempt both direct and proxy folder
+creation over an occupied key, first unversioned and then versioned. An
+explicit AWS SDK profile seeds and checks the exact object bytes and removes
+the tracked objects and their versions. Use a short-lived QA profile scoped
+to the same S3 account as the selected Sunrise project:
+
+```bash
+SUNRISE_E2E_CLOUD_PROFILE=cloud \
+SUNRISE_E2E_CLOUD_BUCKET_PROJECT=demo-project1 \
+SUNRISE_E2E_CLOUD_MUTATIONS=s3-folder-markers \
+SUNRISE_E2E_CLOUD_S3_PROXY_URL=http://localhost:9991 \
+SUNRISE_E2E_CLOUD_S3_ENDPOINT=https://s3.example \
+SUNRISE_E2E_CLOUD_S3_PROFILE=qa-s3 \
+pnpm test:e2e:cloud e2e/cloud/s3-folder-markers.spec.ts
+```
+
 Run mutation checks only with a disposable test identity and project. An
 interrupted process cannot guarantee cleanup, so confirm that no key pair whose
 name starts with `sunrise-e2e-` and no bucket whose name starts with
-`sunrise-e2e-multipart-` remains after an interrupted run. Never enable cloud
-mutations in the deterministic browser workflow.
+`sunrise-e2e-multipart-` or `sunrise-e2e-folder-` remains after an interrupted
+run. Never enable cloud mutations in the deterministic browser workflow.
 
 To test an already deployed Sunrise instead of local development, capture and
 run against the same origin:
