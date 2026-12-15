@@ -1,24 +1,43 @@
 'use client';
 
-import { useSuspenseQuery } from '@tanstack/react-query';
-import { ObjectMetadataDetails } from '@/components/ObjectMetadataDetails';
+import { useQuery } from '@tanstack/react-query';
+import { useRouter } from 'next/navigation';
+import { useEffect } from 'react';
+import { ObjectMetadataPanel } from '@/components/object-storage/ObjectMetadataPanel';
 import { ObjectPathBreadcrumbs } from '@/components/object-storage/ObjectPathBreadcrumbs';
 import { objectMetadataQueryOptions } from '@/hooks/queries/useObjects';
+import { resourceRecoveryPath } from '@/lib/resource-recovery';
+import { startObjectStorageCredentialRefresh } from '@/lib/s3/auth-navigation';
+import type { S3InventoryScope } from '@/lib/s3/inventory-scope';
 
 interface ObjectDetailClientProps {
-  activeProjectId: string;
+  scope: S3InventoryScope;
   bucket: string;
   objectKey: string;
 }
 
 export function ObjectDetailClient({
-  activeProjectId,
+  scope,
   bucket,
   objectKey,
 }: ObjectDetailClientProps) {
-  const { data } = useSuspenseQuery(
-    objectMetadataQueryOptions(activeProjectId, bucket, objectKey)
+  const router = useRouter();
+  const { data, isError, isFetching, refetch } = useQuery(
+    objectMetadataQueryOptions(scope, bucket, objectKey)
   );
+  const result = isError ? ({ status: 'unavailable' } as const) : data;
+  const status = result?.status;
+  useEffect(() => {
+    if (status === 'needs-auth') {
+      startObjectStorageCredentialRefresh();
+    } else if (status === 'missing') {
+      router.replace(resourceRecoveryPath({
+        kind: 'object',
+        id: objectKey,
+        parentId: bucket,
+      }));
+    }
+  }, [bucket, objectKey, router, status]);
 
   // Build breadcrumb segments from key
   const segments = objectKey.split('/').filter((s) => s.length > 0);
@@ -38,7 +57,11 @@ export function ObjectDetailClient({
         <p className="text-sm text-muted-foreground font-mono break-all">{objectKey}</p>
       </div>
 
-      <ObjectMetadataDetails data={data} />
+      <ObjectMetadataPanel
+        result={result}
+        refreshing={isFetching}
+        onRefresh={refetch}
+      />
     </div>
   );
 }

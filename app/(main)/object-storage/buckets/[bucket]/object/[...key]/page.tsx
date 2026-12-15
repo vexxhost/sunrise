@@ -28,35 +28,34 @@ export default async function Page({ params }: PageProps) {
 
   const session = await getSession();
   const activeProjectId = normalizeProjectId(session.projectId);
+  const scope = {
+    projectId: activeProjectId,
+    regionId: session.regionId ?? "",
+    roleArn: session.s3ProjectRoles?.[activeProjectId] ?? "",
+  };
 
   const probe = await headObjectForRender(bucket, objectKey);
-  if (!probe.ok && probe.needsAuth) {
+  if (probe.status === "needs-auth") {
     return <ObjectStorageAuthRedirect />;
   }
-  if (!probe.ok && probe.notFound) {
+  if (probe.status === "missing") {
     await recoverMissingResource({
       kind: "object",
       id: objectKey,
       parentId: bucket,
     });
   }
-  if (!probe.ok) {
-    throw new Error(probe.error);
-  }
-
   const queryClient = makeQueryClient();
-  const metadataQuery = objectMetadataQueryOptions(
-    activeProjectId,
-    bucket,
-    objectKey,
-  );
-  queryClient.setQueryData(metadataQuery.queryKey, probe.data);
+  const metadataQuery = objectMetadataQueryOptions(scope, bucket, objectKey);
+  queryClient.setQueryData(metadataQuery.queryKey, probe);
   const { cacheIdentity, state } = dehydrateQueryClient(queryClient);
+  // An unsuccessful server read must take precedence over a previously visible object.
+  const readIdentity = probe.status === "ready" ? cacheIdentity : crypto.randomUUID();
 
   return (
-    <QueryHydrationBoundary key={cacheIdentity} state={state}>
+    <QueryHydrationBoundary key={readIdentity} state={state}>
       <ObjectDetailClient
-        activeProjectId={activeProjectId}
+        scope={scope}
         bucket={bucket}
         objectKey={objectKey}
       />
