@@ -5,9 +5,11 @@ import type { ColumnDef } from "@tanstack/react-table";
 import {
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Download,
   FileText,
   Folder,
+  ShieldAlert,
   Trash2,
 } from "lucide-react";
 import bytes from "bytes";
@@ -27,12 +29,35 @@ const COMPACT_OBJECT_LAYOUT: CompactTableLayout<BrowserObjectRow> = {
   getRowLabel: (row) => (row.kind === "folder" ? `${row.name}/` : row.name),
 };
 
+const unavailablePages = {
+  loading: {
+    title: "Loading objects",
+    icon: Folder,
+    details: { role: "status" },
+  },
+  denied: {
+    title: "Object listing denied",
+    icon: ShieldAlert,
+    details: {
+      description: "Your role cannot list objects at this location.",
+      role: "status",
+    },
+  },
+  unavailable: {
+    title: "Object list unavailable",
+    icon: CircleAlert,
+    details: {
+      description: "Object Storage could not load this page.",
+      role: "alert",
+    },
+  },
+} as const;
+
 type Props = {
   bucket: string;
   rows: BrowserObjectRow[];
   isRefetching: boolean;
-  isLoading: boolean;
-  isError: boolean;
+  listingStatus: "ready" | keyof typeof unavailablePages;
   pages: ReturnType<typeof useS3ObjectPages>;
   pageData?: S3ObjectPageCursor;
   refetch: () => void;
@@ -54,8 +79,7 @@ export function ObjectBrowserTable({
   rows,
   refetch,
   isRefetching,
-  isLoading,
-  isError,
+  listingStatus,
   pages,
   pageData,
   rowActions,
@@ -171,27 +195,26 @@ export function ObjectBrowserTable({
     ];
   }, [bucket, mode, downloadBusy, onDownload, onRemove]);
 
-  const next = pages.nextToken(pageData);
+  const canList = listingStatus === "ready";
+  const unavailable = canList ? undefined : unavailablePages[listingStatus];
+  const next = canList ? pages.nextToken(pageData) : undefined;
   return (
     <section ref={regionRef} tabIndex={-1} aria-label="Objects" className="space-y-2">
       <DataTable
         compactLayout={COMPACT_OBJECT_LAYOUT}
         columns={columns}
-        data={isError ? [] : rows}
+        data={canList ? rows : []}
         refetch={refetch}
         isRefetching={isRefetching}
         resourceName="object"
-        emptyIcon={Folder}
-        emptyMessage={
-          isLoading
-            ? "Loading objects"
-            : isError
-              ? "Objects could not be listed."
-              : undefined
-        }
+        emptyIcon={unavailable?.icon ?? Folder}
+        emptyMessage={unavailable?.title}
+        emptyDetails={unavailable?.details}
         getRowId={(row) => `${row.kind}:${row.fullPath}`}
         rowActions={rowActions}
-        selectionScope={pages.selectionScope}
+        selectionScope={
+          canList ? pages.selectionScope : `${pages.selectionScope}:unavailable`
+        }
         processServerPageLocally
         serverPageNavigation={
           <nav aria-label="Object pages" className="flex items-center gap-1">
@@ -216,7 +239,7 @@ export function ObjectBrowserTable({
               type="button"
               variant="ghost"
               aria-label="Next object page"
-              disabled={!next || isLoading || isError}
+              disabled={!next}
               onClick={() => {
                 if (next) pages.next(next);
               }}
@@ -227,7 +250,7 @@ export function ObjectBrowserTable({
           </nav>
         }
       />
-      {pageData?.isTruncated && !next && !isError && (
+      {canList && pageData?.isTruncated && !next && (
         <MutationAlert variant="warning">
           Object Storage did not return a usable continuation token. The listing
           may be incomplete.

@@ -3,9 +3,8 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   Calculator,
   Download,
   Folder,
@@ -132,7 +131,8 @@ interface ObjectsClientProps {
   browserStorageIdentityScope: string;
   bucket: string;
   initialPrefix: string;
-  initialData: Extract<ListObjectsResult, { ok: true }>;
+  initialResult: Exclude<ListObjectsResult, { ok: false; needsAuth: true }>;
+  initialReadId?: string;
 }
 
 export function ObjectsClient({
@@ -141,9 +141,11 @@ export function ObjectsClient({
   browserStorageIdentityScope,
   bucket,
   initialPrefix,
-  initialData,
+  initialResult,
+  initialReadId,
 }: ObjectsClientProps) {
   const { registerOperation } = useOperations();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const prefix = searchParams.get("prefix") ?? "";
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -164,18 +166,39 @@ export function ObjectsClient({
     [activeProjectId, activeRegionId, bucket, prefix],
   );
   const pages = useS3ObjectPages(JSON.stringify(objectListKey));
-
+  const initialPage =
+    pages.pageNumber === 1 && prefix === initialPrefix ? initialResult : undefined;
+  // Do not let a cached first page mask a newer failed server read.
+  const readId = initialPage ? initialReadId : undefined;
+  const deniedRead = !!(initialPage?.ok && initialPage.accessDenied && readId);
+  useEffect(() => {
+    if (deniedRead) {
+      queryClient.removeQueries({
+        queryKey: [...objectListKey, null],
+        exact: true,
+      });
+    }
+  }, [deniedRead, objectListKey, queryClient, readId]);
+  const queryOptions = objectsQueryOptions(objectListKey, pages.continuationToken);
   const {
     data,
     error: listError,
     refetch,
-    isLoading,
-    isRefetching,
+    isFetching,
   } = useQuery({
-    ...objectsQueryOptions(objectListKey, pages.continuationToken),
-    initialData:
-      pages.pageNumber === 1 && prefix === initialPrefix ? initialData : undefined,
+    ...queryOptions,
+    queryKey: readId ? [...queryOptions.queryKey, readId] : queryOptions.queryKey,
+    initialData: initialPage?.ok ? initialPage : undefined,
+    enabled: (query) => initialPage?.ok !== false || query.state.data !== undefined,
   });
+  const listingStatus =
+    listError || (initialPage?.ok === false && !data)
+      ? "unavailable"
+      : data?.accessDenied
+        ? "denied"
+        : data
+          ? "ready"
+          : "loading";
   const refreshObjectPages = useMutationRefresh(objectListKey);
   const refreshObjects = async () => {
     pages.reset();
@@ -641,9 +664,8 @@ export function ObjectsClient({
         mode="proxy"
         rows={rows}
         refetch={refetch}
-        isLoading={isLoading}
-        isError={!!listError}
-        isRefetching={isRefetching}
+        listingStatus={listingStatus}
+        isRefetching={isFetching}
         pages={pages}
         pageData={data}
         onRemove={removal.open}
@@ -671,32 +693,6 @@ export function ObjectsClient({
           },
         ]}
       />
-
-      {listError && (
-        <div role="alert" className="wrap-anywhere text-sm text-destructive">
-          {listError.message}
-        </div>
-      )}
-
-      {data?.accessDenied && (
-        <div className="flex gap-2 rounded-md border border-status-warning-border bg-status-warning-soft p-3 text-sm">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
-          <div className="min-w-0 wrap-anywhere">
-            <div className="font-medium">Access denied</div>
-            <div className="text-muted-foreground">
-              Your role does not have permission to list objects in
-              <code> {bucket}</code>
-              {prefix ? (
-                <>
-                  {" "}
-                  at prefix <code>{prefix}</code>
-                </>
-              ) : null}
-              .
-            </div>
-          </div>
-        </div>
-      )}
 
       <Dialog
         open={overwriteOpen}

@@ -38,10 +38,6 @@ export default async function Page({ params, searchParams }: PageProps) {
   if (!probe.ok && probe.notFound) {
     await recoverMissingResource({ kind: "bucket", id: bucket });
   }
-  if (!probe.ok) {
-    throw new Error(probe.error);
-  }
-
   return (
     <>
       <RecentResourceTracker kind="bucket" id={bucket} name={bucket} />
@@ -52,7 +48,10 @@ export default async function Page({ params, searchParams }: PageProps) {
         browserStorageIdentityScope={s3BrowserStorageIdentityScope(session)}
         bucket={bucket}
         initialPrefix={prefix}
-        initialData={probe}
+        initialResult={probe}
+        initialReadId={
+          !probe.ok || probe.accessDenied ? crypto.randomUUID() : undefined
+        }
       />
     </>
   );

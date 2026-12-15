@@ -15,7 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { TableEmpty } from "@/components/TableEmpty";
+import { TableEmpty, type TableEmptyDetails } from "@/components/TableEmpty";
 import { cn } from "@/lib/utils";
 import {
   ColumnSortButton,
@@ -183,6 +183,7 @@ export function CompactTable<TData>({
   resourceName,
   emptyIcon,
   emptyMessage,
+  emptyDetails,
   currentRowId,
 }: {
   table: TableModel<TData>;
@@ -191,6 +192,7 @@ export function CompactTable<TData>({
   resourceName: string;
   emptyIcon: ComponentType<{ className?: string }>;
   emptyMessage: string;
+  emptyDetails?: TableEmptyDetails;
   currentRowId?: string;
 }) {
   "use no memo";
@@ -259,6 +261,7 @@ export function CompactTable<TData>({
               columns={selectable ? 4 : 3}
               message={emptyMessage}
               icon={emptyIcon}
+              {...emptyDetails}
             />
           )}
         </TableBody>
