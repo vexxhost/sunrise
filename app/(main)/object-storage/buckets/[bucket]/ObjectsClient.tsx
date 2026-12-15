@@ -17,6 +17,7 @@ import { BucketSettingsDialog } from "@/components/object-storage/BucketSettings
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
@@ -36,6 +37,7 @@ import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
+import { useProxyZipDownload } from "@/hooks/useProxyZipDownload";
 import {
   calculateSelectionSize,
   createFolder,
@@ -45,7 +47,10 @@ import {
   type RemoveSelectionEntry,
   type SizeSelectionEntry,
 } from "@/lib/s3/actions";
-import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
+import {
+  objectStorageAuthRefreshHref,
+  startObjectStorageCredentialRefresh,
+} from "@/lib/s3/auth-navigation";
 import type { BrowserObjectRow } from "@/lib/s3/browser-objects";
 import {
   discardProxyS3MultipartCheckpoint,
@@ -60,6 +65,11 @@ import {
   type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
 import { pauseS3Upload } from "@/lib/s3/resumable-multipart";
+import { ZIP_DOWNLOAD_PROBLEMS } from "@/lib/s3/selection-zip-feedback";
+import {
+  ZIP_DOWNLOAD_ALTERNATIVE,
+  ZIP_SELECTION_LIMIT,
+} from "@/lib/s3/selection-zip-limits";
 import type { S3UploadFile, S3UploadProgress } from "@/lib/s3/upload-batch";
 import { s3UploadOperation } from "@/lib/s3/upload-operation-message";
 import { buildS3UploadMetrics } from "@/lib/s3/upload-telemetry-client";
@@ -93,36 +103,13 @@ function selectionFor(rows: Row[]): SizeSelectionEntry[] {
   });
 }
 
-function removalFor(rows: Row[]): RemoveSelectionEntry[] {
+function objectTargets(rows: Row[]): RemoveSelectionEntry[] {
   return rows.map((row) => {
     if (row.kind === "folder") {
       return { kind: "folder", fullPath: row.fullPath };
     }
     return { kind: "object", fullPath: row.fullPath };
   });
-}
-
-function downloadSelection(bucket: string, rows: Row[]) {
-  if (rows.length === 0) return;
-
-  const form = document.createElement("form");
-  form.method = "POST";
-  form.action = `/object-storage/buckets/${encodeURIComponent(
-    bucket,
-  )}/download-selected`;
-  form.style.display = "none";
-
-  const input = document.createElement("input");
-  input.type = "hidden";
-  input.name = "entries";
-  input.value = JSON.stringify(
-    rows.map((row) => ({ kind: row.kind, fullPath: row.fullPath })),
-  );
-
-  form.appendChild(input);
-  document.body.appendChild(form);
-  form.submit();
-  form.remove();
 }
 
 interface ObjectsClientProps {
@@ -166,6 +153,10 @@ export function ObjectsClient({
     [activeProjectId, activeRegionId, bucket, prefix],
   );
   const pages = useS3ObjectPages(JSON.stringify(objectListKey));
+  const zip = useProxyZipDownload(
+    bucket,
+    JSON.stringify([browserStorageIdentityScope, ...objectListKey]),
+  );
   const initialPage =
     pages.pageNumber === 1 && prefix === initialPrefix ? initialResult : undefined;
   // Do not let a cached first page mask a newer failed server read.
@@ -205,7 +196,7 @@ export function ObjectsClient({
     await refreshObjectPages();
   };
   const removal = useS3ObjectRemoval({
-    remove: (targets) => removeSelection(activeProjectId, bucket, removalFor(targets)),
+    remove: (targets) => removeSelection(activeProjectId, bucket, objectTargets(targets)),
     queryKey: objectListKey,
     resetPages: pages.reset,
   });
@@ -659,6 +650,41 @@ export function ObjectsClient({
         </div>
       )}
 
+      {zip.status === "preparing" ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Preparing ZIP...
+        </p>
+      ) : zip.status ? (
+        <div className="flex items-start gap-2">
+          <MutationAlert
+            title={zip.status === "unconfirmed" ? "ZIP download not confirmed" : "ZIP download unavailable"}
+            variant={zip.status === "unconfirmed" ? "warning" : "error"}
+            className="min-w-0 flex-1"
+          >
+            {zip.status === "unconfirmed"
+              ? "Check your browser downloads before trying again."
+              : ZIP_DOWNLOAD_PROBLEMS[zip.status].message}
+            {zip.status === "needs-auth" && (
+              <button
+                type="button"
+                className="mt-1 block font-medium underline"
+                onClick={startObjectStorageCredentialRefresh}
+              >
+                Renew access
+              </button>
+            )}
+          </MutationAlert>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Dismiss ZIP message"
+            onClick={zip.dismiss}
+          >
+            <X aria-hidden />
+          </Button>
+        </div>
+      ) : null}
       <ObjectBrowserTable
         bucket={bucket}
         mode="proxy"
@@ -673,10 +699,10 @@ export function ObjectsClient({
         rowActions={[
           {
             label: "Download selected",
+            description: `${ZIP_SELECTION_LIMIT} ${ZIP_DOWNLOAD_ALTERNATIVE}`,
             icon: Download,
-            onClick: (selectedRows) => {
-              downloadSelection(bucket, selectedRows);
-            },
+            isDisabled: () => zip.status === "preparing",
+            onClick: (selectedRows) => zip.start(objectTargets(selectedRows)),
           },
           {
             label: "Remove selected",

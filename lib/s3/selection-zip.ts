@@ -7,12 +7,15 @@ import {
 } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { nextObjectPageToken } from "./object-pagination";
+import { MAX_ZIP_FILES, MAX_ZIP_MIB } from "./selection-zip-limits";
+import {
+  ZIP_DOWNLOAD_PROBLEMS,
+  type ZipDownloadProblem,
+} from "./selection-zip-feedback";
 
-const MAX_FILES = 1000;
-const MAX_ARCHIVE_MIB = 64;
-const MAX_ARCHIVE_BYTES = MAX_ARCHIVE_MIB * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = MAX_ZIP_MIB * 1024 * 1024;
 const MAX_LIST_PAGES = 256;
-const MAX_LIST_OBJECTS = 4 * MAX_FILES;
+const MAX_LIST_OBJECTS = 4 * MAX_ZIP_FILES;
 const MAX_FORM_BYTES = 4 * 1024 * 1024;
 const BLOCK_BYTES = 64 * 1024;
 const LOCAL_BYTES = 30;
@@ -33,42 +36,29 @@ const objectKey = z
 const selectionSchema = z
   .array(z.object({ kind: z.enum(["folder", "object"]), fullPath: objectKey }))
   .min(1)
-  .max(MAX_FILES);
+  .max(MAX_ZIP_FILES);
 type Selection = z.infer<typeof selectionSchema>;
 
 export class SelectionZipError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
+  constructor(readonly problem: ZipDownloadProblem) {
+    super(ZIP_DOWNLOAD_PROBLEMS[problem].message);
   }
 }
 
 function tooLarge() {
-  return new SelectionZipError(
-    413,
-    "ZIP downloads are limited to 1,000 files and 64 MiB. Select fewer objects or download large objects individually.",
-  );
+  return new SelectionZipError("too-large");
 }
 
 function incompleteListing() {
-  return new SelectionZipError(
-    502,
-    "Object Storage did not return a complete folder listing. No ZIP was created.",
-  );
+  return new SelectionZipError("incomplete");
 }
 
 function incompatiblePaths() {
-  return new SelectionZipError(
-    409,
-    "Some selected objects have conflicting or unsupported ZIP paths. Download those objects individually.",
-  );
+  return new SelectionZipError("paths");
 }
 
 export async function readZipSelection(request: Request, signal: AbortSignal) {
-  if (!request.body)
-    throw new SelectionZipError(400, "Missing selected entries");
+  if (!request.body) throw new SelectionZipError("invalid");
   if (Number(request.headers.get("content-length")) > MAX_FORM_BYTES)
     throw tooLarge();
   let bytes = 0;
@@ -88,17 +78,18 @@ export async function readZipSelection(request: Request, signal: AbortSignal) {
     }).formData();
     const raw = form.get("entries");
     if (typeof raw !== "string") {
-      throw new SelectionZipError(400, "Missing selected entries");
+      throw new SelectionZipError("invalid");
     }
     const entries: unknown = JSON.parse(raw);
-    if (Array.isArray(entries) && entries.length > MAX_FILES) throw tooLarge();
+    if (Array.isArray(entries) && entries.length > MAX_ZIP_FILES)
+      throw tooLarge();
     const parsed = selectionSchema.safeParse(entries);
     if (parsed.success) return parsed.data;
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof SelectionZipError) throw error;
   }
-  throw new SelectionZipError(400, "Invalid selected entries");
+  throw new SelectionZipError("invalid");
 }
 
 function folderPrefixes(selection: Selection) {
@@ -171,7 +162,7 @@ async function collectObjects(
         listed.add(key);
         keys.set(key, size);
         listedBytes += size ?? 0;
-        if (keys.size > MAX_FILES || listedBytes > MAX_ARCHIVE_BYTES)
+        if (keys.size > MAX_ZIP_FILES || listedBytes > MAX_ARCHIVE_BYTES)
           throw tooLarge();
       }
       if (!page.IsTruncated && !page.NextContinuationToken) break;
@@ -327,7 +318,7 @@ export async function prepareSelectionZip(
     await collectObjects(client, bucket, selection, signal),
   );
   if (!manifest.length) {
-    throw new SelectionZipError(404, "Selected folders contain no objects");
+    throw new SelectionZipError("empty");
   }
   // These limits are well below classic ZIP's 16-bit count and 32-bit offsets.
   const overhead = manifest.reduce(

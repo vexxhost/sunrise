@@ -69,6 +69,7 @@ declare module "@tanstack/react-table" {
 
 export interface DataTableRowAction<TData> {
   label: string;
+  description?: string;
   variant?:
     "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
   onClick: (rows: TData[], trigger: HTMLButtonElement | null) => void;
