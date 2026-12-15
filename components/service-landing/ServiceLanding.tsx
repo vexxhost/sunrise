@@ -290,8 +290,10 @@ export function ServiceResourceGrid({
                 <Icon className="size-4" aria-hidden="true" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-medium">{resource.name}</span>
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 wrap-anywhere font-medium">
+                    {resource.name}
+                  </span>
                   {resource.badge ? (
                     <Badge
                       variant="outline"

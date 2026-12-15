@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
   send: vi.fn(),
+  destroy: vi.fn(),
 }));
 
 vi.mock('server-only', () => ({}));
@@ -20,11 +21,92 @@ import {
 } from '@/lib/s3/actions';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 
-describe('S3 object listing failures', () => {
+describe('S3 read actions', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    mocks.getS3Client.mockResolvedValue({ send: mocks.send });
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
+  });
+
+  it('returns an authoritative empty bucket list and closes the client', async () => {
+    mocks.send.mockResolvedValue({ Buckets: [], Owner: { ID: 'fixture-owner' } });
+
+    await expect(listBucketsForRender()).resolves.toMatchObject({
+      ok: true,
+      buckets: [],
+      owner: { id: 'fixture-owner' },
+    });
+    expect(mocks.getS3Client).toHaveBeenCalledWith({ allowCredentialRefresh: false });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('reads all bucket pages with the returned opaque token', async () => {
+    mocks.send
+      .mockResolvedValueOnce({
+        Buckets: [{ Name: 'first', CreationDate: new Date('2026-06-01T10:00:00Z') }],
+        Owner: { ID: 'fixture-owner' },
+        ContinuationToken: 'next/+ token=',
+      })
+      .mockResolvedValueOnce({
+        Buckets: [{ Name: 'second' }],
+        Owner: { ID: 'fixture-owner' },
+      });
+
+    await expect(listBucketsForRender()).resolves.toMatchObject({
+      ok: true,
+      buckets: [
+        { name: 'first', creationDate: '2026-06-01T10:00:00.000Z' },
+        { name: 'second', creationDate: null },
+      ],
+    });
+    expect(mocks.send.mock.calls.map(([command]) => command.input)).toEqual([
+      {}, { ContinuationToken: 'next/+ token=' },
+    ]);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { Buckets: [{ Name: 'second' }], Owner: { ID: 'fixture-owner' }, ContinuationToken: 'next' },
+    { Buckets: [{ Name: 'second' }], Owner: { ID: 'another-owner' } },
+    { Buckets: [{ Name: 'second' }], Owner: { ID: 'fixture-owner' }, Prefix: 'unexpected' },
+    { Buckets: [{ Name: 'first' }], Owner: { ID: 'fixture-owner' } },
+    { Buckets: [{}], Owner: { ID: 'fixture-owner' } },
+    { Owner: { ID: 'fixture-owner' } },
+    { Buckets: [] },
+  ])('does not expose partial bucket counts for an invalid continuation: %j', async (page) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.send.mockResolvedValueOnce({
+      Buckets: [{ Name: 'first' }],
+      Owner: { ID: 'fixture-owner' },
+      ContinuationToken: 'next',
+    }).mockResolvedValueOnce(page);
+
+    await expect(listBucketsForRender()).resolves.toEqual({
+      ok: false,
+      needsAuth: false,
+      error: 'Object Storage did not return a complete bucket list.',
+    });
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('does not treat a denied continuation as a complete bucket list', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.send.mockResolvedValueOnce({
+      Buckets: [{ Name: 'first' }],
+      Owner: { ID: 'fixture-owner' },
+      ContinuationToken: 'next',
+    }).mockRejectedValueOnce(Object.assign(new Error('Forbidden'), {
+      name: 'AccessDenied',
+      $metadata: { httpStatusCode: 403 },
+    }));
+
+    await expect(listBucketsForRender()).resolves.toMatchObject({
+      ok: true,
+      accessDenied: true,
+      buckets: [],
+    });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
   it('continues a proxy listing with the same bucket, prefix, and delimiter', async () => {
@@ -92,7 +174,7 @@ describe('S3 object listing failures', () => {
 
   it('does not log successful read operations or resource names', async () => {
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
-    mocks.send.mockResolvedValue({});
+    mocks.send.mockResolvedValue({ Buckets: [], Owner: { ID: 'fixture-owner' } });
 
     await listBucketsForRender();
     await listObjectsForRender('private-bucket');
