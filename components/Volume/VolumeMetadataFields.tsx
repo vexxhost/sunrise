@@ -17,6 +17,21 @@ export type VolumeMetadataIssue = {
   message: string;
 };
 
+export function focusVolumeMetadataIssue(
+  form: HTMLFormElement,
+  { message, path: [index, field] }: { message: string; path: PropertyKey[] },
+): VolumeMetadataIssue {
+  if (typeof index === "number" && (field === "key" || field === "value")) {
+    form
+      .querySelector<HTMLInputElement>(
+        `[data-volume-metadata-${field}="${index}"]`,
+      )
+      ?.focus();
+    return { index, field, message };
+  }
+  return { message };
+}
+
 export function VolumeMetadataFields({
   rows,
   onChange,
@@ -29,7 +44,9 @@ export function VolumeMetadataFields({
   disabled: boolean;
 }) {
   const errorId = useId();
-  const nextId = useRef(0);
+  const nextId = useRef(
+    rows.reduce((next, row) => Math.max(next, row.id + 1), 0),
+  );
   const pendingFocus = useRef<number | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
 

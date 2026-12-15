@@ -71,51 +71,66 @@ export function ResourceDiagnosticSection({
   title,
   fields,
   showEmptyValues = false,
+  action,
+  emptyMessage,
 }: {
   title: string;
   fields: { label: string; value: unknown; copy?: boolean }[];
   showEmptyValues?: boolean;
+  action?: ReactNode;
+  emptyMessage?: string;
 }) {
   const visible = fields.filter(
     ({ value }) => value != null && (showEmptyValues || value !== ""),
   );
-  if (!visible.length) return null;
+  if (!visible.length && !emptyMessage) return null;
 
   return (
     <section className="min-w-0 space-y-2">
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <dl className="divide-y border-y">
-        {visible.map(({ label, value, copy }) => (
-          <div
-            className="grid gap-1 px-2 py-2 text-sm sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:gap-4"
-            key={label}
-          >
-            <dt className="text-muted-foreground wrap-anywhere">{label}</dt>
-            <dd className="min-w-0 wrap-anywhere">
-              {value === "" ? (
-                <span className="text-muted-foreground">Empty value</span>
-              ) : typeof value === "object" ? (
-                <pre className="whitespace-pre-wrap wrap-anywhere text-xs">
-                  {JSON.stringify(value, null, 2)}
-                </pre>
-              ) : copy && typeof value === "string" ? (
-                <ResourceDetailId
-                  id={value}
-                  label={`Copy ${label[0].toLowerCase()}${label.slice(1)}`}
-                />
-              ) : typeof value === "boolean" ? (
-                value ? (
-                  "Yes"
+      {action ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          {action}
+        </div>
+      ) : (
+        <h3 className="text-sm font-semibold">{title}</h3>
+      )}
+      {visible.length ? (
+        <dl className="divide-y border-y">
+          {visible.map(({ label, value, copy }) => (
+            <div
+              className="grid gap-1 px-2 py-2 text-sm sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:gap-4"
+              key={label}
+            >
+              <dt className="text-muted-foreground wrap-anywhere">{label}</dt>
+              <dd className="min-w-0 wrap-anywhere">
+                {value === "" ? (
+                  <span className="text-muted-foreground">Empty value</span>
+                ) : typeof value === "object" ? (
+                  <pre className="whitespace-pre-wrap wrap-anywhere text-xs">
+                    {JSON.stringify(value, null, 2)}
+                  </pre>
+                ) : copy && typeof value === "string" ? (
+                  <ResourceDetailId
+                    id={value}
+                    label={`Copy ${label[0].toLowerCase()}${label.slice(1)}`}
+                  />
+                ) : typeof value === "boolean" ? (
+                  value ? (
+                    "Yes"
+                  ) : (
+                    "No"
+                  )
                 ) : (
-                  "No"
-                )
-              ) : (
-                String(value)
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
+                  String(value)
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+      )}
     </section>
   );
 }

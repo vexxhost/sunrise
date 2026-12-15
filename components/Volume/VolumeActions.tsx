@@ -47,6 +47,7 @@ import { volumeMetadataSchema } from "@/lib/openstack/cinder-volume-metadata";
 import { isAvailableDetachedVolume } from "@/lib/openstack/storage-lifecycle";
 import type { Snapshot, Volume } from "@/types/openstack";
 import {
+  focusVolumeMetadataIssue,
   VolumeMetadataFields,
   type VolumeMetadataIssue,
   type VolumeMetadataRow,
@@ -200,20 +201,7 @@ export function VolumeActions({
       return;
     const parsedMetadata = volumeMetadataSchema.safeParse(metadata);
     if (!parsedMetadata.success) {
-      const {
-        message,
-        path: [index, field],
-      } = parsedMetadata.error.issues[0];
-      if (typeof index === "number" && (field === "key" || field === "value")) {
-        setMetadataIssue({ index, field, message });
-        event.currentTarget
-          .querySelector<HTMLInputElement>(
-            `[data-volume-metadata-${field}="${index}"]`,
-          )
-          ?.focus();
-      } else {
-        setMetadataIssue({ message });
-      }
+      setMetadataIssue(focusVolumeMetadataIssue(event.currentTarget, parsedMetadata.error.issues[0]));
       return;
     }
 
