@@ -1,4 +1,4 @@
-const MAX_IAM_DETAIL_PAGES = 20;
+const MAX_IAM_PAGES = 20;
 
 export class IncompleteIamListError extends Error {
   constructor() {
@@ -7,7 +7,11 @@ export class IncompleteIamListError extends Error {
   }
 }
 
-export function iamDetailPageCursor() {
+export function iamListPageCursor({
+  allowUnpaginated = false,
+}: {
+  allowUnpaginated?: boolean;
+} = {}) {
   const seen = new Set<string>();
 
   return ({
@@ -20,7 +24,8 @@ export function iamDetailPageCursor() {
     // RGW omits both fields on legacy, unpaginated detail lists.
     if (
       !Marker &&
-      (IsTruncated === false || (IsTruncated === undefined && seen.size === 0))
+      (IsTruncated === false ||
+        (allowUnpaginated && IsTruncated === undefined && seen.size === 0))
     ) {
       return undefined;
     }
@@ -29,7 +34,7 @@ export function iamDetailPageCursor() {
       IsTruncated !== true ||
       !Marker?.trim() ||
       seen.has(Marker) ||
-      seen.size >= MAX_IAM_DETAIL_PAGES - 1
+      seen.size >= MAX_IAM_PAGES - 1
     ) {
       throw new IncompleteIamListError();
     }

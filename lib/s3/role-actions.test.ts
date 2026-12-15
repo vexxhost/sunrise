@@ -210,6 +210,57 @@ describe("IAM role actions", () => {
     });
   });
 
+  it.each([
+    { IsTruncated: true, Marker: undefined, reads: 1 },
+    { IsTruncated: true, Marker: "repeated", reads: 2 },
+    { IsTruncated: undefined, Marker: undefined, reads: 1 },
+    { IsTruncated: false, Marker: "unexpected", reads: 1 },
+  ])("rejects partial role inventories with inconsistent pagination: %j", async ({ reads, ...page }) => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValue({
+      Roles: [{ RoleName: "NotACompleteInventory", Arn: "arn:aws:iam::RGW1:role/Partial" }],
+      ...page,
+    });
+
+    await expect(listRolesForRender()).resolves.toEqual({
+      ok: false,
+      needsAuth: false,
+      error: "Object Storage IAM did not return a complete list.",
+    });
+    expect(client.send).toHaveBeenCalledTimes(reads);
+    expect(client.send.mock.calls[0][0].input).toEqual({ Marker: undefined, MaxItems: 1000 });
+    expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a complete empty inventory distinct from an incomplete result", async () => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValue({ Roles: [], IsTruncated: false });
+
+    await expect(listRoles()).resolves.toMatchObject({
+      ok: true,
+      accessDenied: false,
+      roles: [],
+    });
+  });
+
+  it("discards previously read pages if a continuation is denied", async () => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValueOnce({
+      Roles: [{ RoleName: "Restricted", Arn: "arn:aws:iam::RGW1:role/Restricted" }],
+      IsTruncated: true,
+      Marker: "next",
+    }).mockRejectedValueOnce(accessDeniedError());
+
+    await expect(listRoles()).resolves.toMatchObject({
+      ok: true,
+      accessDenied: true,
+      denialRequestId: "tx-request-id",
+      roles: [],
+    });
+    expect(client.send).toHaveBeenCalledTimes(2);
+    expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
   it("turns ListRoles AccessDenied into a restricted empty result", async () => {
     const client = createClient();
     client.send.mockRejectedValue(accessDeniedError());

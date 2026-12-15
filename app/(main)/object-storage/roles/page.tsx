@@ -23,22 +23,21 @@ export default async function RolesPage({
   if (!result.ok && result.needsAuth) {
     return <ObjectStorageAuthRedirect />;
   }
-  if (!result.ok) {
-    throw new Error(result.error);
-  }
+  const activeRoleArn = result.ok
+    ? result.activeRoleArn
+    : session.s3ProjectRoles?.[activeProjectId] ?? "";
 
   return (
     <RolesClient
-      key={JSON.stringify([activeProjectId, activeRegionId, result.activeRoleArn])}
+      key={JSON.stringify([activeProjectId, activeRegionId, activeRoleArn])}
       activeProjectId={activeProjectId}
       activeRegionId={activeRegionId}
+      activeRoleArn={activeRoleArn}
       initiallyCreateOpen={createRequested}
-      initialData={{
-        roles: result.roles,
-        activeRoleArn: result.activeRoleArn,
-        accessDenied: result.accessDenied,
-        denialRequestId: result.denialRequestId,
-      }}
+      initialResult={result}
+      restrictedReadId={
+        result.ok && result.accessDenied ? crypto.randomUUID() : undefined
+      }
     />
   );
 }

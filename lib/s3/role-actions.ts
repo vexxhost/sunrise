@@ -35,7 +35,7 @@ import {
 import { S3AuthRequiredError } from "@/lib/s3/client";
 import { roleNameFromArn } from "@/lib/s3/arn";
 import { getActiveRoleIamContext } from "@/lib/s3/iam";
-import { iamDetailPageCursor, IncompleteIamListError } from "@/lib/s3/iam-pagination";
+import { iamListPageCursor, IncompleteIamListError } from "@/lib/s3/iam-pagination";
 import { s3FailureLogFields } from "@/lib/s3/logging";
 import {
   listRoleTagsWithCephCompatibility,
@@ -247,7 +247,7 @@ function formatPolicyDocument(document?: string): string | null {
 
 async function listIamRoleTags(client: IAMClient, roleName: string) {
   const tags: IamRoleTag[] = [];
-  const nextMarker = iamDetailPageCursor();
+  const nextMarker = iamListPageCursor({ allowUnpaginated: true });
   let marker: string | undefined;
 
   do {
@@ -273,12 +273,13 @@ async function listRolesWithCredentialRefresh(
       allowCredentialRefresh,
     });
     const roles: IamRoleSummary[] = [];
+    const nextMarker = iamListPageCursor();
 
     try {
       let marker: string | undefined;
       do {
         const response = await client.send(
-          new ListRolesCommand({ Marker: marker }),
+          new ListRolesCommand({ Marker: marker, MaxItems: 1000 }),
         );
         for (const role of response.Roles ?? []) {
           if (!role.RoleName || !role.Arn) continue;
@@ -293,7 +294,7 @@ async function listRolesWithCredentialRefresh(
             isActive: role.Arn === activeRoleArn,
           });
         }
-        marker = response.IsTruncated ? response.Marker : undefined;
+        marker = nextMarker(response);
       } while (marker);
 
       return {
@@ -325,12 +326,17 @@ async function listRolesWithCredentialRefresh(
       return { ok: false, needsAuth: true };
     }
 
-    const detail = describeAwsError(error);
     logger.error("request-failed", {
       operation: "list-roles",
       ...(await s3FailureLogFields(error)),
     });
-    return { ok: false, needsAuth: false, error: detail };
+    return {
+      ok: false,
+      needsAuth: false,
+      error: error instanceof IncompleteIamListError
+        ? error.message
+        : "Object Storage IAM could not list roles.",
+    };
   }
 }
 
@@ -395,7 +401,7 @@ async function readInlineRolePolicy(
 
 async function readInlineRolePolicies(client: IAMClient, roleName: string) {
   const policyNames: string[] = [];
-  const nextMarker = iamDetailPageCursor();
+  const nextMarker = iamListPageCursor({ allowUnpaginated: true });
   let marker: string | undefined;
   do {
     const response = await client.send(
@@ -428,7 +434,7 @@ async function readInlineRolePolicies(client: IAMClient, roleName: string) {
 
 async function readAttachedRolePolicies(client: IAMClient, roleName: string) {
   const policies: AttachedRolePolicy[] = [];
-  const nextMarker = iamDetailPageCursor();
+  const nextMarker = iamListPageCursor({ allowUnpaginated: true });
   try {
     let marker: string | undefined;
     do {
