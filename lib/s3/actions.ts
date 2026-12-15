@@ -19,6 +19,14 @@ import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
 import { removeS3ObjectKeys, type RemoveSelectionResult } from '@/lib/s3/object-removal';
 
 const logger = createLogger('s3');
+const MAX_BUCKET_LIST_PAGES = 20;
+
+class IncompleteBucketListError extends Error {
+  constructor() {
+    super('Object Storage did not return a complete bucket list.');
+    this.name = 'IncompleteBucketListError';
+  }
+}
 
 export type Bucket = {
   name: string;
@@ -116,15 +124,38 @@ async function listBucketsWithCredentialRefresh(
   }
 
   try {
-    const res = await client.send(new ListBucketsCommand({}));
-    return {
-      ok: true,
-      buckets: (res.Buckets ?? []).map((b) => ({
-        name: b.Name ?? '',
-        creationDate: b.CreationDate ? b.CreationDate.toISOString() : null,
-      })),
-      owner: { id: res.Owner?.ID, displayName: res.Owner?.DisplayName },
-    };
+    const buckets: Bucket[] = [];
+    const names = new Set<string>();
+    const seenTokens = new Set<string>();
+    let owner: { id: string; displayName?: string } | undefined;
+    let token: string | undefined;
+    for (let page = 0; page < MAX_BUCKET_LIST_PAGES; page++) {
+      const res = await client.send(
+        new ListBucketsCommand(token ? { ContinuationToken: token } : {}),
+      );
+      const ownerId = res.Owner?.ID;
+      if (
+        !ownerId?.trim() ||
+        (owner && owner.id !== ownerId) ||
+        res.Prefix ||
+        !Array.isArray(res.Buckets)
+      ) {
+        throw new IncompleteBucketListError();
+      }
+      owner ??= { id: ownerId, displayName: res.Owner?.DisplayName };
+
+      for (const { Name, CreationDate } of res.Buckets) {
+        if (!Name?.trim() || names.has(Name)) throw new IncompleteBucketListError();
+        names.add(Name);
+        buckets.push({ name: Name, creationDate: CreationDate?.toISOString() ?? null });
+      }
+
+      token = res.ContinuationToken;
+      if (!token) return { ok: true, buckets, owner };
+      if (!token.trim() || seenTokens.has(token)) throw new IncompleteBucketListError();
+      seenTokens.add(token);
+    }
+    throw new IncompleteBucketListError();
   } catch (e) {
     if (isAccessDenied(e)) {
       logger.warn('access-denied', {
@@ -133,12 +164,14 @@ async function listBucketsWithCredentialRefresh(
       });
       return { ok: true, buckets: [], owner: {}, accessDenied: true };
     }
-    const detail = describeAwsError(e);
+    const detail = e instanceof IncompleteBucketListError ? e.message : describeAwsError(e);
     logger.error('request-failed', {
       operation: 'list-buckets',
       ...(await s3FailureLogFields(e)),
     });
     return { ok: false, needsAuth: false, error: detail };
+  } finally {
+    client.destroy();
   }
 }
 

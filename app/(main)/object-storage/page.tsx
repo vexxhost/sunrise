@@ -12,10 +12,16 @@ import {
 import { loadCloudContext } from "@/lib/cloud-context";
 import { createActionsForService } from "@/lib/create-actions";
 import { listBucketsForRender } from "@/lib/s3/actions";
+import { summarizeS3Inventory } from "@/lib/s3/inventory-summary";
 import { listRolesForRender } from "@/lib/s3/role-actions";
 import { RoleDetailsDialog } from "./RoleDetailsDialog";
 
 export const dynamic = "force-dynamic";
+
+const unavailableCountDetail = {
+  Denied: "Listing denied for the current session",
+  Unavailable: "Could not read the complete list",
+};
 
 export default async function ObjectStoragePage() {
   const cloud = await loadCloudContext();
@@ -53,38 +59,38 @@ export default async function ObjectStoragePage() {
     return <ObjectStorageAuthRedirect />;
   }
 
-  const bucketCount = bucketResult.ok ? bucketResult.buckets.length : null;
-  const roleCount = roleResult.ok ? roleResult.roles.length : null;
-  const bucketRestricted = bucketResult.ok
-    ? Boolean(bucketResult.accessDenied)
-    : true;
-  const roleRestricted = roleResult.ok ? roleResult.accessDenied : true;
-  const bucketError = bucketResult.ok ? null : bucketResult.error;
-  const roleError = roleResult.ok ? null : roleResult.error;
+  const buckets = summarizeS3Inventory(bucketResult, "buckets");
+  const roles = summarizeS3Inventory(roleResult, "roles");
   const metrics: ServiceLandingMetric[] = [
     {
       icon: Database,
       label: "Buckets",
-      value: bucketCount === null ? "-" : String(bucketCount),
-      detail: bucketError ?? "Buckets in the active RGW account",
+      value: String(buckets.count ?? "-"),
+      detail:
+        buckets.listing === "Allowed"
+          ? "Buckets visible in the active RGW account"
+          : unavailableCountDetail[buckets.listing],
     },
     {
       icon: ShieldCheck,
       label: "Access roles",
-      value: roleCount === null ? "-" : String(roleCount),
-      detail: roleError ?? "IAM roles visible to the current session",
+      value: String(roles.count ?? "-"),
+      detail:
+        roles.listing === "Allowed"
+          ? "IAM roles visible to the current session"
+          : unavailableCountDetail[roles.listing],
     },
     {
       icon: UserRoundCheck,
-      label: "Bucket access",
-      value: bucketRestricted ? "Restricted" : "Available",
-      detail: bucketError ?? "S3 list access for the active project",
+      label: "Bucket listing",
+      value: buckets.listing,
+      detail: "S3 inventory access for the active project",
     },
     {
       icon: KeyRound,
-      label: "Role access",
-      value: roleRestricted ? "Restricted" : "Available",
-      detail: roleError ?? "RGW IAM list access for the active project",
+      label: "Role listing",
+      value: roles.listing,
+      detail: "IAM inventory access for the active project",
     },
   ];
   const createActions = createActionsForService(
@@ -122,10 +128,11 @@ export default async function ObjectStoragePage() {
               description:
                 "Browse buckets and manage objects through server or direct browser mode.",
               meta:
-                bucketCount === null
-                  ? (bucketError ?? "Count unavailable")
-                  : `${bucketCount} visible`,
-              badge: bucketRestricted ? "Restricted" : "Available",
+                buckets.count === null
+                  ? "Count unavailable"
+                  : `${buckets.count} visible`,
+              badge:
+                buckets.listing === "Allowed" ? undefined : buckets.listing,
               createAction: createById.get("bucket"),
             },
             {
@@ -135,10 +142,10 @@ export default async function ObjectStoragePage() {
               description:
                 "Inspect IAM roles, trust policies, and permissions in the active RGW account.",
               meta:
-                roleCount === null
-                  ? (roleError ?? "Count unavailable")
-                  : `${roleCount} visible`,
-              badge: roleRestricted ? "Restricted" : "Available",
+                roles.count === null
+                  ? "Count unavailable"
+                  : `${roles.count} visible`,
+              badge: roles.listing === "Allowed" ? undefined : roles.listing,
               createAction: createById.get("role"),
             },
           ]}
