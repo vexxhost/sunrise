@@ -121,7 +121,12 @@ describe("Cinder mutation actions", () => {
 
   describe("creating a volume from a Cinder snapshot", () => {
     const snapshotId = "3735a710-d548-4138-8bda-8a0a6037f67d";
-    const snapshot = { id: snapshotId, status: "available", size: 12 };
+    const snapshot = {
+      id: snapshotId,
+      status: "available",
+      size: 12,
+      "os-extended-snapshot-attributes:project_id": scope.projectId,
+    };
     const input = { name: "database copy", snapshotId, size: 12 };
 
     it("verifies the scoped source and sends its ID with the requested size", async () => {
@@ -170,6 +175,7 @@ describe("Cinder mutation actions", () => {
         { "os-extended-snapshot-attributes:project_id": "project-b" },
         "not-found",
       ],
+      [{ "os-extended-snapshot-attributes:project_id": undefined }, "not-found"],
       [{ size: "12" }, "invalid-response"],
     ])(
       "stops before creating on an invalid source: %j",

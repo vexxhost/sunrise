@@ -57,7 +57,7 @@ const volumeCreateSchema = z
   .refine(
     ({ snapshotId, volumeType, availabilityZone }) =>
       !snapshotId || (!volumeType && !availabilityZone),
-    "Volumes created from snapshots use the source type and availability zone.",
+    "Cinder selects the volume type and availability zone when creating from a snapshot.",
   );
 const volumeCreationSourceSchema = z.object({
   snapshot: z.object({
@@ -232,14 +232,17 @@ async function verifyVolumeCreationSnapshot(
     const owner = snapshot["os-extended-snapshot-attributes:project_id"];
     if (
       snapshot.id !== id ||
-      (owner != null &&
-        normalizeMutationProjectId(owner) !==
-          normalizeMutationProjectId(active.projectId))
+      normalizeMutationProjectId(owner) !==
+        normalizeMutationProjectId(active.projectId)
     ) {
       return {
         ok: false,
         result: mutationFailure(
-          mutationErrorForStatus(404, "read the source snapshot"),
+          {
+            code: "not-found",
+            message: "Could not verify the source snapshot in this project.",
+            retryable: false,
+          },
           active,
         ),
       } as const;

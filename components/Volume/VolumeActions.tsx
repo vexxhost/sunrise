@@ -95,13 +95,13 @@ export function VolumeActions({
   const minimumSize = sourceSnapshot?.size ?? 1;
   const sourceOwner =
     sourceSnapshot?.["os-extended-snapshot-attributes:project_id"];
+  const activeProject = normalizeMutationProjectId(projectId);
   const sourceReady =
     !sourceSnapshot ||
     (sourceSnapshot.status === "available" &&
       cinderVolumeSize.safeParse(sourceSnapshot.size).success &&
-      (sourceOwner == null ||
-        normalizeMutationProjectId(sourceOwner) ===
-          normalizeMutationProjectId(projectId)));
+      Boolean(activeProject) &&
+      normalizeMutationProjectId(sourceOwner) === activeProject);
   const [open, setOpen] = useState(initiallyOpen);
   const [form, setForm] = useState(() => ({
     ...INITIAL_FORM,
@@ -282,7 +282,7 @@ export function VolumeActions({
               </DialogTitle>
               <DialogDescription>
                 {sourceSnapshot
-                  ? "Create a separate volume using the source type and availability zone."
+                  ? "Cinder creates a separate volume and selects its type and availability zone."
                   : "Provision project block storage. Cinder selects the default type and availability zone unless you override them."}
               </DialogDescription>
             </DialogHeader>
