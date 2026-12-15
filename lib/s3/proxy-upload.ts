@@ -7,9 +7,9 @@ import {
 } from "@/lib/s3/multipart-policy";
 import type {
   S3MultipartCheckpoint,
-  S3MultipartCheckpointPart,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { parseMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
 import {
   assertNoPendingS3MultipartUpload,
   discardS3MultipartCheckpoint,
@@ -393,21 +393,7 @@ function proxyMultipartTransport(
         { action: "list", key, uploadId },
         signal,
       );
-      if (!Array.isArray(listed.parts)) return [];
-      return listed.parts.flatMap((part): S3MultipartCheckpointPart[] => {
-        const candidate = part as JsonRecord;
-        return typeof candidate.partNumber === "number" &&
-          typeof candidate.etag === "string" &&
-          typeof candidate.size === "number"
-          ? [
-              {
-                partNumber: candidate.partNumber,
-                etag: candidate.etag,
-                size: candidate.size,
-              },
-            ]
-          : [];
-      });
+      return parseMultipartPartInventory(listed.parts);
     },
     uploadPart: (key, uploadId, partNumber, body, onProgress, signal) =>
       uploadPartWithRetry(
