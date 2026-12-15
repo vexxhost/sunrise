@@ -44,7 +44,6 @@ import {
   MAX_DIRECT_DOWNLOADS_PER_CLICK,
   type DirectDownloadLink,
 } from "@/lib/s3/direct-downloads";
-import { removeS3ObjectKeys, type ObjectRemovalResult } from "@/lib/s3/object-removal";
 
 export type BrowserObjectRow =
   | { kind: "folder"; name: string; fullPath: string }
@@ -113,48 +112,6 @@ export function isBrowserObjectNotFound(error: unknown) {
 function isNoSuchBucketPolicy(error: unknown) {
   const { name, status } = awsErrorName(error);
   return name === "NoSuchBucketPolicy" || status === 404;
-}
-
-function uniqueFolderPrefixes(rows: BrowserObjectRow[]) {
-  return Array.from(
-    new Set(
-      rows
-        .filter(
-          (row): row is Extract<BrowserObjectRow, { kind: "folder" }> =>
-            row.kind === "folder",
-        )
-        .map((row) => listedFolderPrefix(row.fullPath))
-        .filter(Boolean),
-    ),
-  )
-    .sort((a, b) => a.length - b.length)
-    .filter((prefix, index, prefixes) =>
-      prefixes.slice(0, index).every((parent) => !prefix.startsWith(parent)),
-    );
-}
-
-async function listAllKeys(client: S3Client, bucket: string, prefix: string) {
-  const keys: { key: string; size: number }[] = [];
-  let continuationToken: string | undefined;
-
-  do {
-    const response = await client.send(
-      new ListObjectsV2Command({
-        Bucket: bucket,
-        Prefix: prefix,
-        ContinuationToken: continuationToken,
-        MaxKeys: 1000,
-      }),
-    );
-    for (const object of response.Contents ?? []) {
-      if (object.Key) keys.push({ key: object.Key, size: object.Size ?? 0 });
-    }
-    continuationToken = response.IsTruncated
-      ? response.NextContinuationToken
-      : undefined;
-  } while (continuationToken);
-
-  return keys;
 }
 
 export async function listBrowserObjects(
@@ -652,41 +609,6 @@ export async function createBrowserFolder(
     }),
   );
   return key;
-}
-
-export async function collectBrowserSelectionKeys(
-  client: S3Client,
-  bucket: string,
-  rows: BrowserObjectRow[],
-) {
-  const folderPrefixes = uniqueFolderPrefixes(rows);
-  const keys = new Set<string>();
-
-  for (const row of rows) {
-    if (row.kind !== "object") continue;
-    if (folderPrefixes.some((prefix) => row.fullPath.startsWith(prefix)))
-      continue;
-    keys.add(row.fullPath);
-  }
-
-  for (const prefix of folderPrefixes) {
-    keys.add(prefix);
-    for (const object of await listAllKeys(client, bucket, prefix)) {
-      keys.add(object.key);
-    }
-  }
-
-  return Array.from(keys);
-}
-
-export async function removeBrowserSelection(
-  client: S3Client,
-  bucket: string,
-  rows: BrowserObjectRow[],
-  deletionClient: S3Client,
-): Promise<ObjectRemovalResult> {
-  const keys = await collectBrowserSelectionKeys(client, bucket, rows);
-  return removeS3ObjectKeys(deletionClient, bucket, keys);
 }
 
 export async function getBrowserBucketPolicy(

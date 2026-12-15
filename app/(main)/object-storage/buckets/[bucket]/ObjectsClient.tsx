@@ -43,8 +43,8 @@ import {
   createFolder,
   type ListObjectsResult,
   removeSelection,
-  type RemoveSelectionEntry,
 } from "@/lib/s3/actions";
+import type { RemoveSelectionEntry } from "@/lib/s3/object-removal";
 import type { SizeSelectionEntry } from "@/lib/s3/selection-size";
 import {
   objectStorageAuthRefreshHref,
@@ -203,7 +203,12 @@ export function ObjectsClient({
     await refreshObjectPages();
   };
   const removal = useS3ObjectRemoval({
-    remove: (targets) => removeSelection(activeProjectId, bucket, objectTargets(targets)),
+    remove: (targets) => removeSelection({
+      projectId: activeProjectId,
+      regionId: activeRegionId,
+      roleArn: activeRoleArn,
+    }, bucket, objectTargets(targets)),
+    scope: JSON.stringify([browserStorageIdentityScope, activeRoleArn, pages.selectionScope]),
     queryKey: objectListKey,
     resetPages: pages.reset,
   });
