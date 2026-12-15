@@ -383,6 +383,109 @@ describe("IAM role actions", () => {
     expect(client.destroy).toHaveBeenCalledOnce();
   });
 
+  it("overlaps independent reads, bounding inline fetches and retaining listed order", async () => {
+    const client = prepareRoleClient();
+    const metadata = Promise.withResolvers<unknown>();
+    const tags = Promise.withResolvers<unknown>();
+    const attached = Promise.withResolvers<unknown>();
+    const names = ["First", "Second", "Third", "Fourth"];
+    const documents = new Map(
+      names.map((name) => [name, Promise.withResolvers<unknown>()]),
+    );
+    const started: string[] = [];
+    const inlineMarkers: Array<string | undefined> = [];
+    let activeReads = 0;
+    let peakReads = 0;
+
+    client.send.mockImplementation(async (command) => {
+      activeReads++;
+      peakReads = Math.max(peakReads, activeReads);
+      try {
+        if (command instanceof GetRoleCommand) return await metadata.promise;
+        if (command instanceof ListRoleTagsCommand) return await tags.promise;
+        if (command instanceof ListAttachedRolePoliciesCommand) {
+          if (command.input.Marker === "attached-next") {
+            return await attached.promise;
+          }
+          return {
+            AttachedPolicies: [
+              {
+                PolicyName: "Already listed",
+                PolicyArn: "arn:aws:iam::RGW1:policy/Listed",
+              },
+            ],
+            IsTruncated: true,
+            Marker: "attached-next",
+          };
+        }
+        if (command instanceof ListRolePoliciesCommand) {
+          inlineMarkers.push(command.input.Marker);
+          return command.input.Marker === "inline-next"
+            ? { PolicyNames: names.slice(2), IsTruncated: false }
+            : {
+                PolicyNames: names.slice(0, 2),
+                IsTruncated: true,
+                Marker: "inline-next",
+              };
+        }
+        if (command instanceof GetRolePolicyCommand) {
+          const policy = command.input.PolicyName!;
+          started.push(policy);
+          return await documents.get(policy)!.promise;
+        }
+        throw new Error("Unexpected IAM command");
+      } finally {
+        activeReads--;
+      }
+    });
+
+    const pending = getAccessRoleDetails();
+    await vi.waitFor(() => {
+      expect(started).toEqual(["First", "Second"]);
+      expect(activeReads).toBe(5);
+    });
+    expect(inlineMarkers).toEqual([undefined, "inline-next"]);
+
+    // Let the second worker continue while the first payload is still pending.
+    documents.get("Second")!.reject(accessDeniedError());
+    await vi.waitFor(() => expect(started).toEqual(names.slice(0, 3)));
+    documents.get("Third")!.resolve({ PolicyDocument: '{"Id":"third"}' });
+    await vi.waitFor(() => expect(started).toEqual(names));
+    documents.get("Fourth")!.resolve({ PolicyDocument: '{"Id":"fourth"}' });
+    documents.get("First")!.resolve({ PolicyDocument: '{"Id":"first"}' });
+    tags.resolve({ Tags: [{ Key: "source", Value: "tag list" }], IsTruncated: false });
+    attached.reject(accessDeniedError());
+    expect(client.destroy).not.toHaveBeenCalled();
+    metadata.resolve({
+      Role: { Arn: activeRoleArn, Tags: [{ Key: "source", Value: "fallback" }] },
+    });
+
+    const result = await pending;
+    expect(result).toMatchObject({
+      ok: true,
+      tags: [{ key: "source", value: "tag list" }],
+      inlinePoliciesAvailable: true,
+      inlinePolicies: [
+        { name: "First", document: expect.stringContaining("first") },
+        {
+          name: "Second",
+          document: null,
+          error: "You do not have permission to view this policy document.",
+        },
+        { name: "Third", document: expect.stringContaining("third") },
+        { name: "Fourth", document: expect.stringContaining("fourth") },
+      ],
+      attachedPoliciesAvailable: false,
+      attachedPolicies: [
+        { name: "Already listed", arn: "arn:aws:iam::RGW1:policy/Listed" },
+      ],
+      warnings: ["You do not have permission to view attached role policies."],
+    });
+    expect(peakReads).toBe(5);
+    expect(activeReads).toBe(0);
+    expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
   it("preserves literal plus characters in raw policy JSON", async () => {
     const client = createClient();
     const rawPolicy = {
