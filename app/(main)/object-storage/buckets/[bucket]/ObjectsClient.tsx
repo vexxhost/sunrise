@@ -12,17 +12,16 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import bytes from "bytes";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
+import { SelectionSizeNotice } from "@/components/object-storage/SelectionSizeNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -37,16 +36,16 @@ import { objectsQueryKey, objectsQueryOptions } from "@/hooks/queries/useObjects
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
+import { useS3SelectionSize } from "@/hooks/useS3SelectionSize";
 import { useProxyZipDownload } from "@/hooks/useProxyZipDownload";
 import {
   calculateSelectionSize,
   createFolder,
   type ListObjectsResult,
   removeSelection,
-  type CalculateSelectionSizeResult,
   type RemoveSelectionEntry,
-  type SizeSelectionEntry,
 } from "@/lib/s3/actions";
+import type { SizeSelectionEntry } from "@/lib/s3/selection-size";
 import {
   objectStorageAuthRefreshHref,
   startObjectStorageCredentialRefresh,
@@ -77,10 +76,6 @@ import { recordS3UploadMetrics } from "@/lib/s3/upload-telemetry";
 import { s3WebUploadLimitError } from "@/lib/s3/web-upload-limits";
 
 type Row = BrowserObjectRow;
-
-type SizeState = Extract<CalculateSelectionSizeResult, { ok: true }> & {
-  label: string;
-};
 
 function basenameOf(prefix: string, key: string) {
   const tail = key.startsWith(prefix) ? key.slice(prefix.length) : key;
@@ -115,6 +110,7 @@ function objectTargets(rows: Row[]): RemoveSelectionEntry[] {
 interface ObjectsClientProps {
   activeProjectId: string;
   activeRegionId: string;
+  activeRoleArn: string;
   browserStorageIdentityScope: string;
   bucket: string;
   initialPrefix: string;
@@ -125,6 +121,7 @@ interface ObjectsClientProps {
 export function ObjectsClient({
   activeProjectId,
   activeRegionId,
+  activeRoleArn,
   browserStorageIdentityScope,
   bucket,
   initialPrefix,
@@ -190,6 +187,16 @@ export function ObjectsClient({
         : data
           ? "ready"
           : "loading";
+  const selectionSize = useS3SelectionSize(
+    listingStatus === "ready"
+      ? JSON.stringify([browserStorageIdentityScope, pages.selectionScope, activeRoleArn])
+      : null,
+    (selected) => calculateSelectionSize(bucket, selectionFor(selected), {
+      projectId: activeProjectId,
+      regionId: activeRegionId,
+      roleArn: activeRoleArn,
+    }),
+  );
   const refreshObjectPages = useMutationRefresh(objectListKey);
   const refreshObjects = async () => {
     pages.reset();
@@ -218,9 +225,6 @@ export function ObjectsClient({
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderMessage, setFolderMessage] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [sizeBusy, setSizeBusy] = useState(false);
-  const [sizeResult, setSizeResult] = useState<SizeState | null>(null);
-  const [sizeError, setSizeError] = useState<string | null>(null);
 
   const loadUploadCheckpoints = useCallback(async () => {
     let checkpoints = await listS3MultipartCheckpoints(checkpointScope);
@@ -449,36 +453,6 @@ export function ObjectsClient({
     await refreshObjects();
   };
 
-  const calculateRows = async (selectedRows: Row[]) => {
-    if (selectedRows.length === 0 || sizeBusy) return;
-    setSizeBusy(true);
-    setSizeResult(null);
-    setSizeError(null);
-
-    const result = await calculateSelectionSize(
-      bucket,
-      selectionFor(selectedRows),
-    );
-    setSizeBusy(false);
-
-    if (!result.ok) {
-      if (result.needsAuth) {
-        startObjectStorageCredentialRefresh();
-        return;
-      }
-      setSizeError(result.error);
-      return;
-    }
-
-    setSizeResult({
-      ...result,
-      label:
-        selectedRows.length === 1
-          ? selectedRows[0].name
-          : `${selectedRows.length} selected items`,
-    });
-  };
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -625,30 +599,7 @@ export function ObjectsClient({
         }}
       />
 
-      {(sizeResult || sizeError) && (
-        <div className="rounded-md border p-3 text-sm">
-          {sizeResult && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 wrap-anywhere font-medium">
-                {sizeResult.label}
-              </span>
-              <Badge variant="secondary">
-                {bytes(sizeResult.totalBytes, { unitSeparator: " " })}
-              </Badge>
-              <span className="text-muted-foreground">
-                {sizeResult.totalBytes} bytes across {sizeResult.objectCount}{" "}
-                {sizeResult.objectCount === 1 ? "object" : "objects"}
-                {sizeResult.folderCount > 0
-                  ? ` in ${sizeResult.folderCount} ${
-                      sizeResult.folderCount === 1 ? "folder" : "folders"
-                    }`
-                  : ""}
-              </span>
-            </div>
-          )}
-          {sizeError && <div className="text-destructive">{sizeError}</div>}
-        </div>
-      )}
+      <SelectionSizeNotice state={selectionSize.state} onRetry={selectionSize.retry} />
 
       {zip.status === "preparing" ? (
         <p role="status" className="text-sm text-muted-foreground">
@@ -711,11 +662,10 @@ export function ObjectsClient({
             onClick: removal.open,
           },
           {
-            label: sizeBusy ? "Calculating size" : "Calculate size",
+            label: selectionSize.busy ? "Calculating size" : "Calculate size",
             icon: Calculator,
-            onClick: (selectedRows) => {
-              void calculateRows(selectedRows);
-            },
+            isDisabled: () => selectionSize.busy,
+            onClick: (selectedRows) => void selectionSize.calculate(selectedRows),
           },
         ]}
       />

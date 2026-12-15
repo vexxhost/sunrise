@@ -14,7 +14,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import bytes from "bytes";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { DirectDownloadDialog } from "@/components/object-storage/DirectDownloadDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
@@ -23,10 +22,10 @@ import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBre
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
+import { SelectionSizeNotice } from "@/components/object-storage/SelectionSizeNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { UploadQueueMenu } from "@/components/UploadQueueMenu";
 import { UploadSpeedIndicator } from "@/components/UploadSpeedIndicator";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -52,7 +51,6 @@ import {
 } from "@/lib/s3/direct-download-selection";
 import {
   browserUploadKey,
-  calculateBrowserSelectionSize,
   createBrowserFolder,
   describeBrowserS3Error,
   discardBrowserS3MultipartCheckpoint,
@@ -64,8 +62,8 @@ import {
   removeBrowserSelection,
   uploadBrowserFiles,
   type BrowserObjectRow,
-  type BrowserSizeResult,
 } from "@/lib/s3/browser-objects";
+import { readSelectionSize } from "@/lib/s3/selection-size";
 import {
   isS3MultipartCheckpointExpired,
   listS3MultipartCheckpoints,
@@ -82,6 +80,7 @@ import { s3WebUploadLimitError } from "@/lib/s3/web-upload-limits";
 import { useMutationRefresh } from "@/hooks/useMutationRefresh";
 import { useS3ObjectPages } from "@/hooks/useS3ObjectPages";
 import { useS3ObjectRemoval } from "@/hooks/useS3ObjectRemoval";
+import { useS3SelectionSize } from "@/hooks/useS3SelectionSize";
 import { resourceRecoveryPath } from "@/lib/resource-recovery";
 
 interface DirectClientProps {
@@ -92,8 +91,6 @@ interface DirectClientProps {
   objectKey?: string;
   showServerBrowserMode: boolean;
 }
-
-type SizeState = BrowserSizeResult & { label: string };
 
 interface DirectBrowserSession {
   client: S3Client;
@@ -172,9 +169,6 @@ export function DirectClient({
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderMessage, setFolderMessage] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [sizeBusy, setSizeBusy] = useState(false);
-  const [sizeResult, setSizeResult] = useState<SizeState | null>(null);
-  const [sizeError, setSizeError] = useState<string | null>(null);
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
   const downloadRequest = useRef<AbortController | null>(null);
@@ -350,6 +344,14 @@ export function DirectClient({
         : listQuery.data
           ? "ready"
           : "loading";
+  const selectionSize = useS3SelectionSize(
+    s3 && !inspectKey && listingStatus === "ready"
+      ? JSON.stringify([connectionScope, credentialAttempt, pages.selectionScope])
+      : null,
+    async (selected, signal) => s3
+      ? { ok: true, size: await readSelectionSize(s3, bucket, selected, signal) }
+      : { ok: false, problem: "needs-auth" },
+  );
 
   const headQuery = useQuery({
     queryKey: [
@@ -609,31 +611,6 @@ export function DirectClient({
     },
     [clearMessages, openRemoval],
   );
-
-  const calculateRows = async (selectedRows: BrowserObjectRow[]) => {
-    if (!s3 || selectedRows.length === 0 || sizeBusy) return;
-    setSizeBusy(true);
-    setSizeResult(null);
-    setSizeError(null);
-    try {
-      const result = await calculateBrowserSelectionSize(
-        s3,
-        bucket,
-        selectedRows,
-      );
-      setSizeResult({
-        ...result,
-        label:
-          selectedRows.length === 1
-            ? selectedRows[0].name
-            : `${selectedRows.length} selected items`,
-      });
-    } catch (error) {
-      setSizeError(describeBrowserS3Error(error));
-    } finally {
-      setSizeBusy(false);
-    }
-  };
 
   const downloadRows = useCallback(
     async (selectedRows: BrowserObjectRow[], retryListing = false) => {
@@ -983,30 +960,7 @@ export function DirectClient({
         }}
       />
 
-      {(sizeResult || sizeError) && (
-        <div className="rounded-md border p-3 text-sm">
-          {sizeResult && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 wrap-anywhere font-medium">
-                {sizeResult.label}
-              </span>
-              <Badge variant="secondary">
-                {bytes(sizeResult.totalBytes, { unitSeparator: " " })}
-              </Badge>
-              <span className="text-muted-foreground">
-                {sizeResult.totalBytes} bytes across {sizeResult.objectCount}{" "}
-                {sizeResult.objectCount === 1 ? "object" : "objects"}
-                {sizeResult.folderCount > 0
-                  ? ` in ${sizeResult.folderCount} ${
-                      sizeResult.folderCount === 1 ? "folder" : "folders"
-                    }`
-                  : ""}
-              </span>
-            </div>
-          )}
-          {sizeError && <div className="text-destructive">{sizeError}</div>}
-        </div>
-      )}
+      <SelectionSizeNotice state={selectionSize.state} onRetry={selectionSize.retry} />
 
       <ObjectBrowserTable
         bucket={bucket}
@@ -1034,9 +988,10 @@ export function DirectClient({
             onClick: openRemoveDialog,
           },
           {
-            label: sizeBusy ? "Calculating size" : "Calculate size",
+            label: selectionSize.busy ? "Calculating size" : "Calculate size",
             icon: Calculator,
-            onClick: (selectedRows) => void calculateRows(selectedRows),
+            isDisabled: () => selectionSize.busy,
+            onClick: (selectedRows) => void selectionSize.calculate(selectedRows),
           },
         ]}
       />
