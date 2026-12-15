@@ -41,6 +41,10 @@ import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import { serverObjectBrowserPath } from "@/lib/s3/direct-route";
 import {
+  MAX_DIRECT_DOWNLOADS_PER_CLICK,
+  requestDirectDownloadBatch,
+} from "@/lib/s3/direct-downloads";
+import {
   browserUploadKey,
   calculateBrowserSelectionSize,
   collectBrowserSelectionKeys,
@@ -175,7 +179,13 @@ export function DirectClient({
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadOpen, setDownloadOpen] = useState(false);
-  const [downloadQueue, setDownloadQueue] = useState<DirectDownload[]>([]);
+  const [preparedDownloads, setPreparedDownloads] = useState<{
+    scope: string;
+    client: S3Client;
+    links: DirectDownload[];
+  } | null>(null);
+  const [batchRequested, setBatchRequested] = useState(0);
+  const closeDownloadsRef = useRef<HTMLButtonElement>(null);
   const [startedDownloads, setStartedDownloads] = useState<Set<string>>(
     () => new Set(),
   );
@@ -229,6 +239,12 @@ export function DirectClient({
     [activeProjectId, activeRegionId, bucket, prefix],
   );
   const pages = useS3ObjectPages(JSON.stringify(directObjectsKey));
+  const downloadScope = pages.selectionScope;
+  const scopedDownloads =
+    preparedDownloads?.scope === downloadScope && preparedDownloads.client === s3
+      ? preparedDownloads
+      : null;
+  const downloadQueue = scopedDownloads?.links ?? [];
 
   useEffect(() => {
     let cancelled = false;
@@ -616,7 +632,8 @@ export function DirectClient({
     if (!s3 || selectedRows.length === 0 || downloadBusy) return;
     clearMessages();
     setDownloadOpen(false);
-    setDownloadQueue([]);
+    setPreparedDownloads(null);
+    setBatchRequested(0);
     setStartedDownloads(new Set());
     setDownloadBusy(true);
     try {
@@ -643,7 +660,7 @@ export function DirectClient({
         triggerNativeDownload(downloads[0].url);
         setDownloadMessage("Started 1 direct download.");
       } else {
-        setDownloadQueue(downloads);
+        setPreparedDownloads({ scope: downloadScope, client: s3, links: downloads });
         setDownloadOpen(true);
       }
     } catch (error) {
@@ -651,7 +668,23 @@ export function DirectClient({
     } finally {
       setDownloadBusy(false);
     }
-  }, [bucket, clearMessages, downloadBusy, s3]);
+  }, [bucket, clearMessages, downloadBusy, downloadScope, s3]);
+
+  const nextBatchEnd = Math.min(
+    batchRequested + MAX_DIRECT_DOWNLOADS_PER_CLICK,
+    downloadQueue.length,
+  );
+  const nextBatchSize = nextBatchEnd - batchRequested;
+  const requestNextBatch = () => {
+    if (nextBatchSize <= 0) return;
+    requestDirectDownloadBatch(
+      downloadQueue.slice(batchRequested, nextBatchEnd).map(({ url }) => url),
+    );
+    setBatchRequested(nextBatchEnd);
+    if (nextBatchEnd === downloadQueue.length) {
+      closeDownloadsRef.current?.focus();
+    }
+  };
 
   const directNotice = s3 && (
     <div className="rounded-md border border-status-info-border bg-status-info-soft p-3 text-sm">
@@ -1015,13 +1048,16 @@ export function DirectClient({
 
       <ObjectRemovalDialog removal={removal} />
 
-      <Dialog open={downloadOpen} onOpenChange={setDownloadOpen}>
+      <Dialog
+        open={downloadOpen && !!scopedDownloads}
+        onOpenChange={setDownloadOpen}
+      >
         <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
+          <DialogHeader className="pr-6 text-left">
             <DialogTitle>Download selected objects</DialogTitle>
             <DialogDescription>
-              Browsers may block pages that start several downloads at once.
-              Start each direct RGW download explicitly below.
+              Files download individually from Object Storage. Your browser may
+              ask whether to allow multiple downloads.
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-80 space-y-2 overflow-auto rounded-md border p-2">
@@ -1030,10 +1066,10 @@ export function DirectClient({
               return (
                 <div
                   key={download.key}
-                  className="flex min-w-0 items-center justify-between gap-3 rounded-sm px-2 py-1.5"
+                  className="grid min-w-0 gap-2 rounded-sm px-2 py-1.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
                 >
                   <span
-                    className="min-w-0 truncate font-mono text-xs"
+                    className="min-w-0 wrap-anywhere font-mono text-xs"
                     title={download.key}
                   >
                     {download.key}
@@ -1042,6 +1078,7 @@ export function DirectClient({
                     className={buttonVariants({
                       variant: "outline",
                       size: "sm",
+                      className: "justify-self-end",
                     })}
                     href={download.url}
                     target="_blank"
@@ -1061,13 +1098,33 @@ export function DirectClient({
               );
             })}
           </div>
+          {batchRequested > 0 && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Requested {batchRequested} of {downloadQueue.length} downloads.
+              Check your browser&apos;s downloads and use the individual buttons
+              for any missing files.
+            </p>
+          )}
           <DialogFooter>
             <Button
+              ref={closeDownloadsRef}
               type="button"
               variant="outline"
               onClick={() => setDownloadOpen(false)}
             >
               Close
+            </Button>
+            <Button
+              type="button"
+              onClick={requestNextBatch}
+              disabled={nextBatchSize <= 0}
+            >
+              <Download aria-hidden />
+              {downloadQueue.length <= MAX_DIRECT_DOWNLOADS_PER_CLICK
+                ? "Download all"
+                : nextBatchSize > 0
+                  ? `Download next ${nextBatchSize}`
+                  : "All requested"}
             </Button>
           </DialogFooter>
         </DialogContent>

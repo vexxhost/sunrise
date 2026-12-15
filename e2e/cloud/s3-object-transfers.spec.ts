@@ -108,6 +108,11 @@ async function uploadSmallFiles(page: Page, mode: Mode, bucket: string) {
     await expect(
       dialog.getByRole("link", { name: "Download", exact: true }),
     ).toHaveCount(FILES.length);
+    const downloadAll = dialog.getByRole("button", {
+      name: "Download all",
+      exact: true,
+    });
+    await expect(downloadAll).toBeEnabled();
     for (const { name, body } of FILES) {
       const item = dialog
         .getByText(`${PREFIX}${name}`, { exact: true })
@@ -118,6 +123,27 @@ async function uploadSmallFiles(page: Page, mode: Mode, bucket: string) {
       expect(download.suggestedFilename()).toBe(name);
       expect(await readFile(await download.path(), "utf8")).toBe(body);
     }
+    const individualLinks = dialog.getByRole("link", {
+      name: "Download again",
+      exact: true,
+    });
+    const signedLinks = await individualLinks.evaluateAll((links) =>
+      links.map((link) => (link as HTMLAnchorElement).href),
+    );
+    const matchesBatch = (url: URL) => signedLinks.includes(url.href);
+    const requested = new Set<string>();
+    await page.route(matchesBatch, async (route) => {
+      requested.add(route.request().url());
+      await route.abort();
+    });
+    await downloadAll.press("Enter");
+    await expect.poll(() => requested.size).toBe(FILES.length);
+    await page.unroute(matchesBatch);
+    await expect(dialog.getByRole("status")).toContainText(
+      `Requested ${FILES.length} of ${FILES.length} downloads`,
+    );
+    await expect(downloadAll).toBeDisabled();
+    await expect(individualLinks).toHaveCount(FILES.length);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   } else {
