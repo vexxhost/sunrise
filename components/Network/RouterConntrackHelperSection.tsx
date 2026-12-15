@@ -7,6 +7,7 @@ import { Plus, RefreshCw, Trash2, Wrench } from "lucide-react";
 
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
+import { OperatorAdvisory } from "@/components/cloud/OperatorAdvisory";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { EditActionButton } from "@/components/resources/EditActionButton";
@@ -255,17 +256,22 @@ export function RouterConntrackHelperSection({
 
   if (support.status === "unsupported") {
     return (
-      <section aria-labelledby={headingId} className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Wrench className="size-4 text-muted-foreground" />
-          <h3 id={headingId} className="text-sm font-semibold">
-            Conntrack helpers
-          </h3>
-        </div>
-        <MutationAlert variant="info" title="Conntrack helpers unavailable">
-          {support.message}
-        </MutationAlert>
-      </section>
+      <OperatorAdvisory
+        id="networking.conntrack-helpers-unsupported"
+        regionId={regionId}
+      >
+        <section aria-labelledby={headingId} className="space-y-3">
+          <div className="flex items-center gap-2">
+            <Wrench className="size-4 text-muted-foreground" />
+            <h3 id={headingId} className="text-sm font-semibold">
+              Conntrack helpers
+            </h3>
+          </div>
+          <MutationAlert variant="info" title="Conntrack helpers unavailable">
+            {support.message}
+          </MutationAlert>
+        </section>
+      </OperatorAdvisory>
     );
   }
 

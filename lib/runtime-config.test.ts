@@ -207,6 +207,15 @@ describe("validateRuntimeConfiguration", () => {
     );
   });
 
+  it("validates regional operator advisory settings on startup", () => {
+    expect(() =>
+      validateRuntimeConfiguration({
+        ...validEnvironment,
+        SUNRISE_OPERATOR_ADVISORIES_REGIONONE: "network",
+      }),
+    ).toThrow("SUNRISE_OPERATOR_ADVISORIES_REGIONONE must be off, all");
+  });
+
   it("reports direct S3 browser mode and validates its value", () => {
     expect(
       validateRuntimeConfiguration(

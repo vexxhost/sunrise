@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   buildCloudContextSnapshot: vi.fn(),
@@ -57,6 +57,10 @@ describe("cloud context loading", () => {
     mocks.buildCloudContextSnapshot.mockReturnValue({ snapshot: true });
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("reuses cold-login discovery without repeating Keystone requests", async () => {
     mocks.takeCloudContextBootstrap.mockReturnValue({
       projects,
@@ -104,6 +108,22 @@ describe("cloud context loading", () => {
     expect(mocks.getUserInfo).not.toHaveBeenCalled();
     expect(mocks.buildCloudContextSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ userName: "operator@example.test" }),
+    );
+  });
+
+  it("passes only the active region's enabled advisory groups to the snapshot", async () => {
+    vi.stubEnv("SUNRISE_OPERATOR_ADVISORIES", "networking");
+    vi.stubEnv("SUNRISE_OPERATOR_ADVISORIES_REGIONONE", "object-storage");
+
+    await loadCloudContextUncached();
+    expect(mocks.buildCloudContextSnapshot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ operatorAdvisoryGroups: ["object-storage"] }),
+    );
+
+    mocks.getSession.mockResolvedValue({ ...session, regionId: "RegionOther" });
+    await loadCloudContextUncached();
+    expect(mocks.buildCloudContextSnapshot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ operatorAdvisoryGroups: ["networking"] }),
     );
   });
 

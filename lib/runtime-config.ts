@@ -8,6 +8,7 @@ import {
 } from "@/lib/color-palette";
 import {
   getApiMicroversionPolicy,
+  getOperatorAdvisoryPolicy,
   getServicePolicy,
 } from "@/lib/deployment-config";
 import { getIdentityProviderOptions } from "@/lib/auth-providers";
@@ -221,6 +222,7 @@ export function validateRuntimeConfiguration(
 
   const policy = getServicePolicy(environment);
   const microversionPolicy = getApiMicroversionPolicy(environment);
+  getOperatorAdvisoryPolicy(environment);
   const directBrowser = s3DirectBrowser(environment.SUNRISE_S3_DIRECT_BROWSER);
   getIdentityProviderOptions(environment);
   const providers = getFederationProviderConfigs(environment);

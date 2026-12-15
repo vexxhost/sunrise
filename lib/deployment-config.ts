@@ -1,6 +1,7 @@
 import "server-only";
 
 import { parseApiMicroversionPolicy } from "@/lib/openstack/microversion-policy";
+import { parseOperatorAdvisoryPolicy } from "@/lib/operator-advisory-policy";
 import { parseServicePolicy } from "@/lib/service-policy";
 
 const REGIONAL_DISABLED_SERVICES_PREFIX = "SUNRISE_DISABLED_SERVICES_";
@@ -32,4 +33,10 @@ export function getApiMicroversionPolicy(
   environment: DeploymentEnvironment = process.env,
 ) {
   return parseApiMicroversionPolicy(environment);
+}
+
+export function getOperatorAdvisoryPolicy(
+  environment: DeploymentEnvironment = process.env,
+) {
+  return parseOperatorAdvisoryPolicy(environment);
 }
