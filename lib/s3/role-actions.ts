@@ -51,6 +51,7 @@ import {
 } from "@/lib/s3/role-policy";
 
 const logger = createLogger("s3.iam");
+const INLINE_POLICY_READ_CONCURRENCY = 2;
 
 export type IamRoleSummary = {
   name: string;
@@ -338,6 +339,113 @@ export async function listRolesForRender(): Promise<ListRolesResult> {
   return listRolesWithCredentialRefresh(false);
 }
 
+async function readRoleMetadata(client: IAMClient, roleName: string) {
+  const { Role: role } = await client.send(
+    new GetRoleCommand({ RoleName: roleName }),
+  );
+  return {
+    arn: role?.Arn,
+    path: role?.Path ?? null,
+    id: role?.RoleId ?? null,
+    description: role?.Description ?? null,
+    createdAt: role?.CreateDate?.toISOString() ?? null,
+    maxSessionDuration: role?.MaxSessionDuration ?? null,
+    tags: normalizeRoleTags(
+      (role?.Tags ?? []).flatMap((tag) =>
+        tag.Key !== undefined && tag.Value !== undefined
+          ? [{ key: tag.Key, value: tag.Value }]
+          : [],
+      ),
+    ),
+    assumeRolePolicy: formatPolicyDocument(role?.AssumeRolePolicyDocument),
+  };
+}
+
+async function readInlineRolePolicy(
+  client: IAMClient,
+  roleName: string,
+  policyName: string,
+): Promise<InlineRolePolicy> {
+  try {
+    const response = await client.send(
+      new GetRolePolicyCommand({ RoleName: roleName, PolicyName: policyName }),
+    );
+    return {
+      name: policyName,
+      document: formatPolicyDocument(response.PolicyDocument),
+    };
+  } catch (error) {
+    logger.warn("role-detail-unavailable", {
+      operation: "read-inline-policy",
+      ...(await s3FailureLogFields(error)),
+    });
+    return {
+      name: policyName,
+      document: null,
+      error: describeRoleDetailError(
+        error,
+        "You do not have permission to view this policy document.",
+      ),
+    };
+  }
+}
+
+async function readInlineRolePolicies(client: IAMClient, roleName: string) {
+  const policyNames: string[] = [];
+  let marker: string | undefined;
+  do {
+    const response = await client.send(
+      new ListRolePoliciesCommand({ RoleName: roleName, Marker: marker }),
+    );
+    policyNames.push(...(response.PolicyNames ?? []));
+    marker = response.IsTruncated ? response.Marker : undefined;
+  } while (marker);
+
+  const policies = new Array<InlineRolePolicy>(policyNames.length);
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(INLINE_POLICY_READ_CONCURRENCY, policyNames.length) },
+    async () => {
+      while (nextIndex < policyNames.length) {
+        const index = nextIndex++;
+        policies[index] = await readInlineRolePolicy(
+          client,
+          roleName,
+          policyNames[index],
+        );
+      }
+    },
+  );
+  const results = await Promise.allSettled(workers);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+  return policies;
+}
+
+async function readAttachedRolePolicies(client: IAMClient, roleName: string) {
+  const policies: AttachedRolePolicy[] = [];
+  try {
+    let marker: string | undefined;
+    do {
+      const response = await client.send(
+        new ListAttachedRolePoliciesCommand({
+          RoleName: roleName,
+          Marker: marker,
+        }),
+      );
+      for (const policy of response.AttachedPolicies ?? []) {
+        if (policy.PolicyName && policy.PolicyArn) {
+          policies.push({ name: policy.PolicyName, arn: policy.PolicyArn });
+        }
+      }
+      marker = response.IsTruncated ? response.Marker : undefined;
+    } while (marker);
+    return { policies, complete: true as const };
+  } catch (error) {
+    return { policies, complete: false as const, error };
+  }
+}
+
 async function readRoleDetails(
   requestedRoleName?: string,
   knownRoleArn?: string,
@@ -349,153 +457,62 @@ async function readRoleDetails(
     const { client } = context;
     try {
       const roleName = requestedRoleName?.trim() || context.roleName;
-      let roleArn = roleName === context.roleName ? context.roleArn : "";
-
-      if (knownRoleArn && roleNameFromArn(knownRoleArn) === roleName) {
-        roleArn = knownRoleArn;
-      }
+      // Three independent reads can overlap the two inline document workers.
+      const [metadata, tagList, inline, attached] = await Promise.allSettled([
+        readRoleMetadata(client, roleName),
+        listIamRoleTags(client, roleName).then(normalizeRoleTags),
+        readInlineRolePolicies(client, roleName),
+        readAttachedRolePolicies(client, roleName),
+      ]);
 
       const warnings: string[] = [];
-      let path: string | null = null;
-      let id: string | null = null;
-      let description: string | null = null;
-      let createdAt: string | null = null;
-      let maxSessionDuration: number | null = null;
-      let tagsAvailable = false;
-      let tags: IamRoleTag[] = [];
-      let assumeRolePolicy: string | null = null;
-      let inlinePoliciesAvailable = false;
-      const inlinePolicies: InlineRolePolicy[] = [];
-      let attachedPoliciesAvailable = false;
-      const attachedPolicies: AttachedRolePolicy[] = [];
-
-      try {
-        const response = await client.send(
-          new GetRoleCommand({ RoleName: roleName }),
-        );
-        roleArn = response.Role?.Arn ?? roleArn;
-        path = response.Role?.Path ?? null;
-        id = response.Role?.RoleId ?? null;
-        description = response.Role?.Description ?? null;
-        createdAt = response.Role?.CreateDate?.toISOString() ?? null;
-        maxSessionDuration = response.Role?.MaxSessionDuration ?? null;
-        tags = normalizeRoleTags(
-          (response.Role?.Tags ?? []).flatMap((tag) =>
-            tag.Key !== undefined && tag.Value !== undefined
-              ? [{ key: tag.Key, value: tag.Value }]
-              : [],
-          ),
-        );
-        tagsAvailable = true;
-        assumeRolePolicy = formatPolicyDocument(
-          response.Role?.AssumeRolePolicyDocument,
-        );
-      } catch (error) {
+      if (metadata.status === "rejected") {
         warnings.push(
           await roleDetailWarning(
             "Unable to read assume role policy",
             "You do not have permission to view the assume role policy.",
-            error,
+            metadata.reason,
           ),
         );
-      }
-
-      try {
-        tags = normalizeRoleTags(await listIamRoleTags(client, roleName));
-        tagsAvailable = true;
-      } catch (error) {
-        if (!tagsAvailable) {
+        if (tagList.status === "rejected") {
           warnings.push(
             await roleDetailWarning(
               "Unable to list role tags",
               "You do not have permission to view role tags.",
-              error,
+              tagList.reason,
             ),
           );
         }
       }
-
-      try {
-        let marker: string | undefined;
-        const policyNames: string[] = [];
-
-        do {
-          const response = await client.send(
-            new ListRolePoliciesCommand({ RoleName: roleName, Marker: marker }),
-          );
-          policyNames.push(...(response.PolicyNames ?? []));
-          marker = response.IsTruncated ? response.Marker : undefined;
-        } while (marker);
-
-        inlinePoliciesAvailable = true;
-
-        for (const policyName of policyNames) {
-          try {
-            const response = await client.send(
-              new GetRolePolicyCommand({
-                RoleName: roleName,
-                PolicyName: policyName,
-              }),
-            );
-            inlinePolicies.push({
-              name: policyName,
-              document: formatPolicyDocument(response.PolicyDocument),
-            });
-          } catch (error) {
-            logger.warn("role-detail-unavailable", {
-              operation: "read-inline-policy",
-              ...(await s3FailureLogFields(error)),
-            });
-            inlinePolicies.push({
-              name: policyName,
-              document: null,
-              error: describeRoleDetailError(
-                error,
-                "You do not have permission to view this policy document.",
-              ),
-            });
-          }
-        }
-      } catch (error) {
+      if (inline.status === "rejected") {
         warnings.push(
           await roleDetailWarning(
             "Unable to list inline role policies",
             "You do not have permission to view inline role policies.",
-            error,
+            inline.reason,
           ),
         );
       }
-
-      try {
-        let marker: string | undefined;
-        do {
-          const response = await client.send(
-            new ListAttachedRolePoliciesCommand({
-              RoleName: roleName,
-              Marker: marker,
-            }),
-          );
-          for (const policy of response.AttachedPolicies ?? []) {
-            if (policy.PolicyName && policy.PolicyArn) {
-              attachedPolicies.push({
-                name: policy.PolicyName,
-                arn: policy.PolicyArn,
-              });
-            }
-          }
-          marker = response.IsTruncated ? response.Marker : undefined;
-        } while (marker);
-        attachedPoliciesAvailable = true;
-      } catch (error) {
+      if (attached.status === "rejected" || !attached.value.complete) {
         warnings.push(
           await roleDetailWarning(
             "Unable to list attached role policies",
             "You do not have permission to view attached role policies.",
-            error,
+            attached.status === "rejected"
+              ? attached.reason
+              : attached.value.error,
           ),
         );
       }
 
+      const role = metadata.status === "fulfilled" ? metadata.value : null;
+      const fallbackArn =
+        knownRoleArn && roleNameFromArn(knownRoleArn) === roleName
+          ? knownRoleArn
+          : roleName === context.roleName
+            ? context.roleArn
+            : "";
+      const roleArn = role?.arn ?? fallbackArn;
       if (!roleArn) {
         throw new Error(`Unable to resolve ARN for IAM role ${roleName}`);
       }
@@ -504,18 +521,20 @@ async function readRoleDetails(
         ok: true,
         roleName,
         roleArn,
-        path,
-        id,
-        description,
-        createdAt,
-        maxSessionDuration,
-        tagsAvailable,
-        tags,
-        assumeRolePolicy,
-        inlinePoliciesAvailable,
-        inlinePolicies,
-        attachedPoliciesAvailable,
-        attachedPolicies,
+        path: role?.path ?? null,
+        id: role?.id ?? null,
+        description: role?.description ?? null,
+        createdAt: role?.createdAt ?? null,
+        maxSessionDuration: role?.maxSessionDuration ?? null,
+        tagsAvailable: tagList.status === "fulfilled" || role !== null,
+        tags: tagList.status === "fulfilled" ? tagList.value : (role?.tags ?? []),
+        assumeRolePolicy: role?.assumeRolePolicy ?? null,
+        inlinePoliciesAvailable: inline.status === "fulfilled",
+        inlinePolicies: inline.status === "fulfilled" ? inline.value : [],
+        attachedPoliciesAvailable:
+          attached.status === "fulfilled" && attached.value.complete,
+        attachedPolicies:
+          attached.status === "fulfilled" ? attached.value.policies : [],
         warnings,
         isActiveRole:
           roleName === context.roleName || roleArn === context.roleArn,
