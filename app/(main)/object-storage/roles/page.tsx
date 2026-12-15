@@ -29,7 +29,7 @@ export default async function RolesPage({
 
   return (
     <RolesClient
-      key={createRequested ? "create" : "idle"}
+      key={JSON.stringify([activeProjectId, activeRegionId, result.activeRoleArn])}
       activeProjectId={activeProjectId}
       activeRegionId={activeRegionId}
       initiallyCreateOpen={createRequested}

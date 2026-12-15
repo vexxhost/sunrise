@@ -2,8 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { useState, type ReactNode } from "react";
-import { AlertTriangle, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
@@ -15,14 +15,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
-import type { MutationScope } from "@/lib/mutations";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useIamRoleRecovery, type IamRoleRecovery } from "@/hooks/useIamRoleRecovery";
+import { couldBeUnconfirmedWrite, type MutationScope } from "@/lib/mutations";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import { RoleDetailsDialog } from "../RoleDetailsDialog";
 import {
+  checkIamRole,
   deleteIamRole,
   listRoles,
   type IamRoleSummary,
 } from "@/lib/s3/role-actions";
+
+type RoleRemoval = Extract<IamRoleRecovery, { action: "delete" }>;
 
 type RolesData = {
   roles: IamRoleSummary[];
@@ -58,7 +63,7 @@ export function RolesClient({
     refetch,
     isRefetching,
   } = useQuery({
-    queryKey: ["s3", activeProjectId, "roles"],
+    queryKey: ["s3", activeProjectId, "roles", activeRegionId],
     queryFn: async () => {
       const result = await listRoles();
       if (!result.ok) {
@@ -79,51 +84,118 @@ export function RolesClient({
     retry: false,
   });
   const [createOpen, setCreateOpen] = useState(initiallyCreateOpen);
-  const [deleteTarget, setDeleteTarget] = useState<IamRoleSummary | null>(null);
+  const [createIntent, setCreateIntent] = useState(initiallyCreateOpen);
+  const [deleteTarget, setDeleteTarget] = useState<RoleRemoval | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [presentCheck, setPresentCheck] = useState(false);
+  const deleteInFlight = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const scope: MutationScope = {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { triggerRef: createTriggerRef, onCloseAutoFocus: onCreateCloseAutoFocus } =
+    useDialogFocusReturn(() => headingRef.current);
+  const { triggerRef: deleteTriggerRef, onCloseAutoFocus: onDeleteCloseAutoFocus } =
+    useDialogFocusReturn(() => headingRef.current);
+  const scope = useMemo<MutationScope>(() => ({
     projectId: activeProjectId,
     regionId: activeRegionId,
-  };
+  }), [activeProjectId, activeRegionId]);
+  const { entries, find, remember, forget } = useIamRoleRecovery(scope, data.activeRoleArn);
+  const recovery = deleteTarget ? find("delete", deleteTarget.name) : undefined;
+  const pendingRemovals = [...(entries?.values() ?? [])].filter(
+    (entry): entry is RoleRemoval => entry.action === "delete",
+  );
+  if (createIntent !== initiallyCreateOpen) {
+    setCreateIntent(initiallyCreateOpen);
+    setCreateOpen(initiallyCreateOpen);
+  }
 
   const handleCreateOpenChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen);
     if (!nextOpen) clearCreateActionIntent();
   };
 
-  const handleChanged = async (successMessage?: string) => {
+  const handleChanged = useCallback(async (successMessage?: string) => {
     if (successMessage) setMessage(successMessage);
     setError(null);
     await refetch();
+  }, [refetch]);
+
+  const openDelete = useCallback((target: RoleRemoval, trigger: HTMLButtonElement) => {
+    deleteTriggerRef.current = trigger;
+    setError(null);
+    setDeleteConfirmation("");
+    setPresentCheck(false);
+    setDeleteTarget(target);
+  }, [deleteTriggerRef]);
+
+  const finishDelete = async () => {
+    deleteTriggerRef.current = null;
+    await refetch().catch(() => undefined);
+    setDeleteTarget(null);
+    setDeleteConfirmation("");
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget || deleting || deleteConfirmation !== deleteTarget.name) {
+    if (!deleteTarget || deleteInFlight.current ||
+        (!recovery && deleteConfirmation !== deleteTarget.name)) {
       return;
     }
+    deleteInFlight.current = true;
     setDeleting(true);
+    setPresentCheck(false);
     setError(null);
     setMessage(null);
-    const result = await deleteIamRole(scope, deleteTarget.name);
-    setDeleting(false);
-    if (!result.ok) {
-      if (result.error.code === "authentication-required") {
-        startObjectStorageCredentialRefresh();
+    try {
+      if (recovery?.action === "delete") {
+        const result = await checkIamRole(scope, recovery.name);
+        if (!result.ok) {
+          if (result.error.code === "authentication-required") startObjectStorageCredentialRefresh();
+          else setError(result.error.message);
+          return;
+        }
+        if (result.data.status === "present" && result.data.roleId === recovery.roleId) {
+          setPresentCheck(true);
+          setError("The original role is still listed. Removal is unconfirmed.");
+          return;
+        }
+        setMessage(result.data.status === "present"
+          ? "The original role is no longer listed. The replacement role was not changed."
+          : "The original role is no longer listed.");
+        await finishDelete();
+        forget(recovery);
         return;
       }
-      setError(result.error.message);
-      return;
+      const result = await deleteIamRole(scope, deleteTarget.name, deleteTarget.roleId)
+        .catch(() => undefined);
+      if (!result || (!result.ok && (couldBeUnconfirmedWrite(result.error) ||
+          (result.error.code === "not-found" && result.error.requestAttempted !== false)))) {
+        remember(deleteTarget);
+        return;
+      }
+      if (!result.ok) {
+        if (result.error.code === "authentication-required") {
+          startObjectStorageCredentialRefresh();
+          return;
+        }
+        setError(result.error.message);
+        if (result.error.code === "conflict" && result.error.requestAttempted === false) {
+          await finishDelete();
+        }
+        return;
+      }
+      setMessage(result.message);
+      await finishDelete();
+    } catch {
+      setError("Could not check the role list. Try again.");
+    } finally {
+      deleteInFlight.current = false;
+      setDeleting(false);
     }
-    setDeleteTarget(null);
-    setDeleteConfirmation("");
-    setMessage(result.message);
-    await refetch();
   };
 
-  const roleDialog = (role: IamRoleSummary, trigger: ReactNode) => (
+  const roleDialog = useCallback((role: IamRoleSummary, trigger: ReactNode) => (
     <RoleDetailsDialog
       roleName={role.name}
       roleArn={role.arn}
@@ -131,9 +203,9 @@ export function RolesClient({
       trigger={trigger}
       onChanged={() => handleChanged()}
     />
-  );
+  ), [handleChanged, scope]);
 
-  const columns: ColumnDef<IamRoleSummary>[] = [
+  const columns = useMemo<ColumnDef<IamRoleSummary>[]>(() => [
     {
       accessorKey: "name",
       header: "Name",
@@ -202,37 +274,42 @@ export function RolesClient({
           type="button"
           size="icon-sm"
           variant="ghost"
+          aria-label={`Delete role ${row.original.name}`}
           title={
             row.original.isActive
               ? "The current access role cannot be deleted"
+              : !row.original.id ? "Role ID unavailable"
               : `Delete ${row.original.name}`
           }
-          disabled={row.original.isActive}
-          onClick={() => {
-            setError(null);
-            setDeleteConfirmation("");
-            setDeleteTarget(row.original);
+          disabled={row.original.isActive || !row.original.id}
+          data-dialog-focus-key={`s3-iam-role-remove:${row.original.id}`}
+          onClick={(event) => {
+            if (row.original.id) openDelete({
+              action: "delete",
+              name: row.original.name,
+              roleId: row.original.id,
+            }, event.currentTarget);
           }}
           tone="danger"
         >
           <Trash2 className="size-4" />
-          <span className="sr-only">Delete role</span>
         </Button>
       ),
       meta: { fieldType: "string", visible: true },
     },
-  ];
+  ], [roleDialog, openDelete]);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Roles</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-semibold">Roles</h1>
           <p className="text-sm text-muted-foreground">
             Manage assumable roles and permissions in the active RGW account.
           </p>
         </div>
         <Button
+          ref={createTriggerRef}
           type="button"
           onClick={() => {
             setError(null);
@@ -248,6 +325,24 @@ export function RolesClient({
         <MutationAlert variant="success">{message}</MutationAlert>
       ) : null}
       {error && !deleteTarget ? <MutationAlert>{error}</MutationAlert> : null}
+      {pendingRemovals.map((entry) => (
+        <MutationAlert key={entry.roleId} variant="warning">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 wrap-anywhere">
+              Role deletion unconfirmed: <span className="font-mono">{entry.name}</span>
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label={`Check deletion of ${entry.name}`}
+              onClick={(event) => openDelete(entry, event.currentTarget)}
+            >
+              <RefreshCw /> Check deletion
+            </Button>
+          </div>
+        </MutationAlert>
+      ))}
 
       {data.accessDenied && (
         <div className="flex gap-2 rounded-md border border-status-warning-border bg-status-warning-soft p-3 text-sm">
@@ -280,13 +375,15 @@ export function RolesClient({
         open={createOpen}
         onOpenChange={handleCreateOpenChange}
         scope={scope}
-        onCreated={(successMessage) => handleChanged(successMessage)}
+        onChanged={handleChanged}
+        onCloseAutoFocus={onCreateCloseAutoFocus}
       />
 
       <MutationConfirmationDialog
         open={deleteTarget !== null}
+        onCloseAutoFocus={onDeleteCloseAutoFocus}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
+          if (!nextOpen && !deleteInFlight.current) {
             setDeleteTarget(null);
             setDeleteConfirmation("");
             setError(null);
@@ -294,26 +391,50 @@ export function RolesClient({
         }}
         onConfirm={handleDelete}
         pending={deleting}
-        title="Delete IAM role?"
-        description="The role must have no inline or attached policies. Deletion cannot be undone."
-        confirmLabel="Delete role"
-        pendingLabel="Deleting role"
-        confirmDisabled={deleteConfirmation !== deleteTarget?.name}
+        title={recovery ? "IAM role deletion unconfirmed" : "Delete IAM role?"}
+        description={recovery
+          ? "Check the role list for the original role ID without sending another delete request."
+          : "The role must have no inline or attached policies. Deletion cannot be undone."}
+        confirmLabel={recovery ? "Check removal status" : "Delete role"}
+        pendingLabel={recovery ? "Checking removal status" : "Deleting role"}
+        confirmDisabled={!recovery && deleteConfirmation !== deleteTarget?.name}
         error={deleteTarget ? error : null}
-        variant="destructive"
+        variant={recovery ? "default" : "destructive"}
       >
-        {deleteTarget ? (
+        {deleteTarget && !recovery ? (
           <div className="space-y-2">
-            <Label htmlFor="delete-iam-role-confirmation">
+            <Label className="inline-block wrap-anywhere" htmlFor="delete-iam-role-confirmation">
               Type <span className="font-mono">{deleteTarget.name}</span> to
               confirm
             </Label>
             <Input
               id="delete-iam-role-confirmation"
               value={deleteConfirmation}
+              disabled={deleting}
               onChange={(event) => setDeleteConfirmation(event.target.value)}
               autoComplete="off"
             />
+          </div>
+        ) : null}
+        {recovery ? (
+          <div className="space-y-2">
+            <p className="wrap-anywhere font-mono text-sm">{recovery.name}</p>
+            {presentCheck ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={deleting}
+                onClick={() => {
+                  if (deleteInFlight.current) return;
+                  setDeleteTarget(null);
+                  setError(null);
+                  forget(recovery);
+                }}
+              >
+                Stop checking
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </MutationConfirmationDialog>

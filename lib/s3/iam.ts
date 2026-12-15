@@ -22,6 +22,7 @@ export type ActiveRoleIamContext = {
 
 type ActiveRoleIamContextOptions = {
   allowCredentialRefresh?: boolean;
+  maxAttempts?: number;
 };
 
 export async function getActiveRoleIamContext(
@@ -49,6 +50,7 @@ export async function getActiveRoleIamContext(
   const client = instrumentRgwClient(new IAMClient({
     endpoint,
     region: S3_REGION,
+    maxAttempts: options.maxAttempts,
     credentials: {
       accessKeyId: credentials.accessKeyId,
       secretAccessKey: credentials.secretAccessKey,

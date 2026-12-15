@@ -135,6 +135,10 @@ export type CreateIamRoleInput = {
   tags: IamRoleTag[];
 };
 
+export type IamRoleReadback =
+  | { status: "present"; roleId: string }
+  | { status: "absent" };
+
 type PreparedIamMutation =
   | {
       ok: true;
@@ -546,7 +550,8 @@ export async function getRoleDetails(
 
 function iamErrorName(error: unknown) {
   const awsError = asAwsServiceError(error);
-  return awsError?.name || awsError?.Code || awsError?.code || "UnknownError";
+  const name = awsError?.Code || awsError?.name || awsError?.code || "UnknownError";
+  return name.replace(/Exception$/, "");
 }
 
 function iamErrorStatus(error: unknown) {
@@ -601,7 +606,7 @@ function iamMutationError(
       status: status ?? 404,
     };
   }
-  if (name === "MalformedPolicyDocument" || name === "ValidationError") {
+  if (name === "MalformedPolicyDocument" || name === "ValidationError" || name === "InvalidInput") {
     return {
       code: "validation-failed",
       message: `RGW rejected the request to ${actionLabel}. Review the role and policy values.`,
@@ -610,7 +615,7 @@ function iamMutationError(
       status: status ?? 400,
     };
   }
-  if (status) return mutationErrorForStatus(status, actionLabel, requestId);
+  if (status && status !== 408) return mutationErrorForStatus(status, actionLabel, requestId);
 
   return {
     code: "network-error",
@@ -622,6 +627,7 @@ function iamMutationError(
 
 async function prepareIamMutation(
   expectedScope: MutationScope,
+  singleAttempt = false,
 ): Promise<PreparedIamMutation> {
   const guarded = await guardMutationContext(expectedScope, {
     requireProjectToken: false,
@@ -631,6 +637,7 @@ async function prepareIamMutation(
   try {
     const context = await getActiveRoleIamContext({
       allowCredentialRefresh: true,
+      ...(singleAttempt ? { maxAttempts: 1 } : {}),
     });
     return {
       ok: true,
@@ -654,6 +661,7 @@ async function prepareIamMutation(
               message:
                 "Object Storage IAM could not be reached. Try again shortly.",
               retryable: true,
+              requestAttempted: false,
             },
         guarded.context.scope,
       ),
@@ -721,7 +729,7 @@ export async function createIamRole(
   expectedScope: MutationScope,
   input: CreateIamRoleInput,
 ): Promise<MutationResult<{ roleName: string; roleArn: string | null }>> {
-  const prepared = await prepareIamMutation(expectedScope);
+  const prepared = await prepareIamMutation(expectedScope, true);
   if (!prepared.ok) return prepared.result;
 
   const name = input.name.trim();
@@ -1101,25 +1109,108 @@ export async function detachIamManagedRolePolicy(
   }
 }
 
+// ListRoles is already needed to select a role. Do not require GetRole or
+// read its policy to verify the identity or absence of that selection.
+async function findListedIamRole(
+  client: IAMClient,
+  name: string,
+): Promise<IamRoleReadback | null> {
+  let marker: string | undefined;
+  const seen = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const result = await client.send(new ListRolesCommand({ Marker: marker }));
+    const roles = result.Roles ?? [];
+    if (roles.some(({ RoleName }) => !RoleName?.trim())) return null;
+    const matches = roles.filter(
+      ({ RoleName }) => RoleName?.toLowerCase() === name.toLowerCase(),
+    );
+    if (matches.length > 1) return null;
+    if (matches.length) {
+      const { RoleId } = matches[0];
+      return RoleId?.trim() ? { status: "present", roleId: RoleId } : null;
+    }
+    if (result.IsTruncated === false && !result.Marker) return { status: "absent" };
+    if (result.IsTruncated !== true || !result.Marker || seen.has(result.Marker)) return null;
+    marker = result.Marker;
+    seen.add(marker);
+  }
+  return null;
+}
+
+function roleReadbackFailure(scope: MutationScope) {
+  return mutationFailure({
+    code: "invalid-response",
+    message: "Object Storage IAM did not return a complete, verifiable role listing.",
+    retryable: true,
+    requestAttempted: false,
+  }, scope);
+}
+
+export async function checkIamRole(
+  expectedScope: MutationScope,
+  roleName: string,
+): Promise<MutationResult<IamRoleReadback>> {
+  const name = roleName.trim();
+  const validation = validateIamRoleName(name);
+  if (validation) return roleValidationFailure(expectedScope, validation);
+  const prepared = await prepareIamMutation(expectedScope);
+  if (!prepared.ok) return prepared.result;
+  try {
+    const data = await findListedIamRole(prepared.client, name);
+    if (!data) return roleReadbackFailure(prepared.scope);
+    return mutationSuccess({ data, scope: prepared.scope, message: "Role listing checked." });
+  } catch (error) {
+    return mutationFailure(iamMutationError(error, "list roles to verify this request"), prepared.scope);
+  } finally {
+    prepared.client.destroy();
+  }
+}
+
 export async function deleteIamRole(
   expectedScope: MutationScope,
   roleName: string,
+  expectedRoleId: string,
 ): Promise<MutationResult<{ roleName: string }>> {
-  const prepared = await prepareIamMutation(expectedScope);
+  const prepared = await prepareIamMutation(expectedScope, true);
   if (!prepared.ok) return prepared.result;
-  const validationError = mutableRoleError(roleName, prepared.activeRoleName);
+  const name = roleName.trim();
+  const validationError = mutableRoleError(name, prepared.activeRoleName) ??
+    (name.toLowerCase() === prepared.activeRoleName.toLowerCase()
+      ? "The current access role cannot be changed from its own Sunrise session."
+      : null) ??
+    (typeof expectedRoleId !== "string" || !expectedRoleId.trim()
+      ? "A current role ID is required before deleting an IAM role."
+      : null);
   if (validationError) {
     prepared.client.destroy();
     return roleValidationFailure(prepared.scope, validationError);
   }
 
   try {
+    let existing: IamRoleReadback | null;
+    try {
+      existing = await findListedIamRole(prepared.client, name);
+    } catch (error) {
+      return mutationFailure({
+        ...iamMutationError(error, "verify this role before deletion"),
+        requestAttempted: false,
+      }, prepared.scope);
+    }
+    if (!existing) return roleReadbackFailure(prepared.scope);
+    if (existing.status === "absent" || existing.roleId !== expectedRoleId) {
+      return mutationFailure({
+        code: "conflict",
+        message: "The selected role is no longer listed with that ID. Review the refreshed roles before deleting anything.",
+        retryable: false,
+        requestAttempted: false,
+      }, prepared.scope);
+    }
     await prepared.client.send(
-      new DeleteRoleCommand({ RoleName: roleName.trim() }),
+      new DeleteRoleCommand({ RoleName: name }),
     );
     return mutationSuccess({
-      data: { roleName: roleName.trim() },
-      message: `Role ${roleName.trim()} was deleted.`,
+      data: { roleName: name },
+      message: `Role ${name} was deleted.`,
       scope: prepared.scope,
     });
   } catch (error) {

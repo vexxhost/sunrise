@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Plus, ShieldPlus, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { Plus, RefreshCw, ShieldPlus, Trash2 } from "lucide-react";
 import { JsonEditor } from "@/components/JsonEditor";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
@@ -26,10 +26,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { validateIamTrustPolicyJson } from "@/lib/json-document";
-import type { MutationScope } from "@/lib/mutations";
+import { useIamRoleRecovery } from "@/hooks/useIamRoleRecovery";
+import { couldBeUnconfirmedWrite, type MutationScope } from "@/lib/mutations";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
 import {
   createIamRole,
+  checkIamRole,
   type CreateIamRoleInput,
   type IamRoleTag,
 } from "@/lib/s3/role-actions";
@@ -56,13 +58,15 @@ function ReviewRow({ label, value }: { label: string; value: string }) {
 
 export function IamRoleCreateSheet({
   activeRoleArn,
-  onCreated,
+  onChanged,
+  onCloseAutoFocus,
   onOpenChange,
   open,
   scope,
 }: {
   activeRoleArn: string;
-  onCreated: (message: string) => Promise<void> | void;
+  onChanged: (message?: string) => Promise<void> | void;
+  onCloseAutoFocus: React.ComponentProps<typeof WizardDialogContent>["onCloseAutoFocus"];
   onOpenChange: (open: boolean) => void;
   open: boolean;
   scope: MutationScope;
@@ -76,8 +80,12 @@ export function IamRoleCreateSheet({
     defaultIamTrustPolicy(activeRoleArn),
   );
   const [tags, setTags] = useState<IamRoleTag[]>([]);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"create" | "check" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [listed, setListed] = useState(false);
+  const inFlight = useRef(false);
+  const { find, remember, forget } = useIamRoleRecovery(scope, activeRoleArn);
+  const recovery = find("create", name.trim());
 
   const roleNameError = name.trim() ? validateIamRoleName(name.trim()) : null;
   const pathError = validateIamRolePath(path.trim());
@@ -106,17 +114,19 @@ export function IamRoleCreateSheet({
     setTrustPolicy(defaultIamTrustPolicy(activeRoleArn));
     setTags([]);
     setError(null);
+    setListed(false);
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (pending) return;
+    if (inFlight.current) return;
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
   };
 
   const handleCreate = async () => {
-    if (pending || validationError) return;
-    setPending(true);
+    if (inFlight.current || recovery || validationError) return;
+    inFlight.current = true;
+    setPending("create");
     setError(null);
     const input: CreateIamRoleInput = {
       name,
@@ -126,23 +136,56 @@ export function IamRoleCreateSheet({
       assumeRolePolicy: trustPolicy,
       tags,
     };
-    const result = await createIamRole(scope, input);
-    setPending(false);
-    if (!result.ok) {
-      if (result.error.code === "authentication-required") {
-        startObjectStorageCredentialRefresh();
+    try {
+      const result = await createIamRole(scope, input).catch(() => undefined);
+      if (!result || (!result.ok && couldBeUnconfirmedWrite(result.error))) {
+        remember({ action: "create", name: name.trim() });
         return;
       }
-      setError(result.error.message);
-      return;
+      if (!result.ok) {
+        if (result.error.code === "authentication-required") startObjectStorageCredentialRefresh();
+        else setError(result.error.message);
+        return;
+      }
+      await onChanged(result.message);
+      reset();
+      onOpenChange(false);
+    } finally {
+      inFlight.current = false;
+      setPending(null);
     }
-    await onCreated(result.message);
-    handleOpenChange(false);
+  };
+
+  const checkCreate = async () => {
+    if (inFlight.current || !recovery) return;
+    inFlight.current = true;
+    setPending("check");
+    setError(null);
+    try {
+      const result = await checkIamRole(scope, recovery.name);
+      if (!result.ok) {
+        if (result.error.code === "authentication-required") startObjectStorageCredentialRefresh();
+        else setError(result.error.message);
+      } else if (result.data.status === "present") {
+        setListed(true);
+        await onChanged();
+      } else {
+        setError("The role is not listed. Creation is still unconfirmed.");
+      }
+    } catch {
+      setError("Could not check the role list. Try again.");
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
   };
 
   return (
     <WizardDialog open={open} onOpenChange={handleOpenChange}>
-      <WizardDialogContent>
+      <WizardDialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!pending}
+      >
         <WizardDialogHeader>
           <WizardDialogTitle>Create IAM role</WizardDialogTitle>
           <WizardDialogDescription>
@@ -151,9 +194,10 @@ export function IamRoleCreateSheet({
           </WizardDialogDescription>
         </WizardDialogHeader>
 
+        <fieldset disabled={!!pending} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Tabs
           value={step}
-          onValueChange={(value) => setStep(value as Step)}
+          onValueChange={(value) => !inFlight.current && setStep(value as Step)}
           className="flex min-h-0 flex-1 flex-col"
         >
           <div className="border-b px-5 py-3">
@@ -173,7 +217,11 @@ export function IamRoleCreateSheet({
                   <Input
                     id="iam-role-name"
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      setError(null);
+                      setListed(false);
+                    }}
                     placeholder="ApplicationReadOnly"
                     autoComplete="off"
                     aria-invalid={roleNameError ? true : undefined}
@@ -258,6 +306,7 @@ export function IamRoleCreateSheet({
                 label="Assume role policy JSON"
                 value={trustPolicy}
                 onChange={setTrustPolicy}
+                readOnly={!!pending}
                 errors={trustValidation.ok ? [] : trustValidation.errors}
                 height="430px"
               />
@@ -384,19 +433,28 @@ export function IamRoleCreateSheet({
                 label="Reviewed assume role policy JSON"
                 value={trustPolicy}
                 onChange={setTrustPolicy}
+                readOnly={!!pending}
                 errors={trustValidation.ok ? [] : trustValidation.errors}
                 height="300px"
               />
+              {recovery ? (
+                <MutationAlert variant="warning">
+                  {listed
+                    ? "A role with this name is listed. This check did not verify your draft. Review the role in the list."
+                    : "Object Storage IAM did not confirm creation. Check the role list before continuing."}
+                </MutationAlert>
+              ) : null}
               {error ? <MutationAlert>{error}</MutationAlert> : null}
             </TabsContent>
           </div>
         </Tabs>
+        </fieldset>
 
         <WizardDialogFooter className="flex-row items-center justify-between">
           <Button
             type="button"
             variant="outline"
-            disabled={pending}
+            disabled={!!pending}
             onClick={() => handleOpenChange(false)}
           >
             Cancel
@@ -405,20 +463,31 @@ export function IamRoleCreateSheet({
             {step !== "review" ? (
               <Button
                 type="button"
-                disabled={pending}
+                disabled={!!pending}
                 onClick={() => setStep("review")}
               >
                 Review IAM role
               </Button>
+            ) : recovery && listed ? (
+              <Button type="button" disabled={!!pending} onClick={() => {
+                forget(recovery);
+                handleOpenChange(false);
+              }}>
+                Done
+              </Button>
+            ) : recovery ? (
+              <Button type="button" loading={pending === "check"} onClick={checkCreate}>
+                <RefreshCw /> Check role list
+              </Button>
             ) : (
               <Button
                 type="button"
-                disabled={pending || reviewIssues.length > 0}
+                disabled={reviewIssues.length > 0}
                 onClick={() => void handleCreate()}
-                loading={pending}
+                loading={pending === "create"}
               >
                 <ShieldPlus className="size-4" />
-                {pending ? "Creating" : "Create IAM role"}
+                Create IAM role
               </Button>
             )}
           </div>

@@ -2,7 +2,9 @@ import {
   AttachRolePolicyCommand,
   CreateRoleCommand,
   DeleteRoleCommand,
+  DeleteConflictException,
   DetachRolePolicyCommand,
+  EntityAlreadyExistsException,
   GetRoleCommand,
   GetRolePolicyCommand,
   ListAttachedRolePoliciesCommand,
@@ -41,6 +43,7 @@ vi.mock("@/lib/s3/client", () => ({
 import { S3AuthRequiredError } from "@/lib/s3/client";
 import {
   attachIamManagedRolePolicy,
+  checkIamRole,
   createIamRole,
   deleteIamRole,
   detachIamManagedRolePolicy,
@@ -55,11 +58,29 @@ import {
 
 const activeRoleArn =
   "arn:aws:iam::RGW08738775184976726:role/service-roles/AssumeRoleSunriseReadWrite";
+const scope = { projectId: "project-a", regionId: "RegionOne" };
 
 function createClient() {
   return {
     send: vi.fn(),
     destroy: vi.fn(),
+  };
+}
+
+function prepareRoleClient() {
+  const client = createClient();
+  mocks.getActiveRoleIamContext.mockResolvedValue({
+    client,
+    roleArn: activeRoleArn,
+    roleName: "AssumeRoleSunriseReadWrite",
+  });
+  return client;
+}
+
+function rolePage(roleId = "original-id") {
+  return {
+    Roles: [{ RoleName: "SunriseTestRole", RoleId: roleId }],
+    IsTruncated: false,
   };
 }
 
@@ -623,7 +644,35 @@ describe("IAM role actions", () => {
         roleArn: "arn:aws:iam::RGW1:role/sunrise-test/SunriseTestRole",
       },
     });
+    expect(mocks.getActiveRoleIamContext).toHaveBeenCalledWith({
+      allowCredentialRefresh: true,
+      maxAttempts: 1,
+    });
     expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("reports a duplicate rejected by the IAM SDK without requiring readback", async () => {
+    const client = prepareRoleClient();
+    client.send.mockRejectedValue(new EntityAlreadyExistsException({
+      message: "Duplicate role",
+      $metadata: { httpStatusCode: 409 },
+    }));
+
+    await expect(createIamRole(scope, {
+      name: "SunriseTestRole",
+      path: "/",
+      description: "",
+      maxSessionDuration: 3600,
+      assumeRolePolicy: JSON.stringify({
+        Statement: [
+          { Effect: "Allow", Principal: { AWS: activeRoleArn }, Action: "sts:AssumeRole" },
+        ],
+      }),
+      tags: [],
+    })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "conflict", message: "A role with this name already exists in the active RGW account." },
+    });
   });
 
   it("reconciles edited, removed, and added role tags as a map", async () => {
@@ -829,6 +878,7 @@ describe("IAM role actions", () => {
     const deleteResult = await deleteIamRole(
       { projectId: "project-a", regionId: "RegionOne" },
       "AssumeRoleSunriseReadWrite",
+      "active-id",
     );
     const tagResult = await updateIamRoleTags(
       { projectId: "project-a", regionId: "RegionOne" },
@@ -961,26 +1011,18 @@ describe("IAM role actions", () => {
   });
 
   it("explains why a role with policies cannot be deleted", async () => {
-    const client = createClient();
+    const client = prepareRoleClient();
     client.send.mockImplementation((command) => {
+      if (command instanceof ListRolesCommand) return Promise.resolve(rolePage());
       expect(command).toBeInstanceOf(DeleteRoleCommand);
       return Promise.reject(
-        Object.assign(new Error("Role has policies"), {
-          name: "DeleteConflict",
+        new DeleteConflictException({
+          message: "Role has policies",
           $metadata: { httpStatusCode: 409, requestId: "tx-delete-conflict" },
         }),
       );
     });
-    mocks.getActiveRoleIamContext.mockResolvedValue({
-      client,
-      roleArn: activeRoleArn,
-      roleName: "AssumeRoleSunriseReadWrite",
-    });
-
-    const result = await deleteIamRole(
-      { projectId: "project-a", regionId: "RegionOne" },
-      "SunriseTestRole",
-    );
+    const result = await deleteIamRole(scope, "SunriseTestRole", "original-id");
 
     expect(result).toMatchObject({
       ok: false,
@@ -990,6 +1032,108 @@ describe("IAM role actions", () => {
           "Remove inline policies and detach managed policies before deleting this role.",
       },
     });
+  });
+
+  it("checks the selected role ID before sending one DeleteRole request", async () => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValueOnce(rolePage()).mockResolvedValueOnce({});
+
+    await expect(deleteIamRole(scope, "SunriseTestRole", "original-id")).resolves.toMatchObject({
+      ok: true,
+      data: { roleName: "SunriseTestRole" },
+    });
+    expect(client.send).toHaveBeenCalledTimes(2);
+    expect(client.send.mock.calls[0][0]).toBeInstanceOf(ListRolesCommand);
+    expect(client.send.mock.calls[1][0]).toBeInstanceOf(DeleteRoleCommand);
+    expect(client.send.mock.calls[1][0].input).toEqual({ RoleName: "SunriseTestRole" });
+    expect(mocks.getActiveRoleIamContext).toHaveBeenCalledWith({
+      allowCredentialRefresh: true,
+      maxAttempts: 1,
+    });
+    expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("does not delete a replacement with the same name", async () => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValue(rolePage("replacement-id"));
+
+    await expect(deleteIamRole(scope, "SunriseTestRole", "original-id")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "conflict", requestAttempted: false },
+    });
+    expect(client.send).toHaveBeenCalledOnce();
+    expect(client.send.mock.calls[0][0]).toBeInstanceOf(ListRolesCommand);
+  });
+
+  it("leaves a timed-out write unconfirmed but marks a timed-out preflight not attempted", async () => {
+    const client = prepareRoleClient();
+    const timeout = Object.assign(new Error("Request timeout"), {
+      $metadata: { httpStatusCode: 408 },
+    });
+    client.send.mockRejectedValueOnce(timeout).mockResolvedValueOnce(rolePage()).mockRejectedValueOnce(timeout);
+
+    await expect(deleteIamRole(scope, "SunriseTestRole", "original-id")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "network-error", requestAttempted: false },
+    });
+    const result = await deleteIamRole(scope, "SunriseTestRole", "original-id");
+    expect(result).toMatchObject({ ok: false, error: { code: "network-error" } });
+    if (result.ok) throw new Error("Expected a timeout");
+    expect(result.error.requestAttempted).toBeUndefined();
+    expect(client.send).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads across pages without writing and only reports absence at the end", async () => {
+    const client = prepareRoleClient();
+    const firstPage = { Roles: [], IsTruncated: true, Marker: "next-page" };
+    client.send.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(rolePage())
+      .mockResolvedValueOnce(firstPage).mockResolvedValueOnce({ Roles: [], IsTruncated: false });
+
+    await expect(checkIamRole(scope, "sunrisetestrole")).resolves.toMatchObject({
+      ok: true,
+      data: { status: "present", roleId: "original-id" },
+    });
+    await expect(checkIamRole(scope, "SunriseTestRole")).resolves.toMatchObject({
+      ok: true,
+      data: { status: "absent" },
+    });
+    expect(mocks.guardMutationContext).toHaveBeenCalledWith(scope, { requireProjectToken: false });
+    expect(mocks.getActiveRoleIamContext).toHaveBeenCalledWith({ allowCredentialRefresh: true });
+    expect(client.send.mock.calls.map(([command]) => command.input.Marker)).toEqual([
+      undefined, "next-page", undefined, "next-page",
+    ]);
+    expect(client.send.mock.calls.every(([command]) => command instanceof ListRolesCommand)).toBe(true);
+  });
+
+  it.each([
+    { Roles: [] },
+    { Roles: [], IsTruncated: true },
+    { Roles: [], IsTruncated: true, Marker: "repeated-marker" },
+    { Roles: [{ RoleName: "SunriseTestRole" }], IsTruncated: false },
+    { Roles: [{ RoleId: "unknown-role" }], IsTruncated: false },
+  ])("keeps incomplete or unverifiable reads unconfirmed: %j", async (page) => {
+    const client = prepareRoleClient();
+    client.send.mockResolvedValue(page);
+
+    await expect(checkIamRole(scope, "SunriseTestRole")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response" },
+    });
+  });
+
+  it("does not treat a denied listing as proof of absence", async () => {
+    const client = prepareRoleClient();
+    client.send.mockRejectedValue(accessDeniedError());
+
+    await expect(checkIamRole(scope, "SunriseTestRole")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied" },
+    });
+    await expect(deleteIamRole(scope, "SunriseTestRole", "original-id")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied", requestAttempted: false },
+    });
+    expect(client.send.mock.calls.every(([command]) => command instanceof ListRolesCommand)).toBe(true);
   });
 
   it("requires S3 authentication when IAM credentials are unavailable", async () => {
