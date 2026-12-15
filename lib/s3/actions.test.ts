@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
 
 const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
+  getSession: vi.fn(),
   guardMutationContext: vi.fn(),
   send: vi.fn(),
   destroy: vi.fn(),
@@ -13,9 +15,11 @@ vi.mock('@/lib/s3/client', () => ({
   S3AuthRequiredError: class S3AuthRequiredError extends Error {},
 }));
 vi.mock('@/lib/mutation-context', () => ({ guardMutationContext: mocks.guardMutationContext }));
+vi.mock(import('@/lib/session'), async (original) => ({ ...await original(), getSession: mocks.getSession }));
 
 import {
   calculateSelectionSize,
+  createFolder,
   getBucketInfo,
   headObject,
   headObjectForRender,
@@ -25,8 +29,11 @@ import {
   listObjectsForRender,
   removeSelection,
 } from '@/lib/s3/actions';
+import { s3BrowserStorageIdentityScope } from '@/lib/s3/browser-storage-scope';
+import { S3AuthRequiredError } from '@/lib/s3/client';
 import { S3InventoryScopeError } from '@/lib/s3/inventory-scope';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
+import { s3ProxyScopeStamp } from '@/lib/s3/proxy-scope';
 
 describe('S3 read actions', () => {
   beforeEach(() => {
@@ -285,6 +292,80 @@ describe('S3 read actions', () => {
     await getBucketInfo('private-bucket');
 
     expect(consoleLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('S3 createFolder', () => {
+  const scope = { projectId: 'projecta', regionId: 'RegionOne', roleArn: 'arn:aws:iam::RGW:role/Writer' };
+  const session = { ...scope, s3ProjectRoles: { projecta: scope.roleArn }, sessionId: 'folder-session' };
+  const stamp = s3ProxyScopeStamp(scope, s3BrowserStorageIdentityScope(session));
+  const bucket = 'same-named-bucket';
+  const prefix = '/images//';
+  const name = '  Q1//caf\u00e9 # %/  ';
+  const key = '/images//Q1//caf\u00e9 # %/';
+  const scopeFailure = {
+    ok: false, needsAuth: false, error: expect.stringContaining('Folder not created. The active Object Storage scope changed.'),
+  };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    mocks.getSession.mockResolvedValue(session);
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
+  });
+
+  it('creates exactly the zero-byte folder marker in the validated scope and destroys the client', async () => {
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual({ ok: true, key });
+    expect(mocks.getS3Client).toHaveBeenCalledExactlyOnceWith({
+      allowCredentialRefresh: true, expectedScope: scope,
+    });
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.any(PutObjectCommand));
+    expect(mocks.send.mock.calls[0][0].input).toEqual({ Bucket: bucket, Key: key, Body: Buffer.alloc(0) });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { projectId: 'projectb', s3ProjectRoles: { projectb: scope.roleArn } },
+    { regionId: 'RegionTwo' },
+    { s3ProjectRoles: { projecta: 'arn:aws:iam::RGW:role/Other' } },
+    { sessionId: 'different-identity' },
+  ])('does not open a client for a stale folder draft: %j', async (changed) => {
+    mocks.getSession.mockResolvedValue({ ...session, ...changed });
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual(scopeFailure);
+    expect(mocks.getS3Client).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'projecta'])('rejects a missing or unscoped stamp %j', async (oldScope) => {
+    await expect(createFolder(oldScope, bucket, prefix, name)).resolves.toEqual(scopeFailure);
+    expect(mocks.getSession).not.toHaveBeenCalled();
+    expect(mocks.getS3Client).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid keys before opening the client', async () => {
+    await expect(createFolder(stamp, bucket, prefix, '../wrong')).resolves.toMatchObject({
+      ok: false, needsAuth: false, error: expect.stringContaining('object key'),
+    });
+    expect(mocks.getS3Client).not.toHaveBeenCalled();
+  });
+
+  it('does not write or start credential recovery when the role changes during credential refresh', async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new S3InventoryScopeError());
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual(scopeFailure);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('still offers credential renewal for the original scope', async () => {
+    mocks.getS3Client.mockRejectedValueOnce(new S3AuthRequiredError());
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toEqual({ ok: false, needsAuth: true });
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('destroys the client if RGW rejects the marker', async () => {
+    mocks.send.mockRejectedValueOnce(new Error('Fixture permission denied'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(createFolder(stamp, bucket, prefix, name)).resolves.toMatchObject({ ok: false, needsAuth: false });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 });
 

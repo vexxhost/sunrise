@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 import { s3BrowserStorageIdentityScope } from "@/lib/s3/browser-storage-scope";
 import { S3_PROXY_DOWNLOAD_SCOPE_PARAM } from "@/lib/s3/proxy-download";
-import { s3ProxyDownloadScopeStamp } from "@/lib/s3/proxy-download-scope";
+import { s3ProxyScopeStamp } from "@/lib/s3/proxy-scope";
 
 const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
@@ -40,7 +40,7 @@ const url = new URL(
   `https://sunrise.example.test/object-storage/buckets/${bucket}/download`,
 );
 url.searchParams.set("key", key);
-url.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, s3ProxyDownloadScopeStamp(scope, s3BrowserStorageIdentityScope(session)));
+url.searchParams.set(S3_PROXY_DOWNLOAD_SCOPE_PARAM, s3ProxyScopeStamp(scope, s3BrowserStorageIdentityScope(session)));
 const context = { params: Promise.resolve({ bucket }) };
 
 describe("proxy object download", () => {
