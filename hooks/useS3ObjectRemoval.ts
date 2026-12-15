@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
@@ -12,23 +12,30 @@ import type {
 
 export function useS3ObjectRemoval({
   remove,
+  scope,
   queryKey,
   resetPages,
 }: {
-  remove: (targets: BrowserObjectRow[]) => Promise<RemoveSelectionResult>;
+  remove: (targets: BrowserObjectRow[], signal: AbortSignal) => Promise<RemoveSelectionResult>;
+  scope: string;
   queryKey: QueryKey;
   resetPages: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [targets, setTargets] = useState<BrowserObjectRow[]>([]);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [selection, setSelection] = useState<{ scope: string; targets: BrowserObjectRow[] } | null>(null);
+  const dialogOpen = selection?.scope === scope;
+  const targets = dialogOpen ? selection.targets : [];
+  if (selection && !dialogOpen) setSelection(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<
     ObjectRemovalResult | "unknown" | null
   >(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const inFlight = useRef(false);
+  const inFlight = useRef<{ scope: string; controller: AbortController } | null>(null);
+  useEffect(() => () => {
+    if (inFlight.current?.scope === scope) inFlight.current.controller.abort();
+  }, [scope]);
   const tableRegion = useRef<HTMLElement>(null);
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
     () => tableRegion.current,
@@ -42,24 +49,25 @@ export function useS3ObjectRemoval({
     (rows: BrowserObjectRow[], trigger: HTMLButtonElement | null) => {
       if (!rows.length || inFlight.current) return;
       triggerRef.current = trigger;
-      setTargets(rows);
+      setSelection({ scope, targets: rows });
       setError(null);
       clearOutcome();
-      setDialogOpen(true);
     },
-    [clearOutcome, triggerRef],
+    [clearOutcome, scope, triggerRef],
   );
 
   const close = () => {
-    if (!inFlight.current) setDialogOpen(false);
+    if (!inFlight.current) setSelection(null);
   };
   const confirm = async () => {
     if (!dialogOpen || !targets.length || inFlight.current) return;
-    inFlight.current = true;
+    const controller = new AbortController();
+    inFlight.current = { scope, controller };
     setPending(true);
     setError(null);
     try {
-      const result = await remove(targets).catch(() => undefined);
+      const result = await remove(targets, controller.signal).catch(() => undefined);
+      if (controller.signal.aborted) return;
       if (result && !result.ok) {
         if (result.needsAuth) startObjectStorageCredentialRefresh();
         else setError(result.error);
@@ -79,9 +87,9 @@ export function useS3ObjectRemoval({
       } catch {
         setRefreshFailed(true);
       }
-      setDialogOpen(false);
+      setSelection(null);
     } finally {
-      inFlight.current = false;
+      inFlight.current = null;
       setPending(false);
     }
   };

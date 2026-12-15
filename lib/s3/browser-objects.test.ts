@@ -1,7 +1,6 @@
 import {
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
-  DeleteObjectsCommand,
   GetBucketPolicyCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
@@ -25,7 +24,6 @@ import {
   getBrowserBucketPolicy,
   isBrowserObjectNotFound,
   listBrowserObjects,
-  removeBrowserSelection,
   uploadBrowserFiles,
 } from "@/lib/s3/browser-objects";
 import { S3_WEB_UPLOAD_MAX_FILE_SIZE_BYTES } from "@/lib/s3/web-upload-limits";
@@ -373,43 +371,6 @@ describe("findBrowserUploadConflicts", () => {
       expect.arrayContaining(["existing.txt", "duplicate.txt"]),
     );
     expect(conflicts).not.toContain("new.txt");
-  });
-});
-
-describe("removeBrowserSelection", () => {
-  it("expands a selected folder and deletes its objects and marker", async () => {
-    const client = clientWithSend(async (command) => {
-      expect(command).toBeInstanceOf(ListObjectsV2Command);
-      expect((command as ListObjectsV2Command).input.Prefix).toBe("images/");
-      return {
-        Contents: [
-          { Key: "images/", Size: 0 },
-          { Key: "images/one.txt", Size: 1 },
-          { Key: "images/two.txt", Size: 2 },
-        ],
-      };
-    });
-    const deletionClient = clientWithSend(async (command) => {
-      expect(command).toBeInstanceOf(DeleteObjectsCommand);
-      expect((command as DeleteObjectsCommand).input.Delete?.Objects).toEqual([
-        { Key: "images/" },
-        { Key: "images/one.txt" },
-        { Key: "images/two.txt" },
-      ]);
-      return {
-        Deleted: [
-          { Key: "images/" },
-          { Key: "images/one.txt" },
-          { Key: "images/two.txt" },
-        ],
-      };
-    });
-
-    await expect(
-      removeBrowserSelection(client, "tadas", [
-        { kind: "folder", name: "images", fullPath: "images/" },
-      ], deletionClient),
-    ).resolves.toEqual({ deleted: 3, errors: [] });
   });
 });
 

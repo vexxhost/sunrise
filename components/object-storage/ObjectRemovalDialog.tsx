@@ -79,8 +79,9 @@ export function ObjectRemovalNotice({ removal }: { removal: Removal }) {
         ) : (
           <>
             <p>
-              Removed {outcome.deleted}{" "}
-              {outcome.deleted === 1 ? "object" : "objects"}.
+              {!outcome.deleted && !outcome.errors.length && !interruption
+                ? "No objects were found to remove."
+                : `Removed ${outcome.deleted} ${outcome.deleted === 1 ? "object" : "objects"}.`}
             </p>
             {outcome.errors.length > 0 && (
               <p>

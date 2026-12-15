@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getS3Client: vi.fn(),
+  guardMutationContext: vi.fn(),
   send: vi.fn(),
   destroy: vi.fn(),
 }));
@@ -11,6 +12,7 @@ vi.mock('@/lib/s3/client', () => ({
   getS3Client: mocks.getS3Client,
   S3AuthRequiredError: class S3AuthRequiredError extends Error {},
 }));
+vi.mock('@/lib/mutation-context', () => ({ guardMutationContext: mocks.guardMutationContext }));
 
 import {
   calculateSelectionSize,
@@ -21,6 +23,7 @@ import {
   listBucketsForRender,
   listObjects,
   listObjectsForRender,
+  removeSelection,
 } from '@/lib/s3/actions';
 import { S3InventoryScopeError } from '@/lib/s3/inventory-scope';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
@@ -270,5 +273,71 @@ describe('S3 read actions', () => {
     await getBucketInfo('private-bucket');
 
     expect(consoleLog).not.toHaveBeenCalled();
+  });
+});
+
+describe('S3 removeSelection', () => {
+  const scope = { projectId: 'project', regionId: 'RegionOne', roleArn: 'role-arn' };
+  const folder = { kind: 'folder', fullPath: '/images//' };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    mocks.guardMutationContext.mockResolvedValue({ ok: true });
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('does not open a write client or issue a delete after an incomplete page', async () => {
+    mocks.send.mockResolvedValueOnce({ IsTruncated: true, NextContinuationToken: 'next', Contents: [{ Key: '/images//first' }] })
+      .mockResolvedValueOnce({ IsTruncated: true, Contents: [{ Key: '/images//second' }] });
+    await expect(removeSelection(scope, 'bucket', [folder])).resolves.toEqual({
+      ok: false, needsAuth: false,
+      error: 'Object Storage did not return a complete, usable list of objects to remove. No objects were removed.',
+    });
+    expect(mocks.getS3Client).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls.map(([command]) => command.constructor.name))
+      .toEqual(['ListObjectsV2Command', 'ListObjectsV2Command']);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('does not create a delete marker when a complete listing is empty', async () => {
+    mocks.send.mockResolvedValueOnce({ IsTruncated: false, KeyCount: 0 });
+    await expect(removeSelection(scope, 'bucket', [folder])).resolves.toEqual({ ok: true, deleted: 0, errors: [] });
+    expect(mocks.getS3Client).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('writes only the validated exact keys using the same scope and a no-retry client', async () => {
+    const key = '/images//literal% #.txt';
+    const write = vi.fn().mockResolvedValue({ Deleted: [{ Key: key }] });
+    const destroyWriter = vi.fn();
+    mocks.getS3Client
+      .mockResolvedValueOnce({ send: mocks.send, destroy: mocks.destroy })
+      .mockResolvedValueOnce({ send: write, destroy: destroyWriter });
+    mocks.send.mockResolvedValueOnce({ IsTruncated: false, Contents: [{ Key: key }] });
+    await expect(removeSelection(scope, 'bucket', [folder])).resolves.toEqual({ ok: true, deleted: 1, errors: [] });
+    expect(mocks.getS3Client.mock.calls).toEqual([
+      [{ allowCredentialRefresh: true, expectedScope: scope }],
+      [{ allowCredentialRefresh: true, expectedScope: scope, maxAttempts: 1 }],
+    ]);
+    expect(mocks.send.mock.calls[0][0].input.Prefix).toBe(folder.fullPath);
+    expect(write.mock.calls[0][0].input.Delete).toEqual({ Objects: [{ Key: key }], Quiet: false });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+    expect(destroyWriter).toHaveBeenCalledOnce();
+  });
+
+  it('stops if scope validation fails between planning and opening the write client', async () => {
+    mocks.getS3Client
+      .mockResolvedValueOnce({ send: mocks.send, destroy: mocks.destroy })
+      .mockRejectedValueOnce(new S3InventoryScopeError('Scope changed.'));
+    mocks.send.mockResolvedValueOnce({ IsTruncated: false, Contents: [{ Key: '/images//one' }] });
+    await expect(removeSelection(scope, 'bucket', [folder])).resolves.toMatchObject({
+      ok: false, needsAuth: false,
+      error: expect.stringContaining('The active Object Storage scope changed.'),
+    });
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 });

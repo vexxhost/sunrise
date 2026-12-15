@@ -18,7 +18,12 @@ import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory
 import { s3FailureLogFields } from '@/lib/s3/logging';
 import { objectMetadata, objectMetadataFailure, type ObjectMetadataRead } from '@/lib/s3/object-metadata';
 import { S3_OBJECT_PAGE_SIZE } from '@/lib/s3/object-pagination';
-import { removeS3ObjectKeys, type RemoveSelectionResult } from '@/lib/s3/object-removal';
+import {
+  planS3ObjectRemoval,
+  removalPreflightMessage,
+  removeS3ObjectKeys,
+  type RemoveSelectionResult,
+} from '@/lib/s3/object-removal';
 import { readSelectionSize, selectionSizeProblem, type SelectionSizeResult } from '@/lib/s3/selection-size';
 
 const logger = createLogger('s3');
@@ -407,10 +412,6 @@ export async function createFolder(
   }
 }
 
-export type RemoveSelectionEntry =
-  | { kind: 'folder'; fullPath: string }
-  | { kind: 'object'; fullPath: string };
-
 const sizeSelectionKey = z.string().min(1).max(1024);
 const sizeSelectionSchema = z.array(z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('folder'), fullPath: sizeSelectionKey }),
@@ -451,106 +452,66 @@ export async function calculateSelectionSize(
   }
 }
 
-async function collectSelectionKeys(
-  client: Awaited<ReturnType<typeof getS3Client>>,
-  bucket: string,
-  entries: RemoveSelectionEntry[]
-) {
-  const keys = new Set<string>();
-  const folderPrefixes = Array.from(
-    new Set(
-      entries
-        .filter((entry): entry is Extract<RemoveSelectionEntry, { kind: 'folder' }> => {
-          return entry.kind === 'folder';
-        })
-        .map((entry) => listedFolderPrefix(entry.fullPath))
-        .filter(Boolean)
-    )
-  )
-    .sort((a, b) => a.length - b.length)
-    .filter((prefix, index, prefixes) => {
-      return !prefixes
-        .slice(0, index)
-        .some((parentPrefix) => prefix.startsWith(parentPrefix));
-    });
-
-  for (const entry of entries) {
-    if (entry.kind !== 'object') continue;
-    const key = entry.fullPath;
-    if (!key) continue;
-    if (folderPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-    keys.add(key);
-  }
-
-  for (const prefix of folderPrefixes) {
-    keys.add(prefix);
-    let continuationToken: string | undefined;
-    do {
-      const res = await client.send(
-        new ListObjectsV2Command({
-          Bucket: bucket,
-          Prefix: prefix,
-          ContinuationToken: continuationToken,
-          MaxKeys: 1000,
-        })
-      );
-
-      for (const object of res.Contents ?? []) {
-        if (object.Key) keys.add(object.Key);
-      }
-
-      continuationToken = res.IsTruncated
-        ? res.NextContinuationToken
-        : undefined;
-    } while (continuationToken);
-  }
-
-  return Array.from(keys);
-}
+const removalSelectionSchema = z.array(z.object({
+  kind: z.enum(['folder', 'object']),
+  fullPath: z.string().min(1).max(1024),
+})).min(1).max(S3_OBJECT_PAGE_SIZE);
 
 export async function removeSelection(
-  expectedProjectId: string,
+  expectedScope: S3InventoryScope,
   bucket: string,
-  entries: RemoveSelectionEntry[]
+  entries: unknown,
 ): Promise<RemoveSelectionResult> {
-  const contextError = await s3MutationContextError(expectedProjectId);
+  if (
+    !expectedScope?.projectId ||
+    typeof expectedScope.regionId !== 'string' ||
+    typeof expectedScope.roleArn !== 'string'
+  ) return { ok: false, needsAuth: false, error: 'Select the objects again in the current Object Storage scope.' };
+  const contextError = await s3MutationContextError(expectedScope.projectId);
   if (contextError) return contextError;
 
-  if (!bucket) {
-    return { ok: false, needsAuth: false, error: 'Missing bucket name' };
-  }
-  if (entries.length === 0) {
-    return { ok: false, needsAuth: false, error: 'No objects selected' };
+  const parsed = Array.isArray(entries) && entries.length <= S3_OBJECT_PAGE_SIZE
+    ? removalSelectionSchema.safeParse(entries)
+    : null;
+  if (!bucket || !parsed?.success)
+    return { ok: false, needsAuth: false, error: 'Invalid selection. No objects were removed.' };
+
+  let reader: Awaited<ReturnType<typeof getS3Client>> | undefined;
+  let deletionClient: Awaited<ReturnType<typeof getS3Client>>;
+  let keys: string[];
+  try {
+    reader = await getS3Client({ allowCredentialRefresh: true, expectedScope });
+    keys = await planS3ObjectRemoval(reader, bucket, parsed.data);
+    if (!keys.length) return { ok: true, deleted: 0, errors: [] };
+    deletionClient = await getS3Client({
+      allowCredentialRefresh: true,
+      expectedScope,
+      // Never retry a delete whose response may have been lost after the write.
+      maxAttempts: 1,
+    });
+  } catch (e) {
+    if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
+    if (e instanceof S3InventoryScopeError)
+      return { ok: false, needsAuth: false, error: 'The active Object Storage scope changed. Select the objects again. No objects were removed.' };
+    logger.error('request-failed', {
+      operation: 'plan-object-removal',
+      ...(await s3FailureLogFields(e)),
+    });
+    return { ok: false, needsAuth: false, error: removalPreflightMessage(e) };
+  } finally {
+    reader?.destroy();
   }
 
   try {
-    const client = await getS3Client({ allowCredentialRefresh: true });
-    const keys = await collectSelectionKeys(client, bucket, entries);
-    // Keep folder discovery on the ordinary client. Never retry a delete
-    // whose response may have been lost after the write.
-    const deletionClient = await getS3Client({
-      allowCredentialRefresh: true,
-      maxAttempts: 1,
-    });
-    try {
-      const result = await removeS3ObjectKeys(deletionClient, bucket, keys, async (error) => {
-        logger.error('delete-batch-failed', {
-          operation: 'remove-selection',
-          ...(await s3FailureLogFields(error)),
-        });
+    const result = await removeS3ObjectKeys(deletionClient, bucket, keys, async (error) => {
+      logger.error('delete-batch-failed', {
+        operation: 'remove-selection',
+        ...(await s3FailureLogFields(error)),
       });
-      return { ok: true, ...result };
-    } finally {
-      deletionClient.destroy();
-    }
-  } catch (e) {
-    if (e instanceof S3AuthRequiredError) return { ok: false, needsAuth: true };
-    const detail = describeAwsError(e);
-    logger.error('request-failed', {
-      operation: 'remove-selection',
-      ...(await s3FailureLogFields(e)),
     });
-    return { ok: false, needsAuth: false, error: detail };
+    return { ok: true, ...result };
+  } finally {
+    deletionClient.destroy();
   }
 }
 

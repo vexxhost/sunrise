@@ -59,10 +59,10 @@ import {
   isBrowserObjectNotFound,
   listBrowserObjects,
   prepareBrowserDownloadLinks,
-  removeBrowserSelection,
   uploadBrowserFiles,
   type BrowserObjectRow,
 } from "@/lib/s3/browser-objects";
+import { planS3ObjectRemoval, removalPreflightMessage, removeS3ObjectKeys } from "@/lib/s3/object-removal";
 import { readSelectionSize } from "@/lib/s3/selection-size";
 import {
   isS3MultipartCheckpointExpired,
@@ -407,23 +407,21 @@ export function DirectClient({
     await refreshObjectPages();
   };
   const removal = useS3ObjectRemoval({
-    remove: async (targets) => {
+    remove: async (targets, signal) => {
       if (!activeBrowserSession) return { ok: false, needsAuth: true };
+      let keys: string[];
+      let deletionClient: S3Client;
       try {
-        return {
-          ok: true,
-          ...(await removeBrowserSelection(
-            activeBrowserSession.client,
-            bucket,
-            targets,
-            activeBrowserSession.getDeletionClient(),
-          )),
-        };
+        keys = await planS3ObjectRemoval(activeBrowserSession.client, bucket, targets, signal);
+        signal.throwIfAborted();
+        if (!keys.length) return { ok: true, deleted: 0, errors: [] };
+        deletionClient = activeBrowserSession.getDeletionClient();
       } catch (error) {
-        // Listing a folder can fail before any removal was attempted.
-        return { ok: false, needsAuth: false, error: describeBrowserS3Error(error) };
+        return { ok: false, needsAuth: false, error: removalPreflightMessage(error) };
       }
+      return { ok: true, ...(await removeS3ObjectKeys(deletionClient, bucket, keys)) };
     },
+    scope: JSON.stringify([connectionScope, credentialAttempt, pages.selectionScope, inspectKey]),
     queryKey: directObjectsKey,
     resetPages: pages.reset,
   });
