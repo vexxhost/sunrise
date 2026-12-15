@@ -31,6 +31,7 @@ import type {
   S3MultipartCheckpoint,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
 
 const scope: S3MultipartCheckpointScope = {
   identityScope: "identity-a",
@@ -209,6 +210,28 @@ describe("uploadResumableS3Multipart", () => {
       "upload-new",
       expect.any(Array),
     );
+  });
+
+  it("preserves the checkpoint and performs no upload writes on an incomplete parts listing", async () => {
+    const existing = checkpoint({ completedParts: [{ partNumber: 1, etag: '"part-1"', size: 4 }] });
+    checkpointMocks.get.mockResolvedValue(existing);
+    const listingError = new IncompleteMultipartPartListingError();
+    const multipartTransport = transport({
+      listParts: vi.fn().mockRejectedValueOnce(listingError).mockResolvedValueOnce(existing.completedParts),
+    });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport))).rejects.toBe(listingError);
+    expect(checkpointMocks.save).not.toHaveBeenCalled();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.uploadPart).not.toHaveBeenCalled();
+    expect(multipartTransport.complete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+
+    await uploadResumableS3Multipart(uploadInput(multipartTransport));
+    expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(vi.mocked(multipartTransport.uploadPart).mock.calls.map(([, , number]) => number)).toEqual([2, 3]);
+    expect(multipartTransport.complete).toHaveBeenCalledOnce();
+    expect(checkpointMocks.delete).toHaveBeenCalledOnce();
   });
 
   it("cleans up an existing upload when cancelled during fingerprinting", async () => {

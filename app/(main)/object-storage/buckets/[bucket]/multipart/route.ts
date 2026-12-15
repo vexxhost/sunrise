@@ -3,10 +3,10 @@ import {
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
   HeadObjectCommand,
-  ListPartsCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { z } from "zod";
+import { readMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
 import {
   prepareS3MultipartMutation,
   s3MultipartBucketName,
@@ -135,34 +135,9 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
     }
 
     if (parsed.data.action === "list") {
-      const parts: { partNumber: number; etag: string; size: number }[] = [];
-      let partNumberMarker: string | undefined;
-      do {
-        const response = await prepared.client.send(
-          new ListPartsCommand({
-            Bucket: bucket,
-            Key: parsed.data.key,
-            UploadId: parsed.data.uploadId,
-            PartNumberMarker: partNumberMarker,
-          }),
-        );
-        for (const part of response.Parts ?? []) {
-          if (
-            typeof part.PartNumber === "number" &&
-            typeof part.ETag === "string" &&
-            typeof part.Size === "number"
-          ) {
-            parts.push({
-              partNumber: part.PartNumber,
-              etag: part.ETag,
-              size: part.Size,
-            });
-          }
-        }
-        partNumberMarker = response.IsTruncated
-          ? response.NextPartNumberMarker
-          : undefined;
-      } while (partNumberMarker);
+      const parts = await readMultipartPartInventory(
+        prepared.client, bucket, parsed.data.key, parsed.data.uploadId, request.signal,
+      );
       return Response.json({ ok: true, parts });
     }
 
@@ -180,6 +155,8 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
     return Response.json({ ok: true, etag: response.ETag ?? null });
   } catch (error) {
     return s3MultipartUploadError(error);
+  } finally {
+    prepared.client.destroy();
   }
 }
 

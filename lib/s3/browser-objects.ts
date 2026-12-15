@@ -6,7 +6,6 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
-  ListPartsCommand,
   PutObjectCommand,
   UploadPartCommand,
   type S3Client,
@@ -14,9 +13,12 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type {
   S3MultipartCheckpoint,
-  S3MultipartCheckpointPart,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import {
+  IncompleteMultipartPartListingError,
+  readMultipartPartInventory,
+} from "@/lib/s3/multipart-part-inventory";
 import {
   S3_MULTIPART_CONCURRENCY,
   s3MultipartPartSize,
@@ -423,38 +425,7 @@ function browserMultipartTransport(
       }
       return response.UploadId;
     },
-    listParts: async (key, uploadId, signal) => {
-      const parts: S3MultipartCheckpointPart[] = [];
-      let partNumberMarker: string | undefined;
-      do {
-        const response = await client.send(
-          new ListPartsCommand({
-            Bucket: bucket,
-            Key: key,
-            UploadId: uploadId,
-            PartNumberMarker: partNumberMarker,
-          }),
-          { abortSignal: signal },
-        );
-        for (const part of response.Parts ?? []) {
-          if (
-            typeof part.PartNumber === "number" &&
-            typeof part.ETag === "string" &&
-            typeof part.Size === "number"
-          ) {
-            parts.push({
-              partNumber: part.PartNumber,
-              etag: part.ETag,
-              size: part.Size,
-            });
-          }
-        }
-        partNumberMarker = response.IsTruncated
-          ? response.NextPartNumberMarker
-          : undefined;
-      } while (partNumberMarker);
-      return parts;
-    },
+    listParts: (key, uploadId, signal) => readMultipartPartInventory(client, bucket, key, uploadId, signal),
     uploadPart: (key, uploadId, partNumber, body, onProgress, signal) =>
       uploadBrowserPartWithRetry(
         client,
@@ -530,6 +501,7 @@ async function uploadBrowserMultipartFile(
 function describeBrowserUploadError(error: unknown) {
   if (
     error instanceof S3MultipartFileMismatchError ||
+    error instanceof IncompleteMultipartPartListingError ||
     error instanceof DirectMultipartRequestError
   ) {
     return error.message;

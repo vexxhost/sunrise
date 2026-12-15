@@ -4,6 +4,7 @@ import { z } from "zod";
 import { guardMutationContext } from "@/lib/mutation-context";
 import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
+import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
 import { describeS3UploadError } from "@/lib/s3/upload-error";
 import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
@@ -29,6 +30,11 @@ export function s3MultipartInvalidInput(error: z.ZodError) {
 export function s3MultipartUploadError(error: unknown) {
   if (error instanceof S3AuthRequiredError) {
     return Response.json({ ok: false, needsAuth: true }, { status: 401 });
+  }
+  if (error instanceof IncompleteMultipartPartListingError) {
+    return Response.json({
+      ok: false, needsAuth: false, code: "IncompletePartListing", error: error.message,
+    }, { status: 502 });
   }
   const candidate = error as {
     name?: string;

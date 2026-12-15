@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   guardMutationContext: vi.fn(),
   getS3Client: vi.fn(),
   send: vi.fn(),
+  destroy: vi.fn(),
   unavailableS3RouteResponse: vi.fn(),
 }));
 
@@ -51,7 +52,7 @@ describe("S3 multipart proxy route", () => {
     vi.clearAllMocks();
     mocks.guardMutationContext.mockResolvedValue({ ok: true });
     mocks.unavailableS3RouteResponse.mockResolvedValue(null);
-    mocks.getS3Client.mockResolvedValue({ send: mocks.send });
+    mocks.getS3Client.mockResolvedValue({ send: mocks.send, destroy: mocks.destroy });
   });
 
   it("initiates, uploads, completes, and aborts multipart uploads", async () => {
@@ -218,6 +219,28 @@ describe("S3 multipart proxy route", () => {
       ok: false,
       code: "NoSuchUpload",
     });
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("returns no partial inventory when the next part marker is missing", async () => {
+    mocks.send.mockResolvedValueOnce({
+      Parts: [{ PartNumber: 1, ETag: '"part-a"', Size: 4 }],
+      IsTruncated: true,
+      NextPartNumberMarker: "1",
+    }).mockResolvedValueOnce({
+      Parts: [{ PartNumber: 2, ETag: '"part-b"', Size: 4 }],
+      IsTruncated: true,
+    });
+    const response = await POST(request("POST", {
+      action: "list", key: "/exact//disk.raw", uploadId: "upload-a",
+    }), context);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      ok: false, needsAuth: false, code: "IncompletePartListing",
+      error: "Object Storage did not return a complete list of uploaded parts. Try resuming again.",
+    });
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
   it("rejects stale project context before reading the request body", async () => {
