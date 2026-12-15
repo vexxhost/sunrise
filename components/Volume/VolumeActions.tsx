@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { HardDrive, Plus } from "lucide-react";
+import { CopyPlus, HardDrive, Plus } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -44,7 +44,8 @@ import {
   MAX_CINDER_VOLUME_SIZE_GIB,
 } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { volumeMetadataSchema } from "@/lib/openstack/cinder-volume-metadata";
-import type { Snapshot } from "@/types/openstack";
+import { isAvailableDetachedVolume } from "@/lib/openstack/storage-lifecycle";
+import type { Snapshot, Volume } from "@/types/openstack";
 import {
   VolumeMetadataFields,
   type VolumeMetadataIssue,
@@ -56,19 +57,37 @@ import {
   quotaUnavailableReason,
 } from "@/lib/openstack/quota-impact";
 
+type VolumeFormSource =
+  | {
+      kind: "snapshot";
+      resource: Pick<
+        Snapshot,
+        | "id"
+        | "name"
+        | "size"
+        | "status"
+        | "os-extended-snapshot-attributes:project_id"
+      >;
+    }
+  | {
+      kind: "volume";
+      resource: Pick<
+        Volume,
+        | "id"
+        | "name"
+        | "size"
+        | "status"
+        | "attachments"
+        | "os-vol-tenant-attr:tenant_id"
+      >;
+    };
+
 interface VolumeActionsProps {
   focusAfterCloseId?: string;
   initiallyOpen?: boolean;
   projectId?: string;
   regionId?: string;
-  sourceSnapshot?: Pick<
-    Snapshot,
-    | "id"
-    | "name"
-    | "size"
-    | "status"
-    | "os-extended-snapshot-attributes:project_id"
-  >;
+  source?: VolumeFormSource;
 }
 
 const INITIAL_FORM = {
@@ -84,7 +103,7 @@ export function VolumeActions({
   initiallyOpen = false,
   projectId,
   regionId,
-  sourceSnapshot,
+  source,
 }: VolumeActionsProps) {
   const queryClient = useQueryClient();
   const { registerOperation } = useOperations();
@@ -92,14 +111,20 @@ export function VolumeActions({
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() =>
     document.getElementById(focusAfterCloseId),
   );
-  const minimumSize = sourceSnapshot?.size ?? 1;
+  const cloning = source?.kind === "volume";
+  const command = cloning ? "Clone volume" : "Create volume";
+  const minimumSize = source?.resource.size ?? 1;
   const sourceOwner =
-    sourceSnapshot?.["os-extended-snapshot-attributes:project_id"];
+    source?.kind === "volume"
+      ? source.resource["os-vol-tenant-attr:tenant_id"]
+      : source?.resource["os-extended-snapshot-attributes:project_id"];
   const activeProject = normalizeMutationProjectId(projectId);
   const sourceReady =
-    !sourceSnapshot ||
-    (sourceSnapshot.status === "available" &&
-      cinderVolumeSize.safeParse(sourceSnapshot.size).success &&
+    !source ||
+    ((source.kind === "volume"
+      ? isAvailableDetachedVolume(source.resource)
+      : source.resource.status === "available") &&
+      cinderVolumeSize.safeParse(minimumSize).success &&
       Boolean(activeProject) &&
       normalizeMutationProjectId(sourceOwner) === activeProject);
   const [open, setOpen] = useState(initiallyOpen);
@@ -114,11 +139,11 @@ export function VolumeActions({
   const [isPending, startTransition] = useTransition();
   const types = useQuery({
     ...volumeTypesQueryOptions(regionId, projectId),
-    enabled: open && !sourceSnapshot && Boolean(regionId),
+    enabled: open && !source && Boolean(regionId),
   });
   const zones = useQuery({
     ...volumeAvailabilityZonesQueryOptions(regionId, projectId),
-    enabled: open && !sourceSnapshot && Boolean(regionId),
+    enabled: open && !source && Boolean(regionId),
   });
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
@@ -127,7 +152,7 @@ export function VolumeActions({
   const size = Number(form.size);
   const sizeValid =
     cinderVolumeSize.safeParse(size).success && size >= minimumSize;
-  const selectedType = sourceSnapshot
+  const selectedType = source
     ? undefined
     : types.data?.find(({ id }) => id === form.volumeType);
   const quotaMetrics =
@@ -153,7 +178,7 @@ export function VolumeActions({
 
   const setDialogOpen = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (!nextOpen && !sourceSnapshot) clearCreateActionIntent();
+    if (!nextOpen && !source) clearCreateActionIntent();
     setError(null);
     if (nextOpen) {
       setForm({ ...INITIAL_FORM, size: String(minimumSize) });
@@ -201,17 +226,20 @@ export function VolumeActions({
           description: form.description || undefined,
           size: form.size,
           volumeType:
-            sourceSnapshot || form.volumeType === "default"
+            source || form.volumeType === "default"
               ? undefined
               : form.volumeType,
           availabilityZone:
-            sourceSnapshot || form.availabilityZone === "default"
+            source || form.availabilityZone === "default"
               ? undefined
               : form.availabilityZone,
           metadata: parsedMetadata.data.length
             ? parsedMetadata.data
             : undefined,
-          snapshotId: sourceSnapshot?.id,
+          snapshotId:
+            source?.kind === "snapshot" ? source.resource.id : undefined,
+          sourceVolumeId:
+            source?.kind === "volume" ? source.resource.id : undefined,
         },
       );
 
@@ -247,20 +275,25 @@ export function VolumeActions({
     <>
       <Button
         disabled={!projectId || !regionId || !sourceReady}
-        variant={sourceSnapshot ? "outline" : "default"}
+        variant={source ? "outline" : "default"}
         aria-haspopup="dialog"
+        aria-label={cloning ? command : undefined}
+        title={cloning ? command : undefined}
+        className={cloning ? "sm:w-auto sm:px-4" : undefined}
         onClick={(event) => {
           triggerRef.current = event.currentTarget;
           setDialogOpen(true);
         }}
-        size="lg"
+        size={cloning ? "icon-lg" : "lg"}
       >
-        {sourceSnapshot ? (
+        {cloning ? (
+          <CopyPlus className="size-4" />
+        ) : source ? (
           <HardDrive className="size-4" />
         ) : (
           <Plus className="size-4" />
         )}
-        Create volume
+        {cloning ? <span className="hidden sm:inline">Clone</span> : command}
       </Button>
 
       <Dialog
@@ -276,24 +309,24 @@ export function VolumeActions({
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <HardDrive className="size-5" />
-                {sourceSnapshot
+                {source?.kind === "snapshot"
                   ? "Create volume from snapshot"
-                  : "Create volume"}
+                  : command}
               </DialogTitle>
               <DialogDescription>
-                {sourceSnapshot
+                {source
                   ? "Cinder creates a separate volume and selects its type and availability zone."
                   : "Provision project block storage. Cinder selects the default type and availability zone unless you override them."}
               </DialogDescription>
             </DialogHeader>
 
             <div className="grid gap-4 md:grid-cols-2">
-              {sourceSnapshot ? (
+              {source ? (
                 <dl className="min-w-0 space-y-1 md:col-span-2">
-                  <dt className="text-sm font-medium">Source snapshot</dt>
+                  <dt className="text-sm font-medium">Source {source.kind}</dt>
                   <dd className="text-sm text-muted-foreground wrap-anywhere">
-                    {sourceSnapshot.name || sourceSnapshot.id} (
-                    {sourceSnapshot.size} GiB)
+                    {source.resource.name || source.resource.id} (
+                    {source.resource.size} GiB)
                   </dd>
                 </dl>
               ) : null}
@@ -318,13 +351,10 @@ export function VolumeActions({
                 <Label htmlFor="volume-size">Capacity (GiB)</Label>
                 <Input
                   id="volume-size"
-                  aria-describedby={
-                    sourceSnapshot ? "volume-size-minimum" : undefined
-                  }
+                  aria-describedby={source ? "volume-size-minimum" : undefined}
                   aria-invalid={
-                    Boolean(
-                      sourceSnapshot && form.size && size < minimumSize,
-                    ) || undefined
+                    Boolean(source && form.size && size < minimumSize) ||
+                    undefined
                   }
                   type="number"
                   min={minimumSize}
@@ -340,7 +370,7 @@ export function VolumeActions({
                   disabled={isPending}
                   required
                 />
-                {sourceSnapshot ? (
+                {source ? (
                   <p
                     id="volume-size-minimum"
                     className="text-xs text-muted-foreground"
@@ -349,7 +379,7 @@ export function VolumeActions({
                   </p>
                 ) : null}
               </div>
-              {!sourceSnapshot ? (
+              {!source ? (
                 <div className="space-y-1.5">
                   <Label htmlFor="volume-type">Type</Label>
                   <Select
@@ -389,7 +419,7 @@ export function VolumeActions({
                   </Select>
                 </div>
               ) : null}
-              {!sourceSnapshot ? (
+              {!source ? (
                 <div className="space-y-1.5 md:col-span-2">
                   <Label htmlFor="volume-zone">Availability zone</Label>
                   <Select
@@ -445,7 +475,7 @@ export function VolumeActions({
               loading={quota.isLoading}
               unavailableMessage={quotaUnavailableMessage}
               description={
-                sourceSnapshot
+                source
                   ? "Cinder also checks quotas for the inherited volume type."
                   : "The request must fit aggregate Block Storage quotas and any limits configured for the selected volume type."
               }
@@ -455,7 +485,7 @@ export function VolumeActions({
 
             {!sourceReady ? (
               <MutationAlert>
-                The source snapshot is not available for volume creation.
+                The source {source?.kind} is not available for volume creation.
               </MutationAlert>
             ) : null}
 
@@ -482,7 +512,7 @@ export function VolumeActions({
                   quotaIssues.length > 0
                 }
               >
-                {isPending ? "Creating" : "Create volume"}
+                {isPending ? (cloning ? "Cloning" : "Creating") : command}
               </Button>
             </DialogFooter>
           </form>

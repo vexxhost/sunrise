@@ -242,6 +242,83 @@ describe("Cinder mutation actions", () => {
     });
   });
 
+  describe("cloning a Cinder volume", () => {
+    const sourceVolumeId = "3735a710-d548-4138-8bda-8a0a6037f67d";
+    const input = { name: "database clone", sourceVolumeId, size: 12 };
+    const volume = {
+      id: sourceVolumeId,
+      size: 10,
+      status: "available",
+      attachments: [],
+      "os-vol-tenant-attr:tenant_id": scope.projectId,
+    };
+
+    it("creates a new volume after verifying the exact detached source", async () => {
+      mocks.openstackRequest.mockResolvedValueOnce({ volume });
+
+      await expect(createVolumeAction(scope, {
+        ...input,
+        sourceVolumeId: sourceVolumeId.toUpperCase(),
+        metadata: [{ key: "team", value: "storage" }],
+      })).resolves.toMatchObject({ ok: true });
+
+      expect(mocks.guardMutationContext).toHaveBeenCalledExactlyOnceWith(scope);
+      expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith({
+        path: `/volumes/${sourceVolumeId}`,
+        serviceType: "volumev3",
+        serviceName: "cinder",
+        apiVersion: "volume 3.0",
+        regionId: scope.regionId,
+        errorMode: "throw",
+      });
+      expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          path: "/volumes",
+          method: "POST",
+          scope,
+          body: {
+            volume: {
+              name: input.name,
+              size: 12,
+              source_volid: sourceVolumeId,
+              metadata: { team: "storage" },
+            },
+          },
+        }),
+      );
+    });
+
+    it.each([
+      [{ status: "in-use" }, "conflict"],
+      [{ status: "extending" }, "conflict"],
+      [{ attachments: [{}] }, "conflict"],
+      [{ size: 13 }, "validation-failed"],
+      [{ id: "fad6716f-302b-45d2-8d35-f5c693020745" }, "not-found"],
+      [{ "os-vol-tenant-attr:tenant_id": "project-b" }, "not-found"],
+      [{ "os-vol-tenant-attr:tenant_id": undefined }, "not-found"],
+      [{ attachments: undefined }, "invalid-response"],
+    ])("stops before creating on an invalid source: %j", async (patch, code) => {
+      mocks.openstackRequest.mockResolvedValueOnce({ volume: { ...volume, ...patch } });
+      await expect(createVolumeAction(scope, input)).resolves.toMatchObject({
+        ok: false, error: { code },
+      });
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { sourceVolumeId: "../other" },
+      { snapshotId: sourceVolumeId },
+      { volumeType: "other-type" },
+      { availabilityZone: "RegionOther" },
+    ])("rejects malformed or contradictory inputs without contacting Cinder: %j", async (patch) => {
+      await expect(createVolumeAction(scope, { ...input, ...patch })).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+      expect(mocks.openstackRequest).not.toHaveBeenCalled();
+      expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+    });
+  });
+
   it("sends optional metadata with volume creation and preserves exact values", async () => {
     await createVolumeAction(scope, {
       name: "database",

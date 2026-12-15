@@ -21,6 +21,7 @@ import {
   type VolumeMutationKind,
 } from "@/components/Volume/VolumeMutationDialog";
 import { VolumeSnapshots } from "@/components/Volume/VolumeSnapshots";
+import { VolumeActions } from "@/components/Volume/VolumeActions";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -111,6 +112,7 @@ export function VolumeDetailClient({
         <div className="min-w-0 space-y-1">
           <h1
             ref={headingRef}
+            id="volume-detail-heading"
             tabIndex={-1}
             className="text-2xl font-semibold wrap-anywhere"
           >
@@ -150,6 +152,13 @@ export function VolumeDetailClient({
             <Camera className="size-4" />
             <span className="hidden sm:inline">Snapshot</span>
           </Button>
+          <VolumeActions
+            key={JSON.stringify([regionId, projectId, volume.id])}
+            focusAfterCloseId="volume-detail-heading"
+            projectId={projectId}
+            regionId={regionId}
+            source={{ kind: "volume", resource: volume }}
+          />
           <EditActionButton
             iconOnlyOnMobile
             label="Edit volume"
