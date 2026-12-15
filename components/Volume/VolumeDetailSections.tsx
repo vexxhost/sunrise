@@ -1,4 +1,5 @@
 import { Server } from "lucide-react";
+import type { ReactNode } from "react";
 import {
   ResourceDetailFact,
   ResourceDetailSummary,
@@ -180,7 +181,13 @@ function metadataFields(metadata?: object) {
     .map(([label, value]) => ({ label, value }));
 }
 
-export function VolumeDiagnostics({ volume }: { volume: Volume }) {
+export function VolumeDiagnostics({
+  volume,
+  metadataAction,
+}: {
+  volume: Volume;
+  metadataAction?: ReactNode;
+}) {
   return (
     <ResourceDiagnostics>
       <ResourceDiagnosticSection
@@ -258,6 +265,9 @@ export function VolumeDiagnostics({ volume }: { volume: Volume }) {
       <ResourceDiagnosticSection
         title="Metadata"
         fields={metadataFields(volume.metadata)}
+        action={metadataAction}
+        emptyMessage={metadataAction ? "No metadata" : undefined}
+        showEmptyValues
       />
       <ResourceDiagnosticSection
         title="Image metadata"

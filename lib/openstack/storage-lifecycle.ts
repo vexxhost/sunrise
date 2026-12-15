@@ -29,11 +29,11 @@ const SNAPSHOT_TRANSITION_STATUSES = new Set([
   "restoring",
 ]);
 
-export function isVolumeTransitioning(volume: Volume) {
+export function isVolumeTransitioning(volume: Pick<Volume, "status">) {
   return VOLUME_TRANSITION_STATUSES.has(volume.status.toLowerCase());
 }
 
-export function canEditVolume(volume: Volume) {
+export function canEditVolume(volume: Pick<Volume, "status">) {
   return !isVolumeTransitioning(volume);
 }
 

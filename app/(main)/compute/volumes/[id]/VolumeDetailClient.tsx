@@ -22,6 +22,7 @@ import {
 } from "@/components/Volume/VolumeMutationDialog";
 import { VolumeSnapshots } from "@/components/Volume/VolumeSnapshots";
 import { VolumeActions } from "@/components/Volume/VolumeActions";
+import { VolumeMetadataEditor } from "@/components/Volume/VolumeMetadataEditor";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -32,6 +33,8 @@ import {
   isVolumeTransitioning,
 } from "@/lib/openstack/storage-lifecycle";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import { compareMicroversions } from "@/lib/openstack/capabilities";
+import { CINDER_VOLUME_METADATA_ETAG_MICROVERSION } from "@/lib/openstack/cinder-volume-metadata";
 import { volumeListHref } from "@/lib/resource-detail-paths";
 
 interface VolumeDetailClientProps {
@@ -83,6 +86,9 @@ export function VolumeDetailClient({
     normalizeMutationProjectId(projectId) ===
       normalizeMutationProjectId(volume["os-vol-tenant-attr:tenant_id"]),
   );
+  const microversion = /^volume (3\.\d+)$/.exec(apiVersion)?.[1];
+  const metadataSupported = microversion != null &&
+    compareMicroversions(microversion, CINDER_VOLUME_METADATA_ETAG_MICROVERSION) >= 0;
   const refreshAfterAction = useCallback(async () => {
     if (action === "snapshot") {
       await queryClient.invalidateQueries({
@@ -217,7 +223,17 @@ export function VolumeDetailClient({
           volumeId={volume.id}
         />
       ) : null}
-      <VolumeDiagnostics volume={volume} />
+      <VolumeDiagnostics
+        volume={volume}
+        metadataAction={ownsVolume && metadataSupported && regionId && projectId ? (
+          <VolumeMetadataEditor
+            key={JSON.stringify([regionId, projectId, volume.id])}
+            scope={{ regionId, projectId }}
+            volumeId={volume.id}
+            disabled={!canEditVolume(volume)}
+          />
+        ) : null}
+      />
 
       {action ? (
         <VolumeMutationDialog

@@ -35,7 +35,7 @@ export interface OpenStackRequestOptions {
   unscoped?: boolean;
   errorMode?: "return-null" | "throw";
   endpointOverride?: string;
-  parseJson?: (text: string) => unknown;
+  parseJson?: (text: string, headers: Headers) => unknown;
 }
 
 /**
@@ -58,7 +58,7 @@ export async function openstackRequest<T = unknown>({
   unscoped = false,
   errorMode = "return-null",
   endpointOverride,
-  parseJson = JSON.parse,
+  parseJson,
 }: OpenStackRequestOptions): Promise<T | null> {
   const requestId = await currentSunriseRequestId();
   const session = await getSession();
@@ -202,7 +202,7 @@ export async function openstackRequest<T = unknown>({
 
   let payload: T;
   try {
-    payload = parseJson(text) as T;
+    payload = (parseJson ? parseJson(text, response.headers) : JSON.parse(text)) as T;
   } catch (error) {
     observeOpenStackRequest({
       durationSeconds: elapsedSeconds(startedAt),

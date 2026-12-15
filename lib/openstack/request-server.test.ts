@@ -115,7 +115,20 @@ describe("server-only OpenStack requests", () => {
         parseJson,
       }),
     ).resolves.toEqual({ count: "18446744073709551615" });
-    expect(parseJson).toHaveBeenCalledWith(body);
+    expect(parseJson).toHaveBeenCalledWith(body, expect.any(Headers));
+  });
+
+  it("makes upstream response headers available to a trusted parser", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response('{"metadata":{}}', { headers: { ETag: "revision" } }),
+    ));
+    await expect(openstackRequest({
+      regionId: "RegionOne",
+      serviceType: "volumev3",
+      serviceName: "cinder",
+      path: "/volumes/volume-a/metadata",
+      parseJson: (text, headers) => ({ body: JSON.parse(text), etag: headers.get("etag") }),
+    })).resolves.toEqual({ body: { metadata: {} }, etag: "revision" });
   });
 
   it("rejects reads above the configured regional microversion ceiling", async () => {

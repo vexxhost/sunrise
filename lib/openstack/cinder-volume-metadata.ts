@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const MAX_VOLUME_METADATA_ENTRIES = 64;
 export const MAX_VOLUME_METADATA_LENGTH = 255;
+export const CINDER_VOLUME_METADATA_ETAG_MICROVERSION = "3.15";
 
 export const volumeMetadataSchema = z
   .array(
