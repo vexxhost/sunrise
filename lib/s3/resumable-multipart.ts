@@ -7,11 +7,13 @@ import {
   getS3MultipartCheckpoint,
   isS3MultipartCheckpointExpired,
   matchesS3MultipartCheckpointFile,
+  restoreS3MultipartCheckpointAfterRejectedCompletion,
   saveS3MultipartCheckpoint,
   type S3MultipartCheckpoint,
   type S3MultipartCheckpointPart,
   type S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 import {
   throwIfUploadAborted,
@@ -227,7 +229,7 @@ export async function uploadResumableS3Multipart(
     throwIfUploadAborted(input.signal);
     checkpoint = await loadCheckpoint(input, fingerprint);
   } catch (error) {
-    if (await cleanupExplicitCancellation(input)) {
+    if (!(error instanceof S3InventoryScopeError) && await cleanupExplicitCancellation(input)) {
       throw uploadAbortError();
     }
     throw error;
@@ -319,6 +321,11 @@ export async function uploadResumableS3Multipart(
     try {
       await input.transport.complete(input.item.key, checkpoint.uploadId, parts);
     } catch (error) {
+      // Only a scope rejection proves that RGW never received Complete.
+      if (error instanceof S3InventoryScopeError &&
+          await restoreS3MultipartCheckpointAfterRejectedCompletion(checkpoint)) {
+        throw error;
+      }
       throw new S3MultipartCompletionUnconfirmedError({ cause: error });
     }
     await deleteS3MultipartCheckpoint(checkpoint.id, checkpoint.uploadId);
@@ -327,7 +334,7 @@ export async function uploadResumableS3Multipart(
     partsController.abort(input.signal.reason);
     await Promise.allSettled(workers);
     await checkpointWrite.catch(() => undefined);
-    if (await cleanupExplicitCancellation(input, checkpoint)) {
+    if (!(error instanceof S3InventoryScopeError) && await cleanupExplicitCancellation(input, checkpoint)) {
       throw uploadAbortError();
     }
     throw error;

@@ -117,6 +117,10 @@ async function refreshActiveProjectS3CredentialsInternal(
   if (projectRoles && !sameProjectRoles(session.s3ProjectRoles, projectRoles)) {
     // Treat each freshly issued claim as authoritative so revoked project
     // roles cannot survive indefinitely in the encrypted session cookie.
+    const credentialProject = normalizeProjectId(session.s3Credentials?.projectId);
+    if (credentialProject && session.s3ProjectRoles?.[credentialProject] !== projectRoles[credentialProject]) {
+      session.s3Credentials = undefined;
+    }
     session.s3ProjectRoles = projectRoles;
     sessionChanged = true;
   }

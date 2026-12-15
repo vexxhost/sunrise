@@ -7,6 +7,7 @@ const checkpointMocks = vi.hoisted(() => ({
   get: vi.fn(),
   isExpired: vi.fn(),
   matches: vi.fn(),
+  restoreRejectedCompletion: vi.fn(),
   save: vi.fn(),
 }));
 
@@ -17,6 +18,7 @@ vi.mock("@/lib/s3/multipart-checkpoints", () => ({
   getS3MultipartCheckpoint: checkpointMocks.get,
   isS3MultipartCheckpointExpired: checkpointMocks.isExpired,
   matchesS3MultipartCheckpointFile: checkpointMocks.matches,
+  restoreS3MultipartCheckpointAfterRejectedCompletion: checkpointMocks.restoreRejectedCompletion,
   saveS3MultipartCheckpoint: checkpointMocks.save,
 }));
 
@@ -35,6 +37,7 @@ import type {
 } from "@/lib/s3/multipart-checkpoints";
 import { IncompleteMultipartPartListingError } from "@/lib/s3/multipart-part-inventory";
 import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
 
 const scope: S3MultipartCheckpointScope = {
   identityScope: "identity-a",
@@ -115,6 +118,7 @@ describe("uploadResumableS3Multipart", () => {
     checkpointMocks.isExpired.mockReturnValue(false);
     checkpointMocks.matches.mockReturnValue(true);
     checkpointMocks.save.mockResolvedValue(true);
+    checkpointMocks.restoreRejectedCompletion.mockResolvedValue(true);
     checkpointMocks.delete.mockResolvedValue(true);
     checkpointMocks.create.mockImplementation(
       ({ scope: inputScope, key, uploadId, partSize, file, fileFingerprint }) =>
@@ -581,6 +585,44 @@ describe("uploadResumableS3Multipart", () => {
     expect(multipartTransport.complete).toHaveBeenCalledOnce();
     expect(multipartTransport.abort).not.toHaveBeenCalled();
     expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(checkpointMocks.restoreRejectedCompletion).not.toHaveBeenCalled();
+  });
+
+  it("keeps all saved parts resumable when the proxy rejected Complete before dispatch", async () => {
+    let stored: S3MultipartCheckpoint | undefined;
+    checkpointMocks.save.mockImplementation(async (current: S3MultipartCheckpoint) => {
+      stored = structuredClone(current);
+      return true;
+    });
+    checkpointMocks.get.mockImplementation(async () => stored ? structuredClone(stored) : null);
+    checkpointMocks.restoreRejectedCompletion.mockImplementation(async (current) => {
+      expect(current.uploadId).toBe(stored?.uploadId);
+      expect(stored?.completionAttempted).toBe(true);
+      delete stored?.completionAttempted;
+      return true;
+    });
+    const complete = vi.fn().mockRejectedValueOnce(new S3InventoryScopeError()).mockResolvedValueOnce(undefined);
+    const multipartTransport = transport({ complete, listParts: vi.fn(async () => stored!.completedParts) });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3InventoryScopeError);
+    expect(checkpointMocks.restoreRejectedCompletion).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(checkpointMocks.delete).not.toHaveBeenCalled();
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
+
+    await uploadResumableS3Multipart(uploadInput(multipartTransport));
+    expect(complete.mock.calls[0]).toEqual(complete.mock.calls[1]);
+    expect(multipartTransport.initiate).toHaveBeenCalledOnce();
+    expect(multipartTransport.uploadPart).toHaveBeenCalledTimes(3);
+    expect(checkpointMocks.delete).toHaveBeenCalledWith("checkpoint-a", "upload-new");
+  });
+
+  it("keeps completion unconfirmed if the rejected marker could not be restored", async () => {
+    checkpointMocks.restoreRejectedCompletion.mockResolvedValue(false);
+    const multipartTransport = transport({ complete: vi.fn().mockRejectedValue(new S3InventoryScopeError()) });
+    await expect(uploadResumableS3Multipart(uploadInput(multipartTransport)))
+      .rejects.toBeInstanceOf(S3MultipartCompletionUnconfirmedError);
+    expect(multipartTransport.abort).not.toHaveBeenCalled();
   });
 
   it("sends no completion when it cannot persist the completion attempt", async () => {

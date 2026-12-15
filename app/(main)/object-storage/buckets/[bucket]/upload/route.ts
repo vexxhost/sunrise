@@ -2,8 +2,8 @@ import { HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "node:stream";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
 import { describeS3UploadError } from "@/lib/s3/upload-error";
-import { guardMutationContext } from "@/lib/mutation-context";
-import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
+import { S3InventoryScopeError } from "@/lib/s3/inventory-scope";
+import { guardS3ProxyUpload, s3ProxyUploadScopeChangedResponse } from "@/lib/s3/proxy-upload-server";
 import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
 interface RouteContext {
@@ -20,7 +20,6 @@ function isNoSuchObject(e: unknown): boolean {
 export async function POST(request: Request, { params }: RouteContext) {
   const { bucket: rawBucket } = await params;
   const bucket = decodeURIComponent(rawBucket);
-  const expectedProjectId = request.headers.get("x-sunrise-project-id") ?? "";
 
   if (!bucket) {
     return Response.json(
@@ -28,31 +27,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       { status: 400 },
     );
   }
-  const guarded = await guardMutationContext(
-    { projectId: expectedProjectId },
-    { requireProjectToken: false, requireRegion: false },
-  );
-  if (!guarded.ok) {
-    const { error } = guarded.result;
-    return Response.json(
-      {
-        ok: false,
-        needsAuth: error.code === "authentication-required",
-        error: error.message,
-      },
-      {
-        status:
-          error.code === "authentication-required"
-            ? 401
-            : error.code === "context-changed"
-              ? 409
-              : 400,
-      },
-    );
-  }
-
-  const unavailable = await unavailableS3RouteResponse(request);
-  if (unavailable) return unavailable;
+  const guarded = await guardS3ProxyUpload(request);
+  if (!guarded.ok) return guarded.response;
 
   const formData = await request.formData();
   const files = formData.getAll("files");
@@ -79,7 +55,7 @@ export async function POST(request: Request, { params }: RouteContext) {
 
   let client: Awaited<ReturnType<typeof getS3Client>> | undefined;
   try {
-    client = await getS3Client({ allowCredentialRefresh: true });
+    client = await getS3Client({ allowCredentialRefresh: true, expectedScope: guarded.scope });
     if (!confirmOverwrite) {
       const duplicates = keys.filter((key, index) => {
         return keys.indexOf(key) !== index;
@@ -146,6 +122,7 @@ export async function POST(request: Request, { params }: RouteContext) {
 
     return Response.json({ ok: true, uploaded, errors });
   } catch (e) {
+    if (e instanceof S3InventoryScopeError) return s3ProxyUploadScopeChangedResponse();
     if (e instanceof S3AuthRequiredError) {
       return Response.json({ ok: false, needsAuth: true }, { status: 401 });
     }

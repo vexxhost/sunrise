@@ -10,8 +10,8 @@ import { getS3Client } from "@/lib/s3/client";
 import { S3_UPLOAD_COMPLETION_METADATA, S3MultipartCompletionUnconfirmedError, isMultipartCompletionToken } from "@/lib/s3/multipart-completion";
 import { verifyMultipartObject } from "@/lib/s3/multipart-completion-read";
 import { readMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
+import { guardS3ProxyUpload } from "@/lib/s3/proxy-upload-server";
 import {
-  guardS3MultipartRequest,
   prepareS3MultipartMutation,
   s3MultipartBucketName,
   s3MultipartInvalidInput,
@@ -115,7 +115,7 @@ async function checkConflicts(
 }
 
 export async function POST(request: Request, context: S3MultipartRouteContext) {
-  const guarded = await guardS3MultipartRequest(request);
+  const guarded = await guardS3ProxyUpload(request);
   if (!guarded.ok) return guarded.response;
 
   let client: S3Client | undefined;
@@ -125,6 +125,7 @@ export async function POST(request: Request, context: S3MultipartRouteContext) {
     const bucket = await s3MultipartBucketName(context);
     client = await getS3Client({
       allowCredentialRefresh: true,
+      expectedScope: guarded.scope,
       ...(parsed.data.action === "complete" ? { maxAttempts: 1 } : {}),
     });
 

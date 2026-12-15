@@ -75,4 +75,19 @@ describe("S3 multipart checkpoint metadata", () => {
     ).toBe(true);
     expect(isS3MultipartCheckpointExpired({ ...checkpoint, completionAttempted: true }, checkpoint.expiresAt)).toBe(false);
   });
+
+  it("partitions proxy checkpoints by role without changing direct checkpoint keys", () => {
+    const proxy = { ...scope, mode: "proxy" as const };
+    const writer = { ...proxy, roleArn: "arn:aws:iam::RGW:role/Writer" };
+    const reader = { ...proxy, roleArn: "arn:aws:iam::RGW:role/Reader" };
+    const key = "folder/disk.raw";
+    expect(s3MultipartCheckpointId(writer, key)).not.toBe(s3MultipartCheckpointId(reader, key));
+    expect(s3MultipartCheckpointId(writer, key)).not.toBe(s3MultipartCheckpointId(proxy, key));
+    expect(s3MultipartCheckpointId({ ...scope, roleArn: writer.roleArn }, key))
+      .toBe(s3MultipartCheckpointId(scope, key));
+    expect(createS3MultipartCheckpoint({
+      scope: writer, key, uploadId: "upload-a", partSize: 4,
+      file: new File(["data"], "disk.raw"), fileFingerprint: "fingerprint",
+    })).toMatchObject({ roleArn: writer.roleArn, id: s3MultipartCheckpointId(writer, key) });
+  });
 });

@@ -1,9 +1,10 @@
 import { S3Client } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { Agent } from 'https';
-import { getActiveS3Credentials, getSession, normalizeProjectId } from '@/lib/session';
+import { getActiveS3Credentials, getSession } from '@/lib/session';
 import { getS3Endpoint, S3_REGION } from '@/lib/s3/endpoint';
-import { S3InventoryScopeError, type S3InventoryScope } from '@/lib/s3/inventory-scope';
+import type { S3InventoryScope } from '@/lib/s3/inventory-scope';
+import { assertS3SessionScope } from '@/lib/s3/session-scope';
 import {
   ensureActiveProjectS3Credentials,
   S3ProjectRoleUnavailableError,
@@ -30,15 +31,7 @@ export async function getS3Client({
 }: GetS3ClientOptions = {}): Promise<S3Client> {
   const session = await getSession();
   const assertScope = () => {
-    if (!expectedScope) return;
-    const projectId = normalizeProjectId(session.projectId);
-    if (
-      projectId !== expectedScope.projectId ||
-      (session.regionId ?? '') !== expectedScope.regionId ||
-      (session.s3ProjectRoles?.[projectId] ?? '') !== expectedScope.roleArn
-    ) {
-      throw new S3InventoryScopeError('The active Object Storage scope changed.');
-    }
+    if (expectedScope) assertS3SessionScope(session, expectedScope);
   };
   assertScope();
   let creds;
@@ -47,6 +40,7 @@ export async function getS3Client({
       ? await ensureActiveProjectS3Credentials(session)
       : getActiveS3Credentials(session);
   } catch (error) {
+    assertScope();
     if (error instanceof S3ProjectRoleUnavailableError) {
       throw new S3AuthRequiredError();
     }
@@ -58,7 +52,12 @@ export async function getS3Client({
     throw new S3AuthRequiredError();
   }
 
-  const endpoint = await getS3Endpoint();
+  const endpoint = expectedScope
+    ? await getS3Endpoint({
+      regionId: expectedScope.regionId,
+      token: session.keystoneProjectToken ?? session.keystone_unscoped_token ?? '',
+    })
+    : await getS3Endpoint();
 
   return instrumentRgwClient(new S3Client({
     endpoint,

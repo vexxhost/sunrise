@@ -218,6 +218,21 @@ describe('getS3Client', () => {
     expect(mocks.getS3Endpoint).not.toHaveBeenCalled();
   });
 
+  it('resolves the endpoint using the same scoped session as the credentials', async () => {
+    mocks.getSession.mockResolvedValue({
+      projectId: 'project-id',
+      regionId: expectedScope.regionId,
+      s3ProjectRoles: { projectid: expectedScope.roleArn },
+      keystoneProjectToken: 'scoped-token',
+    });
+    mocks.getActiveS3Credentials.mockReturnValue(credentials);
+    const client = await getS3Client({ expectedScope });
+    expect(mocks.getS3Endpoint).toHaveBeenCalledWith({
+      regionId: expectedScope.regionId, token: 'scoped-token',
+    });
+    client.destroy();
+  });
+
   it('routes a revoked project role through credential recovery', async () => {
     mocks.getSession.mockResolvedValue({ projectId: 'project-id' });
     mocks.ensureActiveProjectS3Credentials.mockRejectedValue(

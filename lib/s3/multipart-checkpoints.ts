@@ -10,6 +10,7 @@ export interface S3MultipartCheckpointScope {
   regionId: string;
   mode: S3MultipartMode;
   bucket: string;
+  roleArn?: string;
 }
 
 export interface S3MultipartCheckpointPart {
@@ -18,15 +19,10 @@ export interface S3MultipartCheckpointPart {
   size: number;
 }
 
-export interface S3MultipartCheckpoint {
+export interface S3MultipartCheckpoint extends S3MultipartCheckpointScope {
   version: 2;
   id: string;
   scope: string;
-  identityScope: string;
-  projectId: string;
-  regionId: string;
-  mode: S3MultipartMode;
-  bucket: string;
   key: string;
   uploadId: string;
   partSize: number;
@@ -91,6 +87,7 @@ function isCheckpoint(value: unknown): value is S3MultipartCheckpoint {
     typeof checkpoint.regionId === "string" &&
     (checkpoint.mode === "direct" || checkpoint.mode === "proxy") &&
     typeof checkpoint.bucket === "string" &&
+    (checkpoint.roleArn === undefined || typeof checkpoint.roleArn === "string") &&
     typeof checkpoint.key === "string" &&
     typeof checkpoint.uploadId === "string" &&
     typeof checkpoint.partSize === "number" &&
@@ -124,6 +121,7 @@ export function s3MultipartCheckpointScopeKey(
     scope.regionId,
     scope.mode,
     scope.bucket,
+    ...(scope.mode === "proxy" && scope.roleArn ? [scope.roleArn] : []),
   ]
     .map(encoded)
     .join("|");
@@ -299,9 +297,27 @@ export async function listS3MultipartCheckpoints(
   }
 }
 
-export async function saveS3MultipartCheckpoint(
+export function saveS3MultipartCheckpoint(
   checkpoint: S3MultipartCheckpoint,
   cancellation?: AbortSignal,
+) {
+  return writeS3MultipartCheckpoint(checkpoint, { cancellation });
+}
+
+export function restoreS3MultipartCheckpointAfterRejectedCompletion(
+  checkpoint: S3MultipartCheckpoint,
+) {
+  const paused = { ...checkpoint };
+  delete paused.completionAttempted;
+  return writeS3MultipartCheckpoint(paused, { restoreRejectedCompletion: true });
+}
+
+async function writeS3MultipartCheckpoint(
+  checkpoint: S3MultipartCheckpoint,
+  { cancellation, restoreRejectedCompletion = false }: {
+    cancellation?: AbortSignal;
+    restoreRejectedCompletion?: boolean;
+  },
 ) {
   try {
     const database = await openDatabase();
@@ -317,7 +333,9 @@ export async function saveS3MultipartCheckpoint(
       const current: unknown = request.result;
       // Another tab must not overwrite an in-flight completion or claim it again.
       const existing = isCheckpoint(current) ? current : null;
-      if (existing?.completionAttempted || (existing && existing.uploadId !== checkpoint.uploadId) ||
+      if (restoreRejectedCompletion) {
+        if (!existing?.completionAttempted || existing.uploadId !== checkpoint.uploadId) return;
+      } else if (existing?.completionAttempted || (existing && existing.uploadId !== checkpoint.uploadId) ||
           (checkpoint.completionAttempted && existing?.uploadId !== checkpoint.uploadId)) return;
       store.put({
         ...checkpoint,

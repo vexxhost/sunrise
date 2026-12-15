@@ -9,8 +9,14 @@ import type {
   S3MultipartCheckpoint,
   S3MultipartCheckpointScope,
 } from "@/lib/s3/multipart-checkpoints";
+import { S3InventoryScopeError, type S3InventoryScope } from "@/lib/s3/inventory-scope";
 import { S3MultipartCompletionUnconfirmedError } from "@/lib/s3/multipart-completion";
 import { parseMultipartPartInventory } from "@/lib/s3/multipart-part-inventory";
+import {
+  S3_PROXY_UPLOAD_SCOPE_CHANGED,
+  S3_PROXY_UPLOAD_SCOPE_MESSAGE,
+  s3ProxyUploadScopeHeaders,
+} from "@/lib/s3/proxy-upload-scope";
 import {
   assertNoPendingS3MultipartUpload,
   discardS3MultipartCheckpoint,
@@ -29,6 +35,8 @@ import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
 import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
 type JsonRecord = Record<string, unknown>;
+type ProxyDestination = S3InventoryScope & { bucket: string };
+export type S3ProxyCheckpointScope = ProxyDestination & S3MultipartCheckpointScope & { mode: "proxy" };
 const CONFLICT_CHECK_BATCH_SIZE = 1000;
 
 export class ProxyS3AuthRequiredError extends Error {
@@ -62,6 +70,9 @@ function uploadPath(bucket: string) {
 }
 
 function responseError(body: JsonRecord, status: number) {
+  if (status === 409 && body.code === S3_PROXY_UPLOAD_SCOPE_CHANGED) {
+    return new S3InventoryScopeError(S3_PROXY_UPLOAD_SCOPE_MESSAGE);
+  }
   if (body.needsAuth === true) return new ProxyS3AuthRequiredError();
   return new ProxyUploadRequestError(
     typeof body.error === "string"
@@ -80,17 +91,16 @@ async function jsonResponse(response: Response) {
 }
 
 async function multipartRequest(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   body: JsonRecord,
   signal?: AbortSignal,
 ) {
   return jsonResponse(
-    await fetch(multipartPath(bucket), {
+    await fetch(multipartPath(scope.bucket), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Sunrise-Project-Id": projectId,
+        ...s3ProxyUploadScopeHeaders(scope),
       },
       body: JSON.stringify(body),
       signal,
@@ -99,8 +109,7 @@ async function multipartRequest(
 }
 
 export async function findProxyUploadConflicts(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   keys: string[],
   signal?: AbortSignal,
 ) {
@@ -123,8 +132,7 @@ export async function findProxyUploadConflicts(
     offset += CONFLICT_CHECK_BATCH_SIZE
   ) {
     const body = await multipartRequest(
-      projectId,
-      bucket,
+      scope,
       {
         action: "check",
         keys: uniqueKeys.slice(offset, offset + CONFLICT_CHECK_BATCH_SIZE),
@@ -140,9 +148,14 @@ export async function findProxyUploadConflicts(
   return Array.from(conflicts);
 }
 
+function setUploadScopeHeaders(request: XMLHttpRequest, scope: S3InventoryScope) {
+  for (const [name, value] of Object.entries(s3ProxyUploadScopeHeaders(scope))) {
+    request.setRequestHeader(name, value);
+  }
+}
+
 function uploadSingleObject(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   item: S3UploadFile,
   onProgress: (loadedBytes: number) => void,
   signal: AbortSignal,
@@ -156,8 +169,8 @@ function uploadSingleObject(
     const request = new XMLHttpRequest();
     const abort = () => request.abort();
     const cleanup = () => signal.removeEventListener("abort", abort);
-    request.open("POST", uploadPath(bucket));
-    request.setRequestHeader("X-Sunrise-Project-Id", projectId);
+    request.open("POST", uploadPath(scope.bucket));
+    setUploadScopeHeaders(request, scope);
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) {
         onProgress(Math.min(item.file.size, event.loaded));
@@ -213,8 +226,7 @@ function uploadSingleObject(
 }
 
 function uploadPartRequest(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   key: string,
   uploadId: string,
   partNumber: number,
@@ -231,9 +243,9 @@ function uploadPartRequest(
     const request = new XMLHttpRequest();
     const abort = () => request.abort();
     const cleanup = () => signal.removeEventListener("abort", abort);
-    request.open("PUT", `${multipartPartPath(bucket)}?${search}`);
+    request.open("PUT", `${multipartPartPath(scope.bucket)}?${search}`);
     request.setRequestHeader("Content-Type", "application/octet-stream");
-    request.setRequestHeader("X-Sunrise-Project-Id", projectId);
+    setUploadScopeHeaders(request, scope);
     request.setRequestHeader("X-Sunrise-Part-Size", String(body.size));
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(Math.min(body.size, event.loaded));
@@ -319,8 +331,7 @@ function waitForRetry(delayMs: number, signal: AbortSignal) {
 }
 
 async function uploadPartWithRetry(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   key: string,
   uploadId: string,
   partNumber: number,
@@ -331,8 +342,7 @@ async function uploadPartWithRetry(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await uploadPartRequest(
-        projectId,
-        bucket,
+        scope,
         key,
         uploadId,
         partNumber,
@@ -352,30 +362,26 @@ async function uploadPartWithRetry(
 }
 
 async function abortMultipart(
-  projectId: string,
-  bucket: string,
+  scope: ProxyDestination,
   key: string,
   uploadId: string,
 ) {
   await jsonResponse(
-    await fetch(multipartPath(bucket), {
+    await fetch(multipartPath(scope.bucket), {
       method: "DELETE",
       headers: {
         "Content-Type": "application/json",
-        "X-Sunrise-Project-Id": projectId,
+        ...s3ProxyUploadScopeHeaders(scope),
       },
       body: JSON.stringify({ key, uploadId }),
     }),
   );
 }
 
-function proxyMultipartTransport(
-  projectId: string,
-  bucket: string,
-): S3MultipartTransport {
+function proxyMultipartTransport(scope: ProxyDestination): S3MultipartTransport {
   return {
     initiate: async (item, completionToken) => {
-      const initiated = await multipartRequest(projectId, bucket, {
+      const initiated = await multipartRequest(scope, {
         action: "initiate",
         key: item.key,
         contentType: item.file.type || undefined,
@@ -390,8 +396,7 @@ function proxyMultipartTransport(
     },
     listParts: async (key, uploadId, signal) => {
       const listed = await multipartRequest(
-        projectId,
-        bucket,
+        scope,
         { action: "list", key, uploadId },
         signal,
       );
@@ -399,8 +404,7 @@ function proxyMultipartTransport(
     },
     uploadPart: (key, uploadId, partNumber, body, onProgress, signal) =>
       uploadPartWithRetry(
-        projectId,
-        bucket,
+        scope,
         key,
         uploadId,
         partNumber,
@@ -409,7 +413,7 @@ function proxyMultipartTransport(
         signal,
       ),
     complete: async (key, uploadId, parts) => {
-      const { etag } = await multipartRequest(projectId, bucket, {
+      const { etag } = await multipartRequest(scope, {
         action: "complete",
         key,
         uploadId,
@@ -420,31 +424,30 @@ function proxyMultipartTransport(
       });
       if (typeof etag !== "string" || !etag.trim()) throw new S3MultipartCompletionUnconfirmedError();
     },
-    abort: (key, uploadId) => abortMultipart(projectId, bucket, key, uploadId),
+    abort: (key, uploadId) => abortMultipart(scope, key, uploadId),
     isMissingUpload: (error) =>
       error instanceof ProxyUploadRequestError && error.code === "NoSuchUpload",
   };
 }
 
-export async function verifyProxyMultipartCompletion(
-  projectId: string,
-  bucket: string,
-  checkpoint: S3MultipartCheckpoint,
-) {
+function checkpointDestination(checkpoint: S3MultipartCheckpoint): ProxyDestination {
+  if (checkpoint.mode !== "proxy" || !checkpoint.roleArn) {
+    throw new S3InventoryScopeError("This checkpoint is not tied to an Object Storage proxy role.");
+  }
+  return { ...checkpoint, roleArn: checkpoint.roleArn };
+}
+
+export async function verifyProxyMultipartCompletion(checkpoint: S3MultipartCheckpoint) {
   if (!checkpoint.completionToken) return false;
-  const { confirmed } = await multipartRequest(projectId, bucket, {
+  const { confirmed } = await multipartRequest(checkpointDestination(checkpoint), {
     action: "verify", key: checkpoint.key, size: checkpoint.fileSize, completionToken: checkpoint.completionToken,
   });
   return confirmed === true;
 }
 
-export function discardProxyS3MultipartCheckpoint(
-  projectId: string,
-  bucket: string,
-  checkpoint: S3MultipartCheckpoint,
-) {
+export async function discardProxyS3MultipartCheckpoint(checkpoint: S3MultipartCheckpoint) {
   return discardS3MultipartCheckpoint(
-    proxyMultipartTransport(projectId, bucket),
+    proxyMultipartTransport(checkpointDestination(checkpoint)),
     checkpoint,
   );
 }
@@ -454,9 +457,7 @@ export function describeProxyUploadError(error: unknown) {
 }
 
 export function uploadProxyFiles(
-  projectId: string,
-  bucket: string,
-  checkpointScope: S3MultipartCheckpointScope,
+  checkpointScope: S3ProxyCheckpointScope,
   files: S3UploadFile[],
   onProgress: (progress: S3UploadProgress) => void,
   signal: AbortSignal,
@@ -464,7 +465,7 @@ export function uploadProxyFiles(
   assertS3WebUploadLimits(files);
   if (!files.every(({ key }) => isS3UploadObjectKey(key)))
     throw new Error(INVALID_S3_UPLOAD_KEY);
-  const multipartTransport = proxyMultipartTransport(projectId, bucket);
+  const multipartTransport = proxyMultipartTransport(checkpointScope);
   return runS3UploadBatch(
     files,
     (item, report, uploadSignal) =>
@@ -479,11 +480,11 @@ export function uploadProxyFiles(
             signal: uploadSignal,
           })
         : assertNoPendingS3MultipartUpload(checkpointScope, item).then(() =>
-            uploadSingleObject(projectId, bucket, item, report, uploadSignal),
+            uploadSingleObject(checkpointScope, item, report, uploadSignal),
           ),
     describeProxyUploadError,
     onProgress,
     signal,
-    (error) => error instanceof ProxyS3AuthRequiredError,
+    (error) => error instanceof ProxyS3AuthRequiredError || error instanceof S3InventoryScopeError,
   );
 }
