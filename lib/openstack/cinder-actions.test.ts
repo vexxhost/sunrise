@@ -110,6 +110,53 @@ describe("Cinder mutation actions", () => {
     });
   });
 
+  it("sends optional metadata with volume creation and preserves exact values", async () => {
+    await createVolumeAction(scope, {
+      name: "database",
+      size: 20,
+      metadata: [
+        { key: " environment ", value: "  001  " },
+        { key: "team/owner", value: "storage" },
+        { key: "marker", value: "" },
+      ],
+    });
+
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: "/volumes",
+        method: "POST",
+        body: {
+          volume: expect.objectContaining({
+            metadata: { environment: "  001  ", "team/owner": "storage", marker: "" },
+          }),
+        },
+      }),
+    );
+  });
+
+  it("omits metadata when no entries were supplied", async () => {
+    await createVolumeAction(scope, { name: "database", size: 20, metadata: [] });
+    expect(mocks.executeOpenStackMutation.mock.calls[0][0].body.volume)
+      .not.toHaveProperty("metadata");
+  });
+
+  it.each([
+    [{ key: "environment", value: "production" }, { key: " environment ", value: "dev" }],
+    [{ key: " ", value: "orphan" }],
+    [{ key: "team=storage", value: "invalid key" }],
+    [{ key: "k".repeat(256), value: "oversized key" }],
+    [{ key: "key", value: "v".repeat(256) }],
+    [{ key: "key", value: 1 }],
+    Array.from({ length: 65 }, (_, index) => ({ key: `key${index}`, value: "" })),
+  ].map((metadata) => ({ metadata })))("rejects invalid metadata before any mutation", async ({ metadata }) => {
+    await expect(createVolumeAction(scope, {
+      name: "database",
+      size: 20,
+      metadata: metadata as never,
+    })).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
   it("uses modern snapshot semantics without a force flag", async () => {
     mocks.openstackRequest.mockResolvedValue({
       volume: { status: "in-use" },

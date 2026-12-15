@@ -19,6 +19,7 @@ import {
 } from "@/lib/mutations";
 import type { Snapshot, Volume } from "@/types/openstack";
 import { z } from "zod";
+import { volumeMetadataSchema } from "./cinder-volume-metadata";
 
 const CINDER_SERVICE = {
   serviceType: "volumev3",
@@ -39,6 +40,7 @@ const volumeCreateSchema = z.object({
   size: z.coerce.number().int().min(1).max(1_048_576),
   availabilityZone: optionalText,
   volumeType: optionalText,
+  metadata: volumeMetadataSchema.optional(),
 });
 const volumeUpdateSchema = z.object({
   name: z.string().trim().min(1).max(255),
@@ -196,6 +198,9 @@ export async function createVolumeAction(
         size: value.size,
         availability_zone: value.availabilityZone || undefined,
         volume_type: value.volumeType || undefined,
+        ...(value.metadata?.length
+          ? { metadata: Object.fromEntries(value.metadata.map(({ key, value }) => [key, value])) }
+          : {}),
       },
     },
     invalidates: ["/compute", "/compute/volumes"],

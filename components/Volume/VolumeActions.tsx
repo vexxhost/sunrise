@@ -38,6 +38,12 @@ import { createVolumeAction } from "@/lib/openstack/cinder-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { VOLUME_LIST_ID } from "@/lib/resource-detail-paths";
+import { volumeMetadataSchema } from "@/lib/openstack/cinder-volume-metadata";
+import {
+  VolumeMetadataFields,
+  type VolumeMetadataIssue,
+  type VolumeMetadataRow,
+} from "./VolumeMetadataFields";
 import {
   cinderVolumeQuotaImpacts,
   quotaImpactIssues,
@@ -71,6 +77,8 @@ export function VolumeActions({
   );
   const [open, setOpen] = useState(initiallyOpen);
   const [form, setForm] = useState(INITIAL_FORM);
+  const [metadata, setMetadata] = useState<VolumeMetadataRow[]>([]);
+  const [metadataIssue, setMetadataIssue] = useState<VolumeMetadataIssue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const types = useQuery({
@@ -114,12 +122,29 @@ export function VolumeActions({
     setOpen(nextOpen);
     if (!nextOpen) clearCreateActionIntent();
     setError(null);
-    if (nextOpen) setForm(INITIAL_FORM);
+    if (nextOpen) {
+      setForm(INITIAL_FORM);
+      setMetadata([]);
+      setMetadataIssue(null);
+    }
   };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isPending || !projectId || !regionId) return;
+    const parsedMetadata = volumeMetadataSchema.safeParse(metadata);
+    if (!parsedMetadata.success) {
+      const { message, path: [index, field] } = parsedMetadata.error.issues[0];
+      if (typeof index === "number" && (field === "key" || field === "value")) {
+        setMetadataIssue({ index, field, message });
+        event.currentTarget
+          .querySelector<HTMLInputElement>(`[data-volume-metadata-${field}="${index}"]`)
+          ?.focus();
+      } else {
+        setMetadataIssue({ message });
+      }
+      return;
+    }
 
     startTransition(async () => {
       setError(null);
@@ -135,6 +160,7 @@ export function VolumeActions({
             form.availabilityZone === "default"
               ? undefined
               : form.availabilityZone,
+          metadata: parsedMetadata.data.length ? parsedMetadata.data : undefined,
         },
       );
 
@@ -315,6 +341,16 @@ export function VolumeActions({
               </div>
             </div>
 
+            <VolumeMetadataFields
+              rows={metadata}
+              onChange={(rows) => {
+                setMetadata(rows);
+                setMetadataIssue(null);
+              }}
+              issue={metadataIssue}
+              disabled={isPending}
+            />
+
             <QuotaImpactPreview
               impacts={quotaImpacts}
               loading={quota.isLoading}
@@ -339,12 +375,12 @@ export function VolumeActions({
               </Button>
               <Button
                 type="submit"
+                loading={isPending}
                 disabled={
                   !form.name.trim() ||
                   !Number.isInteger(size) ||
                   size < 1 ||
-                  quotaIssues.length > 0 ||
-                  isPending
+                  quotaIssues.length > 0
                 }
               >
                 {isPending ? "Creating" : "Create volume"}
