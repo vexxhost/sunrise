@@ -20,7 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import React from "react";
-import { TableEmpty } from "./TableEmpty";
+import { TableEmpty, type TableEmptyDetails } from "./TableEmpty";
 import pluralize from "pluralize";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useColumnVisibility } from "@/hooks/useColumnVisibility";
@@ -89,6 +89,7 @@ interface DataTableBaseProps<TData, TValue> {
   resourceName: string;
   emptyIcon: React.ComponentType<{ className?: string }>;
   emptyMessage?: string;
+  emptyDetails?: TableEmptyDetails;
   onPageRowsChange?: (rows: TData[]) => void;
   compactLayout?: CompactTableLayout<TData>;
   filterState?: {
@@ -125,6 +126,7 @@ export function DataTable<TData, TValue>({
   resourceName,
   emptyIcon,
   emptyMessage: emptyMessageOverride,
+  emptyDetails,
   rowActions = [],
   onPageRowsChange,
   paginationResetKey,
@@ -344,6 +346,7 @@ export function DataTable<TData, TValue>({
             resourceName={resourceName}
             emptyIcon={emptyIcon}
             emptyMessage={emptyMessage}
+            emptyDetails={emptyDetails}
           />
         )}
         <Table
@@ -433,6 +436,7 @@ export function DataTable<TData, TValue>({
                 columns={table.getVisibleLeafColumns().length}
                 message={emptyMessage}
                 icon={emptyIcon}
+                {...emptyDetails}
               />
             )}
           </TableBody>

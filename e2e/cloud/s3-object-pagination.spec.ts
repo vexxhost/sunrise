@@ -33,6 +33,7 @@ test("direct S3 pages keep opaque tokens and selections scoped to the current fo
 
   const requests: { prefix: string; token: string | null }[] = [];
   let repeatToken = false;
+  let pageTwoFailure: "denied" | "unavailable" | null = null;
   await page.route(
     (url) =>
       url.searchParams.get("list-type") === "2" &&
@@ -45,6 +46,16 @@ test("direct S3 pages keep opaque tokens and selections scoped to the current fo
       expect(searchParams.get("delimiter")).toBe("/");
       expect(searchParams.get("max-keys")).toBe("50");
       const headers = { "access-control-allow-origin": "*" };
+      if (token === NEXT && pageTwoFailure) {
+        const denied = pageTwoFailure === "denied";
+        await route.fulfill({
+          headers,
+          contentType: "application/xml",
+          status: denied ? 403 : 500,
+          body: `<Error><Code>${denied ? "AccessDenied" : "InternalError"}</Code></Error>`,
+        });
+        return;
+      }
       const nested = prefix !== PREFIX;
       const next = nested
         ? ""
@@ -145,6 +156,27 @@ test("direct S3 pages keep opaque tokens and selections scoped to the current fo
   ).toBeHidden();
   await next.click();
   await expect(pageNumber).toHaveText("Page 2");
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  for (const [failure, title] of [
+    ["denied", "Object listing denied"],
+    ["unavailable", "Object list unavailable"],
+  ] as const) {
+    pageTwoFailure = failure;
+    await refresh.click();
+    await expect(objects.getByText(title, { exact: true })).toBeVisible();
+    await expect(
+      objects.getByText("No objects found.", { exact: true }),
+    ).toHaveCount(0);
+    await expect(pageNumber).toHaveText("Page 2");
+    await expect(previous).toBeEnabled();
+    await expect(next).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "Clear filters", exact: true }),
+    ).toBeVisible();
+    expect(requests.at(-1)).toEqual({ prefix: PREFIX, token: NEXT });
+  }
+  pageTwoFailure = null;
+  await refresh.click();
   await expect(
     objects.getByText("No rows on this page match the filters."),
   ).toBeVisible();

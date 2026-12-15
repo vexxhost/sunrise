@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   Calculator,
   Download,
   Folder,
@@ -295,6 +294,15 @@ export function DirectClient({
     queryFn: ({ signal }) =>
       listBrowserObjects(s3!, bucket, prefix, pages.continuationToken, signal),
   });
+  const listingStatus = isBrowserAccessDenied(listQuery.error)
+    ? "denied"
+    : isBrowserObjectNotFound(listQuery.error)
+      ? "loading"
+      : listQuery.error
+        ? "unavailable"
+        : listQuery.data
+          ? "ready"
+          : "loading";
 
   const headQuery = useQuery({
     queryKey: ["s3-direct", activeProjectId, "head", bucket, inspectKey],
@@ -868,9 +876,8 @@ export function DirectClient({
         mode="direct"
         rows={rows}
         refetch={listQuery.refetch}
-        isLoading={listQuery.isLoading}
-        isError={listQuery.isError}
-        isRefetching={listQuery.isRefetching}
+        listingStatus={listingStatus}
+        isRefetching={listQuery.isFetching}
         pages={pages}
         pageData={listQuery.data}
         onRemove={openRemoveDialog}
@@ -896,36 +903,6 @@ export function DirectClient({
           },
         ]}
       />
-
-      {listQuery.error && !isBrowserObjectNotFound(listQuery.error) && (
-        <div
-          className={`rounded-md border p-3 text-sm flex gap-2 ${
-            isBrowserAccessDenied(listQuery.error)
-              ? "border-status-warning-border bg-status-warning-soft"
-              : "border-status-danger-border bg-status-danger-soft"
-          }`}
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="min-w-0 wrap-anywhere">
-            <div className="font-medium">
-              {isBrowserAccessDenied(listQuery.error)
-                ? "Access denied"
-                : "Unable to list objects"}
-            </div>
-            <div className="text-muted-foreground">
-              {describeBrowserS3Error(listQuery.error)}
-            </div>
-            {!isBrowserAccessDenied(listQuery.error) && (
-              <div className="mt-1 text-muted-foreground">
-                If the browser reports a CORS or network failure, verify that
-                RGW allows the Sunrise origin through global CORS or a
-                compatible CORS configuration on this bucket, then inspect the
-                request in browser DevTools.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       <Dialog
         open={overwriteOpen}
