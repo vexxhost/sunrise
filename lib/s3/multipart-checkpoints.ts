@@ -17,7 +17,7 @@ export interface S3MultipartCheckpointPart {
 }
 
 export interface S3MultipartCheckpoint {
-  version: 1;
+  version: 2;
   id: string;
   scope: string;
   identityScope: string;
@@ -77,7 +77,8 @@ function isCheckpoint(value: unknown): value is S3MultipartCheckpoint {
   if (!value || typeof value !== "object") return false;
   const checkpoint = value as Partial<S3MultipartCheckpoint>;
   return (
-    checkpoint.version === 1 &&
+    // Older proxy records did not reliably contain the key used by RGW.
+    checkpoint.version === 2 &&
     typeof checkpoint.id === "string" &&
     typeof checkpoint.scope === "string" &&
     typeof checkpoint.identityScope === "string" &&
@@ -208,7 +209,7 @@ export function createS3MultipartCheckpoint(
   const scope = s3MultipartCheckpointScopeKey(input.scope);
   const createdAt = input.createdAt ?? now;
   return {
-    version: 1,
+    version: 2,
     id: s3MultipartCheckpointId(input.scope, input.key),
     scope,
     ...input.scope,

@@ -25,6 +25,7 @@ import {
   type S3UploadProgress,
 } from "@/lib/s3/upload-batch";
 import { assertS3WebUploadLimits } from "@/lib/s3/web-upload-limits";
+import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
 type JsonRecord = Record<string, unknown>;
 const CONFLICT_CHECK_BATCH_SIZE = 1000;
@@ -102,6 +103,7 @@ export async function findProxyUploadConflicts(
   keys: string[],
   signal?: AbortSignal,
 ) {
+  if (!keys.every(isS3UploadObjectKey)) throw new Error(INVALID_S3_UPLOAD_KEY);
   const conflicts = new Set<string>();
   const seenKeys = new Set<string>();
   const uniqueKeys: string[] = [];
@@ -459,6 +461,8 @@ export function uploadProxyFiles(
   signal: AbortSignal,
 ): Promise<S3UploadBatchResult> {
   assertS3WebUploadLimits(files);
+  if (!files.every(({ key }) => isS3UploadObjectKey(key)))
+    throw new Error(INVALID_S3_UPLOAD_KEY);
   const multipartTransport = proxyMultipartTransport(projectId, bucket);
   return runS3UploadBatch(
     files,

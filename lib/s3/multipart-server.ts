@@ -5,6 +5,7 @@ import { guardMutationContext } from "@/lib/mutation-context";
 import { unavailableS3RouteResponse } from "@/lib/object-storage/route-guard";
 import { getS3Client, S3AuthRequiredError } from "@/lib/s3/client";
 import { describeS3UploadError } from "@/lib/s3/upload-error";
+import { INVALID_S3_UPLOAD_KEY, isS3UploadObjectKey } from "@/lib/s3/upload-destination";
 
 export interface S3MultipartRouteContext {
   params: Promise<{ bucket: string }>;
@@ -12,12 +13,7 @@ export interface S3MultipartRouteContext {
 
 export const s3MultipartObjectKey = z
   .string()
-  .min(1)
-  .max(1024)
-  .transform((value) => value.replace(/^\/+/, "").replace(/\/{2,}/g, "/"))
-  .refine((value) => value.length > 0 && !value.endsWith("/"), {
-    message: "Object key must identify a file",
-  });
+  .refine(isS3UploadObjectKey, { message: INVALID_S3_UPLOAD_KEY });
 
 export function s3MultipartInvalidInput(error: z.ZodError) {
   return Response.json(

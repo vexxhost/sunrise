@@ -51,7 +51,7 @@ function checkpoint(
   overrides: Partial<S3MultipartCheckpoint> = {},
 ): S3MultipartCheckpoint {
   return {
-    version: 1,
+    version: 2,
     id: "checkpoint-a",
     scope: "scope-a",
     ...scope,
@@ -129,20 +129,23 @@ describe("uploadResumableS3Multipart", () => {
   });
 
   it("reconciles remote parts and uploads only missing parts", async () => {
-    checkpointMocks.get.mockResolvedValue(checkpoint());
+    const key = "/images//100% # caf\u00e9.raw";
+    checkpointMocks.get.mockResolvedValue(checkpoint({ key }));
     const multipartTransport = transport({
       listParts: vi.fn(async () => [
         { partNumber: 1, etag: '"part-1"', size: 4 },
       ]),
     });
     const input = uploadInput(multipartTransport);
+    input.item.key = key;
 
     await uploadResumableS3Multipart(input);
 
     expect(multipartTransport.initiate).not.toHaveBeenCalled();
+    expect(multipartTransport.listParts).toHaveBeenCalledWith(key, "upload-a", expect.any(AbortSignal));
     expect(multipartTransport.uploadPart).toHaveBeenCalledTimes(2);
     expect(multipartTransport.uploadPart).toHaveBeenCalledWith(
-      "images/disk.raw",
+      key,
       "upload-a",
       2,
       expect.objectContaining({ size: 4 }),
@@ -150,7 +153,7 @@ describe("uploadResumableS3Multipart", () => {
       expect.any(AbortSignal),
     );
     expect(multipartTransport.complete).toHaveBeenCalledWith(
-      "images/disk.raw",
+      key,
       "upload-a",
       [
         { partNumber: 1, etag: '"part-1"', size: 4 },
