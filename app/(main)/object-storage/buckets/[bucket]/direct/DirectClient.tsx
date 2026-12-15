@@ -9,6 +9,7 @@ import {
   Calculator,
   Download,
   Folder,
+  RefreshCw,
   Trash2,
   Upload,
   X,
@@ -17,6 +18,7 @@ import bytes from "bytes";
 import { BucketSettingsDialog } from "@/components/object-storage/BucketSettingsDialog";
 import { ObjectBrowserTable } from "@/components/object-storage/ObjectBrowserTable";
 import { ObjectPathBreadcrumbs } from "@/components/object-storage/ObjectPathBreadcrumbs";
+import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ObjectRemovalDialog, ObjectRemovalNotice } from "@/components/object-storage/ObjectRemovalDialog";
 import { ResumableUploadNotice } from "@/components/object-storage/ResumableUploadNotice";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -40,6 +42,7 @@ import { Input } from "@/components/ui/input";
 import { makeBrowserS3Client } from "@/lib/s3/browser-client";
 import { getStsCredentialsForBrowser } from "@/lib/s3/browser-creds";
 import { startObjectStorageCredentialRefresh } from "@/lib/s3/auth-navigation";
+import { serverObjectBrowserPath } from "@/lib/s3/direct-route";
 import {
   browserUploadKey,
   calculateBrowserSelectionSize,
@@ -95,13 +98,12 @@ interface DirectBrowserSession {
   client: S3Client;
   getDeletionClient: () => S3Client;
   endpoint: string;
-  projectId: string;
 }
 
-interface DirectBrowserCredentialsError {
-  message: string;
-  projectId: string;
-}
+type BrowserConnection = { scope: string; attempt: number } & (
+  | { status: "ready"; session: DirectBrowserSession }
+  | { status: "failed" }
+);
 
 function filePath(file: File) {
   return (
@@ -147,10 +149,11 @@ export function DirectClient({
     [activeProjectId, activeRegionId, browserStorageIdentityScope, bucket],
   );
 
-  const [browserSession, setBrowserSession] =
-    useState<DirectBrowserSession | null>(null);
-  const [credentialsError, setCredentialsError] =
-    useState<DirectBrowserCredentialsError | null>(null);
+  const [connection, setConnection] = useState<BrowserConnection | null>(null);
+  const [credentialAttempt, setCredentialAttempt] = useState(0);
+  const pathRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const retryFocusScope = useRef<string | null>(null);
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<S3UploadProgress | null>(
@@ -179,12 +182,17 @@ export function DirectClient({
   const [startedDownloads, setStartedDownloads] = useState<Set<string>>(
     () => new Set(),
   );
+  const connectionScope = JSON.stringify([
+    browserStorageIdentityScope,
+    activeProjectId,
+    activeRegionId,
+  ]);
+  const scopedConnection =
+    connection?.scope === connectionScope ? connection : null;
+  const settledConnection =
+    scopedConnection?.attempt === credentialAttempt ? scopedConnection : null;
   const activeBrowserSession =
-    browserSession?.projectId === activeProjectId ? browserSession : null;
-  const credsError =
-    credentialsError?.projectId === activeProjectId
-      ? credentialsError.message
-      : null;
+    settledConnection?.status === "ready" ? settledConnection.session : null;
   const s3 = activeBrowserSession?.client ?? null;
   const endpoint = activeBrowserSession?.endpoint ?? null;
 
@@ -229,23 +237,28 @@ export function DirectClient({
     let cancelled = false;
     let client: S3Client | null = null;
     let deletionClient: S3Client | undefined;
+    const requestCredentials = () =>
+      getStsCredentialsForBrowser({
+        projectId: activeProjectId,
+        regionId: activeRegionId,
+      });
+    const attempted = { scope: connectionScope, attempt: credentialAttempt };
+    const fail = () => {
+      if (!cancelled) setConnection({ ...attempted, status: "failed" });
+    };
     void (async () => {
-      const result = await getStsCredentialsForBrowser();
+      const result = await requestCredentials();
       if (cancelled) return;
-      setCredentialsError(null);
       if (!result.ok) {
         if (result.needsAuth) {
           startObjectStorageCredentialRefresh();
           return;
         }
-        setCredentialsError({
-          message: result.error,
-          projectId: activeProjectId,
-        });
+        fail();
         return;
       }
       const refreshCredentials = async () => {
-        const refreshed = await getStsCredentialsForBrowser();
+        const refreshed = await requestCredentials();
         if (!refreshed.ok) {
           if (refreshed.needsAuth) startObjectStorageCredentialRefresh();
           throw new Error(
@@ -273,19 +286,33 @@ export function DirectClient({
         maxAttempts,
       );
       client = makeClient();
-      setBrowserSession({
-        client,
-        getDeletionClient: () => (deletionClient ??= makeClient(1)),
-        endpoint: result.endpoint,
-        projectId: activeProjectId,
+      setConnection({
+        ...attempted,
+        status: "ready",
+        session: {
+          client,
+          getDeletionClient: () => (deletionClient ??= makeClient(1)),
+          endpoint: result.endpoint,
+        },
       });
-    })();
+    })().catch(fail);
     return () => {
       cancelled = true;
       client?.destroy();
       deletionClient?.destroy();
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, activeRegionId, connectionScope, credentialAttempt]);
+
+  useEffect(() => {
+    if (!settledConnection || retryFocusScope.current !== connectionScope) return;
+    retryFocusScope.current = null;
+    if (
+      document.activeElement !== document.body &&
+      document.activeElement !== retryRef.current
+    ) return;
+    const target = settledConnection.status === "ready" ? pathRef : retryRef;
+    target.current?.focus({ preventScroll: true });
+  }, [connectionScope, settledConnection]);
 
   const listQuery = useQuery({
     queryKey: [...directObjectsKey, pages.continuationToken ?? null],
@@ -305,7 +332,14 @@ export function DirectClient({
           : "loading";
 
   const headQuery = useQuery({
-    queryKey: ["s3-direct", activeProjectId, "head", bucket, inspectKey],
+    queryKey: [
+      "s3-direct",
+      activeProjectId,
+      "head",
+      activeRegionId,
+      bucket,
+      inspectKey,
+    ],
     enabled: !!s3 && !!inspectKey,
     retry: false,
     queryFn: () =>
@@ -313,6 +347,7 @@ export function DirectClient({
   });
 
   useEffect(() => {
+    if (!s3) return;
     const error = inspectKey ? headQuery.error : listQuery.error;
     if (!error || !isBrowserObjectNotFound(error)) return;
 
@@ -328,7 +363,7 @@ export function DirectClient({
           : { kind: "bucket", id: bucket },
       ),
     );
-  }, [bucket, headQuery.error, inspectKey, listQuery.error, router]);
+  }, [bucket, headQuery.error, inspectKey, listQuery.error, router, s3]);
   const refreshObjectPages = useMutationRefresh(directObjectsKey);
   const refreshObjects = async () => {
     pages.reset();
@@ -632,21 +667,7 @@ export function DirectClient({
     }
   }, [bucket, clearMessages, downloadBusy, s3]);
 
-  if (credsError) {
-    return (
-      <div className="rounded-md border border-status-danger-border bg-status-danger-soft p-3 text-sm">
-        Failed to obtain STS credentials: {credsError}
-      </div>
-    );
-  }
-
-  if (!s3) {
-    return (
-      <div className="text-sm text-muted-foreground">Acquiring credentials</div>
-    );
-  }
-
-  const directNotice = (
+  const directNotice = s3 && (
     <div className="rounded-md border border-status-info-border bg-status-info-soft p-3 text-sm">
       <div className="font-medium">Direct browser mode</div>
       <div className="text-muted-foreground">
@@ -658,16 +679,72 @@ export function DirectClient({
     </div>
   );
 
+  const currentPrefix = inspectKey
+    ? inspectKey.slice(0, inspectKey.lastIndexOf("/") + 1)
+    : prefix;
+  const browsePath = (
+    <div
+      ref={pathRef}
+      role="group"
+      aria-label="Object location"
+      tabIndex={-1}
+      className="flex flex-wrap items-center justify-between gap-2"
+    >
+      <ObjectPathBreadcrumbs
+        bucket={bucket}
+        mode="direct"
+        prefix={currentPrefix}
+        objectName={inspectKey ? inspectedFileName : undefined}
+      />
+      {showServerBrowserMode && (
+        <Link
+          href={serverObjectBrowserPath(bucket, currentPrefix, inspectKey)}
+          prefetch={false}
+          className="text-xs text-muted-foreground underline hover:text-foreground"
+        >
+          Server browser mode
+        </Link>
+      )}
+    </div>
+  );
+  const connectionPrompt =
+    scopedConnection?.status === "failed" ? (
+      <div className="space-y-2">
+        {settledConnection ? (
+          <MutationAlert title="Direct browser unavailable">
+            Could not obtain temporary Object Storage credentials.
+          </MutationAlert>
+        ) : (
+          <MutationAlert variant="info" title="Connecting to Object Storage">
+            Requesting temporary credentials.
+          </MutationAlert>
+        )}
+        <Button
+          ref={retryRef}
+          type="button"
+          variant="outline"
+          size="sm"
+          loading={!settledConnection}
+          onClick={() => {
+            retryFocusScope.current = connectionScope;
+            setCredentialAttempt((attempt) => attempt + 1);
+          }}
+        >
+          <RefreshCw aria-hidden />
+          Retry connection
+        </Button>
+      </div>
+    ) : (
+      <p role="status" className="text-sm text-muted-foreground">
+        Connecting to Object Storage
+      </p>
+    );
+
   if (inspectKey) {
     return (
       <div className="space-y-4">
         {directNotice}
-        <ObjectPathBreadcrumbs
-          bucket={bucket}
-          mode="direct"
-          prefix={inspectKey.slice(0, inspectKey.lastIndexOf("/") + 1)}
-          objectName={inspectedFileName}
-        />
+        {browsePath}
         <div>
           <h2 className="mb-1 break-all text-xl font-semibold">
             {inspectedFileName}
@@ -676,17 +753,28 @@ export function DirectClient({
             {inspectKey}
           </p>
         </div>
-        {headQuery.isLoading && (
+        {!s3 && connectionPrompt}
+        {s3 && headQuery.isLoading && (
           <div className="text-sm text-muted-foreground">Loading metadata</div>
         )}
-        {headQuery.error && !isBrowserObjectNotFound(headQuery.error) && (
+        {s3 && headQuery.error && !isBrowserObjectNotFound(headQuery.error) && (
           <div className="rounded-md border border-status-danger-border bg-status-danger-soft p-3 text-sm text-destructive">
             {describeBrowserS3Error(headQuery.error)}
           </div>
         )}
-        {inspectedMetadata && (
+        {s3 && inspectedMetadata && (
           <ObjectMetadataDetails data={inspectedMetadata} />
         )}
+      </div>
+    );
+  }
+
+  if (!s3) {
+    return (
+      <div className="space-y-3">
+        {directNotice}
+        {browsePath}
+        {connectionPrompt}
       </div>
     );
   }
@@ -694,19 +782,7 @@ export function DirectClient({
   return (
     <div className="space-y-3">
       {directNotice}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ObjectPathBreadcrumbs bucket={bucket} mode="direct" prefix={prefix} />
-        {showServerBrowserMode && (
-          <Link
-            href={`/object-storage/buckets/${encodeURIComponent(bucket)}${
-              prefix ? `?prefix=${encodeURIComponent(prefix)}` : ""
-            }`}
-            className="text-xs text-muted-foreground underline hover:text-foreground"
-          >
-            Server browser mode
-          </Link>
-        )}
-      </div>
+      {browsePath}
 
       <div className="flex flex-wrap items-center gap-2 rounded-md border p-3">
         <input

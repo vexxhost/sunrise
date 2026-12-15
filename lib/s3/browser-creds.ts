@@ -1,6 +1,6 @@
 'use server';
 
-import { getSession } from '@/lib/session';
+import { getSession, normalizeProjectId } from '@/lib/session';
 import type { S3StsCredentials } from '@/lib/session';
 import { getS3Endpoint, S3_REGION } from '@/lib/s3/endpoint';
 import {
@@ -20,8 +20,24 @@ export type BrowserStsResult =
  * inherit the role permissions and expire (default 1h). Only use over HTTPS
  * in production.
  */
-export async function getStsCredentialsForBrowser(): Promise<BrowserStsResult> {
+export async function getStsCredentialsForBrowser({
+  projectId,
+  regionId,
+}: {
+  projectId: string;
+  regionId: string;
+}): Promise<BrowserStsResult> {
   const session = await getSession();
+  if (
+    normalizeProjectId(session.projectId) !== projectId ||
+    (session.regionId ?? '') !== regionId
+  ) {
+    return {
+      ok: false,
+      needsAuth: false,
+      error: 'The active project or region has changed.',
+    };
+  }
   let creds;
   try {
     creds = await ensureActiveProjectS3Credentials(session);

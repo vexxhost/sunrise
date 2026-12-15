@@ -3,6 +3,19 @@ export function directBucketPath(bucket: string, prefix = '') {
   return prefix ? `${path}?prefix=${encodeURIComponent(prefix)}` : path;
 }
 
+export function serverObjectBrowserPath(
+  bucket: string,
+  prefix: string,
+  objectKey = ''
+) {
+  const root = `/object-storage/buckets/${encodeURIComponent(bucket)}`;
+  // The proxy detail route uses one encoded segment; bare dot segments cannot be represented.
+  if (objectKey && objectKey !== '.' && objectKey !== '..') {
+    return `${root}/object/${encodeURIComponent(objectKey)}`;
+  }
+  return prefix ? `${root}?prefix=${encodeURIComponent(prefix)}` : root;
+}
+
 export function directObjectPath(bucket: string, objectKey: string) {
   const basePath = `/object-storage/buckets/${encodeURIComponent(
     bucket
