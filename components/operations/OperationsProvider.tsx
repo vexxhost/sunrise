@@ -60,6 +60,7 @@ import {
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "@/lib/openstack/cinder-volume-status-actions";
 import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
+import { getCinderVolumeRetypeStatus } from "@/lib/openstack/cinder-volume-retype-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
 import {
   getDesignateRecordsetStatusAction,
@@ -211,6 +212,8 @@ function OperationObserver({
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
         case "volume-extend":
           return getCinderVolumeExtendStatus(scope, { id: resourceId, size: message.size, previousSize: message.previousSize });
+        case "volume-retype":
+          return getCinderVolumeRetypeStatus(scope, { id: resourceId, previousTypeId: message.previousTypeId, targetTypeId: message.targetTypeId });
         case "share-recycle-change":
           return getManilaShareRecycleStatus(scope, { id: resourceId, action: message.action });
         case "share-access-change":
@@ -501,9 +504,12 @@ export function OperationsProvider({
         if (outcome === "succeeded")
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
       }
-      if (message.kind === "volume-extend") {
+      if (message.kind === "volume-extend" || message.kind === "volume-retype") {
         const { regionId, projectId } = message.scope;
         const keys = [["volumes"], ["volume", message.resourceId], ["project-quotas", "storage"]];
+        if (message.kind === "volume-retype") {
+          keys.push(["nova-boot-volume", message.resourceId], ["nova-boot-volume-candidates"], ["nova-boot-snapshot"]);
+        }
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }

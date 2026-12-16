@@ -139,9 +139,12 @@ export function snapshotQueryOptions(
 export function volumeTypesQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
+  errorMode: 'return-null' | 'throw' = 'return-null',
 ) {
   return queryOptions({
-    queryKey: [regionId, projectId, 'volume-types'],
+    queryKey: errorMode === 'throw'
+      ? [regionId, projectId, 'volume-types', 'verified']
+      : [regionId, projectId, 'volume-types'],
     queryFn: async () => {
       const data = await openstack<{ volume_types: VolumeType[] }>({
         regionId: regionId!,
@@ -149,8 +152,12 @@ export function volumeTypesQueryOptions(
         serviceName: 'cinder',
         apiVersion: CINDER_API_VERSION,
         path: '/types',
+        errorMode,
       });
 
+      if (errorMode === 'throw' && !Array.isArray(data?.volume_types)) {
+        throw new Error('Could not load volume types');
+      }
       return data?.volume_types ?? [];
     },
     enabled: !!regionId,

@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import {
@@ -46,13 +47,15 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
 import { setCinderVolumeBootable } from "@/lib/openstack/cinder-volume-bootable-actions";
+import { retypeCinderVolume } from "@/lib/openstack/cinder-volume-retype-actions";
+import { cinderRetypePublicType, cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
 import { cinderVolumeSize, MAX_CINDER_VOLUME_SIZE_GIB } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 export type VolumeMutationKind =
-  "attach" | "bootable" | "delete" | "detach" | "edit" | "extend" | "snapshot";
+  "attach" | "bootable" | "delete" | "detach" | "edit" | "extend" | "retype" | "snapshot";
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
@@ -121,6 +124,18 @@ export function VolumeMutationDialog({
   const [tag, setTag] = useState("");
   const [size, setSize] = useState("");
   const [originalBootable] = useState(() => volumeBootableFlag(volume?.bootable));
+  const [previousTypeId] = useState(() => cinderRetypeTypeId.safeParse(volume?.volume_type_id).data);
+  const [targetTypeId, setTargetTypeId] = useState("");
+  const targetTypeField = useId();
+  const volumeTypes = useQuery({
+    ...volumeTypesQueryOptions(regionId, projectId, "throw"),
+    enabled: action === "retype" && Boolean(regionId && projectId),
+    retry: false,
+  });
+  const retypeChoices = useMemo(() => action !== "retype" ? [] : (volumeTypes.data ?? []).flatMap((raw) => {
+    const type = cinderRetypePublicType.safeParse(raw).data;
+    return type && type.id !== previousTypeId && type.multiattach === volume?.multiattach ? [type] : [];
+  }), [action, previousTypeId, volume?.multiattach, volumeTypes.data]);
   const sizeId = useId();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -197,6 +212,7 @@ export function VolumeMutationDialog({
     detach: "Detach volume",
     edit: "Edit volume",
     extend: "Extend volume",
+    retype: "Change volume type",
     snapshot: "Create snapshot",
   }[action];
   const submitLabel = {
@@ -205,9 +221,15 @@ export function VolumeMutationDialog({
     detach: "Detach",
     edit: "Save changes",
     extend: "Extend volume",
+    retype: "Request type change",
     snapshot: "Create snapshot",
   }[action];
   const bootableValid = originalBootable !== null && isAvailableDetachedVolume(volume);
+  const retypeSourceValid = previousTypeId !== undefined &&
+    cinderRetypeTypeId.safeParse(volume.volume_type_id).data === previousTypeId &&
+    isAvailableDetachedVolume(volume) && !volume.group_id && !volume.consistencygroup_id;
+  const retypeValid = retypeSourceValid && !volumeTypes.isError &&
+    retypeChoices.some(({ id }) => id === targetTypeId);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -218,6 +240,20 @@ export function VolumeMutationDialog({
     } else if (action === "bootable") {
       if (!bootableValid) return;
       run(() => setCinderVolumeBootable(scope, { id: volume.id, bootable: !originalBootable }));
+    } else if (action === "retype") {
+      if (!retypeValid) return;
+      run(async () => {
+        const result = await retypeCinderVolume(scope, { id: volume.id, previousTypeId, targetTypeId });
+        if (result.ok) {
+          const { id, name, previousTypeId, targetTypeId } = result.data;
+          registerOperation({
+            kind: "volume-retype", resourceId: id, name, previousTypeId, targetTypeId,
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId ?? scope.regionId },
+            requestId: result.requestId,
+          });
+        }
+        return result;
+      });
     } else if (action === "extend") {
       if (!extensionValid || quotaIssues.length > 0) return;
       run(async () => {
@@ -285,6 +321,7 @@ export function VolumeMutationDialog({
                 ? "This removes the volume from boot volume choices. Volume data is unchanged."
                 : "This marks the volume as a boot source. It does not install an operating system or check whether the disk can boot.")}
               {action === "extend" && "Increase the capacity of this detached volume. This cannot be undone by shrinking the volume."}
+              {action === "retype" && "Cinder will apply the new type only if it can do so without migrating the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
             </DialogDescription>
@@ -292,6 +329,33 @@ export function VolumeMutationDialog({
 
           {action === "bootable" ? (
             <p className="text-sm font-medium wrap-anywhere">{volume.name || "Unnamed volume"}</p>
+          ) : null}
+
+          {action === "retype" ? (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground wrap-anywhere">Current type: {volume.volume_type || "Not reported"}</p>
+              {volumeTypes.isError ? (
+                <>
+                  <MutationAlert>Could not load volume types.</MutationAlert>
+                  <Button type="button" variant="outline" loading={volumeTypes.isFetching} onClick={() => void volumeTypes.refetch()}>Retry</Button>
+                </>
+              ) : (
+                <>
+                  <Label htmlFor={targetTypeField}>New type</Label>
+                  <Select value={targetTypeId} onValueChange={setTargetTypeId} disabled={isPending || !retypeChoices.length}>
+                    <SelectTrigger id={targetTypeField} className="w-full min-w-0">
+                      <SelectValue placeholder={volumeTypes.isLoading ? "Loading volume types" : "Choose a volume type"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {retypeChoices.map(({ id, name }) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  {!volumeTypes.isLoading && !retypeChoices.length ? (
+                    <p className="text-sm text-muted-foreground">No other public volume types match this volume&apos;s multiattach capability.</p>
+                  ) : null}
+                </>
+              )}
+            </div>
           ) : null}
 
           {(action === "edit" || action === "snapshot") && (
@@ -441,6 +505,9 @@ export function VolumeMutationDialog({
           {action === "bootable" && !bootableValid && !error ? (
             <MutationAlert>Only available, detached volumes can change bootable status here.</MutationAlert>
           ) : null}
+          {action === "retype" && !retypeSourceValid && !error ? (
+            <MutationAlert>The volume changed. Close this dialog and review the current volume before trying again.</MutationAlert>
+          ) : null}
           {(action === "snapshot" || action === "extend") && quotaIssues.length ? (
             <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
           ) : null}
@@ -464,6 +531,7 @@ export function VolumeMutationDialog({
                   !name.trim()) ||
                 (action === "snapshot" && quotaIssues.length > 0) ||
                 (action === "bootable" && !bootableValid) ||
+                (action === "retype" && !retypeValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||
                 (action === "attach" && !serverId) ||
                 (action === "detach" && !attachmentServerId)
