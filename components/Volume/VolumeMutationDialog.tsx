@@ -128,8 +128,9 @@ export function VolumeMutationDialog({
   const [targetTypeId, setTargetTypeId] = useState("");
   const targetTypeField = useId();
   const volumeTypes = useQuery({
-    ...volumeTypesQueryOptions(regionId, projectId),
+    ...volumeTypesQueryOptions(regionId, projectId, "throw"),
     enabled: action === "retype" && Boolean(regionId && projectId),
+    retry: false,
   });
   const retypeChoices = useMemo(() => action !== "retype" ? [] : (volumeTypes.data ?? []).flatMap((raw) => {
     const type = cinderRetypePublicType.safeParse(raw).data;

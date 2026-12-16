@@ -8,6 +8,7 @@ import { openstack } from "@/lib/openstack/actions";
 import {
   snapshotQueryOptions,
   volumeQueryOptions,
+  volumeTypesQueryOptions,
 } from "@/hooks/queries/useVolumes";
 
 const mockedOpenstack = vi.mocked(openstack);
@@ -61,5 +62,30 @@ describe("Cinder detail query options", () => {
     expect(mockedOpenstack).toHaveBeenCalledWith(
       expect.objectContaining({ apiVersion: "volume 3.64" }),
     );
+  });
+});
+
+describe("Cinder volume type query options", () => {
+  beforeEach(() => {
+    mockedOpenstack.mockReset();
+  });
+
+  it("keeps strict and permissive catalog reads separate in the query cache", async () => {
+    const permissive = volumeTypesQueryOptions("RegionOne", "project-a");
+    const strict = volumeTypesQueryOptions("RegionOne", "project-a", "throw");
+    expect(strict.queryKey).toEqual([...permissive.queryKey, "verified"]);
+    mockedOpenstack.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Cinder unavailable"));
+    await expect((permissive.queryFn as () => Promise<unknown>)()).resolves.toEqual([]);
+    await expect((strict.queryFn as () => Promise<unknown>)()).rejects.toThrow("Cinder unavailable");
+    expect(mockedOpenstack).toHaveBeenNthCalledWith(1, expect.objectContaining({ path: "/types", errorMode: "return-null" }));
+    expect(mockedOpenstack).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: "/types", errorMode: "throw" }));
+  });
+
+  it("distinguishes an empty catalog from a missing or malformed response", async () => {
+    const strict = volumeTypesQueryOptions("RegionOne", "project-a", "throw");
+    mockedOpenstack.mockResolvedValueOnce({ volume_types: [] }).mockResolvedValueOnce(null).mockResolvedValueOnce({ volume_types: {} });
+    await expect((strict.queryFn as () => Promise<unknown>)()).resolves.toEqual([]);
+    await expect((strict.queryFn as () => Promise<unknown>)()).rejects.toThrow("Could not load volume types");
+    await expect((strict.queryFn as () => Promise<unknown>)()).rejects.toThrow("Could not load volume types");
   });
 });
