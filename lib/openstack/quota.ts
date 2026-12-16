@@ -218,14 +218,14 @@ export function parseCinderQuotaDetails(payload: unknown): QuotaMetric[] {
       "Cinder",
       "backups",
       "Volume backups",
-      "/compute/volumes",
+      "/compute/backups",
     ),
     ...optionalDetailedMetric(
       quotaSet,
       "Cinder",
       "backup_gigabytes",
       "Backup storage",
-      "/compute/volumes",
+      "/compute/backups",
       { unit: "GiB" },
     ),
     ...optionalDetailedMetric(

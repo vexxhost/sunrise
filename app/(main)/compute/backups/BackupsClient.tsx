@@ -12,6 +12,7 @@ import {
   ResourceDetailId,
 } from "@/components/resources/ResourceDetailSections";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
+import { BackupQuotas } from "@/components/Volume/BackupQuotas";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,6 +23,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
+import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 
@@ -211,6 +213,15 @@ export function BackupsClient({
     enabled: scoped,
     retry: false,
   });
+  const quota = useQuery({
+    ...projectQuotaQueryOptions(regionId, projectId, "storage"),
+    retry: false,
+  });
+  const quotaState = quota.isPending
+    ? "loading"
+    : !quota.isError && quota.data?.status === "available"
+      ? "available"
+      : "unavailable";
   const page = !query.isError && query.data?.ok ? query.data.data : null;
   const error = !scoped
     ? "Select a project and region to view backups."
@@ -226,6 +237,9 @@ export function BackupsClient({
 
   return (
     <section aria-label="Backup inventory" className="space-y-3">
+      {scoped ? (
+        <BackupQuotas metrics={quota.data?.metrics ?? []} state={quotaState} />
+      ) : null}
       <DataTable
         compactLayout={layout}
         columns={columns}
@@ -253,6 +267,7 @@ export function BackupsClient({
           scoped
             ? () => {
                 void query.refetch();
+                void quota.refetch();
               }
             : undefined
         }
