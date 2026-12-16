@@ -2,6 +2,7 @@ import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
 import type { CinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
+import type { CinderVolumeRetypeTarget } from "@/lib/openstack/cinder-volume-retype-receipt";
 import type { RecordsetProvisioningReceipt, RecordsetRemovalReceipt } from "@/lib/openstack/designate-recordset-receipts";
 import type { MagnumBoundsTarget } from "@/lib/openstack/magnum-bounds-receipt";
 import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
@@ -203,6 +204,7 @@ type ObservedOperationKind =
   | "volume-attachment-change"
   | "volume-delete"
   | "volume-extend"
+  | "volume-retype"
   | "instance-interface-change"
   | StorageSnapshotDeleteKind
   | OctaviaComponentOperationKind;
@@ -213,7 +215,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-extend" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-extend" | "volume-retype" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -241,6 +243,7 @@ export type OperationRequest = {
   | { kind: MagnumTemplateOperationKind }
   | { kind: "volume-attachment-change"; action: "attach" | "detach"; serverId: string }
   | ({ kind: "volume-extend" } & CinderVolumeExtendTarget)
+  | ({ kind: "volume-retype" } & CinderVolumeRetypeTarget)
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | OctaviaComponentTarget
@@ -302,6 +305,7 @@ export function operationReadbackTiming(request: OperationRequest) {
     case "magnum-node-group-resize":
       return { interval: 20_000, deadline: 60 * minute };
     case "magnum-node-group-bounds":
+    case "volume-retype":
       return { interval: 5_000, deadline: 2 * minute };
     default:
       return { interval: DEFAULT_OPERATION_POLL_INTERVAL, deadline: 10 * minute };
@@ -356,7 +360,7 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const unconfirmed = request.kind === "s3-bucket-delete" && request.unconfirmed;
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
-    request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "instance-interface-change" ||
+    request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "volume-retype" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "share-recycle-change" || request.kind === "load-balancer-delete" ||
     request.kind === "magnum-cluster-delete" || request.kind === "magnum-cluster-upgrade" || isMagnumNodeGroupChangeKind(request.kind) ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
@@ -590,6 +594,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
     }
     case "volume-create":
     case "volume-extend":
+    case "volume-retype":
       return [{ kind: "volume", id }];
     case "manila-share-create":
     case "share-resize":
@@ -1093,6 +1098,15 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       href: resourceDetailHref("volume", resourceId),
       actionLabel: "View volume",
       ...(state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
+    };
+  }
+  if (kind === "volume-retype") {
+    return {
+      title: state === "succeeded" ? "Volume type changed"
+        : `Volume type change ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
+      serviceName: notificationServiceNames.volume,
+      href: resourceDetailHref("volume", resourceId),
+      actionLabel: "View volume",
     };
   }
   if (kind === "barbican-order-delete") {

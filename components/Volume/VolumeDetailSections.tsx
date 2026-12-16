@@ -24,9 +24,11 @@ function formatBooleanLike(value: unknown) {
 export function VolumeSummary({
   volume,
   bootableAction,
+  typeAction,
 }: {
   volume: Volume;
   bootableAction?: ReactNode;
+  typeAction?: ReactNode;
 }) {
   const description = volumeStatusDescriptions[volume.status];
   return (
@@ -39,7 +41,10 @@ export function VolumeSummary({
           <span className="font-semibold tabular-nums">{volume.size} GiB</span>
         </ResourceDetailFact>
         <ResourceDetailFact label="Type">
-          {volume.volume_type}
+          <span className="-my-1 inline-flex min-h-8 max-w-full items-center gap-1">
+            <span className="min-w-0 wrap-anywhere">{volume.volume_type || "-"}</span>
+            {typeAction}
+          </span>
         </ResourceDetailFact>
         <ResourceDetailFact label="Availability zone">
           {volume.availability_zone}

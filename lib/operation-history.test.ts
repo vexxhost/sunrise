@@ -60,6 +60,20 @@ describe("tab-scoped operation history", () => {
     ]);
     expect(store().getSnapshot()).toEqual([pending]);
   });
+  it("restores an exact Cinder volume retype and expires it without a false success", () => {
+    const { saveRaw, store } = fixture();
+    const pending = createOperationMessage({
+      kind: "volume-retype", scope, resourceId: otherId, name: "QA volume", requestId: "req-volume-retype",
+      previousTypeId: vmId, targetTypeId: otherId,
+    }, now - 60_000, 1);
+    saveRaw([
+      pending,
+      { ...pending, key: operationKey(pending, 2), targetTypeId: vmId },
+      { ...pending, key: operationKey(pending, 3), targetTypeId: "by-name" },
+    ]);
+    expect(store().getSnapshot()).toEqual([pending]);
+    expect(store(sessionKey, now + 60_000).getSnapshot()[0]).toMatchObject({ state: "unverified" });
+  });
   it("restores completed Magnum template receipts and does not restore fabricated pending entries", () => {
     const { saveRaw, store } = fixture();
     const target = { scope, name: "QA template", resourceId: otherId, requestId: "req-magnum-template" };

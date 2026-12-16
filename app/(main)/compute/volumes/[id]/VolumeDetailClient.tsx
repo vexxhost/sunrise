@@ -37,6 +37,7 @@ import {
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { compareMicroversions } from "@/lib/openstack/capabilities";
 import { CINDER_VOLUME_METADATA_ETAG_MICROVERSION } from "@/lib/openstack/cinder-volume-metadata";
+import { cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
 import { volumeListHref } from "@/lib/resource-detail-paths";
 
 interface VolumeDetailClientProps {
@@ -82,6 +83,9 @@ export function VolumeDetailClient({
       entry.kind === "volume-extend" &&
       entry.resourceId === volume.id &&
       entry.state === "pending",
+  );
+  const retypePending = messages.some(
+    (entry) => entry.kind === "volume-retype" && entry.resourceId === volume.id && entry.state === "pending",
   );
   const ownsVolume = Boolean(
     projectId &&
@@ -232,6 +236,15 @@ export function VolumeDetailClient({
             label="Change bootable status"
             aria-haspopup="dialog"
             onClick={(event) => openAction("bootable", event)}
+          />
+        ) : null}
+        typeAction={ownsVolume && regionId && cinderRetypeTypeId.safeParse(volume.volume_type_id).success ? (
+          <EditActionButton
+            compact
+            label="Change volume type"
+            aria-haspopup="dialog"
+            disabled={!isAvailableDetachedVolume(volume) || Boolean(volume.group_id || volume.consistencygroup_id) || retypePending}
+            onClick={(event) => openAction("retype", event)}
           />
         ) : null}
       />
