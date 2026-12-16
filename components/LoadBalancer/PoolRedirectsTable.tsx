@@ -3,8 +3,7 @@ import { ListTree } from "lucide-react";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
-import { Badge } from "@/components/ui/badge";
+import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import {
   formatOctaviaStatus,
   isOctaviaProvisioning,
@@ -22,8 +21,6 @@ const redirectLayout: CompactTableLayout<OctaviaPoolRedirectPolicy> = {
   fullWidthDetails: ["listener"],
   getRowLabel: policyName,
 };
-
-const wrapStatus = "max-w-full whitespace-normal wrap-anywhere";
 
 export function PoolRedirectsTable({
   loadBalancerId,
@@ -97,19 +94,13 @@ export function PoolRedirectsTable({
     {
       id: "provisioning",
       header: "Provisioning",
-      cell: ({ row: { original: policy } }) => {
-        const label = formatOctaviaStatus(policy.provisioning_status);
-        return isOctaviaProvisioning(policy) ? (
-          <ProgressStatusBadge className={wrapStatus} label={label} />
-        ) : (
-          <Badge
-            className={wrapStatus}
-            variant={octaviaStatusVariant(policy.provisioning_status)}
-          >
-            {label}
-          </Badge>
-        );
-      },
+      cell: ({ row: { original: policy } }) => (
+        <ResourceStatusBadge
+          inProgress={isOctaviaProvisioning(policy)}
+          label={formatOctaviaStatus(policy.provisioning_status)}
+          variant={octaviaStatusVariant(policy.provisioning_status)}
+        />
+      ),
     },
   ];
   return (

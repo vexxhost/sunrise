@@ -63,7 +63,7 @@ export function ProgressStatusBadge({
           />
         </rect>
       </svg>
-      <span className="relative z-20 px-0.5">{label}</span>
+      <span className="relative z-20 min-w-0 px-0.5">{label}</span>
     </span>
   );
 }
