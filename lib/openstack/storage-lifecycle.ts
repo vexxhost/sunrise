@@ -54,6 +54,15 @@ export function isAvailableDetachedVolume(volume: Pick<Volume, "status"> & { att
 
 export const canExtendVolume = isAvailableDetachedVolume;
 
+export function volumeBootableFlag(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return null;
+  const flag = value.toLowerCase();
+  if (flag === "true") return true;
+  if (flag === "false") return false;
+  return null;
+}
+
 export function canSnapshotVolume(volume: Volume) {
   return volume.status === "available" || volume.status === "in-use";
 }
