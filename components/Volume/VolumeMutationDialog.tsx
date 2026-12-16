@@ -45,13 +45,14 @@ import {
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
+import { setCinderVolumeBootable } from "@/lib/openstack/cinder-volume-bootable-actions";
 import { cinderVolumeSize, MAX_CINDER_VOLUME_SIZE_GIB } from "@/lib/openstack/cinder-volume-extend-receipt";
-import { canExtendVolume } from "@/lib/openstack/storage-lifecycle";
+import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 export type VolumeMutationKind =
-  "attach" | "delete" | "detach" | "edit" | "extend" | "snapshot";
+  "attach" | "bootable" | "delete" | "detach" | "edit" | "extend" | "snapshot";
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
@@ -119,6 +120,7 @@ export function VolumeMutationDialog({
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
   const [size, setSize] = useState("");
+  const [originalBootable] = useState(() => volumeBootableFlag(volume?.bootable));
   const sizeId = useId();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -191,6 +193,7 @@ export function VolumeMutationDialog({
 
   const title = {
     attach: "Attach volume",
+    bootable: "Change bootable status",
     detach: "Detach volume",
     edit: "Edit volume",
     extend: "Extend volume",
@@ -198,11 +201,13 @@ export function VolumeMutationDialog({
   }[action];
   const submitLabel = {
     attach: "Attach",
+    bootable: originalBootable ? "Mark not bootable" : "Mark bootable",
     detach: "Detach",
     edit: "Save changes",
     extend: "Extend volume",
     snapshot: "Create snapshot",
   }[action];
+  const bootableValid = originalBootable !== null && isAvailableDetachedVolume(volume);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -210,6 +215,9 @@ export function VolumeMutationDialog({
 
     if (action === "edit") {
       run(() => updateVolumeAction(scope, volume.id, { name, description }));
+    } else if (action === "bootable") {
+      if (!bootableValid) return;
+      run(() => setCinderVolumeBootable(scope, { id: volume.id, bootable: !originalBootable }));
     } else if (action === "extend") {
       if (!extensionValid || quotaIssues.length > 0) return;
       run(async () => {
@@ -273,11 +281,18 @@ export function VolumeMutationDialog({
               {action === "detach" &&
                 "Disconnect the selected attachment cleanly through Nova."}
               {action === "edit" && "Change the display name and description."}
+              {action === "bootable" && (originalBootable
+                ? "This removes the volume from boot volume choices. Volume data is unchanged."
+                : "This marks the volume as a boot source. It does not install an operating system or check whether the disk can boot.")}
               {action === "extend" && "Increase the capacity of this detached volume. This cannot be undone by shrinking the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
             </DialogDescription>
           </DialogHeader>
+
+          {action === "bootable" ? (
+            <p className="text-sm font-medium wrap-anywhere">{volume.name || "Unnamed volume"}</p>
+          ) : null}
 
           {(action === "edit" || action === "snapshot") && (
             <>
@@ -423,6 +438,9 @@ export function VolumeMutationDialog({
           )}
 
           {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {action === "bootable" && !bootableValid && !error ? (
+            <MutationAlert>Only available, detached volumes can change bootable status here.</MutationAlert>
+          ) : null}
           {(action === "snapshot" || action === "extend") && quotaIssues.length ? (
             <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
           ) : null}
@@ -445,6 +463,7 @@ export function VolumeMutationDialog({
                 ((action === "edit" || action === "snapshot") &&
                   !name.trim()) ||
                 (action === "snapshot" && quotaIssues.length > 0) ||
+                (action === "bootable" && !bootableValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||
                 (action === "attach" && !serverId) ||
                 (action === "detach" && !attachmentServerId)

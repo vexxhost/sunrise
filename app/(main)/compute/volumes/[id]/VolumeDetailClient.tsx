@@ -30,7 +30,9 @@ import {
   canEditVolume,
   canExtendVolume,
   canSnapshotVolume,
+  isAvailableDetachedVolume,
   isVolumeTransitioning,
+  volumeBootableFlag,
 } from "@/lib/openstack/storage-lifecycle";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { compareMicroversions } from "@/lib/openstack/capabilities";
@@ -89,6 +91,8 @@ export function VolumeDetailClient({
   const microversion = /^volume (3\.\d+)$/.exec(apiVersion)?.[1];
   const metadataSupported = microversion != null &&
     compareMicroversions(microversion, CINDER_VOLUME_METADATA_ETAG_MICROVERSION) >= 0;
+  const canChangeBootable = ownsVolume && regionId &&
+    isAvailableDetachedVolume(volume) && volumeBootableFlag(volume.bootable) !== null;
   const refreshAfterAction = useCallback(async () => {
     if (action === "snapshot") {
       await queryClient.invalidateQueries({
@@ -101,6 +105,13 @@ export function VolumeDetailClient({
     await queryClient.invalidateQueries({
       queryKey: [regionId, projectId, "volumes"],
     });
+    if (action === "bootable") {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [regionId, projectId, "nova-boot-volume", volume.id] }),
+        queryClient.invalidateQueries({ queryKey: [regionId, projectId, "nova-boot-volume-candidates"] }),
+        queryClient.invalidateQueries({ queryKey: [regionId, projectId, "nova-boot-snapshot"] }),
+      ]);
+    }
   }, [action, projectId, query.queryKey, queryClient, regionId, volume.id]);
   function navigateAfterDelete() {
     skipFocusReturn();
@@ -213,7 +224,17 @@ export function VolumeDetailClient({
         </div>
       </div>
 
-      <VolumeSummary volume={volume} />
+      <VolumeSummary
+        volume={volume}
+        bootableAction={canChangeBootable ? (
+          <EditActionButton
+            compact
+            label="Change bootable status"
+            aria-haspopup="dialog"
+            onClick={(event) => openAction("bootable", event)}
+          />
+        ) : null}
+      />
       <VolumeRelatedResources volume={volume} />
       {regionId && projectId ? (
         <VolumeSnapshots

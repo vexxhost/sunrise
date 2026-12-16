@@ -21,7 +21,13 @@ function formatBooleanLike(value: unknown) {
   return String(value);
 }
 
-export function VolumeSummary({ volume }: { volume: Volume }) {
+export function VolumeSummary({
+  volume,
+  bootableAction,
+}: {
+  volume: Volume;
+  bootableAction?: ReactNode;
+}) {
   const description = volumeStatusDescriptions[volume.status];
   return (
     <ResourceDetailSummary>
@@ -44,7 +50,10 @@ export function VolumeSummary({ volume }: { volume: Volume }) {
       )}
       <dl className="flex flex-wrap gap-x-8 gap-y-3">
         <ResourceDetailFact label="Bootable">
-          {formatBooleanLike(volume.bootable)}
+          <span className="-my-1 inline-flex min-h-8 items-center gap-1">
+            {formatBooleanLike(volume.bootable)}
+            {bootableAction}
+          </span>
         </ResourceDetailFact>
         <ResourceDetailFact label="Encrypted">
           {formatBooleanLike(volume.encrypted)}
