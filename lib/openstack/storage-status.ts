@@ -1,10 +1,10 @@
 const VOLUME_STATUS_LABELS: Record<string, string> = {
   "backing-up": "Backing Up",
   "error_backing-up": "Backup Error",
-  "error_deleting": "Deletion Error",
-  "error_extending": "Extension Error",
-  "error_managing": "Management Error",
-  "error_restoring": "Restore Error",
+  error_deleting: "Deletion Error",
+  error_extending: "Extension Error",
+  error_managing: "Management Error",
+  error_restoring: "Restore Error",
   "in-use": "In Use",
   "restoring-backup": "Restoring Backup",
   reserved: "Preparing Attachment",
@@ -25,4 +25,11 @@ export function formatVolumeStatus(status: string) {
 
 export function formatSnapshotStatus(status: string) {
   return humanizeStatus(status);
+}
+
+export function formatBackupStatus(status: string) {
+  const normalized = status.trim().toLowerCase();
+  return normalized === "error_deleting"
+    ? "Deletion Error"
+    : humanizeStatus(normalized) || "Unknown";
 }

@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeMutationProjectId } from "@/lib/mutations";
+import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+
+const mock = vi.hoisted(() => ({
+  guard: vi.fn(),
+  request: vi.fn(),
+  enabled: vi.fn(),
+  version: vi.fn(),
+}));
+vi.mock("@/lib/mutation-context", () => ({ guardMutationContext: mock.guard }));
+vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
+vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
+vi.mock("./request-server", () => ({ openstackRequest: mock.request }));
+vi.mock("./capabilities-server", () => ({
+  cinderDetailApiVersion: mock.version,
+}));
+
+import { listCinderBackupPage } from "./cinder-backup-read-actions";
+import { createCinderPageCursor } from "./cinder-page-cursor.server";
+
+const scope = { projectId: "project-a", regionId: "RegionOne" };
+const source = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+const snapshot = "cb30f2d5-a938-4fa9-aa11-8538b6c0a23a";
+const backup = (index: number) => ({
+  id: `529095ed-24c9-44f3-b2a7-c4d57d${String(index).padStart(6, "0")}`,
+  name: "Project database",
+  status: "available",
+  volume_id: source,
+  snapshot_id: snapshot,
+  size: 12,
+  is_incremental: true,
+  has_dependent_backups: false,
+  created_at: "2026-12-15T12:00:00Z",
+  data_timestamp: "2026-12-15T11:00:00Z",
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv(
+    "SUNRISE_SESSION_SECRET",
+    "test-cinder-backup-cursor-signature-secret",
+  );
+  mock.guard.mockResolvedValue({ ok: true, context: { scope } });
+  mock.enabled.mockReturnValue(true);
+  mock.version.mockResolvedValue("volume 3.65");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe("Cinder project backup inventory", () => {
+  it("requests only project backups and strips debugging and backend fields", async () => {
+    const row = backup(1);
+    mock.request.mockResolvedValueOnce({
+      backups: [
+        {
+          ...row,
+          fail_reason: "backend traceback",
+          container: "internal-container",
+          encryption_key_id: "secret-reference",
+          "os-backup-project-attr:project_id": scope.projectId,
+        },
+      ],
+    });
+    const result = await listCinderBackupPage(scope, null);
+    expect(result).toMatchObject({
+      ok: true,
+      data: { backups: [row], nextCursor: null },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    const returned = result.data.backups[0];
+    for (const hidden of [
+      "fail_reason",
+      "container",
+      "encryption_key_id",
+      "os-backup-project-attr:project_id",
+    ]) {
+      expect(returned).not.toHaveProperty(hidden);
+    }
+    expect(mock.request).toHaveBeenCalledExactlyOnceWith({
+      serviceType: "volumev3",
+      serviceName: "cinder",
+      apiVersion: "volume 3.65",
+      errorMode: "throw",
+      regionId: scope.regionId,
+      path: "/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc",
+    });
+  });
+
+  it("supports missing admin-only ownership and an imported backup without a source", async () => {
+    mock.request.mockResolvedValueOnce({
+      backups: [
+        {
+          ...backup(1),
+          snapshot_id: null,
+          size: null,
+          volume_id: "00000000-0000-0000-0000-000000000000",
+        },
+      ],
+    });
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        backups: [{ volume_id: null, snapshot_id: null, size: null }],
+        nextCursor: null,
+      },
+    });
+  });
+
+  it("continues from the last displayed backup, not the lookahead row or a URL supplied by Cinder", async () => {
+    const rows = Array.from({ length: 21 }, (_, index) => backup(index));
+    mock.request.mockResolvedValueOnce({
+      backups: rows,
+      backups_links: [
+        { rel: "next", href: "https://elsewhere.invalid?all_tenants=1" },
+      ],
+    });
+    const page = await listCinderBackupPage(scope, null);
+    if (!page.ok) throw new Error(page.error.message);
+    expect(page.data.backups).toHaveLength(20);
+    expect(page.data.nextCursor).toMatch(new RegExp(`^${rows[19].id}\\.`));
+
+    mock.request.mockResolvedValueOnce({ backups: [rows[20]] });
+    await expect(
+      listCinderBackupPage(scope, page.data.nextCursor),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { backups: [rows[20]], nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: `/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc&marker=${rows[19].id}`,
+      }),
+    );
+  });
+
+  it("can page behind a lower Cinder limit but cannot use the receipt in another project or region", async () => {
+    const row = backup(1);
+    mock.request.mockResolvedValueOnce({
+      backups: [row],
+      backups_links: [{ rel: "next" }],
+    });
+    const page = await listCinderBackupPage(scope, null);
+    if (!page.ok) throw new Error(page.error.message);
+    const cursor = page.data.nextCursor;
+    expect(cursor).toMatch(new RegExp(`^${row.id}\\.`));
+    for (const otherScope of [
+      { ...scope, projectId: "project-b" },
+      { ...scope, regionId: "RegionTwo" },
+    ]) {
+      mock.guard.mockResolvedValueOnce({
+        ok: true,
+        context: { scope: otherScope },
+      });
+      await expect(
+        listCinderBackupPage(otherScope, cursor),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+    }
+    const snapshotCursor = createCinderPageCursor(
+      [
+        "sunrise-cinder-volume-snapshots-v1",
+        scope.regionId,
+        normalizeMutationProjectId(scope.projectId),
+        source,
+      ],
+      row.id,
+    );
+    await expect(
+      listCinderBackupPage(scope, snapshotCursor),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mock.request).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    "/backups?all_tenants=1",
+    `${backup(1).id}.${"a".repeat(43)}`,
+  ])(
+    "rejects malformed or fabricated cursor %j without contacting Cinder",
+    async (cursor) => {
+      await expect(listCinderBackupPage(scope, cursor)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mock.version).not.toHaveBeenCalled();
+      expect(mock.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects switched scopes and disabled Block Storage before requesting backups", async () => {
+    mock.guard.mockResolvedValueOnce({
+      ok: false,
+      result: { ok: false, error: { code: "context-changed" } },
+    });
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "context-changed" },
+    });
+    mock.enabled.mockReturnValue(false);
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mock.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      backups: [
+        { ...backup(1), "os-backup-project-attr:project_id": "project-b" },
+      ],
+    },
+    { backups: [backup(1), backup(1)] },
+    { backups: [], backups_links: [{ rel: "next" }] },
+    { backups: Array.from({ length: 22 }, (_, index) => backup(index)) },
+    { backups: null },
+  ])("fails closed on a malformed or unowned page", async (payload) => {
+    mock.request.mockResolvedValueOnce(payload);
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response" },
+    });
+  });
+
+  it("rejects a page that sends back its own marker", async () => {
+    const row = backup(1);
+    const cursor = createCinderPageCursor(
+      ["sunrise-cinder-project-backups-v1", scope.regionId, normalizeMutationProjectId(scope.projectId)],
+      row.id,
+    );
+    mock.request.mockResolvedValueOnce({ backups: [row] });
+    await expect(listCinderBackupPage(scope, cursor)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response" },
+    });
+  });
+
+  it("keeps empty inventories distinct from permission and connection failures", async () => {
+    mock.request
+      .mockResolvedValueOnce({ backups: [] })
+      .mockRejectedValueOnce(new OpenStackRequestError(403, "Forbidden"))
+      .mockRejectedValueOnce(new OpenStackConnectionError("offline"));
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: true,
+      data: { backups: [], nextCursor: null },
+    });
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: false,
+      error: { status: 403 },
+    });
+    await expect(listCinderBackupPage(scope, null)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "network-error", retryable: true },
+    });
+  });
+});

@@ -1,6 +1,5 @@
 "use server";
 
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -11,6 +10,11 @@ import {
   normalizeMutationProjectId,
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
+import {
+  createCinderPageCursor,
+  parseCinderPageCursor,
+  verifyCinderPageCursor,
+} from "./cinder-page-cursor.server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
@@ -20,7 +24,6 @@ const scopeSchema = z.object({
   regionId: z.string().min(1),
   projectId: z.string().min(1),
 });
-const cursorPattern = /^([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
 const pageSchema = z.object({
   snapshots: z
     .array(
@@ -38,19 +41,6 @@ const pageSchema = z.object({
   snapshots_links: z.array(z.object({ rel: z.string() })).nullish(),
 });
 
-function cursorSignature(scope: string[], marker: string) {
-  const secret = process.env.SUNRISE_SESSION_SECRET;
-  if (!secret || secret.length < 32)
-    throw new Error(
-      "Missing session configuration for Block Storage pagination.",
-    );
-  return createHmac("sha256", secret)
-    .update(
-      JSON.stringify(["sunrise-cinder-volume-snapshots-v1", ...scope, marker]),
-    )
-    .digest("base64url");
-}
-
 export async function listCinderVolumeSnapshotPage(
   scope: unknown,
   volumeId: unknown,
@@ -58,11 +48,8 @@ export async function listCinderVolumeSnapshotPage(
 ) {
   const expected = scopeSchema.safeParse(scope);
   const volume = uuid.safeParse(volumeId);
-  const match =
-    typeof cursor === "string" && cursor.length === 80
-      ? cursorPattern.exec(cursor)
-      : null;
-  const marker = match?.[1];
+  const pageCursor = parseCinderPageCursor(cursor);
+  const marker = pageCursor?.marker;
   const invalidPage = {
     code: "validation-failed",
     message: "Invalid volume snapshot page.",
@@ -71,7 +58,7 @@ export async function listCinderVolumeSnapshotPage(
   if (
     !expected.success ||
     !volume.success ||
-    (cursor !== null && (!match || !uuid.safeParse(marker).success))
+    (cursor !== null && !pageCursor)
   ) {
     return mutationFailure(invalidPage);
   }
@@ -93,15 +80,13 @@ export async function listCinderVolumeSnapshotPage(
   }
 
   try {
-    const binding = [regionId, projectId, volume.data];
-    if (
-      marker &&
-      match &&
-      !timingSafeEqual(
-        Buffer.from(match[2]),
-        Buffer.from(cursorSignature(binding, marker)),
-      )
-    ) {
+    const binding = [
+      "sunrise-cinder-volume-snapshots-v1",
+      regionId,
+      projectId,
+      volume.data,
+    ];
+    if (pageCursor && !verifyCinderPageCursor(binding, pageCursor)) {
       return mutationFailure(invalidPage, active);
     }
 
@@ -152,8 +137,7 @@ export async function listCinderVolumeSnapshotPage(
           created_at,
         })),
         // Use the last displayed row, never a URL from a Cinder response.
-        nextCursor:
-          more && next ? `${next}.${cursorSignature(binding, next)}` : null,
+        nextCursor: more && next ? createCinderPageCursor(binding, next) : null,
       },
       message: "Volume snapshots loaded.",
       scope: active,

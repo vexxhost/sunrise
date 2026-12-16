@@ -70,6 +70,12 @@ const computeSidebarSections: Array<{
         icon: "Camera",
         policyService: "volume",
       },
+      {
+        name: "Backups",
+        href: "/compute/backups",
+        icon: "Archive",
+        policyService: "volume",
+      },
     ],
   },
   {
