@@ -1,4 +1,5 @@
 import {
+  Archive,
   Boxes,
   Camera,
   Cpu,
@@ -196,6 +197,12 @@ export default async function ComputePage() {
           description: "Browse reusable point-in-time volume snapshots.",
           meta: currentMeta(snapshots),
           createAction: createById.get("snapshot"),
+        },
+        {
+          name: "Backups",
+          href: "/compute/backups",
+          icon: Archive,
+          description: "Browse full and incremental volume backups.",
         },
       ]
     : [];

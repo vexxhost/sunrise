@@ -25,6 +25,7 @@ export type NavigationDestinationId =
   | "compute.key-pairs"
   | "compute.volumes"
   | "compute.snapshots"
+  | "compute.backups"
   | "networking.networks"
   | "networking.subnet-pools"
   | "networking.address-scopes"
@@ -54,6 +55,7 @@ export type NavigationDestinationId =
 
 export type NavigationDestinationIcon =
   | "application-credential"
+  | "backup"
   | "bucket"
   | "cluster"
   | "cluster-template"
@@ -229,7 +231,19 @@ const definitions: NavigationDestinationDefinition[] = [
     policyService: "volume",
     group: "Block storage",
     icon: "snapshot",
-    keywords: ["cinder", "backups", "disk snapshots"],
+    keywords: ["cinder", "disk snapshots"],
+    catalogIdentities: cinder,
+  },
+  {
+    id: "compute.backups",
+    label: "Volume backups",
+    description: "Full and incremental backups of block-storage volumes.",
+    href: "/compute/backups",
+    service: "compute",
+    policyService: "volume",
+    group: "Block storage",
+    icon: "backup",
+    keywords: ["cinder", "backup", "full backup", "incremental"],
     catalogIdentities: cinder,
   },
   {

@@ -64,6 +64,14 @@ describe("navigation destinations", () => {
     ).toBe(true);
   });
 
+  it("discovers volume backups separately from snapshots and respects Block Storage policy", () => {
+    const backups = buildNavigationDestinations(catalog, "RegionOne").find(({ id }) => id === "compute.backups");
+    expect(backups).toMatchObject({ href: "/compute/backups", status: "available", group: "Block storage" });
+    expect(commandPaletteFilter(backups?.keywords.join(" ") ?? "", "incremental")).toBeGreaterThan(0);
+    expect(buildNavigationDestinations(catalog, "RegionOne", parseServicePolicy({ disabledServices: "volume" })))
+      .not.toContainEqual(expect.objectContaining({ id: "compute.backups" }));
+  });
+
   it("includes the RBAC inventory only for enabled Networking and finds it by delegation", () => {
     const destinations = buildNavigationDestinations(null, "RegionOne");
     const rbac = destinations.find(

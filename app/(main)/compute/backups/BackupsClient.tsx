@@ -1,0 +1,312 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
+import { Archive, ChevronLeft, ChevronRight } from "lucide-react";
+import { DataTable } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import {
+  ResourceDetailFact,
+  ResourceDetailId,
+} from "@/components/resources/ResourceDetailSections";
+import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
+import { formatBackupStatus } from "@/lib/openstack/storage-status";
+import { formatUtcTimestamp } from "@/lib/openstack/time";
+
+type Backup = Extract<
+  Awaited<ReturnType<typeof listCinderBackupPage>>,
+  { ok: true }
+>["data"]["backups"][number];
+
+const layout: CompactTableLayout<Backup> = {
+  primary: { id: "name", label: "Name" },
+  secondary: { id: "status", label: "Status", widthClassName: "w-24" },
+  getRowLabel: backupName,
+};
+
+function backupName(backup: Backup) {
+  return backup.name?.trim() || "Unnamed backup";
+}
+
+function backupMode(backup: Backup) {
+  return backup.is_incremental == null
+    ? "Not reported"
+    : backup.is_incremental
+      ? "Incremental"
+      : "Full";
+}
+
+function backupSize(backup: Backup) {
+  return backup.size == null ? "Not reported" : `${backup.size} GiB`;
+}
+
+function BackupStatus({ status }: { status: string }) {
+  const state = status.trim().toLowerCase();
+  return (
+    <ResourceStatusBadge
+      label={formatBackupStatus(state)}
+      variant={
+        state.startsWith("error")
+          ? "destructive"
+          : state === "available"
+            ? "secondary"
+            : "outline"
+      }
+      inProgress={
+        state === "creating" || state === "restoring" || state === "deleting"
+      }
+    />
+  );
+}
+
+function BackupDetails({ backup }: { backup: Backup }) {
+  const name = backupName(backup);
+  return (
+    <Dialog>
+      <ResourceNameCell
+        value={name}
+        renderTrigger={(trigger) => (
+          <DialogTrigger asChild>{trigger}</DialogTrigger>
+        )}
+      />
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="px-3 wrap-anywhere sm:pl-0">
+            {name}
+          </DialogTitle>
+          <DialogDescription
+            className={
+              backup.description?.trim()
+                ? "whitespace-pre-wrap wrap-anywhere"
+                : "sr-only"
+            }
+          >
+            {backup.description?.trim() || "Volume backup details"}
+          </DialogDescription>
+        </DialogHeader>
+        <dl className="grid grid-cols-2 gap-4">
+          <ResourceDetailFact label="Status">
+            <BackupStatus status={backup.status} />
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Mode">
+            {backupMode(backup)}
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Volume size">
+            {backupSize(backup)}
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Dependent backups">
+            {backup.has_dependent_backups == null
+              ? "Not reported"
+              : backup.has_dependent_backups
+                ? "Yes"
+                : "No"}
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Created">
+            {formatUtcTimestamp(backup.created_at)}
+          </ResourceDetailFact>
+          <ResourceDetailFact label="Data timestamp">
+            {formatUtcTimestamp(backup.data_timestamp)}
+          </ResourceDetailFact>
+          {backup.availability_zone ? (
+            <ResourceDetailFact label="Availability zone">
+              {backup.availability_zone}
+            </ResourceDetailFact>
+          ) : null}
+          <div className="col-span-full grid gap-3 border-t pt-3">
+            <ResourceDetailFact label="Backup ID">
+              <ResourceDetailId id={backup.id} label="Copy backup ID" />
+            </ResourceDetailFact>
+            <ResourceDetailFact label="Source volume ID">
+              {backup.volume_id ? (
+                <ResourceDetailId
+                  id={backup.volume_id}
+                  label="Copy source volume ID"
+                />
+              ) : (
+                "Not reported"
+              )}
+            </ResourceDetailFact>
+            {backup.snapshot_id ? (
+              <ResourceDetailFact label="Source snapshot ID">
+                <ResourceDetailId
+                  id={backup.snapshot_id}
+                  label="Copy source snapshot ID"
+                />
+              </ResourceDetailFact>
+            ) : null}
+          </div>
+        </dl>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const columns: ColumnDef<Backup>[] = [
+  {
+    id: "name",
+    accessorFn: backupName,
+    header: "Name",
+    cell: ({ row }) => <BackupDetails backup={row.original} />,
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    accessorKey: "id",
+    header: "ID",
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    accessorKey: "status",
+    header: "Status",
+    cell: ({ row }) => <BackupStatus status={row.original.status} />,
+    meta: {
+      fieldType: "string",
+      visible: true,
+      filterValue: ({ status }) => formatBackupStatus(status),
+    },
+  },
+  {
+    id: "mode",
+    accessorFn: backupMode,
+    header: "Mode",
+    meta: { fieldType: "string", visible: true },
+  },
+  {
+    accessorKey: "size",
+    header: "Volume size",
+    cell: ({ row }) => backupSize(row.original),
+    meta: { fieldType: "number", visible: true },
+  },
+  {
+    accessorKey: "created_at",
+    header: "Age",
+    meta: { fieldType: "date", dateDisplay: "age", visible: true },
+  },
+];
+
+export function BackupsClient({
+  regionId,
+  projectId,
+}: {
+  regionId?: string;
+  projectId?: string;
+}) {
+  const [history, setHistory] = useState<string[]>([]);
+  const cursor = history.at(-1) ?? null;
+  const scoped = Boolean(regionId && projectId);
+  const query = useQuery({
+    queryKey: [regionId, projectId, "volume-backups", cursor],
+    queryFn: () => listCinderBackupPage({ regionId, projectId }, cursor),
+    enabled: scoped,
+    retry: false,
+  });
+  const page = !query.isError && query.data?.ok ? query.data.data : null;
+  const error = !scoped
+    ? "Select a project and region to view backups."
+    : query.isError
+      ? "Could not load volume backups. Try again shortly."
+      : query.data && !query.data.ok
+        ? query.data.error.message
+        : null;
+  const next = page?.nextCursor;
+  const cyclic = Boolean(next && history.includes(next));
+  const canNext = Boolean(next && !cyclic && !query.isFetching);
+  const pageNumber = history.length + 1;
+
+  return (
+    <section aria-label="Backup inventory" className="space-y-3">
+      <DataTable
+        compactLayout={layout}
+        columns={columns}
+        data={page?.backups ?? []}
+        getRowId={({ id }) => id}
+        resourceName="backup"
+        emptyIcon={Archive}
+        emptyMessage={
+          error
+            ? "Backups unavailable"
+            : query.isPending
+              ? "Loading backups"
+              : undefined
+        }
+        emptyDetails={
+          error
+            ? { role: "alert", description: error }
+            : query.isPending
+              ? { role: "status" }
+              : undefined
+        }
+        processServerPageLocally
+        isRefetching={query.isFetching}
+        refetch={
+          scoped
+            ? () => {
+                void query.refetch();
+              }
+            : undefined
+        }
+        serverPageNavigation={
+          next || history.length > 0 ? (
+            <nav aria-label="Backup pages" className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label="Previous backup page"
+                aria-disabled={pageNumber === 1}
+                className="aria-disabled:opacity-50"
+                onClick={() =>
+                  setHistory((previous) =>
+                    previous.length ? previous.slice(0, -1) : previous,
+                  )
+                }
+              >
+                <ChevronLeft aria-hidden />
+                <span className="hidden sm:inline">Previous</span>
+              </Button>
+              <span
+                className="min-w-8 whitespace-nowrap text-center text-sm tabular-nums"
+                aria-live="polite"
+              >
+                <span className="sr-only">Page </span>
+                {pageNumber}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label="Next backup page"
+                aria-disabled={!canNext}
+                className="aria-disabled:opacity-50"
+                onClick={() => {
+                  if (canNext && next)
+                    setHistory((previous) =>
+                      previous.includes(next) ? previous : [...previous, next],
+                    );
+                }}
+              >
+                <ChevronRight aria-hidden />
+                <span className="hidden sm:inline">Next</span>
+              </Button>
+            </nav>
+          ) : null
+        }
+      />
+      {cyclic && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          Cinder returned a repeated backup page. Use Previous or Refresh to
+          review the inventory.
+        </p>
+      )}
+    </section>
+  );
+}

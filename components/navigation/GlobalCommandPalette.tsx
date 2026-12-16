@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
   BarChart3,
   Cable,
   Camera,
@@ -126,6 +127,7 @@ const destinationIcons: Record<
   ComponentType<{ className?: string }>
 > = {
   "application-credential": KeyRound,
+  backup: Archive,
   bucket: Database,
   cluster: Container,
   "cluster-template": Layers,
