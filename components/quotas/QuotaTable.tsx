@@ -5,14 +5,13 @@ import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { Badge } from "@/components/ui/badge";
-import { quotaPercentage } from "@/lib/openstack/quota";
 import {
   quotaRowState,
   type QuotaRow,
   type QuotaRowState,
 } from "@/lib/openstack/quota-view";
-import { quotaToneBarClasses } from "@/lib/ui-color-tokens";
 import { cn } from "@/lib/utils";
+import { formatQuotaValue, QuotaUsage } from "./QuotaUsage";
 
 export const quotaStateLabels: Record<QuotaRowState, string> = {
   normal: "Within limit",
@@ -29,13 +28,6 @@ const quotaLayout: CompactTableLayout<QuotaRow> = {
   getRowLabel: (row) => row.label,
 };
 
-const quotaNumber = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
-
-function formatValue(value: number, unit?: string) {
-  const formatted = quotaNumber.format(value);
-  return unit ? `${formatted} ${unit}` : formatted;
-}
-
 function QuotaStateBadge({ state }: { state: QuotaRowState }) {
   return (
     <Badge
@@ -51,58 +43,6 @@ function QuotaStateBadge({ state }: { state: QuotaRowState }) {
     >
       {quotaStateLabels[state]}
     </Badge>
-  );
-}
-
-function EffectiveUsage({ row }: { row: QuotaRow }) {
-  const consumed = formatValue(row.used + row.reserved, row.unit);
-  const percentage = quotaPercentage(row);
-  const limit =
-    row.limit < 0
-      ? "Unlimited"
-      : row.limit === 0
-        ? "Disabled"
-        : formatValue(row.limit, row.unit);
-  const unlimited = row.limit < 0;
-
-  return (
-    <div className="w-52 max-w-full in-data-[layout=compact]:w-auto">
-      <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs wrap-anywhere tabular-nums">
-        <span className="font-medium">{consumed}</span>
-        {percentage !== null ? (
-          <span className="text-muted-foreground">/</span>
-        ) : null}
-        <span
-          className={cn(
-            "text-muted-foreground",
-            percentage === null && "basis-full",
-          )}
-        >
-          {limit}
-        </span>
-      </div>
-      {percentage !== null ? (
-        <div
-          className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
-          role="meter"
-          aria-label={`${row.label} effective quota usage`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(percentage)}
-          aria-valuetext={`${consumed} of ${limit}`}
-        >
-          <div
-            className={cn(
-              "h-full rounded-full",
-              quotaToneBarClasses[row.level],
-            )}
-            style={{ width: `${percentage}%` }}
-          />
-        </div>
-      ) : unlimited ? (
-        <div className="mt-2 h-1.5 rounded-full border-y border-dashed border-status-success-border bg-status-success-soft" />
-      ) : null}
-    </div>
   );
 }
 
@@ -131,7 +71,7 @@ const quotaColumns: ColumnDef<QuotaRow>[] = [
     header: () => <span className="block text-right">Used</span>,
     cell: ({ row }) => (
       <span className="block text-right tabular-nums in-data-[layout=compact]:text-left">
-        {formatValue(row.original.used, row.original.unit)}
+        {formatQuotaValue(row.original.used, row.original.unit)}
       </span>
     ),
     meta: { label: "Used" },
@@ -141,7 +81,7 @@ const quotaColumns: ColumnDef<QuotaRow>[] = [
     header: () => <span className="block text-right">Reserved</span>,
     cell: ({ row }) => (
       <span className="block text-right text-muted-foreground tabular-nums in-data-[layout=compact]:text-left">
-        {formatValue(row.original.reserved, row.original.unit)}
+        {formatQuotaValue(row.original.reserved, row.original.unit)}
       </span>
     ),
     meta: { label: "Reserved" },
@@ -149,7 +89,7 @@ const quotaColumns: ColumnDef<QuotaRow>[] = [
   {
     id: "usage",
     header: "Effective usage",
-    cell: ({ row }) => <EffectiveUsage row={row.original} />,
+    cell: ({ row }) => <QuotaUsage metric={row.original} className="w-52 in-data-[layout=compact]:w-auto" />,
   },
   {
     id: "state",

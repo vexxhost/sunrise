@@ -71,6 +71,12 @@ describe("OpenStack quota parsing", () => {
       reserved: 20,
       unit: "GiB",
     });
+    expect(metrics.find(({ id }) => id === "backups")).toMatchObject({
+      href: "/compute/backups", used: 1, limit: 10, reserved: 0,
+    });
+    expect(metrics.find(({ id }) => id === "backup_gigabytes")).toMatchObject({
+      href: "/compute/backups", used: 40, limit: 1000, reserved: 0, unit: "GiB",
+    });
     expect(
       metrics.find(({ id }) => id === "per_volume_gigabytes"),
     ).toMatchObject({ limit: 250, unit: "GiB" });
