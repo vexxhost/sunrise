@@ -6,7 +6,7 @@ import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTa
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import type { HealthMonitorDialogAction } from "@/components/LoadBalancer/HealthMonitorMutationDialog";
 import { EditActionButton } from "@/components/resources/EditActionButton";
-import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
+import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,8 +56,6 @@ function MonitorCheck({ monitor }: { monitor: OctaviaHealthMonitor }) {
     </>
   );
 }
-
-const statusClassName = "max-w-full whitespace-normal wrap-anywhere";
 
 function MonitorActions({
   row,
@@ -227,12 +225,10 @@ export function HealthMonitorTable({
           },
         }) =>
           monitor ? (
-            <Badge
-              className={statusClassName}
+            <ResourceStatusBadge
+              label={formatOctaviaStatus(monitor.operating_status)}
               variant={octaviaStatusVariant(monitor.operating_status)}
-            >
-              {formatOctaviaStatus(monitor.operating_status)}
-            </Badge>
+            />
           ) : (
             <span className="text-xs text-muted-foreground">
               {pool.healthmonitor_id ? "Unavailable" : "Not configured"}
@@ -249,16 +245,12 @@ export function HealthMonitorTable({
         }) => {
           if (!monitor) return "-";
           const status = monitor.provisioning_status;
-          const label = formatOctaviaStatus(status);
-          return isOctaviaProvisioning(monitor) ? (
-            <ProgressStatusBadge className={statusClassName} label={label} />
-          ) : (
-            <Badge
-              className={statusClassName}
+          return (
+            <ResourceStatusBadge
+              label={formatOctaviaStatus(status)}
+              inProgress={isOctaviaProvisioning(monitor)}
               variant={octaviaStatusVariant(status)}
-            >
-              {label}
-            </Badge>
+            />
           );
         },
       },

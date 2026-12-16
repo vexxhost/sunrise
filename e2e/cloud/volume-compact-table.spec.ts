@@ -31,6 +31,28 @@ async function expectCompactFit(table: Locator) {
     .toBe(0);
 }
 
+test("Available status stays on one line at laptop and compact widths", async ({ page }) => {
+  await page.setViewportSize({ width: 1512, height: 982 });
+  const table = page.getByRole("table", { name: "volumes", exact: true });
+  const available = table.getByText("Available", { exact: true }).first();
+  const rows = table.getByRole("row").filter({
+    has: page.getByRole("checkbox", { name: "Select row", exact: true }),
+  });
+  await expect(rows.first().or(table.getByText("No volumes found.", { exact: true }))).toBeVisible();
+  test.skip(!(await available.isVisible()), "An available volume is required");
+
+  for (const width of [1512, 1280, 320]) {
+    await page.setViewportSize({ width, height: 982 });
+    await expect(available).toBeVisible();
+    await expect.poll(() => available.evaluate((label) => {
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      return [...text.getClientRects()].filter((rect) => rect.width > 0).length;
+    })).toBe(1);
+  }
+  await expectCompactFit(table);
+});
+
 test("compact Volumes keeps status, attachments and actions in reach", async ({
   page,
 }) => {
