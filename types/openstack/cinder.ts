@@ -11,7 +11,7 @@ export const statuses: { [key: string]: string } = {
   "in-use": "The volume is attached to an instance.",
   maintenance: "The volume is locked and being migrated.",
   deleting: "The volume is being deleted.",
-  "awaiting-transfer": "The volume is awaiting for transfer.",
+  "awaiting-transfer": "A volume transfer request is pending.",
   error: "A volume creation error occurred.",
   error_deleting: "A volume deletion error occurred.",
   "backing-up": "The volume is being backed up.",

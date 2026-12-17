@@ -3,6 +3,7 @@ import { VolumesClient } from './VolumesClient';
 import { volumesQueryOptions } from '@/hooks/queries/useVolumes';
 import { DataTableHydrationBoundary } from '@/components/DataTable/HydrationBoundary';
 import { VolumeActions } from '@/components/Volume/VolumeActions';
+import { VolumeViewNav } from '@/components/Volume/VolumeViewNav';
 import { isCreateActionRequested } from '@/lib/create-actions';
 
 export default async function Page({
@@ -29,6 +30,7 @@ export default async function Page({
       }
       queries={[volumesQueryOptions(session.regionId, session.projectId)]}
     >
+      <VolumeViewNav current="volumes" />
       <VolumesClient
         regionId={session.regionId}
         projectId={session.projectId}

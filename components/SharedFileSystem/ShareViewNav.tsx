@@ -1,6 +1,4 @@
-import Link from "next/link";
-
-import { cn } from "@/lib/utils";
+import { ResourceViewNav } from "@/components/resources/ResourceViewNav";
 
 const shareViews = [
   { view: "shares", label: "Shares", href: "/shared-file-systems/shares" },
@@ -17,22 +15,6 @@ export function ShareViewNav({
   current: (typeof shareViews)[number]["view"];
 }) {
   return (
-    <nav aria-label="Share views" className="mb-4 flex gap-4 border-b">
-      {shareViews.map(({ view, label, href }) => (
-        <Link
-          key={view}
-          href={href}
-          aria-current={current === view ? "page" : undefined}
-          className={cn(
-            "-mb-px inline-flex min-h-10 items-center border-b-2 px-2 text-sm font-medium",
-            current === view
-              ? "border-foreground text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <ResourceViewNav label="Share views" current={current} views={shareViews} />
   );
 }
