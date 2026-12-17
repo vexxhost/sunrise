@@ -11,11 +11,26 @@ const cinderOperations = new Set<OperationMessage["kind"]>([
   "volume-snapshot-delete",
 ]);
 
-export function cinderFailureDiagnostic(message: OperationMessage) {
-  if (message.state !== "failed" || !cinderOperations.has(message.kind)) return;
+export type CinderDeletionBatch = Extract<
+  OperationMessage,
+  { kind: "volume-delete-batch" | "volume-snapshot-delete-batch" }
+>;
 
-  const request = parseCinderMessageFilter(message.requestId);
-  const resource = parseCinderMessageFilter(message.resourceId);
+export function isCinderDeletionBatch(
+  message: OperationMessage,
+): message is CinderDeletionBatch {
+  return (
+    message.kind === "volume-delete-batch" ||
+    message.kind === "volume-snapshot-delete-batch"
+  );
+}
+
+export function cinderDiagnosticLink({
+  requestId,
+  resourceId,
+}: Pick<OperationMessage, "requestId" | "resourceId">) {
+  const request = parseCinderMessageFilter(requestId);
+  const resource = parseCinderMessageFilter(resourceId);
   const search =
     request?.field === "request_id"
       ? request.value
@@ -28,4 +43,10 @@ export function cinderFailureDiagnostic(message: OperationMessage) {
     href: cinderMessageListHref(search),
     actionLabel: "View service messages",
   };
+}
+
+export function cinderFailureDiagnostic(message: OperationMessage) {
+  if (message.state !== "failed" || !cinderOperations.has(message.kind)) return;
+
+  return cinderDiagnosticLink(message);
 }

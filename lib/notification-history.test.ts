@@ -38,6 +38,23 @@ function keys(rows: NotificationHistoryRow[]) {
 }
 
 describe("notification history view", () => {
+  it("can find a Cinder deletion batch by its tracked resource or request ID", () => {
+    const id = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+    const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+    for (const kind of ["volume-delete-batch", "volume-snapshot-delete-batch"] as const) {
+      const batch = createOperationMessage(
+        kind === "volume-delete-batch"
+          ? { ...volume, kind, targets: [{ id, requestId }] }
+          : { ...volume, kind, targets: [{ id, sourceId: volume.resourceId, requestId }] },
+        3_000, 3,
+      );
+      const rows = notificationHistoryRows([batch, volume]);
+      for (const query of [id, requestId.toUpperCase()]) {
+        expect(keys(filterNotificationHistory(rows, { ...defaults, query }))).toEqual([batch.key]);
+      }
+    }
+  });
+
   it("preserves the service diagnostic when the affected volume is deleted", () => {
     const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
     const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
