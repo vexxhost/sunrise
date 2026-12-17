@@ -82,6 +82,10 @@ export function volumeListHref() {
   return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
 }
 
+export function volumeTransfersHref() {
+  return `${detailPaths.volume}/transfers`;
+}
+
 export function volumeBackupsHref(volumeId?: string) {
   const query = volumeId ? `?${new URLSearchParams({ volume: volumeId })}` : "";
   return `/compute/backups${query}`;

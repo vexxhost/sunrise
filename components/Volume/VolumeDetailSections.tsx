@@ -8,7 +8,11 @@ import {
 } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-import { resourceDetailHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
+import {
+  resourceDetailHref,
+  volumeBackupsHref,
+  volumeTransfersHref,
+} from "@/lib/resource-detail-paths";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
 import { VolumeStatusBadge } from "./VolumeStatusBadge";
@@ -26,11 +30,13 @@ export function VolumeSummary({
   bootableAction,
   typeAction,
   showBackups,
+  showTransfers,
 }: {
   volume: Volume;
   bootableAction?: ReactNode;
   typeAction?: ReactNode;
   showBackups?: boolean;
+  showTransfers?: boolean;
 }) {
   const description = volumeStatusDescriptions[volume.status];
   return (
@@ -53,7 +59,12 @@ export function VolumeSummary({
         </ResourceDetailFact>
       </dl>
       {description && (
-        <p className="text-sm text-muted-foreground">{description}</p>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+          <p className="text-muted-foreground">{description}</p>
+          {showTransfers ? (
+            <ResourceLink href={volumeTransfersHref()}>View transfers</ResourceLink>
+          ) : null}
+        </div>
       )}
       <dl className="flex flex-wrap gap-x-8 gap-y-3">
         <ResourceDetailFact label="Bootable">
