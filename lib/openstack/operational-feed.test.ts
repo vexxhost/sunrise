@@ -69,6 +69,9 @@ const catalog: OpenStackCatalogService[] = [
 ];
 
 const now = Date.parse("2026-08-29T12:00:00Z");
+const cinderMessageId = "c525a952-1291-4906-8c48-6d3d9d3e2f01";
+const cinderMessagesUrl =
+  "https://cinder.example.test/v3/project-id/messages?project_id=project-id&limit=20&sort=created_at%3Adesc";
 const payloads: Record<string, unknown> = {
   "https://nova.example.test/v2.1/servers/detail?status=ERROR&project_id=project-id&limit=20":
     {
@@ -88,25 +91,24 @@ const payloads: Record<string, unknown> = {
         },
       ],
     },
-  "https://cinder.example.test/v3/project-id/messages?limit=20&sort=created_at%3Adesc":
-    {
-      messages: [
-        {
-          id: "message-id",
-          message_level: "ERROR",
-          resource_type: "VOLUME",
-          resource_uuid: "volume-id",
-          user_message: "No storage could be allocated.",
-          created_at: "2026-08-28T12:00:00Z",
-        },
-        {
-          id: "old-message",
-          message_level: "ERROR",
-          resource_type: "VOLUME",
-          created_at: "2026-08-01T12:00:00Z",
-        },
-      ],
-    },
+  [cinderMessagesUrl]: {
+    messages: [
+      {
+        id: cinderMessageId,
+        message_level: "ERROR",
+        resource_type: "VOLUME",
+        resource_uuid: "volume-id",
+        user_message: "No storage could be allocated.",
+        created_at: "2026-08-28T12:00:00Z",
+      },
+      {
+        id: "c525a952-1291-4906-8c48-6d3d9d3e2f02",
+        message_level: "ERROR",
+        resource_type: "VOLUME",
+        created_at: "2026-08-01T12:00:00Z",
+      },
+    ],
+  },
   "https://glance.example.test/v2/images?status=killed&owner=project-id&limit=20&sort=updated_at%3Adesc":
     {
       images: [
@@ -200,11 +202,19 @@ describe("operational feed loading", () => {
     ]);
     expect(result.signals.map((signal) => signal.id)).toEqual([
       "compute:server-id",
-      "block-storage:message-id",
+      `block-storage:${cinderMessageId}`,
       "image:image-id",
       "kubernetes:failed-cluster",
       "kubernetes:unhealthy-cluster",
     ]);
+    expect(
+      result.signals.find(
+        ({ id }) => id === `block-storage:${cinderMessageId}`,
+      ),
+    ).toMatchObject({
+      detail: "No storage could be allocated.",
+      href: `/compute/volumes/messages?id=${cinderMessageId}`,
+    });
     expect(result.signals).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: expect.stringContaining("foreign") }),
@@ -212,6 +222,99 @@ describe("operational feed loading", () => {
     );
     expect(mocks.getServiceCatalog).not.toHaveBeenCalled();
   });
+
+  it("uses the active project rather than trusting the Cinder catalog path to scope messages", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ messages: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await loadOperationalFeed({
+      token: "admin-in-active-project",
+      regionId: "RegionOne",
+      projectId: "project-b",
+      catalog: catalog.filter(({ type }) => type === "volumev3"),
+      now,
+    });
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "https://cinder.example.test/v3/project-id/messages?project_id=project-b&limit=20&sort=created_at%3Adesc",
+      expect.objectContaining({ cache: "no-store" }),
+    );
+    expect(
+      result.sources.find(({ id }) => id === "block-storage")?.status,
+    ).toBe("available");
+  });
+
+  it("does not display any Cinder messages from a mismatched project response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) =>
+        Response.json(
+          String(input) === cinderMessagesUrl
+            ? {
+                messages: [
+                  {
+                    id: cinderMessageId,
+                    project_id: "another-project",
+                    message_level: "ERROR",
+                    user_message: "Foreign failure",
+                    created_at: "2026-08-29T11:00:00Z",
+                  },
+                ],
+              }
+            : payloads[String(input)],
+        ),
+      ),
+    );
+    const result = await loadOperationalFeed({
+      token: "admin-in-active-project",
+      regionId: "RegionOne",
+      projectId: "project-id",
+      catalog,
+      now,
+    });
+    expect(
+      result.signals.some(({ id }) => id.startsWith("block-storage:")),
+    ).toBe(false);
+    expect(
+      result.sources.find(({ id }) => id === "block-storage")?.status,
+    ).toBe("error");
+  });
+
+  it.each([
+    ["VOLUME_SNAPSHOT", "Volume snapshot operation failed"],
+    ["VOLUME_BACKUP", "Volume backup operation failed"],
+  ])(
+    "labels Cinder %s failures from the service's resource type",
+    async (type, title) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            messages: [
+              {
+                id: cinderMessageId,
+                resource_type: type,
+                message_level: "ERROR",
+                created_at: "2026-08-29T11:00:00Z",
+              },
+            ],
+          }),
+        ),
+      );
+      const result = await loadOperationalFeed({
+        token: "project-token",
+        regionId: "RegionOne",
+        projectId: "project-id",
+        catalog: catalog.filter(({ type }) => type === "volumev3"),
+        now,
+      });
+      expect(result.signals).toEqual([
+        expect.objectContaining({
+          title,
+          href: `/compute/volumes/messages?id=${cinderMessageId}`,
+        }),
+      ]);
+    },
+  );
 
   it("does not bypass a deployed Block Storage microversion cap", async () => {
     vi.stubEnv("SUNRISE_API_MICROVERSION_VOLUME", "3.4");
