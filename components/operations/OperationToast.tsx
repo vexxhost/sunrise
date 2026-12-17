@@ -55,6 +55,7 @@ export function OperationToast({
   if (message.state === "pending") return null;
   const { tone, Icon, surface, accent } = appearances[message.state];
   const details = operationMessageDetails(message);
+  const action = details.diagnostic ?? details;
 
   return (
     <div
@@ -72,7 +73,7 @@ export function OperationToast({
           {details.reason ? <p>{details.reason}</p> : null}
         </div>
         <Link
-          href={details.href}
+          href={action.href}
           prefetch={false}
           onNavigate={onDismiss}
           className={cn(
@@ -80,7 +81,7 @@ export function OperationToast({
             accent,
           )}
         >
-          <span className="min-w-0 [overflow-wrap:anywhere]">{details.actionLabel}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{action.actionLabel}</span>
           <ArrowRight aria-hidden="true" className="size-3 shrink-0" />
         </Link>
       </div>

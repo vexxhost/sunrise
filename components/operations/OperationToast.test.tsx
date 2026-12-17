@@ -61,6 +61,24 @@ describe("OperationToast", () => {
     expect(markup).toContain('href="/compute/instances/test-instance/action-log"');
   });
 
+  it("gives a Cinder failure one compact action that opens the correlated messages", () => {
+    const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+    const volume = createOperationMessage({
+      kind: "volume-create",
+      resourceId: "2de94315-4fb9-4c3b-ba79-a397035fe142",
+      requestId,
+      name: "QA disk",
+      scope: launch.scope,
+    }, 0, 1);
+    const markup = renderToStaticMarkup(
+      <OperationToast message={{ ...volume, state: "failed" }} onDismiss={dismiss} />,
+    );
+    expect(markup).toContain('data-operation-toast="danger"');
+    expect(markup).toContain(`href="/compute/volumes/messages?q=${requestId}"`);
+    expect(markup).toContain("View service messages");
+    expect(markup.match(/<a\b/g)).toHaveLength(1);
+  });
+
   it("uses an informational toast for a resize still awaiting review", () => {
     const resize = createOperationMessage({
       kind: "instance-resize", resourceId: "test-instance", flavorId: "target-flavor",

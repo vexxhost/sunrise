@@ -63,6 +63,7 @@ function NotificationDetails({
   onDismiss: () => void;
 }) {
   const { message, details } = row;
+  const actions = details.diagnostic ? [details.diagnostic, details] : [details];
   return (
     <section id="notification-detail" aria-labelledby="notification-detail-heading" className="min-w-0 lg:pl-6">
       <Button type="button" variant="ghost" size="sm" className="-ml-2 mb-4 lg:hidden" onClick={onBack}>
@@ -107,10 +108,12 @@ function NotificationDetails({
         ) : null}
       </dl>
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Link prefetch={false} href={details.href} className={buttonVariants({ variant: "outline", size: "sm" })}>
-          {details.actionLabel}
-          <ArrowRight aria-hidden="true" />
-        </Link>
+        {actions.map(({ href, actionLabel }) => (
+          <Link key={href} prefetch={false} href={href} className={buttonVariants({ variant: "outline", size: "sm" })}>
+            {actionLabel}
+            <ArrowRight aria-hidden="true" />
+          </Link>
+        ))}
         {message.state !== "pending" && !message.dismissed ? (
           <Button type="button" variant="ghost" size="sm" onClick={onDismiss}>
             <X aria-hidden="true" />

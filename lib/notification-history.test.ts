@@ -38,6 +38,25 @@ function keys(rows: NotificationHistoryRow[]) {
 }
 
 describe("notification history view", () => {
+  it("preserves the service diagnostic when the affected volume is deleted", () => {
+    const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+    const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+    const creating = createOperationMessage({ ...volume, resourceId, requestId }, 2_000, 1);
+    const [failure] = settleOperationMessage([creating], creating.key, "failed", 3_000);
+    const removal = createOperationMessage({ ...deletion, resourceId }, 4_000, 2);
+    const history = settleOperationMessage([failure, removal], removal.key, "succeeded", 5_000);
+    const details = notificationHistoryRows(history).find(({ message }) => message.key === failure.key)?.details;
+    expect(details).toMatchObject({
+      actionLabel: "View deletion",
+      deletedResource: { label: "Resource deleted" },
+      diagnostic: {
+        href: `/compute/volumes/messages?q=${requestId}`,
+        actionLabel: "View service messages",
+      },
+    });
+    expect(new URL(details!.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(removal.key);
+  });
+
   it("tracks repeat extensions separately and sends older volume links to the confirmed deletion", () => {
     const request = { kind: "volume-extend", scope, resourceId: volume.resourceId, name: volume.name, previousSize: 1, size: 2 } as const;
     const first = createOperationMessage({ ...request, requestId: "req-extend-a" }, 2_000, 1);

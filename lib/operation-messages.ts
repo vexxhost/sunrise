@@ -1,6 +1,7 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
 import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
+import { cinderFailureDiagnostic } from "@/lib/openstack/cinder-operation-diagnostics";
 import type { CinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
 import type { CinderVolumeRetypeTarget } from "@/lib/openstack/cinder-volume-retype-receipt";
 import type { RecordsetProvisioningReceipt, RecordsetRemovalReceipt } from "@/lib/openstack/designate-recordset-receipts";
@@ -915,12 +916,17 @@ type OperationMessageDetails = {
   serviceName: NotificationServiceName;
   href: string;
   actionLabel: string;
+  diagnostic?: { href: string; actionLabel: string };
   reason?: string;
   deletedResource?: { key: string; label: string };
 };
 
 export function operationMessageDetails(message: OperationMessage): OperationMessageDetails {
-  const details = describeOperationMessage(message);
+  const diagnostic = cinderFailureDiagnostic(message);
+  const details = {
+    ...describeOperationMessage(message),
+    ...(diagnostic ? { diagnostic } : {}),
+  };
   if ((message.kind === "s3-bucket-create" || message.kind === "s3-upload") && message.bucketDeletedBy) {
     return {
       ...details, href: "/object-storage/buckets", actionLabel: "View buckets",

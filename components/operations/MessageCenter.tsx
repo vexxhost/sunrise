@@ -34,6 +34,7 @@ function MessageEntry({
   onDismiss?: () => void;
 }) {
   const { message, details } = row;
+  const action = details.diagnostic ?? details;
   const timestamp = message.completedAt ?? message.acceptedAt;
   const dateTime = new Date(timestamp).toISOString();
   const exactTime = formatUtcTimestamp(dateTime);
@@ -65,12 +66,12 @@ function MessageEntry({
           </time>
           {details.deletedResource ? <span className="text-xs text-muted-foreground">{details.deletedResource.label}</span> : null}
           <Link
-            href={details.href}
+            href={action.href}
             prefetch={false}
             onNavigate={onNavigate}
             className="text-xs font-medium underline-offset-4 hover:underline"
           >
-            {details.actionLabel}
+            {action.actionLabel}
           </Link>
         </div>
       </div>
