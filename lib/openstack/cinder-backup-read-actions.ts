@@ -12,6 +12,7 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { cinderDetailApiVersion } from "./capabilities-server";
+import { cinderBackupVolumeFilter } from "./cinder-backup-filter";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -61,11 +62,22 @@ const invalidPage = {
   retryable: false,
 } as const;
 
-export async function listCinderBackupPage(scope: unknown, cursor: unknown) {
+export async function listCinderBackupPage(
+  scope: unknown,
+  cursor: unknown,
+  volumeId: unknown = null,
+) {
   const expected = scopeSchema.safeParse(scope);
   const pageCursor = parseCinderPageCursor(cursor);
   if (!expected.success || (cursor !== null && !pageCursor))
     return mutationFailure(invalidPage);
+  const filter = cinderBackupVolumeFilter.safeParse(volumeId);
+  if (!filter.success)
+    return mutationFailure({
+      code: "validation-failed",
+      message: "Invalid source volume ID.",
+      retryable: false,
+    });
 
   const guarded = await guardMutationContext(expected.data);
   if (!guarded.ok) return guarded.result;
@@ -85,6 +97,7 @@ export async function listCinderBackupPage(scope: unknown, cursor: unknown) {
 
   try {
     const binding = ["sunrise-cinder-project-backups-v1", regionId, projectId];
+    if (filter.data) binding.push(filter.data);
     if (pageCursor && !verifyCinderPageCursor(binding, pageCursor))
       return mutationFailure(invalidPage, active);
 
@@ -92,6 +105,7 @@ export async function listCinderBackupPage(scope: unknown, cursor: unknown) {
       limit: String(pageSize + 1),
       sort: "created_at:desc,id:desc",
     });
+    if (filter.data) query.set("volume_id", filter.data);
     const marker = pageCursor?.marker;
     if (marker) query.set("marker", marker);
     // Cinder lists only the token's project without all_tenants, even for an
@@ -111,6 +125,7 @@ export async function listCinderBackupPage(scope: unknown, cursor: unknown) {
       const owner = backup[projectAttribute];
       if (
         (owner != null && normalizeMutationProjectId(owner) !== projectId) ||
+        (filter.data !== null && backup.volume_id !== filter.data) ||
         seen.has(backup.id)
       ) {
         throw new Error("Unexpected row in the project backup page.");

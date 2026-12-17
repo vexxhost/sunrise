@@ -230,6 +230,7 @@ export function VolumeDetailClient({
 
       <VolumeSummary
         volume={volume}
+        showBackups={ownsVolume && Boolean(regionId)}
         bootableAction={canChangeBootable ? (
           <EditActionButton
             compact

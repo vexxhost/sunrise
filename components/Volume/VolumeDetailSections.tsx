@@ -8,7 +8,7 @@ import {
 } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
 import { VolumeStatusBadge } from "./VolumeStatusBadge";
@@ -25,10 +25,12 @@ export function VolumeSummary({
   volume,
   bootableAction,
   typeAction,
+  showBackups,
 }: {
   volume: Volume;
   bootableAction?: ReactNode;
   typeAction?: ReactNode;
+  showBackups?: boolean;
 }) {
   const description = volumeStatusDescriptions[volume.status];
   return (
@@ -66,6 +68,13 @@ export function VolumeSummary({
         <ResourceDetailFact label="Multiattach">
           {formatBooleanLike(volume.multiattach)}
         </ResourceDetailFact>
+        {showBackups ? (
+          <ResourceDetailFact label="Backups">
+            <ResourceLink href={volumeBackupsHref(volume.id)}>
+              View backups
+            </ResourceLink>
+          </ResourceDetailFact>
+        ) : null}
       </dl>
     </ResourceDetailSummary>
   );

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   networkSubnetHref,
   resourceDetailHref,
+  volumeBackupsHref,
   type ResourceDetailKind,
 } from "./resource-detail-paths";
 import { resourcePreferenceHref } from "./resource-preferences";
@@ -36,6 +37,13 @@ describe("resource detail links", () => {
   it("keeps subnet selection in the network detail query", () => {
     expect(networkSubnetHref("network/id", "subnet&name")).toBe(
       "/networking/networks/network%2Fid?subnet=subnet%26name",
+    );
+  });
+
+  it("uses one URL parameter for a backup source filter", () => {
+    expect(volumeBackupsHref()).toBe("/compute/backups");
+    expect(volumeBackupsHref("volume&id")).toBe(
+      "/compute/backups?volume=volume%26id",
     );
   });
 });
