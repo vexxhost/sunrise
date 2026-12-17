@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Archive, ChevronLeft, ChevronRight } from "lucide-react";
@@ -11,11 +11,13 @@ import {
   ResourceDetailFact,
   ResourceDetailId,
 } from "@/components/resources/ResourceDetailSections";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -26,6 +28,7 @@ import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 
 type Backup = Extract<
   Awaited<ReturnType<typeof listCinderBackupPage>>,
@@ -73,7 +76,13 @@ function BackupStatus({ status }: { status: string }) {
   );
 }
 
-function BackupDetails({ backup }: { backup: Backup }) {
+function BackupDetails({
+  backup,
+  showVolumeLink,
+}: {
+  backup: Backup;
+  showVolumeLink: boolean;
+}) {
   const name = backupName(backup);
   return (
     <Dialog>
@@ -130,7 +139,18 @@ function BackupDetails({ backup }: { backup: Backup }) {
             <ResourceDetailFact label="Backup ID">
               <ResourceDetailId id={backup.id} label="Copy backup ID" />
             </ResourceDetailFact>
-            <ResourceDetailFact label="Source volume ID">
+            <ResourceDetailFact
+              label="Source volume ID"
+              detail={
+                showVolumeLink && backup.volume_id ? (
+                  <DialogClose asChild>
+                    <ResourceLink href={volumeBackupsHref(backup.volume_id)}>
+                      View backups from this volume
+                    </ResourceLink>
+                  </DialogClose>
+                ) : null
+              }
+            >
               {backup.volume_id ? (
                 <ResourceDetailId
                   id={backup.volume_id}
@@ -155,61 +175,69 @@ function BackupDetails({ backup }: { backup: Backup }) {
   );
 }
 
-const columns: ColumnDef<Backup>[] = [
-  {
-    id: "name",
-    accessorFn: backupName,
-    header: "Name",
-    cell: ({ row }) => <BackupDetails backup={row.original} />,
-    meta: { fieldType: "string", visible: true },
-  },
-  {
-    accessorKey: "id",
-    header: "ID",
-    meta: { fieldType: "string", visible: true },
-  },
-  {
-    accessorKey: "status",
-    header: "Status",
-    cell: ({ row }) => <BackupStatus status={row.original.status} />,
-    meta: {
-      fieldType: "string",
-      visible: true,
-      filterValue: ({ status }) => formatBackupStatus(status),
+function backupColumns(showVolumeLink: boolean): ColumnDef<Backup>[] {
+  return [
+    {
+      id: "name",
+      accessorFn: backupName,
+      header: "Name",
+      cell: ({ row }) => (
+        <BackupDetails backup={row.original} showVolumeLink={showVolumeLink} />
+      ),
+      meta: { fieldType: "string", visible: true },
     },
-  },
-  {
-    id: "mode",
-    accessorFn: backupMode,
-    header: "Mode",
-    meta: { fieldType: "string", visible: true },
-  },
-  {
-    accessorKey: "size",
-    header: "Volume size",
-    cell: ({ row }) => backupSize(row.original),
-    meta: { fieldType: "number", visible: true },
-  },
-  {
-    accessorKey: "created_at",
-    header: "Age",
-    meta: { fieldType: "date", dateDisplay: "age", visible: true },
-  },
-];
+    {
+      accessorKey: "id",
+      header: "ID",
+      meta: { fieldType: "string", visible: true },
+    },
+    {
+      accessorKey: "status",
+      header: "Status",
+      cell: ({ row }) => <BackupStatus status={row.original.status} />,
+      meta: {
+        fieldType: "string",
+        visible: true,
+        filterValue: ({ status }) => formatBackupStatus(status),
+      },
+    },
+    {
+      id: "mode",
+      accessorFn: backupMode,
+      header: "Mode",
+      meta: { fieldType: "string", visible: true },
+    },
+    {
+      accessorKey: "size",
+      header: "Volume size",
+      cell: ({ row }) => backupSize(row.original),
+      meta: { fieldType: "number", visible: true },
+    },
+    {
+      accessorKey: "created_at",
+      header: "Age",
+      meta: { fieldType: "date", dateDisplay: "age", visible: true },
+    },
+  ];
+}
 
 export function BackupsClient({
   regionId,
   projectId,
+  volumeId,
 }: {
   regionId?: string;
   projectId?: string;
+  volumeId: string | null;
 }) {
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
+  const columns = useMemo(() => backupColumns(volumeId === null), [volumeId]);
   const query = useQuery({
-    queryKey: [regionId, projectId, "volume-backups", cursor],
-    queryFn: () => listCinderBackupPage({ regionId, projectId }, cursor),
+    queryKey: [regionId, projectId, "volume-backups", volumeId, cursor],
+    queryFn: () =>
+      listCinderBackupPage({ regionId, projectId }, cursor, volumeId),
     enabled: scoped,
     retry: false,
   });
@@ -252,7 +280,9 @@ export function BackupsClient({
             ? "Backups unavailable"
             : query.isPending
               ? "Loading backups"
-              : undefined
+              : volumeId && page?.backups.length === 0
+                ? "No backups found for this volume"
+                : undefined
         }
         emptyDetails={
           error

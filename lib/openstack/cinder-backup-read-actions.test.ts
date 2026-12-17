@@ -21,6 +21,7 @@ import { createCinderPageCursor } from "./cinder-page-cursor.server";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const source = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+const otherSource = "232c19ab-219a-4271-9532-6b59ad5097bc";
 const snapshot = "cb30f2d5-a938-4fa9-aa11-8538b6c0a23a";
 const backup = (index: number) => ({
   id: `529095ed-24c9-44f3-b2a7-c4d57d${String(index).padStart(6, "0")}`,
@@ -133,6 +134,90 @@ describe("Cinder project backup inventory", () => {
     );
   });
 
+  it("uses Cinder's native volume filter across pages and binds the cursor to that filter", async () => {
+    const rows = Array.from({ length: 21 }, (_, index) => backup(index));
+    mock.request.mockResolvedValueOnce({ backups: rows });
+    const page = await listCinderBackupPage(scope, null, source.toUpperCase());
+    if (!page.ok) throw new Error(page.error.message);
+    expect(page.data.backups).toHaveLength(20);
+    const filteredPath = `/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc&volume_id=${source}`;
+    expect(mock.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: filteredPath }),
+    );
+    const cursor = page.data.nextCursor;
+    expect(cursor).toMatch(new RegExp(`^${rows[19].id}\\.`));
+
+    for (const filter of [otherSource, null]) {
+      await expect(
+        listCinderBackupPage(scope, cursor, filter),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+    }
+    const unfilteredCursor = createCinderPageCursor(
+      [
+        "sunrise-cinder-project-backups-v1",
+        scope.regionId,
+        normalizeMutationProjectId(scope.projectId),
+      ],
+      rows[19].id,
+    );
+    await expect(
+      listCinderBackupPage(scope, unfilteredCursor, source),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mock.request).toHaveBeenCalledOnce();
+
+    mock.request.mockResolvedValueOnce({ backups: [rows[20]] });
+    await expect(
+      listCinderBackupPage(scope, cursor, source),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { backups: [rows[20]], nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: `${filteredPath}&marker=${rows[19].id}`,
+      }),
+    );
+  });
+
+  it.each(["", "00000000-0000-0000-0000-000000000000", [source, otherSource]])(
+    "rejects an invalid source volume filter %j before contacting Cinder",
+    async (filter) => {
+      await expect(
+        listCinderBackupPage(scope, null, filter),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "validation-failed" },
+      });
+      expect(mock.guard).not.toHaveBeenCalled();
+      expect(mock.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([otherSource, undefined])(
+    "rejects a wrong or unreported source volume %j even on the lookahead row",
+    async (volume_id) => {
+      mock.request.mockResolvedValueOnce({
+        backups: [
+          ...Array.from({ length: 20 }, (_, index) => backup(index)),
+          { ...backup(20), volume_id },
+        ],
+      });
+      await expect(
+        listCinderBackupPage(scope, null, source),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "invalid-response" },
+      });
+      expect(mock.request).toHaveBeenCalledOnce();
+    },
+  );
+
   it("can page behind a lower Cinder limit but cannot use the receipt in another project or region", async () => {
     const row = backup(1);
     mock.request.mockResolvedValueOnce({
@@ -230,7 +315,11 @@ describe("Cinder project backup inventory", () => {
   it("rejects a page that sends back its own marker", async () => {
     const row = backup(1);
     const cursor = createCinderPageCursor(
-      ["sunrise-cinder-project-backups-v1", scope.regionId, normalizeMutationProjectId(scope.projectId)],
+      [
+        "sunrise-cinder-project-backups-v1",
+        scope.regionId,
+        normalizeMutationProjectId(scope.projectId),
+      ],
       row.id,
     );
     mock.request.mockResolvedValueOnce({ backups: [row] });
