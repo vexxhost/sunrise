@@ -15,6 +15,7 @@ import {
 } from "@/lib/resource-detail-paths";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
+import { CinderStatusWithMessages } from "./CinderStatusWithMessages";
 import { VolumeStatusBadge } from "./VolumeStatusBadge";
 
 function formatBooleanLike(value: unknown) {
@@ -30,12 +31,14 @@ export function VolumeSummary({
   bootableAction,
   typeAction,
   showBackups,
+  showMessages,
   showTransfers,
 }: {
   volume: Volume;
   bootableAction?: ReactNode;
   typeAction?: ReactNode;
   showBackups?: boolean;
+  showMessages?: boolean;
   showTransfers?: boolean;
 }) {
   const description = volumeStatusDescriptions[volume.status];
@@ -43,7 +46,9 @@ export function VolumeSummary({
     <ResourceDetailSummary>
       <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <ResourceDetailFact label="Status">
-          <VolumeStatusBadge volume={volume} />
+          <CinderStatusWithMessages resourceId={showMessages ? volume.id : undefined}>
+            <VolumeStatusBadge volume={volume} />
+          </CinderStatusWithMessages>
         </ResourceDetailFact>
         <ResourceDetailFact label="Size">
           <span className="font-semibold tabular-nums">{volume.size} GiB</span>

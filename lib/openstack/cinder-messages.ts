@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { normalizeMutationProjectId } from "@/lib/mutations";
+import type { CinderMessageFilter } from "./cinder-message-filter";
 import { OpenStackPayloadError } from "./request";
 
 // 3.5 supports filtering and paging without 3.31's user filter allowlist.
 // The list API can then constrain even an admin-scoped token by project_id.
 export const CINDER_MESSAGES_API_VERSION = "volume 3.5";
 
-const messageId = z.uuid().toLowerCase();
 const messageList = z.object({
   messages: z.array(
     z.object({
@@ -24,32 +24,6 @@ const messageList = z.object({
   ),
   messages_links: z.array(z.object({ rel: z.string() })).nullish(),
 });
-
-export function parseCinderMessageId(value: unknown) {
-  const parsed = messageId.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-type CinderMessageFilter = {
-  field: "resource_uuid" | "request_id";
-  value: string;
-};
-
-// null means no filter; undefined means a supplied filter was invalid.
-export function parseCinderMessageFilter(
-  input: unknown,
-): CinderMessageFilter | null | undefined {
-  if (input === null || input === undefined) return null;
-  if (typeof input !== "string") return undefined;
-  const value = input.trim().toLowerCase();
-  if (!value) return null;
-  if (value.startsWith("req-")) {
-    const uuid = parseCinderMessageId(value.slice(4));
-    return uuid ? { field: "request_id", value: `req-${uuid}` } : undefined;
-  }
-  const uuid = parseCinderMessageId(value);
-  return uuid ? { field: "resource_uuid", value: uuid } : undefined;
-}
 
 export function cinderMessagesPath(
   projectId: string,

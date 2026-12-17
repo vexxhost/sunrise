@@ -56,6 +56,16 @@ describe("volume detail presentation", () => {
     expect(html).not.toContain('role="status"');
   });
 
+  it("offers a scoped message link only when enabled for the volume", () => {
+    const id = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+    const data = volume({ id, status: "error_extending" });
+    const href = `href="/compute/volumes/messages?q=${id}"`;
+    expect(renderToStaticMarkup(<VolumeSummary volume={data} showMessages />))
+      .toContain(href);
+    expect(renderToStaticMarkup(<VolumeSummary volume={data} />))
+      .not.toContain(href);
+  });
+
   it("links attached instances and all reported sources without backend details", () => {
     const data = volume({
       attachments: [

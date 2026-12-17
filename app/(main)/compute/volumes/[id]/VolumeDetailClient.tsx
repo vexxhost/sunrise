@@ -231,6 +231,7 @@ export function VolumeDetailClient({
       <VolumeSummary
         volume={volume}
         showBackups={ownsVolume && Boolean(regionId)}
+        showMessages={ownsVolume && Boolean(regionId)}
         showTransfers={ownsVolume && volume.status === "awaiting-transfer"}
         bootableAction={canChangeBootable ? (
           <EditActionButton

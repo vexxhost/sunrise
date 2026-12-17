@@ -3,10 +3,10 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { createLogger } from "@/lib/logging";
 import { cinderMessageHref } from "@/lib/resource-detail-paths";
+import { parseCinderMessageId } from "./cinder-message-filter";
 import {
   CINDER_MESSAGES_API_VERSION,
   cinderMessagesPath,
-  parseCinderMessageId,
   parseCinderMessagePage,
 } from "./cinder-messages";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
