@@ -52,7 +52,13 @@ export function ResourceDetailFact({
   );
 }
 
-export function ResourceDiagnostics({ children }: { children: ReactNode }) {
+export function ResourceDiagnostics({
+  children,
+  label = "Diagnostics",
+}: {
+  children: ReactNode;
+  label?: string;
+}) {
   return (
     <details className="group border-y">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 py-2 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -60,7 +66,7 @@ export function ResourceDiagnostics({ children }: { children: ReactNode }) {
           aria-hidden="true"
           className="size-4 shrink-0 group-open:rotate-180"
         />
-        Diagnostics
+        {label}
       </summary>
       <div className="min-w-0 space-y-5 border-t py-4">{children}</div>
     </details>

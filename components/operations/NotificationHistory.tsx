@@ -24,9 +24,11 @@ import {
   type NotificationHistoryRow,
 } from "@/lib/notification-history";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
+import { isCinderDeletionBatch } from "@/lib/openstack/cinder-operation-diagnostics";
 import { operationScopeKey } from "@/lib/operation-messages";
 import { cn } from "@/lib/utils";
 import { NotificationStateIcon } from "./NotificationStateIcon";
+import { CinderDeletionTargets } from "./CinderDeletionTargets";
 import { NotificationPreferencesDialog } from "./NotificationPreferencesDialog";
 import { useOperations } from "./OperationsProvider";
 
@@ -121,6 +123,11 @@ function NotificationDetails({
           </Button>
         ) : null}
       </div>
+      {isCinderDeletionBatch(message) && (
+        <div className="mt-4">
+          <CinderDeletionTargets message={message} />
+        </div>
+      )}
     </section>
   );
 }

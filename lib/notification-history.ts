@@ -1,4 +1,5 @@
 import { confirmedDeletionKeys, operationMessageDetails, type OperationMessage } from "@/lib/operation-messages";
+import { isCinderDeletionBatch } from "@/lib/openstack/cinder-operation-diagnostics";
 
 export const notificationHistoryHref = "/notifications";
 export const notificationPreviewLimit = 5;
@@ -55,6 +56,7 @@ export function filterNotificationHistory(
     const text = [
       details.title, message.name, details.serviceName, notificationOutcomeLabels[message.state],
       details.reason, details.deletedResource?.label, message.resourceId, message.requestId,
+      ...(isCinderDeletionBatch(message) ? message.targets.flatMap(({ id, requestId }) => [id, requestId]) : []),
       ...(message.kind === "glance-image-delete" ? message.imageIds : []),
     ].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
