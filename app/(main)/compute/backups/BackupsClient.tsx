@@ -14,6 +14,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
+import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -109,7 +110,12 @@ function BackupDetails({
         </DialogHeader>
         <dl className="grid grid-cols-2 gap-4">
           <ResourceDetailFact label="Status">
-            <BackupStatus status={backup.status} />
+            <CinderStatusWithMessages
+              resourceId={backup.id}
+              renderLink={(link) => <DialogClose asChild>{link}</DialogClose>}
+            >
+              <BackupStatus status={backup.status} />
+            </CinderStatusWithMessages>
           </ResourceDetailFact>
           <ResourceDetailFact label="Mode">
             {backupMode(backup)}

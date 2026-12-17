@@ -4,10 +4,10 @@ import { unstable_rethrow } from "next/navigation";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { getSession } from "@/lib/session";
+import { parseCinderMessageId } from "./cinder-message-filter";
 import {
   CINDER_MESSAGES_API_VERSION,
   cinderMessagesPath,
-  parseCinderMessageId,
   parseCinderMessagePage,
 } from "./cinder-messages";
 import { OpenStackRequestError } from "./request";

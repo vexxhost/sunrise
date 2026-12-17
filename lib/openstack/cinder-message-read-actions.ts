@@ -12,10 +12,12 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import {
-  CINDER_MESSAGES_API_VERSION,
-  cinderMessagesPath,
   parseCinderMessageFilter,
   parseCinderMessageId,
+} from "./cinder-message-filter";
+import {
+  CINDER_MESSAGES_API_VERSION,
+  cinderMessagesPath,
   parseCinderMessagePage,
 } from "./cinder-messages";
 import {

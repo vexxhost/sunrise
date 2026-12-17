@@ -7,6 +7,7 @@ import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
+import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
 import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolumeLink";
 import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
@@ -15,6 +16,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { snapshotListHref } from "@/lib/resource-detail-paths";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   canDeleteSnapshot,
   isSnapshotTransitioning,
@@ -56,6 +58,11 @@ export function SnapshotDetailClient({
     refetchOnWindowFocus: false,
   });
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const ownsSnapshot = Boolean(
+    projectId &&
+    normalizeMutationProjectId(projectId) ===
+      normalizeMutationProjectId(snapshot["os-extended-snapshot-attributes:project_id"]),
+  );
   const metadata = useMemo(
     () => Object.entries(snapshot.metadata ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     [snapshot.metadata],
@@ -124,7 +131,9 @@ export function SnapshotDetailClient({
           <DetailField label="ID" className="font-mono text-xs">{snapshot.id}</DetailField>
           <DetailField label="Description">{snapshot.description || "-"}</DetailField>
           <DetailField label="Status">
-            <SnapshotStatusBadge snapshot={snapshot} />
+            <CinderStatusWithMessages resourceId={ownsSnapshot && regionId ? snapshot.id : undefined}>
+              <SnapshotStatusBadge snapshot={snapshot} />
+            </CinderStatusWithMessages>
           </DetailField>
           <DetailField label="Progress">
             {snapshot["os-extended-snapshot-attributes:progress"] || "-"}

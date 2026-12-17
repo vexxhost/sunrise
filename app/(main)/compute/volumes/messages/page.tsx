@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VolumeViewNav } from "@/components/Volume/VolumeViewNav";
 import { readCinderMessage } from "@/lib/openstack/cinder-message-server";
-import { parseCinderMessageFilter } from "@/lib/openstack/cinder-messages";
+import { parseCinderMessageFilter } from "@/lib/openstack/cinder-message-filter";
 import { cinderMessageResourceLabel } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { cinderMessageListHref } from "@/lib/resource-detail-paths";
