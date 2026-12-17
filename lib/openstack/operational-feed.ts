@@ -5,10 +5,9 @@ import { createLogger } from "@/lib/logging";
 import { cinderMessageHref } from "@/lib/resource-detail-paths";
 import {
   CINDER_MESSAGES_API_VERSION,
-  cinderMessageResourceLabel,
   cinderMessagesPath,
   parseCinderMessageId,
-  parseCinderMessages,
+  parseCinderMessagePage,
 } from "./cinder-messages";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import {
@@ -39,6 +38,7 @@ import {
   type OpenStackServiceId,
 } from "@/lib/service-policy";
 import { currentSunriseRequestId } from "@/lib/request-correlation.server";
+import { cinderMessageResourceLabel } from "./storage-status";
 import { normalizeOpenStackTimestamp } from "./time";
 
 const logger = createLogger("openstack.operations");
@@ -156,7 +156,7 @@ async function loadCinderSignals(
   projectId: string,
   now: number,
 ): Promise<SourceLoadResult> {
-  const messages = parseCinderMessages(
+  const { messages } = parseCinderMessagePage(
     await requestJson(
       serviceUrl(endpoint, cinderMessagesPath(projectId, RESOURCE_LIMIT)),
       headers,

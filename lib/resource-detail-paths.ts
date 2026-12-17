@@ -86,8 +86,15 @@ export function volumeTransfersHref() {
   return `${detailPaths.volume}/transfers`;
 }
 
-export function cinderMessageHref(id: string) {
-  return `${detailPaths.volume}/messages?${new URLSearchParams({ id })}`;
+export function cinderMessageListHref(search?: string) {
+  const path = `${detailPaths.volume}/messages`;
+  return search ? `${path}?${new URLSearchParams({ q: search })}` : path;
+}
+
+export function cinderMessageHref(id: string, search?: string) {
+  const query = new URLSearchParams({ id });
+  if (search) query.set("q", search);
+  return `${cinderMessageListHref()}?${query}`;
 }
 
 export function volumeBackupsHref(volumeId?: string) {

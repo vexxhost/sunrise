@@ -33,3 +33,18 @@ export function formatBackupStatus(status: string) {
     ? "Deletion Error"
     : humanizeStatus(normalized) || "Unknown";
 }
+
+export function cinderMessageResourceLabel(type?: string | null) {
+  switch (type?.trim().toUpperCase()) {
+    case "VOLUME":
+      return "Volume";
+    case "SNAPSHOT":
+    case "VOLUME_SNAPSHOT":
+      return "Volume snapshot";
+    case "BACKUP":
+    case "VOLUME_BACKUP":
+      return "Volume backup";
+    default:
+      return type?.trim() || null;
+  }
+}

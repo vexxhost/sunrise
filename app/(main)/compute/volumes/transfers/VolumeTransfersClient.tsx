@@ -3,11 +3,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowRightLeft, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowRightLeft } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { Button } from "@/components/ui/button";
 import { listCinderTransferPage } from "@/lib/openstack/cinder-transfer-read-actions";
 
 type Transfer = Extract<
@@ -116,49 +116,19 @@ export function VolumeTransfersClient({
         refetch={scoped ? () => void query.refetch() : undefined}
         serverPageNavigation={
           next || history.length > 0 ? (
-            <nav
-              aria-label="Volume transfer pages"
-              className="flex items-center gap-1"
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                aria-label="Previous transfer page"
-                aria-disabled={pageNumber === 1}
-                className="aria-disabled:opacity-50"
-                onClick={() =>
+            <CursorPageNavigation
+              label="Volume transfer pages"
+              resource="transfer"
+              pageNumber={pageNumber}
+              canNext={canNext}
+              onPrevious={() => setHistory((previous) => previous.slice(0, -1))}
+              onNext={() => {
+                if (next)
                   setHistory((previous) =>
-                    previous.length ? previous.slice(0, -1) : previous,
-                  )
-                }
-              >
-                <ChevronLeft aria-hidden />
-                <span className="hidden sm:inline">Previous</span>
-              </Button>
-              <span
-                className="min-w-8 whitespace-nowrap text-center text-sm tabular-nums"
-                aria-live="polite"
-              >
-                <span className="sr-only">Page </span>
-                {pageNumber}
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                aria-label="Next transfer page"
-                aria-disabled={!canNext}
-                className="aria-disabled:opacity-50"
-                onClick={() => {
-                  if (canNext && next)
-                    setHistory((previous) =>
-                      previous.includes(next) ? previous : [...previous, next],
-                    );
-                }}
-              >
-                <ChevronRight aria-hidden />
-                <span className="hidden sm:inline">Next</span>
-              </Button>
-            </nav>
+                    previous.includes(next) ? previous : [...previous, next],
+                  );
+              }}
+            />
           ) : null
         }
       />
