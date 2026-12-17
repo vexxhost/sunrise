@@ -2,6 +2,14 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 import { createLogger } from "@/lib/logging";
+import { cinderMessageHref } from "@/lib/resource-detail-paths";
+import {
+  CINDER_MESSAGES_API_VERSION,
+  cinderMessageResourceLabel,
+  cinderMessagesPath,
+  parseCinderMessageId,
+  parseCinderMessages,
+} from "./cinder-messages";
 import { MAGNUM_BASELINE_API_VERSION } from "@/lib/openstack/magnum-microversions";
 import {
   getServiceCatalog,
@@ -31,13 +39,12 @@ import {
   type OpenStackServiceId,
 } from "@/lib/service-policy";
 import { currentSunriseRequestId } from "@/lib/request-correlation.server";
+import { normalizeOpenStackTimestamp } from "./time";
 
 const logger = createLogger("openstack.operations");
 
 const RESOURCE_LIMIT = 20;
 const CINDER_MESSAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-// User messages start at 3.3; bounded listing requires pagination from 3.5.
-const CINDER_MESSAGES_API_VERSION = "volume 3.5";
 
 type SourceLoadResult = {
   signals: OperationalSignal[];
@@ -143,49 +150,39 @@ async function loadNovaSignals(
   return { signals };
 }
 
-function cinderMessageHref(resourceType?: string, resourceId?: string) {
-  if (resourceType === "VOLUME" && resourceId) {
-    return `/compute/volumes/${resourceId}`;
-  }
-  if (resourceType === "SNAPSHOT") {
-    return "/compute/snapshots";
-  }
-  return "/compute/volumes";
-}
-
 async function loadCinderSignals(
   endpoint: string,
   headers: Record<string, string>,
-  _projectId: string,
+  projectId: string,
   now: number,
 ): Promise<SourceLoadResult> {
-  const query = new URLSearchParams({
-    limit: String(RESOURCE_LIMIT),
-    sort: "created_at:desc",
-  });
-  const messages = recordList(
-    await requestJson(serviceUrl(endpoint, `/messages?${query}`), headers),
-    "messages",
-    "Cinder messages",
+  const messages = parseCinderMessages(
+    await requestJson(
+      serviceUrl(endpoint, cinderMessagesPath(projectId, RESOURCE_LIMIT)),
+      headers,
+    ),
+    projectId,
+    RESOURCE_LIMIT,
   );
 
   const signals = messages.flatMap((message) => {
-    const id = stringValue(message, "id");
-    const createdAt = stringValue(message, "created_at");
-    const createdTime = createdAt ? Date.parse(createdAt) : Number.NaN;
+    const id = parseCinderMessageId(message.id);
+    const createdAt = message.created_at;
+    const createdTime = createdAt
+      ? Date.parse(normalizeOpenStackTimestamp(createdAt))
+      : Number.NaN;
     if (
       !id ||
       !createdAt ||
       !Number.isFinite(createdTime) ||
       now - createdTime > CINDER_MESSAGE_MAX_AGE_MS ||
-      stringValue(message, "message_level")?.toUpperCase() !== "ERROR"
+      message.message_level?.toUpperCase() !== "ERROR"
     ) {
       return [];
     }
 
-    const resourceType = stringValue(message, "resource_type")?.toUpperCase();
-    const resourceId = stringValue(message, "resource_uuid");
-    const resourceLabel = resourceType === "SNAPSHOT" ? "Snapshot" : "Volume";
+    const resourceLabel =
+      cinderMessageResourceLabel(message.resource_type) ?? "Block storage";
     return [
       {
         id: `block-storage:${id}`,
@@ -194,10 +191,10 @@ async function loadCinderSignals(
         service: "Block storage",
         title: `${resourceLabel} operation failed`,
         detail: concise(
-          stringValue(message, "user_message"),
+          message.user_message ?? undefined,
           "An asynchronous block storage operation failed.",
         ),
-        href: cinderMessageHref(resourceType, resourceId),
+        href: cinderMessageHref(id),
         timestamp: createdAt,
         timestampKind: "occurred",
       } satisfies OperationalSignal,
