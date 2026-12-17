@@ -22,6 +22,7 @@ const messageList = z.object({
       project_id: z.string().min(1).nullish(),
     }),
   ),
+  messages_links: z.array(z.object({ rel: z.string() })).nullish(),
 });
 
 export function parseCinderMessageId(value: unknown) {
@@ -29,21 +30,53 @@ export function parseCinderMessageId(value: unknown) {
   return parsed.success ? parsed.data : null;
 }
 
+type CinderMessageFilter = {
+  field: "resource_uuid" | "request_id";
+  value: string;
+};
+
+// null means no filter; undefined means a supplied filter was invalid.
+export function parseCinderMessageFilter(
+  input: unknown,
+): CinderMessageFilter | null | undefined {
+  if (input === null || input === undefined) return null;
+  if (typeof input !== "string") return undefined;
+  const value = input.trim().toLowerCase();
+  if (!value) return null;
+  if (value.startsWith("req-")) {
+    const uuid = parseCinderMessageId(value.slice(4));
+    return uuid ? { field: "request_id", value: `req-${uuid}` } : undefined;
+  }
+  const uuid = parseCinderMessageId(value);
+  return uuid ? { field: "resource_uuid", value: uuid } : undefined;
+}
+
 export function cinderMessagesPath(
   projectId: string,
   limit: number,
-  id?: string,
+  options: {
+    id?: string;
+    filter?: CinderMessageFilter | null;
+    marker?: string;
+    stableSort?: boolean;
+  } = {},
 ) {
   const query = new URLSearchParams({
     project_id: projectId,
     limit: String(limit),
   });
-  if (id) query.set("id", id);
-  else query.set("sort", "created_at:desc");
+  if (options.id) query.set("id", options.id);
+  else
+    query.set(
+      "sort",
+      options.stableSort ? "created_at:desc,id:desc" : "created_at:desc",
+    );
+  if (options.filter) query.set(options.filter.field, options.filter.value);
+  if (options.marker) query.set("marker", options.marker);
   return `/messages?${query}`;
 }
 
-export function parseCinderMessages(
+export function parseCinderMessagePage(
   payload: unknown,
   projectId: string,
   limit: number,
@@ -53,7 +86,7 @@ export function parseCinderMessages(
     throw new OpenStackPayloadError("Invalid Block Storage message list");
 
   const project = normalizeMutationProjectId(projectId);
-  return page.data.messages.map(({ project_id, ...message }) => {
+  const messages = page.data.messages.map(({ project_id, ...message }) => {
     if (
       project_id != null &&
       normalizeMutationProjectId(project_id) !== project
@@ -63,19 +96,13 @@ export function parseCinderMessages(
       );
     return message;
   });
+  return {
+    messages,
+    hasNextLink:
+      page.data.messages_links?.some(({ rel }) => rel === "next") ?? false,
+  };
 }
 
-export function cinderMessageResourceLabel(type?: string | null) {
-  switch (type?.trim().toUpperCase()) {
-    case "VOLUME":
-      return "Volume";
-    case "SNAPSHOT":
-    case "VOLUME_SNAPSHOT":
-      return "Volume snapshot";
-    case "BACKUP":
-    case "VOLUME_BACKUP":
-      return "Volume backup";
-    default:
-      return type?.trim() || null;
-  }
-}
+export type CinderMessage = ReturnType<
+  typeof parseCinderMessagePage
+>["messages"][number];

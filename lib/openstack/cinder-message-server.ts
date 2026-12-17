@@ -8,7 +8,7 @@ import {
   CINDER_MESSAGES_API_VERSION,
   cinderMessagesPath,
   parseCinderMessageId,
-  parseCinderMessages,
+  parseCinderMessagePage,
 } from "./cinder-messages";
 import { OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
@@ -25,13 +25,13 @@ export async function readCinderMessage(value: unknown) {
   try {
     // The single-message endpoint doesn't accept a project filter. Use the
     // collection with both filters so a project admin has the same scope.
-    const messages = parseCinderMessages(
+    const { messages } = parseCinderMessagePage(
       await openstackRequest({
         regionId,
         serviceType: "volumev3",
         serviceName: "cinder",
         apiVersion: CINDER_MESSAGES_API_VERSION,
-        path: cinderMessagesPath(projectId, 2, id),
+        path: cinderMessagesPath(projectId, 2, { id }),
         errorMode: "throw",
       }),
       projectId,
