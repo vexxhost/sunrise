@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   VolumeMutationDialog,
@@ -194,7 +195,7 @@ export function VolumesClient({ regionId, projectId, filters }: VolumesClientPro
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
     () => listRef.current,
   );
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useInventoryPageHistory(JSON.stringify(["volumes", regionId, projectId, filters]));
   const [action, setAction] = useState<VolumeMutationKind | null>(null);
   const [targets, setTargets] = useState<Volume[]>([]);
   const cursor = history.at(-1) ?? null;

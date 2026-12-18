@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useTransition } from "react";
+import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -337,7 +338,9 @@ export function BackupsClient({
   status: CinderBackupStatusFilter;
   nameFilter: string | null;
 }) {
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useInventoryPageHistory(
+    JSON.stringify(["backups", regionId, projectId, volumeId, status, nameFilter]),
+  );
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
   const columns = useMemo(

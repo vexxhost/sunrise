@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import { listCinderSnapshotPage } from "@/lib/openstack/cinder-snapshot-read-actions";
 import type { CinderSnapshotFilters } from "@/lib/openstack/cinder-snapshot-filter";
 import { isSnapshotTransitioning } from "@/lib/openstack/storage-lifecycle";
@@ -15,8 +15,10 @@ export function snapshotPagesKey({ regionId, projectId }: Scope, volumeId?: stri
 
 export function useCinderSnapshotPage(scope: Scope, {
   volumeId = null, name = null, status = null,
-}: Partial<CinderSnapshotFilters> = {}) {
-  const [history, setHistory] = useState<string[]>([]);
+}: Partial<CinderSnapshotFilters> = {}, { restoreOnBack = false } = {}) {
+  const [history, setHistory] = useInventoryPageHistory(restoreOnBack
+    ? JSON.stringify(["snapshots", scope.regionId, scope.projectId, volumeId, name, status])
+    : null);
   const cursor = history.at(-1) ?? null;
   const enabled = Boolean(scope.regionId && scope.projectId);
   const query = useQuery({

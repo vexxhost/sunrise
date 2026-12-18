@@ -28,6 +28,13 @@ test("the project volume list pages and searches without carrying selection betw
   await expect(older).toBeVisible();
   await expect(first).toHaveCount(0);
   await expect(actions).toBeDisabled();
+  await older.press("Enter");
+  await expect(page.getByRole("heading", { name: olderVolumeName, exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(path);
+  await expect(older).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await expect(actions).toBeDisabled();
   await page.getByRole("button", { name: "Previous volume page" }).press("Enter");
   await expect(first).toBeVisible();
 
