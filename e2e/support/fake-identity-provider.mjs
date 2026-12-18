@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { blockStorageFixture } from "./fake-block-storage.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
 const port = Number(process.env.SUNRISE_E2E_IDENTITY_PROVIDER_PORT ?? "18888");
@@ -40,6 +41,12 @@ const server = createServer((request, response) => {
       "text/html; charset=utf-8",
       '<!doctype html><html lang="en"><title>Test identity provider</title><body><h1>Test identity provider</h1></body></html>',
     );
+    return;
+  }
+
+  const fixture = blockStorageFixture(request.method, url, request.headers);
+  if (fixture) {
+    send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body));
     return;
   }
 

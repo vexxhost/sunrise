@@ -1,13 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
+import { localE2eSessionSecret } from "./e2e/support/local-session";
 
 const host = "127.0.0.1";
-const appPort = 9990;
+const appPort = 18990;
 const identityProviderPort = 18888;
 const baseURL = `http://${host}:${appPort}`;
-const identityProviderIssuer = `http://${host}:${identityProviderPort}/realms/e2e`;
-const appCommand = process.env.CI
-  ? "pnpm build && node e2e/support/start-standalone.mjs"
-  : `pnpm dev --hostname ${host} --port ${appPort}`;
+const fixtureOrigin = `http://${host}:${identityProviderPort}`;
+const identityProviderIssuer = `${fixtureOrigin}/realms/e2e`;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -34,7 +33,7 @@ export default defineConfig({
     {
       command: "node e2e/support/fake-identity-provider.mjs",
       url: `${identityProviderIssuer}/healthz`,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       timeout: 30_000,
       env: {
         SUNRISE_E2E_IDENTITY_PROVIDER_HOST: host,
@@ -42,22 +41,22 @@ export default defineConfig({
       },
     },
     {
-      command: appCommand,
+      command: "pnpm build && node e2e/support/start-standalone.mjs",
       url: baseURL,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       timeout: 120_000,
       env: {
         HOSTNAME: host,
         PORT: String(appPort),
         SUNRISE_DASHBOARD_URL: baseURL,
         NODE_TLS_REJECT_UNAUTHORIZED: "1",
-        SUNRISE_SESSION_SECRET: "playwright-session-secret-is-local-only",
+        SUNRISE_SESSION_SECRET: localE2eSessionSecret,
         SUNRISE_SESSION_BACKEND: "cookie",
         SUNRISE_SESSION_IDLE_TIMEOUT_SECONDS: "1800",
         SUNRISE_SESSION_ABSOLUTE_TIMEOUT_SECONDS: "28800",
         SUNRISE_OBJECT_STORAGE_BACKENDS: "swift",
-        KEYSTONE_API: "http://127.0.0.1:15000",
-        KEYSTONE_PUBLIC_API: "http://127.0.0.1:15000",
+        KEYSTONE_API: fixtureOrigin,
+        KEYSTONE_PUBLIC_API: fixtureOrigin,
         KEYSTONE_FEDERATION_IDENTITY_PROVIDERS: "e2e",
         KEYSTONE_FEDERATION_IDENTITY_PROVIDER_PROTOCOL: "openid",
         SUNRISE_IDENTITY_PROVIDER_DISPLAY_NAME_E2E: "E2E Identity Provider",

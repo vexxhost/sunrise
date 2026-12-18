@@ -1,9 +1,9 @@
 # Browser testing
 
 Sunrise uses Playwright for browser-level regression coverage. The default
-suite starts a local Next.js development server and a minimal fake OIDC
-discovery server. It does not require OpenStack credentials and cannot complete
-an authenticated cloud session.
+suite starts a local standalone Next.js build and a loopback fixture server.
+It covers the sign-in entry and selected authenticated workflows without
+OpenStack credentials or a connection to a real cloud.
 
 Install Chromium once on a development machine:
 
@@ -23,14 +23,14 @@ Open Playwright's interactive test runner:
 pnpm test:e2e:ui
 ```
 
-The fake provider is intentionally limited to discovery and an authorization
-landing page. Authenticated project and resource tests must use an explicitly
-supplied short-lived browser storage state or a disposable test identity. Do
-not commit credentials, browser storage state, or a production-only test bypass.
+The fake OIDC provider only implements discovery and the authorization landing
+page. Authenticated Cinder message tests use a synthetic session created with
+the fixture app's test-only password. No application authentication bypass is
+needed. Do not commit credentials or browser storage state.
 
-The local command uses the Next.js development server for a fast feedback loop.
-CI builds Sunrise and runs the same suite against its standalone production
-output, including the static and public assets copied into the container image.
+The fixture app binds to port 18990 and does not reuse an existing server.
+Local runs and CI both exercise the standalone production output, including
+the static and public assets copied into the container image.
 Every test fails on uncaught page exceptions and browser `console.error` output
 in addition to its workflow assertions.
 

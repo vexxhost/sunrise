@@ -98,6 +98,7 @@ test("an invalid provider is rejected without leaving Sunrise", async ({
 });
 
 test("a provider bookmark creates a PKCE authorization request and keeps returnTo", async ({
+  baseURL,
   page,
 }) => {
   await page.goto("/sign-in/e2e?returnTo=%2Fkubernetes%2Fclusters");
@@ -111,7 +112,7 @@ test("a provider bookmark creates a PKCE authorization request and keeps returnT
   );
   expect(authorizationUrl.searchParams.get("client_id")).toBe("sunrise-e2e");
   expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(
-    "http://127.0.0.1:9990/auth/oidc/callback",
+    new URL("/auth/oidc/callback", baseURL).href,
   );
   expect(authorizationUrl.searchParams.get("response_type")).toBe("code");
   expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe(

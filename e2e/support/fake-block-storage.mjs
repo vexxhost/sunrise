@@ -1,0 +1,78 @@
+export const projectId = "297c1aa4ef4f42bf9fdb6a7c6ced78b2";
+export const regionId = "RegionOne";
+export const projectToken = "e2e-block-storage-project";
+export const unscopedToken = "e2e-block-storage-unscoped";
+export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
+const endpoint = `/v3/${projectId}`;
+
+function message(index, resourceType, text) {
+  return {
+    id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a5${String(index).padStart(2, "0")}`,
+    project_id: projectId,
+    resource_type: resourceType,
+    resource_uuid: resourceId,
+    request_id: index === 21 || index === 50 ? requestId
+      : `req-529095ed-24c9-44f3-b2a7-c4d57d${String(index).padStart(6, "0")}`,
+    user_message: text,
+    message_level: "ERROR",
+    event_id: "fixture-storage-error",
+    created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -index)).toISOString(),
+  };
+}
+
+const messages = [
+  ...Array.from({ length: 21 }, (_, i) => message(i + 1, "VOLUME_BACKUP", `Backup message ${i + 1}`)),
+  ...Array.from({ length: 21 }, (_, i) => message(i + 22, "VOLUME_SNAPSHOT", `Snapshot message ${i + 1}`)),
+  message(50, "VOLUME", "Related volume message"),
+];
+
+export function blockStorageFixture(method, url, headers) {
+  const token = headers["x-auth-token"];
+  const authenticated = token === projectToken || token === unscopedToken;
+  const json = (body, status = 200) => ({ status, body });
+
+  if (method !== "GET") return null;
+  switch (url.pathname) {
+    case "/v3/auth/tokens":
+      return authenticated && headers["x-subject-token"] === token
+        ? json({ token: {} }) : json({}, 401);
+    case "/v3/auth/projects":
+      return token === unscopedToken
+        ? json({ projects: [{ id: projectId, name: "Fixture project", enabled: true }] })
+        : json({}, 401);
+    case "/v3/regions":
+      return token === unscopedToken ? json({ regions: [{ id: regionId }] }) : json({}, 401);
+    case "/v3/auth/catalog":
+      return token === projectToken ? json({ catalog: [{
+        name: "cinder",
+        type: "volumev3",
+        endpoints: [{ interface: "public", region: regionId, url: `${url.origin}${endpoint}` }],
+      }] }) : json({}, 401);
+    case `${endpoint}/messages`:
+      break;
+    default:
+      return null;
+  }
+
+  const params = url.searchParams;
+  if (token !== projectToken || params.get("project_id") !== projectId)
+    return json({}, 403);
+  if (headers["openstack-api-version"] !== "volume 3.5")
+    return json({}, 406);
+
+  const matches = messages.filter((row) =>
+    ["id", "resource_type", "resource_uuid", "request_id"].every(
+      (field) => !params.has(field) || row[field] === params.get(field),
+    ),
+  );
+  const marker = params.get("marker");
+  if (marker && params.get("resource_type") === "VOLUME_SNAPSHOT")
+    return json({}, 404);
+  const markerIndex = marker ? matches.findIndex(({ id }) => id === marker) : -1;
+  if (marker && markerIndex === -1) return json({}, 404);
+  const limit = Number(params.get("limit"));
+  if (![2, 20, 21].includes(limit)) return json({}, 400);
+  const start = markerIndex + 1;
+  return json({ messages: matches.slice(start, start + limit) });
+}
