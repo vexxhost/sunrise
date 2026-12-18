@@ -14,9 +14,3 @@ export const cinderBackupStatuses = [
 
 export const cinderBackupStatusFilter = z.enum(cinderBackupStatuses).nullable();
 export type CinderBackupStatusFilter = z.infer<typeof cinderBackupStatusFilter>;
-
-export const MAX_CINDER_BACKUP_NAME = 255;
-export const cinderBackupNameFilter = z.string()
-  .max(MAX_CINDER_BACKUP_NAME)
-  .transform((value) => value.trim() || null)
-  .nullable();

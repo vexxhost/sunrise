@@ -8,7 +8,6 @@ import {
   canSnapshotVolume,
   isSnapshotTransitioning,
   isVolumeTransitioning,
-  mergeSnapshotUpdates,
   mergeVolumeUpdates,
 } from "@/lib/openstack/storage-lifecycle";
 import {
@@ -72,18 +71,10 @@ describe("Cinder lifecycle availability", () => {
 describe("Cinder polling updates", () => {
   it("preserves list references when the API object is unchanged", () => {
     const existingVolume = volume("creating");
-    const existingSnapshot = snapshot("creating");
     const volumes = [existingVolume];
-    const snapshots = [existingSnapshot];
     expect(mergeVolumeUpdates(volumes, new Map([[existingVolume.id, existingVolume]]))).toBe(
       volumes,
     );
-    expect(
-      mergeSnapshotUpdates(
-        snapshots,
-        new Map([[existingSnapshot.id, existingSnapshot]]),
-      ),
-    ).toBe(snapshots);
   });
 
   it("replaces only resources returned by a poll", () => {

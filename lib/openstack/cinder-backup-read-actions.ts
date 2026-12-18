@@ -12,7 +12,8 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { cinderDetailApiVersion } from "./capabilities-server";
-import { cinderBackupNameFilter, cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { cinderResourceNameFilter, matchesCinderResourceName } from "./cinder-resource-name";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -27,8 +28,6 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const pageSize = 20;
-// Permit case and accent equivalents from Cinder's database collation.
-const nameCollator = new Intl.Collator("en", { usage: "search", sensitivity: "base" });
 const scopeSchema = z.object({
   regionId: z.string().min(1),
   projectId: z.string().min(1),
@@ -144,7 +143,7 @@ export async function listCinderBackupPage(
       message: "Invalid backup status.",
       retryable: false,
     });
-  const nameFilter = cinderBackupNameFilter.safeParse(name);
+  const nameFilter = cinderResourceNameFilter.safeParse(name);
   if (!nameFilter.success)
     return mutationFailure({
       code: "validation-failed",
@@ -204,8 +203,7 @@ export async function listCinderBackupPage(
         (owner != null && normalizeMutationProjectId(owner) !== projectId) ||
         (filter.data !== null && backup.volume_id !== filter.data) ||
         (statusFilter.data !== null && backup.status !== statusFilter.data) ||
-        (nameFilter.data !== null &&
-          nameCollator.compare(backup.name?.trim() ?? "", nameFilter.data) !== 0) ||
+        (nameFilter.data !== null && !matchesCinderResourceName(backup.name, nameFilter.data)) ||
         seen.has(backup.id)
       ) {
         throw new Error("Unexpected row in the project backup page.");

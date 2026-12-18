@@ -43,7 +43,7 @@ const snapshots = Array.from({ length: 21 }, (_, i) => ({
   name: `Source snapshot ${i + 1}`,
   description: `Recovery point ${i + 1}`,
   volume_id: volumeId,
-  status: "available",
+  status: i === 20 ? "error" : "available",
   size: 12,
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
   "os-extended-snapshot-attributes:project_id": projectId,
@@ -101,10 +101,12 @@ export function blockStorageFixture(method, url, headers) {
       } }) : json({}, 401);
     case `${endpoint}/snapshots/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
-      const source = url.searchParams.get("volume_id");
-      if (!source) return json({ snapshots });
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
-      const selected = snapshots.filter((row) => row.volume_id === source);
+      const selected = snapshots.filter((row) =>
+        ["name", "status", "volume_id"].every(
+          (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
+        ),
+      );
       const marker = url.searchParams.get("marker");
       const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
       if (marker && index === -1) return json({}, 404);

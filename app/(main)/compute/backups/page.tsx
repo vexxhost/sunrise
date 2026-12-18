@@ -9,11 +9,10 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  cinderBackupNameFilter,
   cinderBackupStatusFilter,
   cinderBackupVolumeFilter,
-  MAX_CINDER_BACKUP_NAME,
 } from "@/lib/openstack/cinder-backup-filter";
+import { cinderResourceNameFilter, MAX_CINDER_RESOURCE_NAME } from "@/lib/openstack/cinder-resource-name";
 import { cinderMessageListHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
 import { BackupStatusFilter, BackupsClient } from "./BackupsClient";
@@ -31,7 +30,7 @@ export default async function BackupsPage({
   const { volume, status, name } = await searchParams;
   const volumeFilter = cinderBackupVolumeFilter.safeParse(volume ?? null);
   const statusFilter = cinderBackupStatusFilter.safeParse(status ?? null);
-  const nameFilter = cinderBackupNameFilter.safeParse(name ?? null);
+  const nameFilter = cinderResourceNameFilter.safeParse(name ?? null);
   const volumeId = volumeFilter.data ?? null;
   const backupStatus = statusFilter.data ?? null;
   const backupName = nameFilter.data ?? null;
@@ -79,7 +78,7 @@ export default async function BackupsPage({
                   name="name"
                   defaultValue={backupName ?? ""}
                   placeholder="Exact name"
-                  maxLength={MAX_CINDER_BACKUP_NAME}
+                  maxLength={MAX_CINDER_RESOURCE_NAME}
                   autoComplete="off"
                   spellCheck={false}
                 />

@@ -18,7 +18,8 @@ import {
 } from "./cinder-page-cursor.server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
-import { cinderSourceVolumeId } from "./cinder-source-volume";
+import { matchesCinderResourceName } from "./cinder-resource-name";
+import { cinderSnapshotFilters } from "./cinder-snapshot-filter";
 
 const pageSize = 20;
 const uuid = z.uuid().toLowerCase();
@@ -44,23 +45,23 @@ const pageSchema = z.object({
   snapshots_links: z.array(z.object({ rel: z.string() })).nullish(),
 });
 
-export async function listCinderVolumeSnapshotPage(
+export async function listCinderSnapshotPage(
   scope: unknown,
-  volumeId: unknown,
   cursor: unknown,
+  filters: unknown = {},
 ) {
   const expected = scopeSchema.safeParse(scope);
-  const volume = cinderSourceVolumeId.safeParse(volumeId);
+  const parsedFilters = cinderSnapshotFilters.safeParse(filters);
   const pageCursor = parseCinderPageCursor(cursor);
   const marker = pageCursor?.marker;
   const invalidPage = {
     code: "validation-failed",
-    message: "Invalid volume snapshot page.",
+    message: "Invalid snapshot page.",
     retryable: false,
   } as const;
   if (
     !expected.success ||
-    !volume.success ||
+    !parsedFilters.success ||
     (cursor !== null && !pageCursor)
   ) {
     return mutationFailure(invalidPage);
@@ -71,6 +72,7 @@ export async function listCinderVolumeSnapshotPage(
   const active = guarded.context.scope;
   const regionId = active.regionId!;
   const projectId = normalizeMutationProjectId(active.projectId);
+  const { volumeId, name, status } = parsedFilters.data;
   if (!isServiceEnabled(getServicePolicy(), "volume", regionId)) {
     return mutationFailure(
       {
@@ -84,20 +86,23 @@ export async function listCinderVolumeSnapshotPage(
 
   try {
     const binding = [
-      "sunrise-cinder-volume-snapshots-v1",
+      "sunrise-cinder-project-snapshots-v1",
       regionId,
       projectId,
-      volume.data,
+      volumeId ?? "",
+      status ?? "",
+      name ?? "",
     ];
     if (pageCursor && !verifyCinderPageCursor(binding, pageCursor)) {
       return mutationFailure(invalidPage, active);
     }
 
-    const params = new URLSearchParams({
-      volume_id: volume.data,
-      limit: String(pageSize + 1),
-      sort: "created_at:desc,id:desc",
-    });
+    const params = new URLSearchParams();
+    if (volumeId) params.set("volume_id", volumeId);
+    params.set("limit", String(pageSize + 1));
+    params.set("sort", "created_at:desc,id:desc");
+    if (status) params.set("status", status);
+    if (name) params.set("name", name);
     if (marker) params.set("marker", marker);
     const page = pageSchema.parse(
       await openstackRequest({
@@ -113,11 +118,13 @@ export async function listCinderVolumeSnapshotPage(
     for (const snapshot of page.snapshots) {
       const owner = snapshot["os-extended-snapshot-attributes:project_id"];
       if (
-        snapshot.volume_id !== volume.data ||
+        (volumeId !== null && snapshot.volume_id !== volumeId) ||
+        (status !== null && snapshot.status !== status) ||
+        (name !== null && !matchesCinderResourceName(snapshot.name, name)) ||
         (owner != null && normalizeMutationProjectId(owner) !== projectId) ||
         seen.has(snapshot.id)
       ) {
-        throw new Error("Unexpected snapshot in the volume snapshot page.");
+        throw new Error("Unexpected snapshot in the project snapshot page.");
       }
       seen.add(snapshot.id);
     }
