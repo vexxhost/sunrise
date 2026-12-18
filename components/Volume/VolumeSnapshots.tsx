@@ -1,18 +1,18 @@
 "use client";
 
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Camera, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { Camera, RefreshCw } from "lucide-react";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTable";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { listCinderVolumeSnapshotPage } from "@/lib/openstack/cinder-volume-snapshot-actions";
-import { isSnapshotTransitioning } from "@/lib/openstack/storage-lifecycle";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { useVolumeSnapshotPage } from "@/hooks/queries/useVolumeSnapshotPage";
+import type { listCinderVolumeSnapshotPage } from "@/lib/openstack/cinder-volume-snapshot-actions";
+import { resourceDetailHref, volumeSnapshotsHref } from "@/lib/resource-detail-paths";
 import { SnapshotStatusBadge } from "./SnapshotStatusBadge";
 
 type SnapshotPage = Extract<
@@ -64,28 +64,8 @@ export function VolumeSnapshots({
   projectId: string;
   volumeId: string;
 }) {
-  const [history, setHistory] = useState<string[]>([]);
-  const cursor = history.at(-1) ?? null;
-  const query = useQuery({
-    queryKey: [regionId, projectId, "volume-snapshots", volumeId, cursor],
-    queryFn: () =>
-      listCinderVolumeSnapshotPage({ regionId, projectId }, volumeId, cursor),
-    refetchInterval: ({ state }) =>
-      state.data?.ok && state.data.data.snapshots.some(isSnapshotTransitioning)
-        ? 5_000
-        : false,
-    retry: false,
-  });
-  const page = query.data?.ok ? query.data.data : undefined;
-  const error = query.isError
-    ? "Could not load volume snapshots."
-    : query.data && !query.data.ok
-      ? query.data.error.message
-      : null;
-  const next = page?.nextCursor;
-  const canAdvance = Boolean(
-    next && !history.includes(next) && !query.isFetching,
-  );
+  const snapshots = useVolumeSnapshotPage({ regionId, projectId }, volumeId);
+  const { page, error, cursor } = snapshots;
 
   return (
     <section
@@ -97,62 +77,37 @@ export function VolumeSnapshots({
           Snapshots
         </h2>
         <div className="flex flex-wrap items-center gap-2">
-          {next || history.length ? (
-            <nav
-              aria-label="Snapshot pages"
-              className="flex items-center gap-2"
-            >
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="Previous snapshot page"
-                title="Previous snapshot page"
-                aria-disabled={!history.length}
-                className="aria-disabled:opacity-50"
-                onClick={() =>
-                  history.length &&
-                  setHistory((previous) => previous.slice(0, -1))
-                }
-              >
-                <ChevronLeft aria-hidden />
-              </Button>
-              <span
-                aria-live="polite"
-                className="min-w-12 text-center text-xs tabular-nums text-muted-foreground"
-              >
-                Page {history.length + 1}
-              </span>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="Next snapshot page"
-                title="Next snapshot page"
-                aria-disabled={!canAdvance}
-                className="aria-disabled:opacity-50"
-                onClick={() =>
-                  canAdvance &&
-                  next &&
-                  setHistory((previous) => [...previous, next])
-                }
-              >
-                <ChevronRight aria-hidden />
-              </Button>
-            </nav>
+          <ResourceLink
+            href={volumeSnapshotsHref(volumeId)}
+            prefetch={false}
+            className="px-1 text-xs"
+          >
+            View in Snapshots
+          </ResourceLink>
+          {snapshots.hasNavigation ? (
+            <CursorPageNavigation
+              label="Snapshot pages"
+              resource="snapshot"
+              pageNumber={snapshots.pageNumber}
+              canNext={snapshots.canNext}
+              onPrevious={snapshots.previousPage}
+              onNext={snapshots.nextPage}
+            />
           ) : null}
           <Button
             variant="outline"
             size="icon-sm"
             aria-label="Refresh snapshots"
             title="Refresh snapshots"
-            loading={query.isFetching && !query.isPending}
-            disabled={query.isPending}
-            onClick={() => void query.refetch()}
+            loading={snapshots.isFetching && !snapshots.loading}
+            disabled={snapshots.loading}
+            onClick={snapshots.refresh}
           >
             <RefreshCw aria-hidden />
           </Button>
         </div>
       </div>
-      {query.isPending ? (
+      {snapshots.loading ? (
         <p
           role="status"
           className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground"

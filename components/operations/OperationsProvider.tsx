@@ -21,6 +21,7 @@ import {
   recycledSharesQueryOptions, shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
 import { snapshotsQueryOptions } from "@/hooks/queries/useVolumes";
+import { volumeSnapshotPageKey } from "@/hooks/queries/useVolumeSnapshotPage";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
@@ -596,6 +597,10 @@ export function OperationsProvider({
           : shareSnapshotQueryOptions(regionId, projectId, message.resourceId).queryKey;
         void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
         void queryClient.invalidateQueries({ queryKey: detailKey });
+      }
+      if ((message.kind === "volume-snapshot-create" || message.kind === "volume-snapshot-delete") &&
+        (outcome === "succeeded" || outcome === "failed")) {
+        void queryClient.invalidateQueries({ queryKey: volumeSnapshotPageKey(message.scope, message.sourceId) });
       }
       const state = typeof outcome === "string" ? outcome : outcome.state;
       if (isInstanceLifecycleKind(message.kind) && (state === "succeeded" || state === "failed")) {

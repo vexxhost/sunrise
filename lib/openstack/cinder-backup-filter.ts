@@ -1,10 +1,7 @@
 import { z } from "zod";
+import { cinderSourceVolumeId } from "./cinder-source-volume";
 
-export const cinderBackupVolumeFilter = z
-  .uuid()
-  .toLowerCase()
-  .refine((id) => id !== "00000000-0000-0000-0000-000000000000")
-  .nullable();
+export const cinderBackupVolumeFilter = cinderSourceVolumeId.nullable();
 
 export const cinderBackupStatuses = [
   "available",

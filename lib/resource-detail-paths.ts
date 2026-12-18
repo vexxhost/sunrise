@@ -123,6 +123,11 @@ export function snapshotListHref() {
   return `${detailPaths["instance-snapshot"]}#${SNAPSHOT_LIST_ID}`;
 }
 
+export function volumeSnapshotsHref(volumeId?: string) {
+  const path = detailPaths["instance-snapshot"];
+  return volumeId ? `${path}?${new URLSearchParams({ volume: volumeId })}` : path;
+}
+
 export function dnsZoneListHref() {
   return `${detailPaths["dns-zone"]}#${DNS_ZONE_LIST_ID}`;
 }

@@ -8,6 +8,7 @@ import { Plus, Trash2 } from "lucide-react";
 
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { SnapshotDeleteDialog } from "@/components/Volume/SnapshotDeleteDialog";
 import { SnapshotSourceVolumeLink } from "@/components/Volume/SnapshotSourceVolumeLink";
 import { SnapshotStatusBadge } from "@/components/Volume/SnapshotStatusBadge";
@@ -15,7 +16,8 @@ import { VolumeActions } from "@/components/Volume/VolumeActions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { snapshotQueryOptions } from "@/hooks/queries/useVolumes";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
-import { snapshotListHref } from "@/lib/resource-detail-paths";
+import { snapshotListHref, volumeSnapshotsHref } from "@/lib/resource-detail-paths";
+import { cinderSourceVolumeId } from "@/lib/openstack/cinder-source-volume";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   canDeleteSnapshot,
@@ -63,6 +65,7 @@ export function SnapshotDetailClient({
     normalizeMutationProjectId(projectId) ===
       normalizeMutationProjectId(snapshot["os-extended-snapshot-attributes:project_id"]),
   );
+  const sourceVolumeId = cinderSourceVolumeId.safeParse(snapshot.volume_id).data;
   const metadata = useMemo(
     () => Object.entries(snapshot.metadata ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     [snapshot.metadata],
@@ -140,7 +143,18 @@ export function SnapshotDetailClient({
           </DetailField>
           <DetailField label="Size">{snapshot.size} GiB</DetailField>
           <DetailField label="Source volume">
-            <SnapshotSourceVolumeLink volumeId={snapshot.volume_id} />
+            <div className="space-y-1">
+              <SnapshotSourceVolumeLink volumeId={snapshot.volume_id} />
+              {ownsSnapshot && regionId && sourceVolumeId ? (
+                <ResourceLink
+                  href={volumeSnapshotsHref(sourceVolumeId)}
+                  prefetch={false}
+                  className="block text-xs"
+                >
+                  View snapshots from this volume
+                </ResourceLink>
+              ) : null}
+            </div>
           </DetailField>
           <DetailField label="Created">{snapshot.created_at}</DetailField>
           <DetailField label="Updated">{snapshot.updated_at || "-"}</DetailField>

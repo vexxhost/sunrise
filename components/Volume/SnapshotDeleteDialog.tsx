@@ -1,6 +1,5 @@
 "use client";
 
-import type { Snapshot } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 interface SnapshotDeleteDialogProps {
@@ -10,7 +9,7 @@ interface SnapshotDeleteDialogProps {
   onOpenChange: (open: boolean) => void;
   projectId?: string;
   regionId?: string;
-  snapshots: Snapshot[];
+  snapshots: { id: string; name?: string | null; volume_id: string }[];
 }
 
 export function SnapshotDeleteDialog({ snapshots, ...props }: SnapshotDeleteDialogProps) {
