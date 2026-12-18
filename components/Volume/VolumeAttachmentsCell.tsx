@@ -2,7 +2,11 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { Volume } from "@/types/openstack";
 
-export function VolumeAttachmentsCell({ volume }: { volume: Volume }) {
+export function VolumeAttachmentsCell({ volume }: {
+  volume: Pick<Volume, "id"> & {
+    attachments: Pick<Volume["attachments"][number], "attachment_id" | "server_id" | "device">[];
+  };
+}) {
   const attachments = volume.attachments ?? [];
   if (!attachments.length) {
     return <span className="text-muted-foreground">None reported</span>;

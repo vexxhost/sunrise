@@ -10,7 +10,7 @@ function volumeStatusVariant(status: string) {
   return "outline";
 }
 
-export function VolumeStatusBadge({ volume }: { volume: Volume }) {
+export function VolumeStatusBadge({ volume }: { volume: Pick<Volume, "status"> }) {
   return (
     <ResourceStatusBadge
       label={formatVolumeStatus(volume.status)}

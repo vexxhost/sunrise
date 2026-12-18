@@ -5,8 +5,31 @@ export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
 export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
+export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
+export const olderVolumeName = "Archive disk & logs";
 const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
 const endpoint = `/v3/${projectId}`;
+
+const sourceVolume = {
+  id: volumeId, name: "Fixture source volume", status: "available", size: 12,
+  bootable: "false", encrypted: false, multiattach: false, volume_type: "default",
+  availability_zone: "nova", attachments: [], metadata: {},
+  created_at: "2025-01-01T00:00:00Z", "os-vol-tenant-attr:tenant_id": projectId,
+};
+const volumes = [
+  sourceVolume,
+  ...Array.from({ length: 21 }, (_, i) => ({
+    ...sourceVolume,
+    id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a8${String(i + 1).padStart(2, "0")}`,
+    name: i === 20 ? olderVolumeName : `Project disk ${i + 1}`,
+    status: i === 20 ? "error" : i === 0 ? "in-use" : "available",
+    attachments: i === 0 ? [{
+      attachment_id: "cb30f2d5-a938-4fa9-aa11-8538b6c0a850",
+      server_id: attachedInstance, device: "/dev/vdb", host_name: "internal-host",
+    }] : [],
+    created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i - 1)).toISOString(),
+  })),
+];
 
 function message(index, resourceType, text) {
   return {
@@ -93,12 +116,20 @@ export function blockStorageFixture(method, url, headers) {
         } })
         : json({}, 401);
     case `${endpoint}/volumes/${volumeId}`:
-      return token === projectToken ? json({ volume: {
-        id: volumeId, name: "Fixture source volume", status: "available", size: 12,
-        bootable: "false", encrypted: false, multiattach: false, volume_type: "default",
-        availability_zone: "nova", attachments: [], metadata: {},
-        created_at: "2025-01-01T00:00:00Z", "os-vol-tenant-attr:tenant_id": projectId,
-      } }) : json({}, 401);
+      return token === projectToken ? json({ volume: sourceVolume }) : json({}, 401);
+    case `${endpoint}/volumes/detail`: {
+      if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
+      if (url.searchParams.get("limit") !== "21") return json({}, 400);
+      const selected = volumes.filter((row) =>
+        ["name", "status"].every(
+          (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
+        ),
+      );
+      const marker = url.searchParams.get("marker");
+      const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
+      if (marker && index === -1) return json({}, 404);
+      return json({ volumes: selected.slice(index + 1, index + 22) });
+    }
     case `${endpoint}/snapshots/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
