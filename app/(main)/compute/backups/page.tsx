@@ -1,9 +1,12 @@
+import { MessageSquare } from "lucide-react";
+import Link from "next/link";
 import { DataTableHeader } from "@/components/DataTable/Header";
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ConfiguredService } from "@/components/services/ServiceGuards";
+import { buttonVariants } from "@/components/ui/button";
 import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "@/lib/openstack/cinder-backup-filter";
-import { volumeBackupsHref } from "@/lib/resource-detail-paths";
+import { cinderMessageListHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
 import { BackupStatusFilter, BackupsClient } from "./BackupsClient";
 
@@ -23,7 +26,19 @@ export default async function BackupsPage({
     : null;
   return (
     <ConfiguredService id="volume">
-      <DataTableHeader resourceName="backup" actions={null} />
+      <DataTableHeader
+        resourceName="backup"
+        actions={(
+          <Link
+            href={cinderMessageListHref(undefined, "VOLUME_BACKUP")}
+            prefetch={false}
+            className={buttonVariants({ variant: "outline" })}
+          >
+            <MessageSquare aria-hidden />
+            Backup messages
+          </Link>
+        )}
+      />
       {invalidMessage ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-sm">
           <p role="alert">{invalidMessage}</p>

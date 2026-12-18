@@ -10,9 +10,17 @@ import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge"
 import { ConfiguredService } from "@/components/services/ServiceGuards";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { VolumeViewNav } from "@/components/Volume/VolumeViewNav";
 import { readCinderMessage } from "@/lib/openstack/cinder-message-server";
-import { parseCinderMessageFilter } from "@/lib/openstack/cinder-message-filter";
+import {
+  cinderMessageResourceTypes,
+  parseCinderMessageFilter,
+  parseCinderMessageResourceType,
+  type CinderMessageFilter,
+  type CinderMessageResourceType,
+} from "@/lib/openstack/cinder-message-filter";
 import { cinderMessageResourceLabel } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { cinderMessageListHref } from "@/lib/resource-detail-paths";
@@ -26,12 +34,42 @@ const messageStates = {
   unavailable: "Could not load this Block Storage message. Try again shortly.",
 };
 
+function MessageCorrelation({
+  field,
+  value,
+  search,
+  resourceType,
+}: {
+  field: CinderMessageFilter["field"];
+  value?: string | null;
+  search?: string;
+  resourceType: CinderMessageResourceType | null;
+}) {
+  const parsed = parseCinderMessageFilter(value);
+  const request = field === "request_id";
+  const label = request ? "Request ID" : "Resource ID";
+  return (
+    <ResourceDetailFact
+      label={label}
+      detail={parsed?.field === field && (parsed.value !== search || resourceType) ? (
+        <ResourceLink href={cinderMessageListHref(parsed.value)} prefetch={false}>
+          {request ? "Messages for this request" : "Messages for this resource"}
+        </ResourceLink>
+      ) : null}
+    >
+      {value ? <ResourceDetailId id={value} label={request ? "Copy request ID" : "Copy resource ID"} /> : null}
+    </ResourceDetailFact>
+  );
+}
+
 async function CinderMessageDetail({
   id,
   search,
+  resourceType,
 }: {
   id: string | string[];
   search?: string;
+  resourceType: CinderMessageResourceType | null;
 }) {
   const result = await readCinderMessage(id);
   const message = result.status === "available" ? result.message : null;
@@ -44,11 +82,12 @@ async function CinderMessageDetail({
         className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
       >
         <ResourceLink
-          href={cinderMessageListHref(search)}
+          href={cinderMessageListHref(search, resourceType)}
+          prefetch={false}
           className="inline-flex items-center gap-2"
         >
           <ArrowLeft className="size-4" aria-hidden />
-          {search ? "Matching messages" : "All messages"}
+          {search || resourceType ? "Matching messages" : "All messages"}
         </ResourceLink>
         <ResourceLink href="/" className="text-muted-foreground">
           Project overview
@@ -80,25 +119,21 @@ async function CinderMessageDetail({
                 label="Copy message ID"
               />
             </ResourceDetailFact>
-            <ResourceDetailFact label="Request ID">
-              {result.message.request_id ? (
-                <ResourceDetailId
-                  id={result.message.request_id}
-                  label="Copy request ID"
-                />
-              ) : null}
-            </ResourceDetailFact>
+            <MessageCorrelation
+              field="request_id"
+              value={result.message.request_id}
+              search={search}
+              resourceType={resourceType}
+            />
             <ResourceDetailFact label="Resource type">
               {cinderMessageResourceLabel(result.message.resource_type)}
             </ResourceDetailFact>
-            <ResourceDetailFact label="Resource ID">
-              {result.message.resource_uuid ? (
-                <ResourceDetailId
-                  id={result.message.resource_uuid}
-                  label="Copy resource ID"
-                />
-              ) : null}
-            </ResourceDetailFact>
+            <MessageCorrelation
+              field="resource_uuid"
+              value={result.message.resource_uuid}
+              search={search}
+              resourceType={resourceType}
+            />
             <ResourceDetailFact label="Event ID">
               {result.message.event_id}
             </ResourceDetailFact>
@@ -120,60 +155,81 @@ async function CinderMessageDetail({
 export default async function CinderMessagesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ id?: string | string[]; q?: string | string[] }>;
+  searchParams: Promise<{ id?: string | string[]; q?: string | string[]; type?: string | string[] }>;
 }) {
-  const { id, q } = await searchParams;
+  const { id, q, type } = await searchParams;
   const filter = parseCinderMessageFilter(q);
+  const resourceType = parseCinderMessageResourceType(type);
   if (id !== undefined)
-    return <CinderMessageDetail id={id} search={filter?.value} />;
+    return <CinderMessageDetail id={id} search={filter?.value} resourceType={resourceType ?? null} />;
 
   const { projectId, regionId } = await getSession();
   const search = filter?.value;
   const input = search ?? (typeof q === "string" ? q.slice(0, 64) : "");
-  const invalid = filter === undefined;
+  const invalidId = filter === undefined;
+  const invalidType = resourceType === undefined;
+  const invalid = invalidId || invalidType;
   return (
     <ConfiguredService id="volume">
       <DataTableHeader resourceName="Block Storage message" actions={null} />
       <VolumeViewNav current="messages" />
       <Form
-        key={input}
+        key={JSON.stringify([input, resourceType])}
         action={cinderMessageListHref()}
         aria-label="Search Block Storage messages"
         role="search"
         className="mb-4 space-y-2"
       >
-        <label htmlFor="cinder-message-search" className="text-sm font-medium">
-          Request or resource ID
-        </label>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            id="cinder-message-search"
-            type="search"
-            name="q"
-            defaultValue={input}
-            className="w-full sm:w-96"
-            maxLength={64}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={invalid || undefined}
-            aria-describedby={
-              invalid ? "cinder-message-search-error" : undefined
-            }
-          />
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="grid w-full gap-1.5 sm:w-96">
+            <Label htmlFor="cinder-message-search">Request or resource ID</Label>
+            <Input
+              id="cinder-message-search"
+              type="search"
+              name="q"
+              defaultValue={input}
+              maxLength={64}
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={invalidId || undefined}
+              aria-describedby={invalidId ? "cinder-message-search-error" : undefined}
+            />
+          </div>
+          <div className="grid w-44 max-w-full gap-1.5">
+            <Label htmlFor="cinder-message-type">Resource type</Label>
+            <Select name="type" defaultValue={resourceType ?? "all"}>
+              <SelectTrigger
+                id="cinder-message-type"
+                className="h-9 w-full"
+                aria-invalid={invalidType || undefined}
+                aria-describedby={invalidType ? "cinder-message-type-error" : undefined}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All types</SelectItem>
+                {cinderMessageResourceTypes.map((option) => (
+                  <SelectItem value={option} key={option}>
+                    {cinderMessageResourceLabel(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button type="submit" variant="outline">
             <Search aria-hidden />
             Search
           </Button>
-          {search || invalid ? (
+          {search || resourceType || invalid ? (
             <ResourceLink
               href={cinderMessageListHref()}
               className="inline-flex min-h-9 items-center px-2 text-sm"
             >
-              Clear search
+              {resourceType || invalidType ? "Clear filters" : "Clear search"}
             </ResourceLink>
           ) : null}
         </div>
-        {invalid ? (
+        {invalidId ? (
           <p
             id="cinder-message-search-error"
             role="alert"
@@ -182,13 +238,19 @@ export default async function CinderMessagesPage({
             Enter a resource UUID or a request ID beginning with req-.
           </p>
         ) : null}
+        {invalidType ? (
+          <p id="cinder-message-type-error" role="alert" className="text-sm text-status-danger">
+            Select a valid resource type.
+          </p>
+        ) : null}
       </Form>
       {projectId && regionId && !invalid ? (
         <CinderMessagesClient
-          key={JSON.stringify([regionId, projectId, search])}
+          key={JSON.stringify([regionId, projectId, search, resourceType])}
           projectId={projectId}
           regionId={regionId}
           search={search}
+          resourceType={resourceType}
         />
       ) : !invalid ? (
         <p className="text-sm text-muted-foreground">

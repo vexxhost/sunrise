@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { normalizeMutationProjectId } from "@/lib/mutations";
-import type { CinderMessageFilter } from "./cinder-message-filter";
+import type { CinderMessageFilter, CinderMessageResourceType } from "./cinder-message-filter";
 import { OpenStackPayloadError } from "./request";
 
 // 3.5 supports filtering and paging without 3.31's user filter allowlist.
@@ -31,6 +31,7 @@ export function cinderMessagesPath(
   options: {
     id?: string;
     filter?: CinderMessageFilter | null;
+    resourceType?: CinderMessageResourceType | null;
     marker?: string;
     stableSort?: boolean;
   } = {},
@@ -46,6 +47,7 @@ export function cinderMessagesPath(
       options.stableSort ? "created_at:desc,id:desc" : "created_at:desc",
     );
   if (options.filter) query.set(options.filter.field, options.filter.value);
+  if (options.resourceType) query.set("resource_type", options.resourceType);
   if (options.marker) query.set("marker", options.marker);
   return `/messages?${query}`;
 }

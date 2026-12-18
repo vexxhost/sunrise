@@ -14,6 +14,7 @@ import { isServiceEnabled } from "@/lib/service-policy";
 import {
   parseCinderMessageFilter,
   parseCinderMessageId,
+  parseCinderMessageResourceType,
 } from "./cinder-message-filter";
 import {
   CINDER_MESSAGES_API_VERSION,
@@ -52,9 +53,11 @@ export async function listCinderMessagePage(
   scope: unknown,
   search: unknown,
   cursor: unknown,
+  resourceType: unknown = null,
 ) {
   const expected = scopeSchema.safeParse(scope);
   const filter = parseCinderMessageFilter(search);
+  const type = parseCinderMessageResourceType(resourceType);
   const pageCursor = parseCinderPageCursor(cursor);
   if (
     !expected.success ||
@@ -62,6 +65,12 @@ export async function listCinderMessagePage(
     (cursor !== null && !pageCursor)
   )
     return mutationFailure(invalidPage);
+  if (type === undefined)
+    return mutationFailure({
+      code: "validation-failed",
+      message: "Invalid Block Storage resource type.",
+      retryable: false,
+    });
 
   const guarded = await guardMutationContext(expected.data);
   if (!guarded.ok) return guarded.result;
@@ -77,6 +86,7 @@ export async function listCinderMessagePage(
       regionId,
       normalizeMutationProjectId(projectId),
       ...(filter ? [filter.field, filter.value] : []),
+      ...(type ? ["resource_type", type] : []),
     ];
     if (pageCursor && !verifyCinderPageCursor(binding, pageCursor))
       return mutationFailure(invalidPage, active);
@@ -90,6 +100,7 @@ export async function listCinderMessagePage(
         apiVersion: CINDER_MESSAGES_API_VERSION,
         path: cinderMessagesPath(projectId, pageSize + 1, {
           filter,
+          resourceType: type,
           marker,
           stableSort: true,
         }),
@@ -105,7 +116,8 @@ export async function listCinderMessagePage(
         if (
           !id ||
           seen.has(id) ||
-          (filter && message[filter.field]?.toLowerCase() !== filter.value)
+          (filter && message[filter.field]?.toLowerCase() !== filter.value) ||
+          (type && message.resource_type !== type)
         )
           throw new OpenStackPayloadError(
             "Unexpected row in the Block Storage message list",

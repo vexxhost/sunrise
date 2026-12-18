@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  cinderMessageHref,
+  cinderMessageListHref,
   networkSubnetHref,
   resourceDetailHref,
   volumeBackupsHref,
@@ -8,6 +10,18 @@ import {
 import { resourcePreferenceHref } from "./resource-preferences";
 
 describe("resource detail links", () => {
+  it("preserves ID and resource type filters in message details and their list", () => {
+    expect(cinderMessageListHref(undefined, "VOLUME_BACKUP")).toBe(
+      "/compute/volumes/messages?type=VOLUME_BACKUP",
+    );
+    expect(cinderMessageListHref("req-filter", "VOLUME_BACKUP")).toBe(
+      "/compute/volumes/messages?q=req-filter&type=VOLUME_BACKUP",
+    );
+    expect(cinderMessageHref("example&id", "req-filter", "VOLUME_BACKUP")).toBe(
+      "/compute/volumes/messages?id=example%26id&q=req-filter&type=VOLUME_BACKUP",
+    );
+  });
+
   it.each<[ResourceDetailKind, string]>([
     ["instance", "/compute/instances/resource-id/overview"],
     ["cluster", "/kubernetes/clusters/resource-id/overview"],

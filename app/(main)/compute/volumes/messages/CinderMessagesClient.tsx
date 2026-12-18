@@ -10,6 +10,7 @@ import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigatio
 import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { listCinderMessagePage } from "@/lib/openstack/cinder-message-read-actions";
+import type { CinderMessageResourceType } from "@/lib/openstack/cinder-message-filter";
 import type { CinderMessage } from "@/lib/openstack/cinder-messages";
 import { cinderMessageResourceLabel } from "@/lib/openstack/storage-status";
 import { cinderMessageHref } from "@/lib/resource-detail-paths";
@@ -18,7 +19,7 @@ function messageText(message: CinderMessage) {
   return message.user_message?.trim() || "No details reported";
 }
 
-function messageColumns(search?: string): ColumnDef<CinderMessage>[] {
+function messageColumns(search?: string, resourceType?: CinderMessageResourceType | null): ColumnDef<CinderMessage>[] {
   return [
     {
       id: "message",
@@ -26,7 +27,7 @@ function messageColumns(search?: string): ColumnDef<CinderMessage>[] {
       header: "Message",
       cell: ({ row }) => (
         <ResourceNameCell
-          href={cinderMessageHref(row.original.id, search)}
+          href={cinderMessageHref(row.original.id, search, resourceType)}
           value={messageText(row.original)}
         />
       ),
@@ -69,18 +70,20 @@ export function CinderMessagesClient({
   regionId,
   projectId,
   search,
+  resourceType,
 }: {
   regionId: string;
   projectId: string;
   search?: string;
+  resourceType: CinderMessageResourceType | null;
 }) {
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
-  const columns = useMemo(() => messageColumns(search), [search]);
+  const columns = useMemo(() => messageColumns(search, resourceType), [search, resourceType]);
   const query = useQuery({
-    queryKey: [regionId, projectId, "cinder-messages", search, cursor],
+    queryKey: [regionId, projectId, "cinder-messages", search, resourceType, cursor],
     queryFn: () =>
-      listCinderMessagePage({ regionId, projectId }, search ?? null, cursor),
+      listCinderMessagePage({ regionId, projectId }, search ?? null, cursor, resourceType),
     retry: false,
   });
   const page = !query.isError && query.data?.ok ? query.data.data : null;
@@ -107,8 +110,8 @@ export function CinderMessagesClient({
             ? "Messages unavailable"
             : query.isPending
               ? "Loading messages"
-              : search && page?.messages.length === 0
-                ? "No messages match this ID"
+              : (search || resourceType) && page?.messages.length === 0
+                ? (resourceType ? "No messages match these filters" : "No messages match this ID")
                 : undefined
         }
         emptyDetails={
