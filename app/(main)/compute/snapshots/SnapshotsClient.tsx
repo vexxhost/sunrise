@@ -118,7 +118,7 @@ interface SnapshotsClientProps {
 export function SnapshotsClient({ regionId, projectId, filters }: SnapshotsClientProps) {
   const queryClient = useQueryClient();
   const scope = { regionId, projectId };
-  const snapshots = useCinderSnapshotPage(scope, filters);
+  const snapshots = useCinderSnapshotPage(scope, filters, { restoreOnBack: true });
   const { page, error, cyclic, cursor, loading } = snapshots;
   const noMatches = cursor ? "No more snapshots"
     : filters.name || filters.status ? "No snapshots match these filters"

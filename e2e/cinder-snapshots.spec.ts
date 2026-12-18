@@ -36,6 +36,14 @@ test("volume details open the paged Snapshots table for that source only", async
   await expect(dialog).toHaveCount(0);
 
   await last.getByRole("link", { name: "Source snapshot 21", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Source snapshot 21", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(`${path}?volume=${volumeId}`);
+  await expect(last).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await expect(actions).toBeDisabled();
+
+  await last.getByRole("link", { name: "Source snapshot 21", exact: true }).press("Enter");
   await page.getByRole("link", { name: "View snapshots from this volume" }).press("Enter");
   await expect(page).toHaveURL(`${path}?volume=${volumeId}`);
   await expect(first).toBeVisible();

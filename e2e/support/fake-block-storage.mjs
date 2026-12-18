@@ -115,8 +115,6 @@ export function blockStorageFixture(method, url, headers) {
           backup_gigabytes: { limit: 500, in_use: 252, reserved: 0 },
         } })
         : json({}, 401);
-    case `${endpoint}/volumes/${volumeId}`:
-      return token === projectToken ? json({ volume: sourceVolume }) : json({}, 401);
     case `${endpoint}/volumes/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
@@ -159,6 +157,8 @@ export function blockStorageFixture(method, url, headers) {
     case `${endpoint}/messages`:
       break;
     default: {
+      const volume = volumes.find(({ id }) => url.pathname === `${endpoint}/volumes/${id}`);
+      if (volume) return token === projectToken ? json({ volume }) : json({}, 401);
       const snapshot = snapshots.find(({ id }) => url.pathname === `${endpoint}/snapshots/${id}`);
       if (snapshot) return token === projectToken ? json({ snapshot }) : json({}, 401);
       return null;

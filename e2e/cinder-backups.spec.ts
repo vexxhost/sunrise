@@ -53,3 +53,28 @@ test("backup name search finds later rows and keeps the other filters", async ({
   await nameInput.press("Enter");
   await expect(inventory.getByText("No backups match these filters", { exact: true }).filter({ visible: true })).toBeVisible();
 });
+
+test("returning from a backup source volume restores the filtered inventory page", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  const path = `/compute/backups?volume=${volumeId}`;
+  await page.goto(path);
+  const daily = page.getByRole("button", { name: "Daily backup 1", exact: true });
+  const nightly = page.getByRole("button", { name: backupName, exact: true });
+  await expect(daily).toBeVisible();
+  await page.getByRole("button", { name: "Next backup page" }).press("Enter");
+  await expect(nightly).toBeVisible();
+  await nightly.press("Enter");
+  await page.getByRole("dialog").getByRole("link", { name: "View source volume", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Fixture source volume", exact: true })).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(path);
+  await expect(nightly).toBeVisible();
+  await expect(daily).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Clear source volume", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/compute/backups");
+  await expect(daily).toBeVisible();
+  await expect(nightly).toHaveCount(0);
+});
