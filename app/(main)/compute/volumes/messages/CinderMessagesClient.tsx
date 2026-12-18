@@ -1,19 +1,21 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { MessageSquare } from "lucide-react";
+import { ChevronsLeft, MessageSquare } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { Button } from "@/components/ui/button";
 import { listCinderMessagePage } from "@/lib/openstack/cinder-message-read-actions";
 import type { CinderMessageResourceType } from "@/lib/openstack/cinder-message-filter";
 import type { CinderMessage } from "@/lib/openstack/cinder-messages";
 import { cinderMessageResourceLabel } from "@/lib/openstack/storage-status";
 import { cinderMessageHref } from "@/lib/resource-detail-paths";
+import { useCinderMessagePages } from "./CinderMessagePagination";
 
 function messageText(message: CinderMessage) {
   return message.user_message?.trim() || "No details reported";
@@ -77,7 +79,7 @@ export function CinderMessagesClient({
   search?: string;
   resourceType: CinderMessageResourceType | null;
 }) {
-  const [history, setHistory] = useState<string[]>([]);
+  const { history, setHistory } = useCinderMessagePages();
   const cursor = history.at(-1) ?? null;
   const columns = useMemo(() => messageColumns(search, resourceType), [search, resourceType]);
   const query = useQuery({
@@ -143,8 +145,14 @@ export function CinderMessagesClient({
       />
       {cyclic ? (
         <p role="alert" className="text-sm text-muted-foreground">
-          Could not continue this message list. Refresh and try again.
+          Could not continue this message list.
         </p>
+      ) : null}
+      {(error || cyclic) && cursor ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => setHistory([])}>
+          <ChevronsLeft aria-hidden />
+          Return to first page
+        </Button>
       ) : null}
     </section>
   );
