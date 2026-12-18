@@ -108,11 +108,20 @@ export function volumeBackupsHref(
   status?: string | null,
   name?: string | null,
 ) {
+  return storageInventoryHref("/compute/backups", volumeId, status, name);
+}
+
+function storageInventoryHref(
+  path: string,
+  volumeId?: string | null,
+  status?: string | null,
+  name?: string | null,
+) {
   const query = new URLSearchParams();
   if (volumeId) query.set("volume", volumeId);
   if (status) query.set("status", status);
   if (name) query.set("name", name);
-  return query.size ? `/compute/backups?${query}` : "/compute/backups";
+  return query.size ? `${path}?${query}` : path;
 }
 
 export function loadBalancerListHref() {
@@ -123,9 +132,12 @@ export function snapshotListHref() {
   return `${detailPaths["instance-snapshot"]}#${SNAPSHOT_LIST_ID}`;
 }
 
-export function volumeSnapshotsHref(volumeId?: string) {
-  const path = detailPaths["instance-snapshot"];
-  return volumeId ? `${path}?${new URLSearchParams({ volume: volumeId })}` : path;
+export function volumeSnapshotsHref(
+  volumeId?: string | null,
+  status?: string | null,
+  name?: string | null,
+) {
+  return storageInventoryHref(detailPaths["instance-snapshot"], volumeId, status, name);
 }
 
 export function dnsZoneListHref() {

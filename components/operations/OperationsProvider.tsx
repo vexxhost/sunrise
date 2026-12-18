@@ -20,8 +20,7 @@ import { loadBalancerDetailsQueryOptions, loadBalancersQueryOptions } from "@/ho
 import {
   recycledSharesQueryOptions, shareAccessRulesQueryOptions, shareQueryOptions, sharesQueryOptions, shareSnapshotQueryOptions, shareSnapshotsQueryOptions,
 } from "@/hooks/queries/useManila";
-import { snapshotsQueryOptions } from "@/hooks/queries/useVolumes";
-import { volumeSnapshotPageKey } from "@/hooks/queries/useVolumeSnapshotPage";
+import { snapshotPagesKey } from "@/hooks/queries/useCinderSnapshotPage";
 import { globalSearchIndexKey } from "@/lib/global-search";
 import type { MutationResult } from "@/lib/mutations";
 import { createOperationHistoryStore, getEmptyOperationHistory } from "@/lib/operation-history";
@@ -589,18 +588,20 @@ export function OperationsProvider({
       if (isStorageSnapshotDeletion(message.kind) && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const volume = message.kind === "volume-snapshot-delete";
-        const listKey = volume
-          ? snapshotsQueryOptions(regionId, projectId).queryKey
-          : shareSnapshotsQueryOptions(regionId, projectId).queryKey;
         const detailKey = volume
           ? [regionId, projectId, "snapshot", message.resourceId]
           : shareSnapshotQueryOptions(regionId, projectId, message.resourceId).queryKey;
-        void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+        if (!volume)
+          void queryClient.invalidateQueries({
+            queryKey: shareSnapshotsQueryOptions(regionId, projectId).queryKey,
+            exact: true,
+          });
         void queryClient.invalidateQueries({ queryKey: detailKey });
       }
       if ((message.kind === "volume-snapshot-create" || message.kind === "volume-snapshot-delete") &&
         (outcome === "succeeded" || outcome === "failed")) {
-        void queryClient.invalidateQueries({ queryKey: volumeSnapshotPageKey(message.scope, message.sourceId) });
+        for (const volumeId of [null, message.sourceId])
+          void queryClient.invalidateQueries({ queryKey: snapshotPagesKey(message.scope, volumeId) });
       }
       const state = typeof outcome === "string" ? outcome : outcome.state;
       if (isInstanceLifecycleKind(message.kind) && (state === "succeeded" || state === "failed")) {
@@ -635,7 +636,7 @@ export function OperationsProvider({
     if (!resolved.length) return;
     if (message.kind !== "instance-lifecycle-batch") {
       const snapshot = message.kind === "volume-snapshot-delete-batch";
-      const list = snapshot ? snapshotsQueryOptions(regionId, projectId).queryKey : [regionId, projectId, "volumes"];
+      const list = snapshot ? snapshotPagesKey(message.scope) : [regionId, projectId, "volumes"];
       void queryClient.invalidateQueries({ queryKey: list });
       for (const { id } of resolved) void queryClient.invalidateQueries({ queryKey: [regionId, projectId, snapshot ? "snapshot" : "volume", id] });
       if (resolved.some(({ outcome }) => outcome === "succeeded")) {

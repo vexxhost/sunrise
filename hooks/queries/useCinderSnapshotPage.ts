@@ -2,22 +2,26 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listCinderVolumeSnapshotPage } from "@/lib/openstack/cinder-volume-snapshot-actions";
+import { listCinderSnapshotPage } from "@/lib/openstack/cinder-snapshot-read-actions";
+import type { CinderSnapshotFilters } from "@/lib/openstack/cinder-snapshot-filter";
 import { isSnapshotTransitioning } from "@/lib/openstack/storage-lifecycle";
 
 type Scope = { regionId?: string; projectId?: string };
 
-export function volumeSnapshotPageKey({ regionId, projectId }: Scope, volumeId: string) {
-  return [regionId, projectId, "snapshots", "volume", volumeId] as const;
+export function snapshotPagesKey({ regionId, projectId }: Scope, volumeId?: string | null) {
+  const project = [regionId, projectId, "snapshots"] as const;
+  return volumeId === undefined ? project : [...project, volumeId] as const;
 }
 
-export function useVolumeSnapshotPage(scope: Scope, volumeId: string) {
+export function useCinderSnapshotPage(scope: Scope, {
+  volumeId = null, name = null, status = null,
+}: Partial<CinderSnapshotFilters> = {}) {
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
   const enabled = Boolean(scope.regionId && scope.projectId);
   const query = useQuery({
-    queryKey: [...volumeSnapshotPageKey(scope, volumeId), cursor],
-    queryFn: () => listCinderVolumeSnapshotPage(scope, volumeId, cursor),
+    queryKey: [...snapshotPagesKey(scope, volumeId), status, name, cursor],
+    queryFn: () => listCinderSnapshotPage(scope, cursor, { volumeId, name, status }),
     refetchInterval: ({ state }) =>
       state.data?.ok && state.data.data.snapshots.some(isSnapshotTransitioning)
         ? 5_000 : false,
@@ -28,7 +32,7 @@ export function useVolumeSnapshotPage(scope: Scope, volumeId: string) {
   const error = !enabled
     ? "Select a project and region to view snapshots."
     : query.isError
-      ? "Could not load volume snapshots."
+      ? "Could not load snapshots."
       : query.data && !query.data.ok ? query.data.error.message : null;
   const next = page?.nextCursor;
   const cyclic = Boolean(next && history.includes(next));

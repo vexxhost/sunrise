@@ -78,34 +78,6 @@ export function volumeQueryOptions(
 }
 
 /**
- * Query options for fetching list of snapshots
- */
-export function snapshotsQueryOptions(
-  regionId: string | undefined,
-  projectId: string | undefined
-) {
-  return queryOptions({
-    queryKey: [regionId, projectId, 'snapshots'],
-    queryFn: async () => {
-      const data = await openstack<{ snapshots: Snapshot[] }>({
-        regionId: regionId!,
-        serviceType: 'volumev3',
-        serviceName: 'cinder',
-        apiVersion: CINDER_API_VERSION,
-        path: '/snapshots/detail',
-      });
-
-      if (!data) {
-        return [];
-      }
-
-      return data.snapshots;
-    },
-    enabled: !!regionId,
-  });
-}
-
-/**
  * Query options for fetching a single snapshot by ID
  */
 export function snapshotQueryOptions(

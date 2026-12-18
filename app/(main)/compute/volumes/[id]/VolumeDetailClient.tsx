@@ -21,7 +21,7 @@ import {
   type VolumeMutationKind,
 } from "@/components/Volume/VolumeMutationDialog";
 import { VolumeSnapshots } from "@/components/Volume/VolumeSnapshots";
-import { volumeSnapshotPageKey } from "@/hooks/queries/useVolumeSnapshotPage";
+import { snapshotPagesKey } from "@/hooks/queries/useCinderSnapshotPage";
 import { VolumeActions } from "@/components/Volume/VolumeActions";
 import { VolumeMetadataEditor } from "@/components/Volume/VolumeMetadataEditor";
 import {
@@ -101,7 +101,7 @@ export function VolumeDetailClient({
   const refreshAfterAction = useCallback(async () => {
     if (action === "snapshot") {
       await queryClient.invalidateQueries({
-        queryKey: volumeSnapshotPageKey({ regionId, projectId }, volume.id),
+        queryKey: snapshotPagesKey({ regionId, projectId }, volume.id),
       });
     }
     if (action !== "delete") {

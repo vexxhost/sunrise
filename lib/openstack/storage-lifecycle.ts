@@ -95,16 +95,3 @@ export function mergeVolumeUpdates(
   });
   return changed ? next : current;
 }
-
-export function mergeSnapshotUpdates(
-  current: Snapshot[],
-  updates: ReadonlyMap<string, Snapshot>,
-) {
-  let changed = false;
-  const next = current.map((snapshot) => {
-    const updated = updates.get(snapshot.id);
-    changed = changed || Boolean(updated && updated !== snapshot);
-    return updated ?? snapshot;
-  });
-  return changed ? next : current;
-}

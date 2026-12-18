@@ -10,13 +10,13 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useVolumeSnapshotPage } from "@/hooks/queries/useVolumeSnapshotPage";
-import type { listCinderVolumeSnapshotPage } from "@/lib/openstack/cinder-volume-snapshot-actions";
+import { useCinderSnapshotPage } from "@/hooks/queries/useCinderSnapshotPage";
+import type { listCinderSnapshotPage } from "@/lib/openstack/cinder-snapshot-read-actions";
 import { resourceDetailHref, volumeSnapshotsHref } from "@/lib/resource-detail-paths";
 import { SnapshotStatusBadge } from "./SnapshotStatusBadge";
 
 type SnapshotPage = Extract<
-  Awaited<ReturnType<typeof listCinderVolumeSnapshotPage>>,
+  Awaited<ReturnType<typeof listCinderSnapshotPage>>,
   { ok: true }
 >["data"];
 type SnapshotRow = SnapshotPage["snapshots"][number];
@@ -64,7 +64,7 @@ export function VolumeSnapshots({
   projectId: string;
   volumeId: string;
 }) {
-  const snapshots = useVolumeSnapshotPage({ regionId, projectId }, volumeId);
+  const snapshots = useCinderSnapshotPage({ regionId, projectId }, { volumeId });
   const { page, error, cursor } = snapshots;
 
   return (

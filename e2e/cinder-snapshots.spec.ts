@@ -50,3 +50,38 @@ test("volume details open the paged Snapshots table for that source only", async
   await page.goto(`${path}?volume=2de94315-4fb9-4c3b-ba79-a397035fe199`);
   await expect(table.getByText("No snapshots found for this volume", { exact: true })).toBeVisible();
 });
+
+test("the project inventory pages across volumes and searches older snapshots", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  const path = "/compute/snapshots";
+  await page.goto(path);
+  const table = page.getByRole("table", { name: "snapshots", exact: true });
+  const other = table.getByRole("link", { name: "Other volume snapshot", exact: true });
+  const older = table.getByRole("link", { name: "Source snapshot 21", exact: true });
+  const next = page.getByRole("button", { name: "Next snapshot page" });
+  await expect(other).toBeVisible();
+  await expect(older).toHaveCount(0);
+  await next.press("Enter");
+  await expect(older).toBeVisible();
+  await expect(other).toHaveCount(0);
+  await page.getByRole("button", { name: "Previous snapshot page" }).press("Enter");
+  await expect(other).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.getByRole("searchbox", { name: "Snapshot name" }).fill("Source snapshot 21");
+  const status = page.getByRole("combobox", { name: "Status", exact: true });
+  await status.press("Enter");
+  await page.getByRole("option", { name: "Error", exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Search", exact: true }).press("Enter");
+  await expect(page).toHaveURL(url => url.searchParams.get("name") === "Source snapshot 21" &&
+    url.searchParams.get("status") === "error" && !url.searchParams.has("volume"));
+  await expect(older).toBeVisible();
+  await expect(other).toHaveCount(0);
+  await expect(next).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+  await page.getByRole("link", { name: "Clear search", exact: true }).press("Enter");
+  await expect(page).toHaveURL(path);
+  await expect(other).toBeVisible();
+  await expect(older).toHaveCount(0);
+});

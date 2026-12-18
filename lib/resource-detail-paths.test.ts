@@ -72,5 +72,8 @@ describe("resource detail links", () => {
   it("links to Snapshots with an independently encoded source volume", () => {
     expect(volumeSnapshotsHref()).toBe("/compute/snapshots");
     expect(volumeSnapshotsHref("volume&id")).toBe("/compute/snapshots?volume=volume%26id");
+    expect(volumeSnapshotsHref(null, "error", "DB & archive")).toBe(
+      "/compute/snapshots?status=error&name=DB+%26+archive",
+    );
   });
 });
