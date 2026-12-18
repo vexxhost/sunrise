@@ -13,10 +13,11 @@ vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.request }));
 vi.mock("./capabilities-server", () => ({
+  CINDER_BASELINE_MICROVERSION: "3.0",
   cinderDetailApiVersion: mock.version,
 }));
 
-import { listCinderBackupPage } from "./cinder-backup-read-actions";
+import { listCinderBackupPage, verifyCinderBackupSources } from "./cinder-backup-read-actions";
 import { createCinderPageCursor } from "./cinder-page-cursor.server";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
@@ -47,6 +48,59 @@ beforeEach(() => {
   mock.version.mockResolvedValue("volume 3.65");
 });
 afterEach(() => vi.unstubAllEnvs());
+
+describe("Cinder backup source links", () => {
+  const sources = { volumeId: source, snapshotId: snapshot };
+  const volume = { id: source, status: "available", "os-vol-tenant-attr:tenant_id": scope.projectId };
+  const snapshotData = {
+    id: snapshot, volume_id: source, "os-extended-snapshot-attributes:project_id": scope.projectId,
+  };
+
+  it("verifies the exact project sources using bounded detail reads", async () => {
+    mock.request.mockResolvedValueOnce({ volume }).mockResolvedValueOnce({ snapshot: snapshotData });
+    await expect(verifyCinderBackupSources(scope, sources)).resolves.toEqual({ volume: true, snapshot: true });
+    expect(mock.guard).toHaveBeenCalledExactlyOnceWith(scope);
+    expect(mock.request.mock.calls).toEqual([
+      [{ serviceType: "volumev3", serviceName: "cinder", regionId: scope.regionId, apiVersion: "volume 3.0", errorMode: "throw", path: `/volumes/${source}` }],
+      [{ serviceType: "volumev3", serviceName: "cinder", regionId: scope.regionId, apiVersion: "volume 3.0", errorMode: "throw", path: `/snapshots/${snapshot}` }],
+    ]);
+  });
+
+  it.each([
+    ["foreign owner", { "os-vol-tenant-attr:tenant_id": "project-b" }, { "os-extended-snapshot-attributes:project_id": "project-b" }],
+    ["missing owner", { "os-vol-tenant-attr:tenant_id": undefined }, { "os-extended-snapshot-attributes:project_id": undefined }],
+    ["mismatched ID", { id: otherSource }, { id: otherSource }],
+  ])("returns no link for a %s", async (_reason, volumePatch, snapshotPatch) => {
+    mock.request.mockResolvedValueOnce({ volume: { ...volume, ...volumePatch } })
+      .mockResolvedValueOnce({ snapshot: { ...snapshotData, ...snapshotPatch } });
+    await expect(verifyCinderBackupSources(scope, sources)).resolves.toEqual({ volume: false, snapshot: false });
+  });
+
+  it("checks a snapshot even when its source volume is no longer available", async () => {
+    mock.request.mockRejectedValueOnce(new OpenStackConnectionError("Unavailable"))
+      .mockResolvedValueOnce({ snapshot: snapshotData });
+    await expect(verifyCinderBackupSources(scope, sources)).resolves.toEqual({ volume: false, snapshot: true });
+  });
+
+  it("does not link a snapshot belonging to a different source volume", async () => {
+    mock.request.mockResolvedValueOnce({ volume })
+      .mockResolvedValueOnce({ snapshot: { ...snapshotData, volume_id: otherSource } });
+    await expect(verifyCinderBackupSources(scope, sources)).resolves.toEqual({ volume: true, snapshot: false });
+  });
+
+  it("skips invalid references, source-less imports, and stale project scope", async () => {
+    for (const reference of [
+      { volumeId: "not-an-id", snapshotId: snapshot },
+      { volumeId: "00000000-0000-0000-0000-000000000000", snapshotId: null },
+    ]) {
+      await expect(verifyCinderBackupSources(scope, reference)).resolves.toEqual({ volume: false, snapshot: false });
+    }
+    expect(mock.guard).not.toHaveBeenCalled();
+    mock.guard.mockResolvedValueOnce({ ok: false });
+    await expect(verifyCinderBackupSources(scope, sources)).resolves.toEqual({ volume: false, snapshot: false });
+    expect(mock.request).not.toHaveBeenCalled();
+  });
+});
 
 describe("Cinder project backup inventory", () => {
   it("requests only project backups and strips debugging and backend fields", async () => {
