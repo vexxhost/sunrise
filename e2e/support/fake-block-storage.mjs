@@ -38,6 +38,23 @@ const backups = Array.from({ length: 21 }, (_, i) => ({
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
 
+const snapshots = Array.from({ length: 21 }, (_, i) => ({
+  id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a7${String(i + 1).padStart(2, "0")}`,
+  name: `Source snapshot ${i + 1}`,
+  description: `Recovery point ${i + 1}`,
+  volume_id: volumeId,
+  status: "available",
+  size: 12,
+  created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
+  "os-extended-snapshot-attributes:project_id": projectId,
+}));
+snapshots.unshift({
+  ...snapshots[0],
+  id: "cb30f2d5-a938-4fa9-aa11-8538b6c0a750",
+  name: "Other volume snapshot",
+  volume_id: resourceId,
+});
+
 export function blockStorageFixture(method, url, headers) {
   const token = headers["x-auth-token"];
   const authenticated = token === projectToken || token === unscopedToken;
@@ -77,8 +94,22 @@ export function blockStorageFixture(method, url, headers) {
         : json({}, 401);
     case `${endpoint}/volumes/${volumeId}`:
       return token === projectToken ? json({ volume: {
-        id: volumeId, status: "available", "os-vol-tenant-attr:tenant_id": projectId,
+        id: volumeId, name: "Fixture source volume", status: "available", size: 12,
+        bootable: "false", encrypted: false, multiattach: false, volume_type: "default",
+        availability_zone: "nova", attachments: [], metadata: {},
+        created_at: "2025-01-01T00:00:00Z", "os-vol-tenant-attr:tenant_id": projectId,
       } }) : json({}, 401);
+    case `${endpoint}/snapshots/detail`: {
+      if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
+      const source = url.searchParams.get("volume_id");
+      if (!source) return json({ snapshots });
+      if (url.searchParams.get("limit") !== "21") return json({}, 400);
+      const selected = snapshots.filter((row) => row.volume_id === source);
+      const marker = url.searchParams.get("marker");
+      const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
+      if (marker && index === -1) return json({}, 404);
+      return json({ snapshots: selected.slice(index + 1, index + 22) });
+    }
     case `${endpoint}/backups/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
@@ -94,8 +125,11 @@ export function blockStorageFixture(method, url, headers) {
     }
     case `${endpoint}/messages`:
       break;
-    default:
+    default: {
+      const snapshot = snapshots.find(({ id }) => url.pathname === `${endpoint}/snapshots/${id}`);
+      if (snapshot) return token === projectToken ? json({ snapshot }) : json({}, 401);
       return null;
+    }
   }
 
   const params = url.searchParams;

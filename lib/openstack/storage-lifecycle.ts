@@ -79,7 +79,7 @@ export function isSnapshotTransitioning(snapshot: Pick<Snapshot, "status">) {
   return SNAPSHOT_TRANSITION_STATUSES.has(snapshot.status.toLowerCase());
 }
 
-export function canDeleteSnapshot(snapshot: Snapshot) {
+export function canDeleteSnapshot(snapshot: Pick<Snapshot, "status">) {
   return snapshot.status === "available" || snapshot.status === "error";
 }
 

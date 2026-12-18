@@ -40,17 +40,19 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("Cinder per-volume snapshot inventory", () => {
   it("uses Cinder's project-scoped filter and presents only summary fields", async () => {
-    const row = { ...snapshot(1), status: "creating", name: null };
+    const row = { ...snapshot(1), status: "creating", name: null, description: "Recovery point", backend: "not public" };
     mocks.request.mockResolvedValueOnce({ snapshots: [row] });
-    await expect(
-      listCinderVolumeSnapshotPage(scope, volume, null),
-    ).resolves.toMatchObject({
+    const result = await listCinderVolumeSnapshotPage(scope, volume, null);
+    expect(result).toMatchObject({
       ok: true,
       data: {
-        snapshots: [{ id: row.id, name: null, status: "creating" }],
+        snapshots: [{ id: row.id, name: null, status: "creating", description: row.description, volume_id: volume }],
         nextCursor: null,
       },
     });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.data.snapshots[0]).not.toHaveProperty("backend");
+    expect(result.data.snapshots[0]).not.toHaveProperty("os-extended-snapshot-attributes:project_id");
     expect(mocks.guard).toHaveBeenCalledWith(scope);
     expect(mocks.request).toHaveBeenCalledWith({
       apiVersion: "volume 3.0",
@@ -59,6 +61,18 @@ describe("Cinder per-volume snapshot inventory", () => {
       regionId: scope.regionId,
       serviceType: "volumev3",
       serviceName: "cinder",
+    });
+  });
+
+  it("reports an expired continuation separately from an empty volume", async () => {
+    mocks.request
+      .mockResolvedValueOnce({ snapshots: [snapshot(1)], snapshots_links: [{ rel: "next" }] })
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "marker not found"));
+    const first = await listCinderVolumeSnapshotPage(scope, volume, null);
+    if (!first.ok) throw new Error(first.error.message);
+    await expect(listCinderVolumeSnapshotPage(scope, volume, first.data.nextCursor)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found", message: "This snapshot page is no longer available.", retryable: false },
     });
   });
 

@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { unstable_rethrow } from "next/navigation";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
 import {
@@ -17,6 +18,7 @@ import {
 } from "./cinder-page-cursor.server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
+import { cinderSourceVolumeId } from "./cinder-source-volume";
 
 const pageSize = 20;
 const uuid = z.uuid().toLowerCase();
@@ -31,6 +33,7 @@ const pageSchema = z.object({
         id: uuid,
         volume_id: uuid,
         name: z.string().nullish(),
+        description: z.string().nullish(),
         status: z.string().min(1),
         created_at: z.string(),
         size: z.number().int().nonnegative(),
@@ -47,7 +50,7 @@ export async function listCinderVolumeSnapshotPage(
   cursor: unknown,
 ) {
   const expected = scopeSchema.safeParse(scope);
-  const volume = uuid.safeParse(volumeId);
+  const volume = cinderSourceVolumeId.safeParse(volumeId);
   const pageCursor = parseCinderPageCursor(cursor);
   const marker = pageCursor?.marker;
   const invalidPage = {
@@ -129,9 +132,11 @@ export async function listCinderVolumeSnapshotPage(
 
     return mutationSuccess({
       data: {
-        snapshots: snapshots.map(({ id, name, size, status, created_at }) => ({
+        snapshots: snapshots.map(({ id, name, description, volume_id, size, status, created_at }) => ({
           id,
           name,
+          description,
+          volume_id,
           size,
           status,
           created_at,
@@ -143,6 +148,13 @@ export async function listCinderVolumeSnapshotPage(
       scope: active,
     });
   } catch (error) {
+    unstable_rethrow(error);
+    if (marker && error instanceof OpenStackRequestError && (error.status === 400 || error.status === 404))
+      return mutationFailure({
+        code: "not-found",
+        message: "This snapshot page is no longer available.",
+        retryable: false,
+      }, active);
     return mutationFailure(
       error instanceof OpenStackRequestError
         ? mutationErrorForStatus(error.status, "load volume snapshots")

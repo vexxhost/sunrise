@@ -5,6 +5,7 @@ import {
   networkSubnetHref,
   resourceDetailHref,
   volumeBackupsHref,
+  volumeSnapshotsHref,
   type ResourceDetailKind,
 } from "./resource-detail-paths";
 import { resourcePreferenceHref } from "./resource-preferences";
@@ -66,5 +67,10 @@ describe("resource detail links", () => {
     expect(volumeBackupsHref("volume&id", "error", "Nightly & archive")).toBe(
       "/compute/backups?volume=volume%26id&status=error&name=Nightly+%26+archive",
     );
+  });
+
+  it("links to Snapshots with an independently encoded source volume", () => {
+    expect(volumeSnapshotsHref()).toBe("/compute/snapshots");
+    expect(volumeSnapshotsHref("volume&id")).toBe("/compute/snapshots?volume=volume%26id");
   });
 });

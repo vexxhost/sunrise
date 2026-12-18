@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   useQueries,
   useQueryClient,
@@ -8,12 +8,16 @@ import {
 } from "@tanstack/react-query";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
-import { Camera, Trash2 } from "lucide-react";
+import type { TableEmptyDetails } from "@/components/TableEmpty";
+import { Button } from "@/components/ui/button";
+import { Camera, ChevronsLeft, Trash2 } from "lucide-react";
 import {
   snapshotQueryOptions,
   snapshotsQueryOptions,
 } from "@/hooks/queries/useVolumes";
+import { useVolumeSnapshotPage, volumeSnapshotPageKey } from "@/hooks/queries/useVolumeSnapshotPage";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import type { Snapshot } from "@/types/openstack";
@@ -34,14 +38,19 @@ import {
 
 const TRANSITION_REFETCH_INTERVAL_MS = 5_000;
 
-const COMPACT_SNAPSHOT_LAYOUT: CompactTableLayout<Snapshot> = {
+type SnapshotRow = Pick<Snapshot, "id" | "volume_id" | "size" | "status" | "created_at"> & {
+  name?: string | null;
+  description?: string | null;
+};
+
+const COMPACT_SNAPSHOT_LAYOUT: CompactTableLayout<SnapshotRow> = {
   primary: { id: "name", label: "Name", includeInDetails: true },
   secondary: { id: "status", label: "Status", widthClassName: "w-24" },
   getRowLabel: (snapshot) => snapshot.name || "Unnamed snapshot",
   fullWidthDetails: ["volume_id", "description"],
 };
 
-const columns: ColumnDef<Snapshot>[] = [
+const columns: ColumnDef<SnapshotRow>[] = [
   {
     accessorKey: "name",
     header: "Name",
@@ -122,17 +131,12 @@ interface SnapshotsClientProps {
 
 export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
   const queryClient = useQueryClient();
-  const listRef = useFocusOnFragment<HTMLElement>(SNAPSHOT_LIST_ID);
-  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
-    () => listRef.current,
-  );
   const listOptions = useMemo(
     () => snapshotsQueryOptions(regionId, projectId),
     [projectId, regionId],
   );
   const { data, isRefetching, refetch } = useSuspenseQuery(listOptions);
-  const [visibleSnapshots, setVisibleSnapshots] = useState<Snapshot[]>([]);
-  const [deleteTargets, setDeleteTargets] = useState<Snapshot[]>([]);
+  const [visibleSnapshots, setVisibleSnapshots] = useState<SnapshotRow[]>([]);
   const transitioningSnapshots = useMemo(
     () => visibleSnapshots.filter(isSnapshotTransitioning),
     [visibleSnapshots],
@@ -164,7 +168,99 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
     await queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   }, [listOptions.queryKey, queryClient]);
 
-  const rowActions = useMemo<DataTableRowAction<Snapshot>[]>(
+  return (
+    <SnapshotInventory
+      projectId={projectId}
+      regionId={regionId}
+      data={data}
+      isRefetching={isRefetching}
+      refresh={refetch}
+      onPageRowsChange={setVisibleSnapshots}
+      refreshAfterDelete={refreshAfterDelete}
+    />
+  );
+}
+
+export function VolumeFilteredSnapshotsClient({
+  regionId,
+  projectId,
+  volumeId,
+}: SnapshotsClientProps & { volumeId: string }) {
+  const queryClient = useQueryClient();
+  const scope = { regionId, projectId };
+  const snapshots = useVolumeSnapshotPage(scope, volumeId);
+  const { page, error, cyclic, cursor, loading } = snapshots;
+
+  return (
+    <SnapshotInventory
+      projectId={projectId}
+      regionId={regionId}
+      data={page?.snapshots ?? []}
+      isRefetching={snapshots.isFetching}
+      refresh={snapshots.refresh}
+      refreshAfterDelete={() => queryClient.invalidateQueries({ queryKey: volumeSnapshotPageKey(scope, volumeId) })}
+      selectionScope={cursor ?? ""}
+      emptyMessage={error ? "Snapshots unavailable"
+        : loading ? "Loading snapshots"
+        : page?.snapshots.length === 0
+          ? (cursor ? "No more snapshots" : "No snapshots found for this volume")
+          : undefined}
+      emptyDetails={error ? { role: "alert", description: error }
+        : loading ? { role: "status" } : undefined}
+      serverPageNavigation={snapshots.hasNavigation ? (
+        <CursorPageNavigation
+          label="Snapshot pages"
+          resource="snapshot"
+          pageNumber={snapshots.pageNumber}
+          canNext={snapshots.canNext}
+          onPrevious={snapshots.previousPage}
+          onNext={snapshots.nextPage}
+        />
+      ) : null}
+      recovery={(
+        <>
+          {cyclic ? <p role="alert" className="text-sm text-muted-foreground">Could not continue this snapshot list.</p> : null}
+          {(error || cyclic) && cursor ? (
+            <Button type="button" variant="outline" size="sm" onClick={snapshots.firstPage}>
+              <ChevronsLeft aria-hidden />
+              Return to first page
+            </Button>
+          ) : null}
+        </>
+      )}
+    />
+  );
+}
+
+function SnapshotInventory({
+  regionId,
+  projectId,
+  data,
+  isRefetching,
+  refresh,
+  refreshAfterDelete,
+  onPageRowsChange,
+  emptyMessage,
+  emptyDetails,
+  selectionScope,
+  serverPageNavigation,
+  recovery,
+}: SnapshotsClientProps & {
+  data: SnapshotRow[];
+  isRefetching: boolean;
+  refresh: () => void;
+  refreshAfterDelete: () => Promise<void>;
+  onPageRowsChange?: (rows: SnapshotRow[]) => void;
+  emptyMessage?: string;
+  emptyDetails?: TableEmptyDetails;
+  selectionScope?: string;
+  serverPageNavigation?: ReactNode;
+  recovery?: ReactNode;
+}) {
+  const listRef = useFocusOnFragment<HTMLElement>(SNAPSHOT_LIST_ID);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() => listRef.current);
+  const [deleteTargets, setDeleteTargets] = useState<SnapshotRow[]>([]);
+  const rowActions = useMemo<DataTableRowAction<SnapshotRow>[]>(
     () => [
       {
         label: "Delete",
@@ -174,7 +270,7 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
           triggerRef.current = trigger;
           setDeleteTargets(rows);
         },
-        isDisabled: (rows: Snapshot[]) =>
+        isDisabled: (rows: SnapshotRow[]) =>
           rows.length === 0 ||
           rows.some((snapshot) => !canDeleteSnapshot(snapshot)),
       },
@@ -188,20 +284,26 @@ export function SnapshotsClient({ regionId, projectId }: SnapshotsClientProps) {
       id={SNAPSHOT_LIST_ID}
       tabIndex={-1}
       aria-label="Snapshots list"
-      className="scroll-mt-24"
+      className="scroll-mt-24 space-y-3"
     >
       <DataTable
         compactLayout={COMPACT_SNAPSHOT_LAYOUT}
         data={data}
         isRefetching={isRefetching}
-        refetch={refetch}
+        refetch={refresh}
         columns={columns}
         resourceName="snapshot"
         emptyIcon={Camera}
         rowActions={rowActions}
         getRowId={(snapshot) => snapshot.id}
-        onPageRowsChange={setVisibleSnapshots}
+        onPageRowsChange={onPageRowsChange}
+        emptyMessage={emptyMessage}
+        emptyDetails={emptyDetails}
+        selectionScope={selectionScope}
+        serverPageNavigation={serverPageNavigation}
+        processServerPageLocally
       />
+      {recovery}
       {deleteTargets.length ? (
         <SnapshotDeleteDialog
           snapshots={deleteTargets}
