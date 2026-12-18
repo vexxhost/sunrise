@@ -5,6 +5,7 @@ import {
   networkSubnetHref,
   resourceDetailHref,
   volumeBackupsHref,
+  volumeInventoryHref,
   volumeSnapshotsHref,
   type ResourceDetailKind,
 } from "./resource-detail-paths";
@@ -74,6 +75,13 @@ describe("resource detail links", () => {
     expect(volumeSnapshotsHref("volume&id")).toBe("/compute/snapshots?volume=volume%26id");
     expect(volumeSnapshotsHref(null, "error", "DB & archive")).toBe(
       "/compute/snapshots?status=error&name=DB+%26+archive",
+    );
+  });
+
+  it("encodes project volume search filters without changing the route", () => {
+    expect(volumeInventoryHref()).toBe("/compute/volumes");
+    expect(volumeInventoryHref("in-use", "DB & archive")).toBe(
+      "/compute/volumes?status=in-use&name=DB+%26+archive",
     );
   });
 });

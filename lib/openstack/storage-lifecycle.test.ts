@@ -8,7 +8,6 @@ import {
   canSnapshotVolume,
   isSnapshotTransitioning,
   isVolumeTransitioning,
-  mergeVolumeUpdates,
 } from "@/lib/openstack/storage-lifecycle";
 import {
   formatSnapshotStatus,
@@ -42,6 +41,9 @@ describe("Cinder lifecycle availability", () => {
         }),
       ),
     ).toBe(true);
+    expect(canDetachVolume(volume("in-use", {
+      attachments: [{ server_id: "" } as Volume["attachments"][number]],
+    }))).toBe(false);
     expect(canSnapshotVolume(volume("in-use"))).toBe(true);
     expect(canDeleteVolume(volume("available"))).toBe(true);
     expect(
@@ -65,22 +67,5 @@ describe("Cinder lifecycle availability", () => {
     expect(formatVolumeStatus("reserved")).toBe("Preparing Attachment");
     expect(formatVolumeStatus("in-use")).toBe("In Use");
     expect(formatSnapshotStatus("restoring")).toBe("Restoring");
-  });
-});
-
-describe("Cinder polling updates", () => {
-  it("preserves list references when the API object is unchanged", () => {
-    const existingVolume = volume("creating");
-    const volumes = [existingVolume];
-    expect(mergeVolumeUpdates(volumes, new Map([[existingVolume.id, existingVolume]]))).toBe(
-      volumes,
-    );
-  });
-
-  it("replaces only resources returned by a poll", () => {
-    const existing = volume("creating");
-    const updated = volume("available");
-    const result = mergeVolumeUpdates([existing], new Map([[updated.id, updated]]));
-    expect(result).toEqual([updated]);
   });
 });

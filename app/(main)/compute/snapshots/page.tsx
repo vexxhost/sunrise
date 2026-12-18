@@ -1,17 +1,10 @@
-import { Search } from "lucide-react";
-import Form from "next/form";
 import { DataTableHeader } from "@/components/DataTable/Header";
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { CinderInventorySearch } from "@/components/Volume/CinderInventorySearch";
 import { SnapshotActions } from "@/components/Volume/SnapshotActions";
 import { isCreateActionRequested } from "@/lib/create-actions";
-import { MAX_CINDER_RESOURCE_NAME } from "@/lib/openstack/cinder-resource-name";
-import { cinderSnapshotFilters, cinderSnapshotStatuses } from "@/lib/openstack/cinder-snapshot-filter";
-import { formatSnapshotStatus } from "@/lib/openstack/storage-status";
+import { cinderSnapshotFilters } from "@/lib/openstack/cinder-snapshot-filter";
 import { volumeSnapshotsHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
 import { SnapshotsClient } from "./SnapshotsClient";
@@ -63,51 +56,12 @@ export default async function Page({
         )}
       />
       <div className="mb-3 space-y-3 border-b pb-3">
-        <Form
-          key={JSON.stringify([filters.name, filters.status])}
-          action={volumeSnapshotsHref()}
-          aria-label="Search snapshots"
-          role="search"
-          className="flex flex-wrap items-end gap-2"
-        >
-          {filters.volumeId ? <input type="hidden" name="volume" value={filters.volumeId} /> : null}
-          <div className="grid w-full gap-1.5 sm:w-64">
-            <Label htmlFor="snapshot-name-filter">Snapshot name</Label>
-            <Input
-              type="search"
-              id="snapshot-name-filter"
-              name="name"
-              defaultValue={filters.name ?? ""}
-              placeholder="Exact name"
-              maxLength={MAX_CINDER_RESOURCE_NAME}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </div>
-          <div className="grid w-40 max-w-full gap-1.5">
-            <Label htmlFor="snapshot-status-filter">Status</Label>
-            <Select name="status" defaultValue={filters.status ?? "all"}>
-              <SelectTrigger id="snapshot-status-filter" className="h-9 w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                {cinderSnapshotStatuses.map((value) => (
-                  <SelectItem key={value} value={value}>{formatSnapshotStatus(value)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button type="submit" variant="outline"><Search aria-hidden /> Search</Button>
-          {filters.name || filters.status ? (
-            <ResourceLink
-              href={volumeSnapshotsHref(filters.volumeId)}
-              className="inline-flex min-h-9 items-center px-2 text-sm"
-            >
-              Clear search
-            </ResourceLink>
-          ) : null}
-        </Form>
+        <CinderInventorySearch
+          resource="snapshot"
+          name={filters.name}
+          status={filters.status}
+          sourceVolumeId={filters.volumeId}
+        />
         {filters.volumeId ? (
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <span className="font-medium">Source volume</span>

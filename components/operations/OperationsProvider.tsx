@@ -495,7 +495,8 @@ export function OperationsProvider({
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
-      if (message.kind === "volume-delete" && (outcome === "succeeded" || outcome === "failed")) {
+      if ((message.kind === "volume-delete" || message.kind === "volume-create") &&
+        (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
         const keys = [["volumes"], ["volume", message.resourceId]];
         if (outcome === "succeeded") keys.push(["project-quotas", "storage"]);

@@ -84,6 +84,10 @@ export function volumeListHref() {
   return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
 }
 
+export function volumeInventoryHref(status?: string | null, name?: string | null) {
+  return storageInventoryHref(detailPaths.volume, undefined, status, name);
+}
+
 export function volumeTransfersHref() {
   return `${detailPaths.volume}/transfers`;
 }

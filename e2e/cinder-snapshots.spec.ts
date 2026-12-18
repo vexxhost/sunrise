@@ -54,11 +54,13 @@ test("volume details open the paged Snapshots table for that source only", async
 test("the project inventory pages across volumes and searches older snapshots", async ({ baseURL, context, page }) => {
   await signInToLocalFixture(context, baseURL);
   const path = "/compute/snapshots";
+  await page.setViewportSize({ width: 320, height: 680 });
   await page.goto(path);
   const table = page.getByRole("table", { name: "snapshots", exact: true });
   const other = table.getByRole("link", { name: "Other volume snapshot", exact: true });
   const older = table.getByRole("link", { name: "Source snapshot 21", exact: true });
   const next = page.getByRole("button", { name: "Next snapshot page" });
+  await expect(table).toHaveAttribute("data-layout", "compact");
   await expect(other).toBeVisible();
   await expect(older).toHaveCount(0);
   await next.press("Enter");
@@ -67,11 +69,9 @@ test("the project inventory pages across volumes and searches older snapshots", 
   await page.getByRole("button", { name: "Previous snapshot page" }).press("Enter");
   await expect(other).toBeVisible();
 
-  await page.setViewportSize({ width: 320, height: 680 });
   await page.getByRole("searchbox", { name: "Snapshot name" }).fill("Source snapshot 21");
-  const status = page.getByRole("combobox", { name: "Status", exact: true });
-  await status.press("Enter");
-  await page.getByRole("option", { name: "Error", exact: true }).press("Enter");
+  await page.getByRole("combobox", { name: "Status", exact: true }).press("Enter");
+  await page.getByRole("listbox").getByRole("option", { name: "Error", exact: true }).press("Enter");
   await page.getByRole("button", { name: "Search", exact: true }).press("Enter");
   await expect(page).toHaveURL(url => url.searchParams.get("name") === "Source snapshot 21" &&
     url.searchParams.get("status") === "error" && !url.searchParams.has("volume"));

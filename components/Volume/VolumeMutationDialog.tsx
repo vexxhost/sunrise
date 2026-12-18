@@ -65,7 +65,13 @@ interface VolumeMutationDialogProps {
   onOpenChange: (open: boolean) => void;
   projectId?: string;
   regionId?: string;
-  volumes: Volume[];
+  volumes: (Pick<Volume, "id" | "name" | "description" | "size" | "status" | "volume_type" | "volume_type_id"> & {
+    attachments: Pick<Volume["attachments"][number], "attachment_id" | "server_id" | "device">[];
+    bootable?: string | boolean | null;
+    multiattach?: boolean | null;
+    group_id?: string | null;
+    consistencygroup_id?: string | null;
+  })[];
 }
 
 const ATTACHABLE_SERVER_STATUSES = new Set([
@@ -96,7 +102,7 @@ export function VolumeMutationDialog({
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
-  const attachments = volume?.attachments ?? [];
+  const attachments = (volume?.attachments ?? []).filter(({ server_id }) => server_id);
   const servers = useQuery({
     ...serversQueryOptions(regionId, projectId),
     enabled: action === "attach" && Boolean(regionId),
