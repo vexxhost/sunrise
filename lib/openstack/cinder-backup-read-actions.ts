@@ -18,6 +18,11 @@ import {
   parseCinderPageCursor,
   verifyCinderPageCursor,
 } from "./cinder-page-cursor.server";
+import {
+  cinderVolumeIdentity,
+  cinderVolumeService,
+  matchesCinderVolume,
+} from "./cinder-volume-read.server";
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
@@ -61,6 +66,56 @@ const invalidPage = {
   message: "Invalid backup page.",
   retryable: false,
 } as const;
+
+const backupSources = z.object({ volumeId: sourceId, snapshotId: sourceId });
+const sourceVolume = z.object({ volume: cinderVolumeIdentity });
+const sourceSnapshot = z.object({
+  snapshot: z.object({
+    id: backupId,
+    volume_id: backupId,
+    "os-extended-snapshot-attributes:project_id": z.string(),
+  }),
+});
+
+export async function verifyCinderBackupSources(scope: unknown, sources: unknown) {
+  const unavailable = { volume: false, snapshot: false };
+  const expected = scopeSchema.safeParse(scope);
+  const parsed = backupSources.safeParse(sources);
+  if (!expected.success || !parsed.success) return unavailable;
+  const { volumeId, snapshotId } = parsed.data;
+  if (!volumeId && !snapshotId) return unavailable;
+
+  const guarded = await guardMutationContext(expected.data);
+  if (!guarded.ok) return unavailable;
+  const { projectId, regionId } = guarded.context.scope;
+  if (!regionId || !isServiceEnabled(getServicePolicy(), "volume", regionId))
+    return unavailable;
+  const service = { ...cinderVolumeService, regionId, errorMode: "throw" } as const;
+
+  async function verify(path: string, matches: (data: unknown) => boolean) {
+    try {
+      return matches(await openstackRequest({ ...service, path }));
+    } catch (error) {
+      unstable_rethrow(error);
+      return false;
+    }
+  }
+
+  const [volume, snapshot] = await Promise.all([
+    volumeId ? verify(`/volumes/${volumeId}`, (data) => {
+      const { volume } = sourceVolume.parse(data);
+      return matchesCinderVolume(volume, volumeId, projectId);
+    }) : false,
+    snapshotId ? verify(`/snapshots/${snapshotId}`, (data) => {
+      const { snapshot } = sourceSnapshot.parse(data);
+      return snapshot.id === snapshotId &&
+        (!volumeId || snapshot.volume_id === volumeId) &&
+        normalizeMutationProjectId(snapshot["os-extended-snapshot-attributes:project_id"]) ===
+          normalizeMutationProjectId(projectId);
+    }) : false,
+  ]);
+  return { volume, snapshot };
+}
 
 export async function listCinderBackupPage(
   scope: unknown,

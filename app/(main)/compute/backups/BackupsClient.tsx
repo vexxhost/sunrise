@@ -25,16 +25,18 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
+import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
-import { volumeBackupsHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
 
 type Backup = Extract<
   Awaited<ReturnType<typeof listCinderBackupPage>>,
   { ok: true }
 >["data"]["backups"][number];
+
+type BackupScope = { regionId?: string; projectId?: string };
 
 const layout: CompactTableLayout<Backup> = {
   primary: { id: "name", label: "Name" },
@@ -77,12 +79,79 @@ function BackupStatus({ status }: { status: string }) {
   );
 }
 
+function BackupSources({
+  scope,
+  volumeId,
+  snapshotId,
+  showVolumeFilter,
+}: {
+  scope: BackupScope;
+  volumeId: Backup["volume_id"];
+  snapshotId: Backup["snapshot_id"];
+  showVolumeFilter: boolean;
+}) {
+  const query = useQuery({
+    queryKey: [scope.regionId, scope.projectId, "cinder-backup-sources", volumeId, snapshotId],
+    queryFn: () => verifyCinderBackupSources(scope, { volumeId, snapshotId }),
+    enabled: Boolean(scope.regionId && scope.projectId && (volumeId || snapshotId)),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+  const verified = query.isSuccess && query.fetchStatus === "idle" ? query.data : null;
+
+  return (
+    <>
+      <ResourceDetailFact
+        label="Source volume ID"
+        detail={volumeId && (verified?.volume || showVolumeFilter) ? (
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {verified?.volume ? (
+              <DialogClose asChild>
+                <ResourceLink href={resourceDetailHref("volume", volumeId)} prefetch={false}>
+                  View source volume
+                </ResourceLink>
+              </DialogClose>
+            ) : null}
+            {showVolumeFilter ? (
+              <DialogClose asChild>
+                <ResourceLink href={volumeBackupsHref(volumeId)} prefetch={false}>
+                  View backups from this volume
+                </ResourceLink>
+              </DialogClose>
+            ) : null}
+          </div>
+        ) : null}
+      >
+        {volumeId ? <ResourceDetailId id={volumeId} label="Copy source volume ID" /> : "Not reported"}
+      </ResourceDetailFact>
+      {snapshotId ? (
+        <ResourceDetailFact
+          label="Source snapshot ID"
+          detail={verified?.snapshot ? (
+            <DialogClose asChild>
+              <ResourceLink href={resourceDetailHref("instance-snapshot", snapshotId)} prefetch={false}>
+                View source snapshot
+              </ResourceLink>
+            </DialogClose>
+          ) : null}
+        >
+          <ResourceDetailId id={snapshotId} label="Copy source snapshot ID" />
+        </ResourceDetailFact>
+      ) : null}
+    </>
+  );
+}
+
 function BackupDetails({
   backup,
-  showVolumeLink,
+  scope,
+  showVolumeFilter,
 }: {
   backup: Backup;
-  showVolumeLink: boolean;
+  scope: BackupScope;
+  showVolumeFilter: boolean;
 }) {
   const name = backupName(backup);
   return (
@@ -145,35 +214,12 @@ function BackupDetails({
             <ResourceDetailFact label="Backup ID">
               <ResourceDetailId id={backup.id} label="Copy backup ID" />
             </ResourceDetailFact>
-            <ResourceDetailFact
-              label="Source volume ID"
-              detail={
-                showVolumeLink && backup.volume_id ? (
-                  <DialogClose asChild>
-                    <ResourceLink href={volumeBackupsHref(backup.volume_id)}>
-                      View backups from this volume
-                    </ResourceLink>
-                  </DialogClose>
-                ) : null
-              }
-            >
-              {backup.volume_id ? (
-                <ResourceDetailId
-                  id={backup.volume_id}
-                  label="Copy source volume ID"
-                />
-              ) : (
-                "Not reported"
-              )}
-            </ResourceDetailFact>
-            {backup.snapshot_id ? (
-              <ResourceDetailFact label="Source snapshot ID">
-                <ResourceDetailId
-                  id={backup.snapshot_id}
-                  label="Copy source snapshot ID"
-                />
-              </ResourceDetailFact>
-            ) : null}
+            <BackupSources
+              scope={scope}
+              volumeId={backup.volume_id}
+              snapshotId={backup.snapshot_id}
+              showVolumeFilter={showVolumeFilter}
+            />
           </div>
         </dl>
       </DialogContent>
@@ -181,14 +227,14 @@ function BackupDetails({
   );
 }
 
-function backupColumns(showVolumeLink: boolean): ColumnDef<Backup>[] {
+function backupColumns(scope: BackupScope, showVolumeFilter: boolean): ColumnDef<Backup>[] {
   return [
     {
       id: "name",
       accessorFn: backupName,
       header: "Name",
       cell: ({ row }) => (
-        <BackupDetails backup={row.original} showVolumeLink={showVolumeLink} />
+        <BackupDetails backup={row.original} scope={scope} showVolumeFilter={showVolumeFilter} />
       ),
       meta: { fieldType: "string", visible: true },
     },
@@ -239,7 +285,10 @@ export function BackupsClient({
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
-  const columns = useMemo(() => backupColumns(volumeId === null), [volumeId]);
+  const columns = useMemo(
+    () => backupColumns({ regionId, projectId }, volumeId === null),
+    [regionId, projectId, volumeId],
+  );
   const query = useQuery({
     queryKey: [regionId, projectId, "volume-backups", volumeId, cursor],
     queryFn: () =>
