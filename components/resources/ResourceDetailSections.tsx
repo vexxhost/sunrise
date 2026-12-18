@@ -54,13 +54,15 @@ export function ResourceDetailFact({
 
 export function ResourceDiagnostics({
   children,
+  initiallyOpen,
   label = "Diagnostics",
 }: {
   children: ReactNode;
+  initiallyOpen?: boolean;
   label?: string;
 }) {
   return (
-    <details className="group border-y">
+    <details open={initiallyOpen} className="group border-y">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 py-2 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <ChevronDown
           aria-hidden="true"

@@ -28,6 +28,18 @@ const batch = {
 } satisfies CinderDeletionBatch;
 
 describe("Cinder deletion target details", () => {
+  it.each([
+    ["pending", false],
+    ["succeeded", false],
+    ["failed", true],
+    ["unverified", true],
+  ] as const)("starts %s batches with the appropriate disclosure state", (state, open) => {
+    const markup = renderToStaticMarkup(
+      <CinderDeletionTargets message={{ ...batch, state }} />,
+    );
+    expect(/<details\b[^>]*\bopen=/.test(markup)).toBe(open);
+  });
+
   it("lists tracked targets by outcome, with failures before other groups", () => {
     const markup = renderToStaticMarkup(
       <CinderDeletionTargets message={batch} />,

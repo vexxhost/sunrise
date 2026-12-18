@@ -15,7 +15,7 @@ import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { HeaderControl, HeaderPopover, headerMenuRowClass, headerMenuTitleClass } from "@/components/navigation/HeaderMenu";
 import { cn } from "@/lib/utils";
 import {
-  notificationHistoryHref, notificationHistoryRows, notificationPreviewLimit, type NotificationHistoryRow,
+  notificationHistoryHref, notificationHistoryRows, notificationPreviewAction, notificationPreviewLimit, type NotificationHistoryRow,
 } from "@/lib/notification-history";
 import { formatAge, formatUtcTimestamp } from "@/lib/openstack/time";
 import { NotificationStateIcon } from "./NotificationStateIcon";
@@ -34,7 +34,7 @@ function MessageEntry({
   onDismiss?: () => void;
 }) {
   const { message, details } = row;
-  const action = details.diagnostic ?? details;
+  const action = notificationPreviewAction(row);
   const timestamp = message.completedAt ?? message.acceptedAt;
   const dateTime = new Date(timestamp).toISOString();
   const exactTime = formatUtcTimestamp(dateTime);
