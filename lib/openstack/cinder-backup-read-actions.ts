@@ -12,7 +12,7 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { cinderDetailApiVersion } from "./capabilities-server";
-import { cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -121,6 +121,7 @@ export async function listCinderBackupPage(
   scope: unknown,
   cursor: unknown,
   volumeId: unknown = null,
+  status: unknown = null,
 ) {
   const expected = scopeSchema.safeParse(scope);
   const pageCursor = parseCinderPageCursor(cursor);
@@ -131,6 +132,13 @@ export async function listCinderBackupPage(
     return mutationFailure({
       code: "validation-failed",
       message: "Invalid source volume ID.",
+      retryable: false,
+    });
+  const statusFilter = cinderBackupStatusFilter.safeParse(status);
+  if (!statusFilter.success)
+    return mutationFailure({
+      code: "validation-failed",
+      message: "Invalid backup status.",
       retryable: false,
     });
 
@@ -153,6 +161,7 @@ export async function listCinderBackupPage(
   try {
     const binding = ["sunrise-cinder-project-backups-v1", regionId, projectId];
     if (filter.data) binding.push(filter.data);
+    if (statusFilter.data) binding.push(`status:${statusFilter.data}`);
     if (pageCursor && !verifyCinderPageCursor(binding, pageCursor))
       return mutationFailure(invalidPage, active);
 
@@ -161,6 +170,7 @@ export async function listCinderBackupPage(
       sort: "created_at:desc,id:desc",
     });
     if (filter.data) query.set("volume_id", filter.data);
+    if (statusFilter.data) query.set("status", statusFilter.data);
     const marker = pageCursor?.marker;
     if (marker) query.set("marker", marker);
     // Cinder lists only the token's project without all_tenants, even for an
@@ -181,6 +191,7 @@ export async function listCinderBackupPage(
       if (
         (owner != null && normalizeMutationProjectId(owner) !== projectId) ||
         (filter.data !== null && backup.volume_id !== filter.data) ||
+        (statusFilter.data !== null && backup.status !== statusFilter.data) ||
         seen.has(backup.id)
       ) {
         throw new Error("Unexpected row in the project backup page.");

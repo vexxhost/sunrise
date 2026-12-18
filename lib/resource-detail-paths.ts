@@ -97,9 +97,11 @@ export function cinderMessageHref(id: string, search?: string) {
   return `${cinderMessageListHref()}?${query}`;
 }
 
-export function volumeBackupsHref(volumeId?: string) {
-  const query = volumeId ? `?${new URLSearchParams({ volume: volumeId })}` : "";
-  return `/compute/backups${query}`;
+export function volumeBackupsHref(volumeId?: string | null, status?: string | null) {
+  const query = new URLSearchParams();
+  if (volumeId) query.set("volume", volumeId);
+  if (status) query.set("status", status);
+  return query.size ? `/compute/backups?${query}` : "/compute/backups";
 }
 
 export function loadBalancerListHref() {

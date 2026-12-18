@@ -40,10 +40,14 @@ describe("resource detail links", () => {
     );
   });
 
-  it("uses one URL parameter for a backup source filter", () => {
+  it("encodes backup status and source filters independently", () => {
     expect(volumeBackupsHref()).toBe("/compute/backups");
     expect(volumeBackupsHref("volume&id")).toBe(
       "/compute/backups?volume=volume%26id",
+    );
+    expect(volumeBackupsHref(null, "error")).toBe("/compute/backups?status=error");
+    expect(volumeBackupsHref("volume&id", "error_deleting")).toBe(
+      "/compute/backups?volume=volume%26id&status=error_deleting",
     );
   });
 });

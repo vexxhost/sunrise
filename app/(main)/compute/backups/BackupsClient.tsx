@@ -1,11 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, ChevronLeft, ChevronRight } from "lucide-react";
+import { Archive } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import {
   ResourceDetailFact,
@@ -15,7 +17,6 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogClose,
@@ -25,6 +26,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { cinderBackupStatuses, type CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
 import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
@@ -37,6 +41,40 @@ type Backup = Extract<
 >["data"]["backups"][number];
 
 type BackupScope = { regionId?: string; projectId?: string };
+
+export function BackupStatusFilter({
+  status,
+  volumeId,
+}: {
+  status: CinderBackupStatusFilter;
+  volumeId: string | null;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  return (
+    <div className="flex flex-wrap items-center gap-2" aria-busy={pending}>
+      <Label htmlFor="backup-status-filter">Backup status</Label>
+      <Select
+        value={status ?? "all"}
+        onValueChange={(value) => {
+          startTransition(() => {
+            router.push(volumeBackupsHref(volumeId, value === "all" ? null : value), { scroll: false });
+          });
+        }}
+      >
+        <SelectTrigger id="backup-status-filter" className="h-9 w-40">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">All statuses</SelectItem>
+          {cinderBackupStatuses.map((value) => (
+            <SelectItem key={value} value={value}>{formatBackupStatus(value)}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
 
 const layout: CompactTableLayout<Backup> = {
   primary: { id: "name", label: "Name" },
@@ -83,12 +121,12 @@ function BackupSources({
   scope,
   volumeId,
   snapshotId,
-  showVolumeFilter,
+  volumeFilterHref,
 }: {
   scope: BackupScope;
   volumeId: Backup["volume_id"];
   snapshotId: Backup["snapshot_id"];
-  showVolumeFilter: boolean;
+  volumeFilterHref?: string;
 }) {
   const query = useQuery({
     queryKey: [scope.regionId, scope.projectId, "cinder-backup-sources", volumeId, snapshotId],
@@ -105,7 +143,7 @@ function BackupSources({
     <>
       <ResourceDetailFact
         label="Source volume ID"
-        detail={volumeId && (verified?.volume || showVolumeFilter) ? (
+        detail={volumeId && (verified?.volume || volumeFilterHref) ? (
           <div className="flex flex-wrap gap-x-3 gap-y-1">
             {verified?.volume ? (
               <DialogClose asChild>
@@ -114,9 +152,9 @@ function BackupSources({
                 </ResourceLink>
               </DialogClose>
             ) : null}
-            {showVolumeFilter ? (
+            {volumeFilterHref ? (
               <DialogClose asChild>
-                <ResourceLink href={volumeBackupsHref(volumeId)} prefetch={false}>
+                <ResourceLink href={volumeFilterHref} prefetch={false}>
                   View backups from this volume
                 </ResourceLink>
               </DialogClose>
@@ -147,11 +185,11 @@ function BackupSources({
 function BackupDetails({
   backup,
   scope,
-  showVolumeFilter,
+  volumeFilterHref,
 }: {
   backup: Backup;
   scope: BackupScope;
-  showVolumeFilter: boolean;
+  volumeFilterHref?: string;
 }) {
   const name = backupName(backup);
   return (
@@ -218,7 +256,7 @@ function BackupDetails({
               scope={scope}
               volumeId={backup.volume_id}
               snapshotId={backup.snapshot_id}
-              showVolumeFilter={showVolumeFilter}
+              volumeFilterHref={volumeFilterHref}
             />
           </div>
         </dl>
@@ -227,14 +265,24 @@ function BackupDetails({
   );
 }
 
-function backupColumns(scope: BackupScope, showVolumeFilter: boolean): ColumnDef<Backup>[] {
+function backupColumns(
+  scope: BackupScope,
+  volumeId: string | null,
+  status: CinderBackupStatusFilter,
+): ColumnDef<Backup>[] {
   return [
     {
       id: "name",
       accessorFn: backupName,
       header: "Name",
       cell: ({ row }) => (
-        <BackupDetails backup={row.original} scope={scope} showVolumeFilter={showVolumeFilter} />
+        <BackupDetails
+          backup={row.original}
+          scope={scope}
+          volumeFilterHref={!volumeId && row.original.volume_id
+            ? volumeBackupsHref(row.original.volume_id, status)
+            : undefined}
+        />
       ),
       meta: { fieldType: "string", visible: true },
     },
@@ -277,22 +325,24 @@ export function BackupsClient({
   regionId,
   projectId,
   volumeId,
+  status,
 }: {
   regionId?: string;
   projectId?: string;
   volumeId: string | null;
+  status: CinderBackupStatusFilter;
 }) {
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
   const columns = useMemo(
-    () => backupColumns({ regionId, projectId }, volumeId === null),
-    [regionId, projectId, volumeId],
+    () => backupColumns({ regionId, projectId }, volumeId, status),
+    [regionId, projectId, volumeId, status],
   );
   const query = useQuery({
-    queryKey: [regionId, projectId, "volume-backups", volumeId, cursor],
+    queryKey: [regionId, projectId, "volume-backups", volumeId, status, cursor],
     queryFn: () =>
-      listCinderBackupPage({ regionId, projectId }, cursor, volumeId),
+      listCinderBackupPage({ regionId, projectId }, cursor, volumeId, status),
     enabled: scoped,
     retry: false,
   });
@@ -335,8 +385,10 @@ export function BackupsClient({
             ? "Backups unavailable"
             : query.isPending
               ? "Loading backups"
-              : volumeId && page?.backups.length === 0
-                ? "No backups found for this volume"
+              : page?.backups.length === 0
+                ? status
+                  ? volumeId ? "No backups match these filters" : "No backups match this status"
+                  : volumeId ? "No backups found for this volume" : undefined
                 : undefined
         }
         emptyDetails={
@@ -358,46 +410,19 @@ export function BackupsClient({
         }
         serverPageNavigation={
           next || history.length > 0 ? (
-            <nav aria-label="Backup pages" className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                aria-label="Previous backup page"
-                aria-disabled={pageNumber === 1}
-                className="aria-disabled:opacity-50"
-                onClick={() =>
+            <CursorPageNavigation
+              label="Backup pages"
+              resource="backup"
+              pageNumber={pageNumber}
+              canNext={canNext}
+              onPrevious={() => setHistory((previous) => previous.slice(0, -1))}
+              onNext={() => {
+                if (next)
                   setHistory((previous) =>
-                    previous.length ? previous.slice(0, -1) : previous,
-                  )
-                }
-              >
-                <ChevronLeft aria-hidden />
-                <span className="hidden sm:inline">Previous</span>
-              </Button>
-              <span
-                className="min-w-8 whitespace-nowrap text-center text-sm tabular-nums"
-                aria-live="polite"
-              >
-                <span className="sr-only">Page </span>
-                {pageNumber}
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                aria-label="Next backup page"
-                aria-disabled={!canNext}
-                className="aria-disabled:opacity-50"
-                onClick={() => {
-                  if (canNext && next)
-                    setHistory((previous) =>
-                      previous.includes(next) ? previous : [...previous, next],
-                    );
-                }}
-              >
-                <ChevronRight aria-hidden />
-                <span className="hidden sm:inline">Next</span>
-              </Button>
-            </nav>
+                    previous.includes(next) ? previous : [...previous, next],
+                  );
+              }}
+            />
           ) : null
         }
       />

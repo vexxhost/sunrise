@@ -2,45 +2,54 @@ import { DataTableHeader } from "@/components/DataTable/Header";
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ConfiguredService } from "@/components/services/ServiceGuards";
-import { cinderBackupVolumeFilter } from "@/lib/openstack/cinder-backup-filter";
+import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "@/lib/openstack/cinder-backup-filter";
 import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 import { getSession } from "@/lib/session";
-import { BackupsClient } from "./BackupsClient";
+import { BackupStatusFilter, BackupsClient } from "./BackupsClient";
 
 export default async function BackupsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ volume?: string | string[] }>;
+  searchParams: Promise<{ volume?: string | string[]; status?: string | string[] }>;
 }) {
   const { regionId, projectId } = await getSession();
-  const filter = cinderBackupVolumeFilter.safeParse(
-    (await searchParams).volume ?? null,
-  );
-  const volumeId = filter.data ?? null;
+  const { volume, status } = await searchParams;
+  const volumeFilter = cinderBackupVolumeFilter.safeParse(volume ?? null);
+  const statusFilter = cinderBackupStatusFilter.safeParse(status ?? null);
+  const volumeId = volumeFilter.data ?? null;
+  const backupStatus = statusFilter.data ?? null;
+  const invalidMessage = !volumeFilter.success ? "Invalid source volume ID."
+    : !statusFilter.success ? "Invalid backup status."
+    : null;
   return (
     <ConfiguredService id="volume">
       <DataTableHeader resourceName="backup" actions={null} />
-      {volumeId || !filter.success ? (
+      {invalidMessage ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-sm">
-          {volumeId ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3">
-              <span className="font-medium">Source volume</span>
-              <ResourceDetailId id={volumeId} label="Copy source volume ID" />
-            </div>
-          ) : (
-            <p role="alert">Invalid source volume ID.</p>
-          )}
-          <ResourceLink href={volumeBackupsHref()}>Clear filter</ResourceLink>
+          <p role="alert">{invalidMessage}</p>
+          <ResourceLink href={volumeBackupsHref(volumeId, backupStatus)}>Clear filter</ResourceLink>
         </div>
-      ) : null}
-      {filter.success ? (
-        <BackupsClient
-          key={JSON.stringify([regionId, projectId, volumeId])}
-          projectId={projectId}
-          regionId={regionId}
-          volumeId={volumeId}
-        />
-      ) : null}
+      ) : (
+        <>
+          <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3 border-b pb-3 text-sm">
+            <BackupStatusFilter volumeId={volumeId} status={backupStatus} />
+            {volumeId ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-medium">Source volume</span>
+                <ResourceDetailId id={volumeId} label="Copy source volume ID" />
+                <ResourceLink href={volumeBackupsHref(null, backupStatus)}>Clear filter</ResourceLink>
+              </div>
+            ) : null}
+          </div>
+          <BackupsClient
+            key={JSON.stringify([regionId, projectId, volumeId, backupStatus])}
+            projectId={projectId}
+            regionId={regionId}
+            volumeId={volumeId}
+            status={backupStatus}
+          />
+        </>
+      )}
     </ConfiguredService>
   );
 }
