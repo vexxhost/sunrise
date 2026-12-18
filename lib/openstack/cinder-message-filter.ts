@@ -12,6 +12,15 @@ export type CinderMessageFilter = {
   value: string;
 };
 
+export const cinderMessageResourceTypes = ["VOLUME", "VOLUME_SNAPSHOT", "VOLUME_BACKUP"] as const;
+const resourceType = z.enum(cinderMessageResourceTypes);
+export type CinderMessageResourceType = z.infer<typeof resourceType>;
+
+export function parseCinderMessageResourceType(input: unknown) {
+  if (input == null || input === "all") return null;
+  return resourceType.safeParse(input).data;
+}
+
 // null means no filter; undefined means a supplied filter was invalid.
 export function parseCinderMessageFilter(
   input: unknown,

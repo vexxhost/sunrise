@@ -84,6 +84,54 @@ describe("Cinder project message inventory", () => {
     );
   });
 
+  it("combines a native resource type with exact ID search across pages", async () => {
+    const type = "VOLUME_BACKUP";
+    const rows = Array.from({ length: 21 }, (_, index) => ({ ...row(index + 1), resource_type: type }));
+    mock.request.mockResolvedValueOnce({ messages: rows });
+    const first = await listCinderMessagePage(scope, resource, null, type);
+    if (!first.ok) throw new Error(first.error.message);
+    expect(first.data.messages).toEqual(rows.slice(0, 20));
+    const cursor = first.data.nextCursor;
+    expect(cursor).not.toBeNull();
+    const path = `${prefix}&resource_uuid=${resource}&resource_type=${type}`;
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({ path }));
+
+    for (const [otherId, otherType] of [[resource, "VOLUME"], [resource, null], [null, type]]) {
+      await expect(listCinderMessagePage(scope, otherId, cursor, otherType)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    expect(mock.request).toHaveBeenCalledOnce();
+    mock.request.mockResolvedValueOnce({ messages: rows.slice(20) });
+    await expect(listCinderMessagePage(scope, resource, cursor, type)).resolves.toMatchObject({
+      ok: true, data: { messages: rows.slice(20), nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `${path}&marker=${rows[19].id}`,
+    }));
+  });
+
+  it("uses a type filter without an ID, and rejects an unfiltered response", async () => {
+    mock.request.mockResolvedValueOnce({ messages: [{ ...row(1), resource_type: "VOLUME_SNAPSHOT" }] });
+    await expect(listCinderMessagePage(scope, null, null, "VOLUME_BACKUP")).resolves.toMatchObject({
+      ok: false, error: { code: "invalid-response" },
+    });
+    expect(mock.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: `${prefix}&resource_type=VOLUME_BACKUP`,
+    }));
+  });
+
+  it.each([["volume"], ["VOLUME&project_id=other"], [["VOLUME", "VOLUME_SNAPSHOT"]]])(
+    "rejects invalid resource type %j before authorizing or reading",
+    async (resourceType) => {
+      await expect(listCinderMessagePage(scope, null, null, resourceType)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: "Invalid Block Storage resource type." },
+      });
+      expect(mock.guard).not.toHaveBeenCalled();
+      expect(mock.request).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     "req-bad",
     "name",

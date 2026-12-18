@@ -1,3 +1,5 @@
+import type { CinderMessageResourceType } from "./openstack/cinder-message-filter";
+
 const detailPaths = {
   instance: "/compute/instances",
   "instance-flavor": "/compute/instance-flavors",
@@ -86,14 +88,18 @@ export function volumeTransfersHref() {
   return `${detailPaths.volume}/transfers`;
 }
 
-export function cinderMessageListHref(search?: string) {
+export function cinderMessageListHref(search?: string, resourceType?: CinderMessageResourceType | null) {
   const path = `${detailPaths.volume}/messages`;
-  return search ? `${path}?${new URLSearchParams({ q: search })}` : path;
+  const query = new URLSearchParams();
+  if (search) query.set("q", search);
+  if (resourceType) query.set("type", resourceType);
+  return query.size ? `${path}?${query}` : path;
 }
 
-export function cinderMessageHref(id: string, search?: string) {
+export function cinderMessageHref(id: string, search?: string, resourceType?: CinderMessageResourceType | null) {
   const query = new URLSearchParams({ id });
   if (search) query.set("q", search);
+  if (resourceType) query.set("type", resourceType);
   return `${cinderMessageListHref()}?${query}`;
 }
 
