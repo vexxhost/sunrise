@@ -43,9 +43,7 @@ export default async function Page({
       <VolumeViewNav current="volumes" />
       {parsed.success && filters ? (
         <>
-          <div className="mb-3 border-b pb-3">
-            <CinderInventorySearch resource="volume" name={filters.name} status={filters.status} />
-          </div>
+          <CinderInventorySearch resource="volume" name={filters.name} status={filters.status} />
           <VolumesClient
             key={JSON.stringify([regionId, projectId, filters])}
             regionId={regionId}

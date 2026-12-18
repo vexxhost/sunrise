@@ -503,4 +503,20 @@ describe("Cinder project backup inventory", () => {
       error: { code: "network-error", retryable: true },
     });
   });
+
+  it.each([400, 404])("reports a rejected backup continuation (%d) separately from a first-page error", async (status) => {
+    mock.request.mockResolvedValueOnce({
+      backups: [backup(1)], backups_links: [{ rel: "next" }],
+    });
+    const first = await listCinderBackupPage(scope, null, source, "available");
+    if (!first.ok || !first.data.nextCursor) throw new Error("Missing continuation");
+    mock.request.mockRejectedValue(new OpenStackRequestError(status, "Rejected"));
+    await expect(listCinderBackupPage(scope, first.data.nextCursor, source, "available")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found", message: "This backup page is no longer available.", retryable: false },
+    });
+    await expect(listCinderBackupPage(scope, null, source, "available")).resolves.toMatchObject({
+      ok: false, error: { status },
+    });
+  });
 });

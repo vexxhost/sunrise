@@ -1,11 +1,10 @@
 "use client";
 
-import { useMemo, useTransition } from "react";
+import { useMemo } from "react";
 import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
-import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive } from "lucide-react";
+import { Archive, ChevronsLeft } from "lucide-react";
 import { DataTable } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
@@ -18,6 +17,7 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogClose,
@@ -27,9 +27,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { cinderBackupStatuses, type CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
+import type { CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
 import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
@@ -42,42 +40,6 @@ type Backup = Extract<
 >["data"]["backups"][number];
 
 type BackupScope = { regionId?: string; projectId?: string };
-
-export function BackupStatusFilter({
-  status,
-  volumeId,
-  nameFilter,
-}: {
-  status: CinderBackupStatusFilter;
-  volumeId: string | null;
-  nameFilter: string | null;
-}) {
-  const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  return (
-    <div className="flex flex-wrap items-center gap-2" aria-busy={pending}>
-      <Label htmlFor="backup-status-filter">Backup status</Label>
-      <Select
-        value={status ?? "all"}
-        onValueChange={(value) => {
-          startTransition(() => {
-            router.push(volumeBackupsHref(volumeId, value === "all" ? null : value, nameFilter), { scroll: false });
-          });
-        }}
-      >
-        <SelectTrigger id="backup-status-filter" className="h-9 w-40">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All statuses</SelectItem>
-          {cinderBackupStatuses.map((value) => (
-            <SelectItem key={value} value={value}>{formatBackupStatus(value)}</SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
 
 const layout: CompactTableLayout<Backup> = {
   primary: { id: "name", label: "Name" },
@@ -375,7 +337,7 @@ export function BackupsClient({
   const cyclic = Boolean(next && history.includes(next));
   const canNext = Boolean(next && !cyclic && !query.isFetching);
   const pageNumber = history.length + 1;
-  const noMatches = nameFilter
+  const noMatches = cursor ? "No more backups" : nameFilter
     ? (volumeId || status ? "No backups match these filters" : "No backups match this name")
     : status
       ? (volumeId ? "No backups match these filters" : "No backups match this status")
@@ -437,10 +399,15 @@ export function BackupsClient({
       />
       {cyclic && (
         <p role="alert" className="text-sm text-muted-foreground">
-          Cinder returned a repeated backup page. Use Previous or Refresh to
-          review the inventory.
+          Could not continue this backup list.
         </p>
       )}
+      {(error || cyclic) && cursor ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => setHistory([])}>
+          <ChevronsLeft aria-hidden />
+          Return to first page
+        </Button>
+      ) : null}
     </section>
   );
 }
