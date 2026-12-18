@@ -3,6 +3,8 @@ export const regionId = "RegionOne";
 export const projectToken = "e2e-block-storage-project";
 export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+export const backupName = "Nightly & archive";
+export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
 const endpoint = `/v3/${projectId}`;
 
@@ -27,6 +29,15 @@ const messages = [
   message(50, "VOLUME", "Related volume message"),
 ];
 
+const backups = Array.from({ length: 21 }, (_, i) => ({
+  id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a6${String(i + 1).padStart(2, "0")}`,
+  name: i === 20 ? backupName : `Daily backup ${i + 1}`,
+  volume_id: volumeId,
+  status: i === 20 ? "error" : "available",
+  size: 12,
+  created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
+}));
+
 export function blockStorageFixture(method, url, headers) {
   const token = headers["x-auth-token"];
   const authenticated = token === projectToken || token === unscopedToken;
@@ -49,6 +60,38 @@ export function blockStorageFixture(method, url, headers) {
         type: "volumev3",
         endpoints: [{ interface: "public", region: regionId, url: `${url.origin}${endpoint}` }],
       }] }) : json({}, 401);
+    case "/v3":
+    case "/v3/":
+      return token === projectToken
+        ? json({ version: { id: "v3.0", status: "CURRENT", min_version: "3.0", version: "3.71" } })
+        : json({}, 401);
+    case `${endpoint}/os-quota-sets/${projectId}`:
+      return token === projectToken
+        ? json({ quota_set: {
+          volumes: { limit: 50, in_use: 1, reserved: 0 },
+          snapshots: { limit: 50, in_use: 0, reserved: 0 },
+          gigabytes: { limit: 500, in_use: 12, reserved: 0 },
+          backups: { limit: 50, in_use: 21, reserved: 0 },
+          backup_gigabytes: { limit: 500, in_use: 252, reserved: 0 },
+        } })
+        : json({}, 401);
+    case `${endpoint}/volumes/${volumeId}`:
+      return token === projectToken ? json({ volume: {
+        id: volumeId, status: "available", "os-vol-tenant-attr:tenant_id": projectId,
+      } }) : json({}, 401);
+    case `${endpoint}/backups/detail`: {
+      if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
+      if (url.searchParams.get("limit") !== "21") return json({}, 400);
+      const selected = backups.filter((row) =>
+        ["name", "status", "volume_id"].every(
+          (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
+        ),
+      );
+      const marker = url.searchParams.get("marker");
+      const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
+      if (marker && index === -1) return json({}, 404);
+      return json({ backups: selected.slice(index + 1, index + 22) });
+    }
     case `${endpoint}/messages`:
       break;
     default:

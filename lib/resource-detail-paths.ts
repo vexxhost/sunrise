@@ -103,10 +103,15 @@ export function cinderMessageHref(id: string, search?: string, resourceType?: Ci
   return `${cinderMessageListHref()}?${query}`;
 }
 
-export function volumeBackupsHref(volumeId?: string | null, status?: string | null) {
+export function volumeBackupsHref(
+  volumeId?: string | null,
+  status?: string | null,
+  name?: string | null,
+) {
   const query = new URLSearchParams();
   if (volumeId) query.set("volume", volumeId);
   if (status) query.set("status", status);
+  if (name) query.set("name", name);
   return query.size ? `/compute/backups?${query}` : "/compute/backups";
 }
 

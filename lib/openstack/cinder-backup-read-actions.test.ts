@@ -103,6 +103,54 @@ describe("Cinder backup source links", () => {
 });
 
 describe("Cinder project backup inventory", () => {
+  it("uses the native name filter alongside status and volume and binds it to continuations", async () => {
+    const name = "Nightly & archive";
+    const rows = Array.from({ length: 21 }, (_, index) => ({ ...backup(index), name, status: "error" }));
+    mock.request.mockResolvedValueOnce({ backups: rows });
+    const first = await listCinderBackupPage(scope, null, source, "error", ` ${name} `);
+    if (!first.ok) throw new Error(first.error.message);
+    expect(first.data.backups).toEqual(rows.slice(0, 20));
+    const cursor = first.data.nextCursor;
+    expect(cursor).not.toBeNull();
+    const path = `/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc&volume_id=${source}&status=error&name=Nightly+%26+archive`;
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({ path }));
+
+    for (const otherName of [null, "Unrelated backup"]) {
+      await expect(listCinderBackupPage(scope, cursor, source, "error", otherName)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    expect(mock.request).toHaveBeenCalledOnce();
+    mock.request.mockResolvedValueOnce({ backups: rows.slice(20) });
+    await expect(listCinderBackupPage(scope, cursor, source, "error", name)).resolves.toMatchObject({
+      ok: true, data: { backups: rows.slice(20), nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `${path}&marker=${rows[19].id}`,
+    }));
+  });
+
+  it("accepts collated name equivalents but rejects unrelated and unnamed rows", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [{ ...backup(1), name: "Caf\u00e9 DB" }] });
+    await expect(listCinderBackupPage(scope, null, null, null, "CAFE DB")).resolves.toMatchObject({ ok: true });
+    for (const name of ["Cafe DB latest", null]) {
+      mock.request.mockResolvedValueOnce({ backups: [{ ...backup(1), name }] });
+      await expect(listCinderBackupPage(scope, null, null, null, "Cafe DB")).resolves.toMatchObject({
+        ok: false, error: { code: "invalid-response" },
+      });
+    }
+  });
+
+  it("rejects repeated or overlong names before making a scoped request", async () => {
+    for (const name of [["one", "two"], "x".repeat(256)]) {
+      await expect(listCinderBackupPage(scope, null, null, null, name)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: "Invalid backup name." },
+      });
+    }
+    expect(mock.guard).not.toHaveBeenCalled();
+    expect(mock.request).not.toHaveBeenCalled();
+  });
+
   it("passes the exact status to Cinder and binds both filters across pages", async () => {
     const rows = Array.from({ length: 21 }, (_, index) => ({ ...backup(index), status: "error" }));
     mock.request.mockResolvedValueOnce({ backups: rows });

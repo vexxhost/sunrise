@@ -24,7 +24,7 @@ pnpm test:e2e:ui
 ```
 
 The fake OIDC provider only implements discovery and the authorization landing
-page. Authenticated Cinder message tests use a synthetic session created with
+page. Authenticated Block Storage tests use a synthetic session created with
 the fixture app's test-only password. No application authentication bypass is
 needed. Do not commit credentials or browser storage state.
 

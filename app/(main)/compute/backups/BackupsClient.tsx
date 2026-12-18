@@ -45,9 +45,11 @@ type BackupScope = { regionId?: string; projectId?: string };
 export function BackupStatusFilter({
   status,
   volumeId,
+  nameFilter,
 }: {
   status: CinderBackupStatusFilter;
   volumeId: string | null;
+  nameFilter: string | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -58,7 +60,7 @@ export function BackupStatusFilter({
         value={status ?? "all"}
         onValueChange={(value) => {
           startTransition(() => {
-            router.push(volumeBackupsHref(volumeId, value === "all" ? null : value), { scroll: false });
+            router.push(volumeBackupsHref(volumeId, value === "all" ? null : value, nameFilter), { scroll: false });
           });
         }}
       >
@@ -269,6 +271,7 @@ function backupColumns(
   scope: BackupScope,
   volumeId: string | null,
   status: CinderBackupStatusFilter,
+  nameFilter: string | null,
 ): ColumnDef<Backup>[] {
   return [
     {
@@ -280,7 +283,7 @@ function backupColumns(
           backup={row.original}
           scope={scope}
           volumeFilterHref={!volumeId && row.original.volume_id
-            ? volumeBackupsHref(row.original.volume_id, status)
+            ? volumeBackupsHref(row.original.volume_id, status, nameFilter)
             : undefined}
         />
       ),
@@ -326,23 +329,25 @@ export function BackupsClient({
   projectId,
   volumeId,
   status,
+  nameFilter,
 }: {
   regionId?: string;
   projectId?: string;
   volumeId: string | null;
   status: CinderBackupStatusFilter;
+  nameFilter: string | null;
 }) {
   const [history, setHistory] = useState<string[]>([]);
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
   const columns = useMemo(
-    () => backupColumns({ regionId, projectId }, volumeId, status),
-    [regionId, projectId, volumeId, status],
+    () => backupColumns({ regionId, projectId }, volumeId, status, nameFilter),
+    [regionId, projectId, volumeId, status, nameFilter],
   );
   const query = useQuery({
-    queryKey: [regionId, projectId, "volume-backups", volumeId, status, cursor],
+    queryKey: [regionId, projectId, "volume-backups", volumeId, status, nameFilter, cursor],
     queryFn: () =>
-      listCinderBackupPage({ regionId, projectId }, cursor, volumeId, status),
+      listCinderBackupPage({ regionId, projectId }, cursor, volumeId, status, nameFilter),
     enabled: scoped,
     retry: false,
   });
@@ -367,6 +372,11 @@ export function BackupsClient({
   const cyclic = Boolean(next && history.includes(next));
   const canNext = Boolean(next && !cyclic && !query.isFetching);
   const pageNumber = history.length + 1;
+  const noMatches = nameFilter
+    ? (volumeId || status ? "No backups match these filters" : "No backups match this name")
+    : status
+      ? (volumeId ? "No backups match these filters" : "No backups match this status")
+      : volumeId ? "No backups found for this volume" : undefined;
 
   return (
     <section aria-label="Backup inventory" className="space-y-3">
@@ -385,11 +395,7 @@ export function BackupsClient({
             ? "Backups unavailable"
             : query.isPending
               ? "Loading backups"
-              : page?.backups.length === 0
-                ? status
-                  ? volumeId ? "No backups match these filters" : "No backups match this status"
-                  : volumeId ? "No backups found for this volume" : undefined
-                : undefined
+              : page?.backups.length === 0 ? noMatches : undefined
         }
         emptyDetails={
           error
