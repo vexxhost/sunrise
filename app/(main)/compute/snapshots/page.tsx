@@ -1,5 +1,4 @@
 import { DataTableHeader } from "@/components/DataTable/Header";
-import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { CinderInventorySearch } from "@/components/Volume/CinderInventorySearch";
 import { SnapshotActions } from "@/components/Volume/SnapshotActions";
@@ -55,23 +54,12 @@ export default async function Page({
           />
         )}
       />
-      <div className="mb-3 space-y-3 border-b pb-3">
-        <CinderInventorySearch
-          resource="snapshot"
-          name={filters.name}
-          status={filters.status}
-          sourceVolumeId={filters.volumeId}
-        />
-        {filters.volumeId ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-            <span className="font-medium">Source volume</span>
-            <ResourceDetailId id={filters.volumeId} label="Copy source volume ID" />
-            <ResourceLink href={volumeSnapshotsHref(null, filters.status, filters.name)}>
-              Clear source volume
-            </ResourceLink>
-          </div>
-        ) : null}
-      </div>
+      <CinderInventorySearch
+        resource="snapshot"
+        name={filters.name}
+        status={filters.status}
+        sourceVolumeId={filters.volumeId}
+      />
       <SnapshotsClient
         key={JSON.stringify([regionId, projectId, filters])}
         regionId={regionId}

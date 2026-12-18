@@ -52,7 +52,7 @@ const messages = [
   message(50, "VOLUME", "Related volume message"),
 ];
 
-const backups = Array.from({ length: 21 }, (_, i) => ({
+const backups = Array.from({ length: 22 }, (_, i) => ({
   id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a6${String(i + 1).padStart(2, "0")}`,
   name: i === 20 ? backupName : `Daily backup ${i + 1}`,
   volume_id: volumeId,
@@ -111,8 +111,8 @@ export function blockStorageFixture(method, url, headers) {
           volumes: { limit: 50, in_use: 1, reserved: 0 },
           snapshots: { limit: 50, in_use: 0, reserved: 0 },
           gigabytes: { limit: 500, in_use: 12, reserved: 0 },
-          backups: { limit: 50, in_use: 21, reserved: 0 },
-          backup_gigabytes: { limit: 500, in_use: 252, reserved: 0 },
+          backups: { limit: 50, in_use: backups.length, reserved: 0 },
+          backup_gigabytes: { limit: 500, in_use: backups.length * 12, reserved: 0 },
         } })
         : json({}, 401);
     case `${endpoint}/volumes/detail`: {
@@ -150,6 +150,7 @@ export function blockStorageFixture(method, url, headers) {
         ),
       );
       const marker = url.searchParams.get("marker");
+      if (marker && url.searchParams.get("status") === "available") return json({}, 404);
       const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
       if (marker && index === -1) return json({}, 404);
       return json({ backups: selected.slice(index + 1, index + 22) });

@@ -167,6 +167,7 @@ export async function listCinderBackupPage(
     );
   }
 
+  const marker = pageCursor?.marker;
   try {
     const binding = ["sunrise-cinder-project-backups-v1", regionId, projectId];
     if (filter.data) binding.push(filter.data);
@@ -182,7 +183,6 @@ export async function listCinderBackupPage(
     if (filter.data) query.set("volume_id", filter.data);
     if (statusFilter.data) query.set("status", statusFilter.data);
     if (nameFilter.data) query.set("name", nameFilter.data);
-    const marker = pageCursor?.marker;
     if (marker) query.set("marker", marker);
     // Cinder lists only the token's project without all_tenants, even for an
     // admin token. The optional project attribute is hidden from regular users.
@@ -230,6 +230,10 @@ export async function listCinderBackupPage(
     });
   } catch (error) {
     unstable_rethrow(error);
+    if (marker && error instanceof OpenStackRequestError && (error.status === 400 || error.status === 404))
+      return mutationFailure({
+        code: "not-found", message: "This backup page is no longer available.", retryable: false,
+      }, active);
     return mutationFailure(
       error instanceof OpenStackRequestError
         ? mutationErrorForStatus(error.status, "list volume backups")

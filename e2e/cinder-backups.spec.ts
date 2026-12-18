@@ -2,7 +2,7 @@ import { expect, test } from "./fixtures";
 import { backupName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
-test("backup name search finds later rows and keeps the other filters", async ({ baseURL, context, page }) => {
+test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
   await signInToLocalFixture(context, baseURL);
   await page.setViewportSize({ width: 320, height: 680 });
   await page.goto("/compute/backups");
@@ -11,18 +11,15 @@ test("backup name search finds later rows and keeps the other filters", async ({
   const nightly = inventory.getByRole("button", { name: backupName, exact: true });
   const nameInput = page.getByRole("searchbox", { name: "Backup name", exact: true });
   await expect(daily).toBeVisible();
-  await expect(inventory.getByText("21 used", { exact: true })).toBeVisible();
+  await expect(inventory.getByText("22 used", { exact: true })).toBeVisible();
   await expect(nightly).toHaveCount(0);
 
   await nameInput.fill(backupName);
-  await nameInput.press("Enter");
-  await expect(page).toHaveURL(url => url.searchParams.get("name") === backupName);
-  await expect(nightly).toBeVisible();
-  await expect(daily).toHaveCount(0);
-
-  const status = page.getByRole("combobox", { name: "Backup status", exact: true });
-  await status.press("Enter");
-  await page.getByRole("option", { name: "Error", exact: true }).press("Enter");
+  await page.getByRole("combobox", { name: "Status", exact: true }).press("Enter");
+  await page.getByRole("listbox").getByRole("option", { name: "Error", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/compute/backups");
+  await expect(nameInput).toHaveValue(backupName);
+  await page.getByRole("button", { name: "Search", exact: true }).press("Enter");
   await expect(page).toHaveURL(url => url.searchParams.get("status") === "error" && url.searchParams.get("name") === backupName);
   await expect(nightly).toBeVisible();
   await nightly.press("Enter");
@@ -38,20 +35,33 @@ test("backup name search finds later rows and keeps the other filters", async ({
   await expect(nightly).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
-  await page.getByRole("link", { name: "Clear name", exact: true }).press("Enter");
-  await expect(page).toHaveURL(url =>
-    url.searchParams.get("volume") === volumeId &&
-    url.searchParams.get("status") === "error" &&
-    !url.searchParams.has("name"),
-  );
+  await page.getByRole("link", { name: "Clear search", exact: true }).press("Enter");
+  await expect(page).toHaveURL(`/compute/backups?volume=${volumeId}`);
   await expect(nameInput).toBeEmpty();
-  await expect(nightly).toBeVisible();
+  await expect(daily).toBeVisible();
+  await expect(nightly).toHaveCount(0);
   await page.goBack();
   await expect(nameInput).toHaveValue(backupName);
 
   await nameInput.fill("Nightly");
   await nameInput.press("Enter");
   await expect(inventory.getByText("No backups match these filters", { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
+test("an expired backup page can restart without clearing the status filter", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  const path = `/compute/backups?volume=${volumeId}&status=available`;
+  await page.goto(path);
+  const daily = page.getByRole("button", { name: "Daily backup 1", exact: true });
+  await expect(daily).toBeVisible();
+  await page.getByRole("button", { name: "Next backup page" }).press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "This backup page is no longer available." })).toBeVisible();
+  await page.getByRole("button", { name: "Return to first page" }).press("Enter");
+  await expect(daily).toBeVisible();
+  await expect(page).toHaveURL(path);
+  await expect(page.getByRole("combobox", { name: "Status", exact: true })).toContainText("Available");
+  await expect(page.getByRole("button", { name: "Return to first page" })).toHaveCount(0);
 });
 
 test("returning from a backup source volume restores the filtered inventory page", async ({ baseURL, context, page }) => {
