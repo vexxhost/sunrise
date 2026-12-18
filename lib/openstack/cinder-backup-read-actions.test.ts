@@ -103,6 +103,60 @@ describe("Cinder backup source links", () => {
 });
 
 describe("Cinder project backup inventory", () => {
+  it("passes the exact status to Cinder and binds both filters across pages", async () => {
+    const rows = Array.from({ length: 21 }, (_, index) => ({ ...backup(index), status: "error" }));
+    mock.request.mockResolvedValueOnce({ backups: rows });
+    const first = await listCinderBackupPage(scope, null, source, "error");
+    if (!first.ok) throw new Error(first.error.message);
+    expect(first.data.backups).toEqual(rows.slice(0, 20));
+    const cursor = first.data.nextCursor;
+    expect(cursor).not.toBeNull();
+    const path = `/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc&volume_id=${source}&status=error`;
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({ path }));
+
+    for (const [volume, status] of [[source, "available"], [null, "error"], [source, null]]) {
+      await expect(listCinderBackupPage(scope, cursor, volume, status)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    expect(mock.request).toHaveBeenCalledTimes(1);
+    mock.request.mockResolvedValueOnce({ backups: rows.slice(20) });
+    await expect(listCinderBackupPage(scope, cursor, source, "error")).resolves.toMatchObject({
+      ok: true, data: { backups: rows.slice(20), nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: `${path}&marker=${rows[19].id}`,
+    }));
+  });
+
+  it("sends a status filter without a source volume and returns a true empty result", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [] });
+    await expect(listCinderBackupPage(scope, null, null, "error_deleting")).resolves.toMatchObject({
+      ok: true, data: { backups: [], nextCursor: null },
+    });
+    expect(mock.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: "/backups/detail?limit=21&sort=created_at%3Adesc%2Cid%3Adesc&status=error_deleting",
+    }));
+  });
+
+  it("rejects a page that includes backups outside the requested status", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [backup(1)] });
+    await expect(listCinderBackupPage(scope, null, null, "error")).resolves.toMatchObject({
+      ok: false, error: { code: "invalid-response" },
+    });
+  });
+
+  it.each([[""], ["ERROR"], ["error&all_tenants=1"], [["error", "available"]]])(
+    "rejects invalid status %j before authorizing or reading",
+    async (status) => {
+      await expect(listCinderBackupPage(scope, null, null, status)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed", message: "Invalid backup status." },
+      });
+      expect(mock.guard).not.toHaveBeenCalled();
+      expect(mock.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("requests only project backups and strips debugging and backend fields", async () => {
     const row = backup(1);
     mock.request.mockResolvedValueOnce({
