@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { notificationPreviewAction } from "@/lib/notification-history";
 import {
   operationMessageDetails,
   type OperationMessage,
@@ -55,7 +56,7 @@ export function OperationToast({
   if (message.state === "pending") return null;
   const { tone, Icon, surface, accent } = appearances[message.state];
   const details = operationMessageDetails(message);
-  const action = details.diagnostic ?? details;
+  const action = notificationPreviewAction({ message, details });
 
   return (
     <div

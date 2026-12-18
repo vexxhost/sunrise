@@ -79,6 +79,24 @@ describe("OperationToast", () => {
     expect(markup.match(/<a\b/g)).toHaveLength(1);
   });
 
+  it("points a partially failed Cinder batch toast to its tracked deletions", () => {
+    const batch = createOperationMessage({
+      kind: "volume-delete-batch",
+      resourceId: "test-batch",
+      name: "Bulk volume deletion",
+      scope: launch.scope,
+      targets: [{ id: "removed", outcome: "succeeded" }, { id: "remaining", outcome: "failed" }],
+    }, 0, 1);
+    const markup = renderToStaticMarkup(
+      <OperationToast message={{ ...batch, state: "failed" }} onDismiss={dismiss} />,
+    );
+    const href = markup.match(/<a\b[^>]*href="([^"]+)"/)?.[1];
+    expect(href).toMatch(/^\/notifications\?entry=/);
+    expect(new URL(href!, "https://sunrise.test").searchParams.get("entry")).toBe(batch.key);
+    expect(markup).toContain("View deletion details");
+    expect(markup.match(/<a\b/g)).toHaveLength(1);
+  });
+
   it("uses an informational toast for a resize still awaiting review", () => {
     const resize = createOperationMessage({
       kind: "instance-resize", resourceId: "test-instance", flavorId: "target-flavor",

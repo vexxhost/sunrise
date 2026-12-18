@@ -25,6 +25,11 @@ export function isCinderDeletionBatch(
   );
 }
 
+export function isIncompleteCinderDeletionBatch(message: OperationMessage) {
+  return isCinderDeletionBatch(message) &&
+    (message.state === "failed" || message.state === "unverified");
+}
+
 export function cinderDiagnosticLink({
   requestId,
   resourceId,

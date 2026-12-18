@@ -7,6 +7,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   cinderDiagnosticLink,
+  isIncompleteCinderDeletionBatch,
   type CinderDeletionBatch,
 } from "@/lib/openstack/cinder-operation-diagnostics";
 import { NotificationStateIcon } from "./NotificationStateIcon";
@@ -29,6 +30,8 @@ export function CinderDeletionTargets({
 
   return (
     <ResourceDiagnostics
+      key={message.key}
+      initiallyOpen={isIncompleteCinderDeletionBatch(message)}
       label={`Tracked deletions (${message.targets.length})`}
     >
       {groups.map(({ outcome, state, label }) => {

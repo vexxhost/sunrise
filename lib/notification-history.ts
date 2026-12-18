@@ -1,5 +1,5 @@
 import { confirmedDeletionKeys, operationMessageDetails, type OperationMessage } from "@/lib/operation-messages";
-import { isCinderDeletionBatch } from "@/lib/openstack/cinder-operation-diagnostics";
+import { isCinderDeletionBatch, isIncompleteCinderDeletionBatch } from "@/lib/openstack/cinder-operation-diagnostics";
 
 export const notificationHistoryHref = "/notifications";
 export const notificationPreviewLimit = 5;
@@ -37,6 +37,13 @@ export function notificationHistoryRows(messages: readonly OperationMessage[]) {
 }
 
 export type NotificationHistoryRow = ReturnType<typeof notificationHistoryRows>[number];
+
+export function notificationPreviewAction({ message, details }: NotificationHistoryRow) {
+  if (isIncompleteCinderDeletionBatch(message)) {
+    return { href: notificationEntryHref(message.key), actionLabel: "View deletion details" };
+  }
+  return details.diagnostic ?? details;
+}
 
 export function filterNotificationHistory(
   rows: readonly NotificationHistoryRow[],

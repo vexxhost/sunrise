@@ -3,6 +3,7 @@ import {
   filterNotificationHistory,
   notificationEntryParam,
   notificationHistoryRows,
+  notificationPreviewAction,
   type NotificationHistoryRow,
 } from "./notification-history";
 import {
@@ -38,6 +39,30 @@ function keys(rows: NotificationHistoryRow[]) {
 }
 
 describe("notification history view", () => {
+  it.each([
+    ["volume-delete-batch", "failed", "/compute/volumes", "View volumes"],
+    ["volume-snapshot-delete-batch", "unverified", "/compute/snapshots", "View snapshots"],
+  ] as const)("opens the exact %s history entry for %s previews", (kind, outcome, href, actionLabel) => {
+    const target = { id: volume.resourceId };
+    const batch = createOperationMessage(
+      kind === "volume-delete-batch"
+        ? { ...volume, kind, targets: [target] }
+        : { ...volume, kind, targets: [{ ...target, sourceId: "source-volume" }] },
+      3_000, 3,
+    );
+    const [row] = notificationHistoryRows([{ ...batch, state: outcome }]);
+    const action = notificationPreviewAction(row);
+    const url = new URL(action.href, "https://sunrise.test");
+    expect(action.actionLabel).toBe("View deletion details");
+    expect(url.pathname).toBe("/notifications");
+    expect(url.searchParams.get(notificationEntryParam)).toBe(batch.key);
+    expect(row.details).toMatchObject({ href, actionLabel });
+    for (const state of ["pending", "succeeded"] as const) {
+      const [other] = notificationHistoryRows([{ ...batch, state }]);
+      expect(notificationPreviewAction(other)).toMatchObject({ href, actionLabel });
+    }
+  });
+
   it("can find a Cinder deletion batch by its tracked resource or request ID", () => {
     const id = "2de94315-4fb9-4c3b-ba79-a397035fe142";
     const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
