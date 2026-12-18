@@ -12,7 +12,7 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { cinderDetailApiVersion } from "./capabilities-server";
-import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { cinderBackupNameFilter, cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -27,6 +27,8 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const pageSize = 20;
+// Permit case and accent equivalents from Cinder's database collation.
+const nameCollator = new Intl.Collator("en", { usage: "search", sensitivity: "base" });
 const scopeSchema = z.object({
   regionId: z.string().min(1),
   projectId: z.string().min(1),
@@ -122,6 +124,7 @@ export async function listCinderBackupPage(
   cursor: unknown,
   volumeId: unknown = null,
   status: unknown = null,
+  name: unknown = null,
 ) {
   const expected = scopeSchema.safeParse(scope);
   const pageCursor = parseCinderPageCursor(cursor);
@@ -139,6 +142,13 @@ export async function listCinderBackupPage(
     return mutationFailure({
       code: "validation-failed",
       message: "Invalid backup status.",
+      retryable: false,
+    });
+  const nameFilter = cinderBackupNameFilter.safeParse(name);
+  if (!nameFilter.success)
+    return mutationFailure({
+      code: "validation-failed",
+      message: "Invalid backup name.",
       retryable: false,
     });
 
@@ -162,6 +172,7 @@ export async function listCinderBackupPage(
     const binding = ["sunrise-cinder-project-backups-v1", regionId, projectId];
     if (filter.data) binding.push(filter.data);
     if (statusFilter.data) binding.push(`status:${statusFilter.data}`);
+    if (nameFilter.data) binding.push("name", nameFilter.data);
     if (pageCursor && !verifyCinderPageCursor(binding, pageCursor))
       return mutationFailure(invalidPage, active);
 
@@ -171,6 +182,7 @@ export async function listCinderBackupPage(
     });
     if (filter.data) query.set("volume_id", filter.data);
     if (statusFilter.data) query.set("status", statusFilter.data);
+    if (nameFilter.data) query.set("name", nameFilter.data);
     const marker = pageCursor?.marker;
     if (marker) query.set("marker", marker);
     // Cinder lists only the token's project without all_tenants, even for an
@@ -192,6 +204,8 @@ export async function listCinderBackupPage(
         (owner != null && normalizeMutationProjectId(owner) !== projectId) ||
         (filter.data !== null && backup.volume_id !== filter.data) ||
         (statusFilter.data !== null && backup.status !== statusFilter.data) ||
+        (nameFilter.data !== null &&
+          nameCollator.compare(backup.name?.trim() ?? "", nameFilter.data) !== 0) ||
         seen.has(backup.id)
       ) {
         throw new Error("Unexpected row in the project backup page.");

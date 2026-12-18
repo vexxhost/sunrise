@@ -63,5 +63,8 @@ describe("resource detail links", () => {
     expect(volumeBackupsHref("volume&id", "error_deleting")).toBe(
       "/compute/backups?volume=volume%26id&status=error_deleting",
     );
+    expect(volumeBackupsHref("volume&id", "error", "Nightly & archive")).toBe(
+      "/compute/backups?volume=volume%26id&status=error&name=Nightly+%26+archive",
+    );
   });
 });
