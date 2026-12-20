@@ -37,6 +37,10 @@ import {
 } from "@/lib/openstack/storage-lifecycle";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { compareMicroversions } from "@/lib/openstack/capabilities";
+import {
+  CINDER_ATTACHED_VOLUME_EXTEND_MICROVERSION,
+  getCinderAttachedVolumeExtendTarget,
+} from "@/lib/openstack/cinder-volume-extend-receipt";
 import { CINDER_VOLUME_METADATA_ETAG_MICROVERSION } from "@/lib/openstack/cinder-volume-metadata";
 import { cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
 import { volumeListHref } from "@/lib/resource-detail-paths";
@@ -94,6 +98,10 @@ export function VolumeDetailClient({
       normalizeMutationProjectId(volume["os-vol-tenant-attr:tenant_id"]),
   );
   const microversion = /^volume (3\.\d+)$/.exec(apiVersion)?.[1];
+  const allowAttachedExtension = microversion != null &&
+    compareMicroversions(microversion, CINDER_ATTACHED_VOLUME_EXTEND_MICROVERSION) >= 0;
+  const extendable = canExtendVolume(volume) ||
+    (allowAttachedExtension && Boolean(getCinderAttachedVolumeExtendTarget(volume)));
   const metadataSupported = microversion != null &&
     compareMicroversions(microversion, CINDER_VOLUME_METADATA_ETAG_MICROVERSION) >= 0;
   const canChangeBootable = ownsVolume && regionId &&
@@ -196,7 +204,7 @@ export function VolumeDetailClient({
               aria-label="Extend volume"
               aria-haspopup="dialog"
               title="Extend volume"
-              disabled={!canExtendVolume(volume) || extensionPending}
+              disabled={!extendable || extensionPending}
               onClick={(event) => openAction("extend", event)}
             >
               <Scaling className="size-4" />
@@ -277,6 +285,7 @@ export function VolumeDetailClient({
         <VolumeMutationDialog
           key={`${action}-${volume.id}`}
           action={action}
+          allowAttachedExtension={allowAttachedExtension}
           volumes={[volume]}
           projectId={projectId}
           regionId={regionId}

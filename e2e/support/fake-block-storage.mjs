@@ -6,6 +6,7 @@ export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
 export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
+export const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
 export const olderVolumeName = "Archive disk & logs";
 const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
 const endpoint = `/v3/${projectId}`;
@@ -25,11 +26,13 @@ const volumes = [
     status: i === 20 ? "error" : i === 0 ? "in-use" : "available",
     attachments: i === 0 ? [{
       attachment_id: "cb30f2d5-a938-4fa9-aa11-8538b6c0a850",
+      volume_id: attachedVolumeId,
       server_id: attachedInstance, device: "/dev/vdb", host_name: "internal-host",
     }] : [],
     created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i - 1)).toISOString(),
   })),
 ];
+let extensionReads = 0;
 
 function message(index, resourceType, text) {
   return {
@@ -78,11 +81,19 @@ snapshots.unshift({
   volume_id: resourceId,
 });
 
-export function blockStorageFixture(method, url, headers) {
+export function blockStorageFixture(method, url, headers, body) {
   const token = headers["x-auth-token"];
   const authenticated = token === projectToken || token === unscopedToken;
   const json = (body, status = 200) => ({ status, body });
 
+  if (method === "POST" && url.pathname === `${endpoint}/volumes/${attachedVolumeId}/action`) {
+    if (token !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "volume 3.42") return json({}, 406);
+    const volume = volumes.find(({ id }) => id === attachedVolumeId);
+    if (extensionReads || body?.["os-extend"]?.new_size !== volume.size + 1) return json({}, 409);
+    extensionReads = 2;
+    return json(null, 202);
+  }
   if (method !== "GET") return null;
   switch (url.pathname) {
     case "/v3/auth/tokens":
@@ -95,11 +106,12 @@ export function blockStorageFixture(method, url, headers) {
     case "/v3/regions":
       return token === unscopedToken ? json({ regions: [{ id: regionId }] }) : json({}, 401);
     case "/v3/auth/catalog":
-      return token === projectToken ? json({ catalog: [{
-        name: "cinder",
-        type: "volumev3",
-        endpoints: [{ interface: "public", region: regionId, url: `${url.origin}${endpoint}` }],
-      }] }) : json({}, 401);
+      return token === projectToken ? json({ catalog: [
+        { name: "cinder", type: "volumev3",
+          endpoints: [{ interface: "public", region: regionId, url: `${url.origin}${endpoint}` }] },
+        { name: "nova", type: "compute",
+          endpoints: [{ interface: "public", region: regionId, url: `${url.origin}/v2.1` }] },
+      ] }) : json({}, 401);
     case "/v3":
     case "/v3/":
       return token === projectToken
@@ -157,9 +169,26 @@ export function blockStorageFixture(method, url, headers) {
     }
     case `${endpoint}/messages`:
       break;
+    case `/v2.1/servers/${attachedInstance}`:
+      return token === projectToken ? json({ server: {
+        id: attachedInstance, tenant_id: projectId, name: "Fixture instance",
+        status: "ACTIVE", "OS-EXT-STS:task_state": null, "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+      } }) : json({}, 401);
+    case `/v2.1/servers/${attachedInstance}/os-volume_attachments/${attachedVolumeId}`:
+      return token === projectToken ? json({ volumeAttachment: {
+        volumeId: attachedVolumeId, serverId: attachedInstance, device: "/dev/vdb",
+      } }) : json({}, 401);
     default: {
       const volume = volumes.find(({ id }) => url.pathname === `${endpoint}/volumes/${id}`);
-      if (volume) return token === projectToken ? json({ volume }) : json({}, 401);
+      if (volume) {
+        if (token !== projectToken) return json({}, 401);
+        if (volume.id === attachedVolumeId && extensionReads > 0) {
+          extensionReads -= 1;
+          if (extensionReads) return json({ volume: { ...volume, status: "extending" } });
+          volume.size += 1;
+        }
+        return json({ volume });
+      }
       const snapshot = snapshots.find(({ id }) => url.pathname === `${endpoint}/snapshots/${id}`);
       if (snapshot) return token === projectToken ? json({ snapshot }) : json({}, 401);
       return null;

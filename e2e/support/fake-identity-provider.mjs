@@ -44,13 +44,36 @@ const server = createServer((request, response) => {
     return;
   }
 
-  const fixture = blockStorageFixture(request.method, url, request.headers);
-  if (fixture) {
-    send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body));
-    return;
+  const respond = (body) => {
+    const fixture = blockStorageFixture(request.method, url, request.headers, body);
+    if (fixture) {
+      send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body));
+    } else {
+      send(response, 404, "text/plain; charset=utf-8", "Not found");
+    }
+  };
+  if (request.method === "POST") {
+    let data = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      if (response.writableEnded) return;
+      data += chunk;
+      if (data.length > 4096) send(response, 413, "text/plain; charset=utf-8", "Request too large");
+    });
+    request.on("end", () => {
+      if (response.writableEnded) return;
+      let body;
+      try {
+        body = JSON.parse(data);
+      } catch {
+        send(response, 400, "text/plain; charset=utf-8", "Invalid JSON");
+        return;
+      }
+      respond(body);
+    });
+  } else {
+    respond();
   }
-
-  send(response, 404, "text/plain; charset=utf-8", "Not found");
 });
 
 server.listen(port, host);

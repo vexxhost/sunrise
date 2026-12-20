@@ -1103,7 +1103,11 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.volume,
       href: resourceDetailHref("volume", resourceId),
       actionLabel: "View volume",
-      ...(state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
+      ...(state === "succeeded" ? {
+        reason: message.attachment
+          ? `Cinder capacity: ${message.size} GiB. Verify the new size in the guest.`
+          : `Capacity: ${message.size} GiB`,
+      } : {}),
     };
   }
   if (kind === "volume-retype") {
