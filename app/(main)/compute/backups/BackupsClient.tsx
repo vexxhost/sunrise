@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, ChevronsLeft } from "lucide-react";
-import { DataTable } from "@/components/DataTable";
+import { Archive, ArchiveRestore, ChevronsLeft } from "lucide-react";
+import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
@@ -16,6 +17,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
+import { BackupRestoreDialog } from "@/components/Volume/BackupRestoreDialog";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +31,8 @@ import {
 } from "@/components/ui/dialog";
 import type { CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
 import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
+import type { CinderBackupInventoryPage } from "@/lib/openstack/cinder-backup-restore-actions";
+import { cinderVolumeSize } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
@@ -305,6 +309,28 @@ export function BackupsClient({
   );
   const cursor = history.at(-1) ?? null;
   const scoped = Boolean(regionId && projectId);
+  const listRef = useRef<HTMLElement>(null);
+  const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() => listRef.current);
+  const [restoreTarget, setRestoreTarget] = useState<{
+    backup: { id: string; name: string; size: number };
+    inventory: CinderBackupInventoryPage;
+  } | null>(null);
+  const rowActions = useMemo<DataTableRowAction<Backup>[]>(() => [{
+    label: "Restore to new volume",
+    icon: ArchiveRestore,
+    isDisabled: (rows) => !scoped || rows.length !== 1 || rows[0].status !== "available" ||
+      !cinderVolumeSize.safeParse(rows[0].size).success,
+    onClick: (rows, trigger) => {
+      const backup = rows[0];
+      const size = cinderVolumeSize.safeParse(backup?.size).data;
+      if (rows.length !== 1 || backup?.status !== "available" || size === undefined) return;
+      triggerRef.current = trigger;
+      setRestoreTarget({
+        backup: { id: backup.id, name: backupName(backup), size },
+        inventory: { cursor, volumeId, status, name: nameFilter },
+      });
+    },
+  }], [cursor, nameFilter, scoped, status, triggerRef, volumeId]);
   const columns = useMemo(
     () => backupColumns({ regionId, projectId }, volumeId, status, nameFilter),
     [regionId, projectId, volumeId, status, nameFilter],
@@ -344,7 +370,7 @@ export function BackupsClient({
       : volumeId ? "No backups found for this volume" : undefined;
 
   return (
-    <section aria-label="Backup inventory" className="space-y-3">
+    <section ref={listRef} tabIndex={-1} aria-label="Backup inventory" className="space-y-3">
       {scoped ? (
         <BackupQuotas metrics={quota.data?.metrics ?? []} state={quotaState} />
       ) : null}
@@ -354,6 +380,8 @@ export function BackupsClient({
         data={page?.backups ?? []}
         getRowId={({ id }) => id}
         resourceName="backup"
+        rowActions={rowActions}
+        selectionScope={cursor ?? ""}
         emptyIcon={Archive}
         emptyMessage={
           error
@@ -407,6 +435,10 @@ export function BackupsClient({
           <ChevronsLeft aria-hidden />
           Return to first page
         </Button>
+      ) : null}
+      {restoreTarget && regionId && projectId ? (
+        <BackupRestoreDialog {...restoreTarget} scope={{ regionId, projectId }}
+          onClose={() => setRestoreTarget(null)} onCloseAutoFocus={onCloseAutoFocus} />
       ) : null}
     </section>
   );

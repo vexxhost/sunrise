@@ -12,7 +12,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mock.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mock.read }));
 
-import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "./cinder-volume-status-actions";
+import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus, getCinderVolumeRestoreStatus } from "./cinder-volume-status-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "3735a710-d548-4138-8bda-8a0a6037f67d";
@@ -113,6 +113,22 @@ describe("Cinder volume creation status", () => {
     await expect(getCinderVolumeCreateStatus(scope, id)).rejects.toMatchObject({
       digest: expect.stringContaining(";/auth/refresh;"),
     });
+  });
+});
+
+describe("Cinder backup restore status", () => {
+  it.each([
+    ["restoring-backup", "pending"], ["creating", "pending"], ["available", "succeeded"], ["in-use", "succeeded"],
+    ["error", "failed"], ["error_restoring", "failed"], ["deleting", "unverified"],
+  ])("maps the new volume's %s status to %s", async (status, data) => {
+    mock.read.mockResolvedValueOnce({ volume: { id, status, "os-vol-tenant-attr:tenant_id": scope.projectId } });
+    await expect(getCinderVolumeRestoreStatus(scope, id)).resolves.toMatchObject({ ok: true, data });
+    expect(mock.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: `/volumes/${id}` }));
+  });
+
+  it("never settles from a ready volume in another project", async () => {
+    mock.read.mockResolvedValueOnce({ volume: { id, status: "available", "os-vol-tenant-attr:tenant_id": "project-b" } });
+    await expect(getCinderVolumeRestoreStatus(scope, id)).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
   });
 });
 

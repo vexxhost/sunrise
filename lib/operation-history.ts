@@ -65,7 +65,7 @@ const message = z.object({
 const storedMessage = z.discriminatedUnion("kind", [
   message.extend({
     kind: z.enum([
-      "instance-launch", "volume-create", "volume-delete", "load-balancer-create", "load-balancer-delete", "dns-zone-create",
+      "instance-launch", "volume-create", "volume-delete", "volume-backup-restore", "load-balancer-create", "load-balancer-delete", "dns-zone-create",
       "dns-zone-import", "manila-share-create", "share-delete", "glance-image-upload",
     ]),
   }),

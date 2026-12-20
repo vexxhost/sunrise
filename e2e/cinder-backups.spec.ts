@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { attachedVolumeId, backupName, createdBackupName, volumeId } from "./support/fake-block-storage.mjs";
+import { attachedVolumeId, backupName, createdBackupName, restoredVolumeId, restoredVolumeName, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
@@ -114,4 +114,49 @@ test("a full backup is tracked after leaving the volume detail", async ({ baseUR
   await expect(page).toHaveURL(url => url.pathname === "/compute/backups" &&
     url.searchParams.get("volume") === volumeId && url.searchParams.get("name") === createdBackupName);
   await expect(page.getByRole("button", { name: createdBackupName, exact: true })).toBeVisible();
+});
+
+test("restoring a backup from the next page tracks the new volume", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(`/compute/backups?volume=${volumeId}`);
+  await page.getByRole("button", { name: "Next backup page" }).press("Enter");
+  const row = (name: string) => page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) });
+  const failed = row(backupName).getByRole("checkbox", { name: "Select row" });
+  const actions = page.getByRole("button", { name: "Actions", exact: true });
+  const restore = page.getByRole("menuitem", { name: "Restore to new volume", exact: true });
+  await failed.check();
+  await actions.press("Enter");
+  await expect(restore).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await failed.uncheck();
+
+  await row("Daily backup 22").getByRole("checkbox", { name: "Select row" }).check();
+  await actions.press("Enter");
+  await restore.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Restore to new volume", exact: true });
+  await expect(dialog.getByRole("progressbar", { name: "Volumes projected quota usage" })).toBeVisible();
+  await expect(dialog.getByRole("progressbar", { name: "Volume storage projected quota usage" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await expect(dialog.getByLabel("New volume name")).toHaveValue("Daily backup 22-restored");
+  await dialog.getByLabel("New volume name").fill(unconfirmedRestoreName);
+  await dialog.getByRole("button", { name: "Restore backup", exact: true }).press("Enter");
+  await expect(dialog.getByRole("alert")).toContainText("A destination volume may have been created");
+  await expect(dialog.getByRole("button", { name: "Restore backup", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("link", { name: "View volumes", exact: true })).toHaveAttribute("href", `/compute/volumes?name=${unconfirmedRestoreName.replaceAll(" ", "+")}`);
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await actions.press("Enter");
+  await restore.press("Enter");
+  await dialog.getByLabel("New volume name").fill(restoredVolumeName);
+  await dialog.getByRole("button", { name: "Restore backup", exact: true }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Volume restored", { exact: true })).toHaveCount(0);
+
+  await page.goto("/compute/snapshots");
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Volume restored" });
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole("link", { name: "View volume", exact: true }).click();
+  await expect(page).toHaveURL(`/compute/volumes/${restoredVolumeId}`);
+  await expect(page.getByRole("heading", { name: restoredVolumeName, exact: true })).toBeVisible();
 });
