@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mutationFailure, mutationSuccess } from "@/lib/mutations";
 import { OpenStackRequestError } from "./request";
 
@@ -23,9 +23,13 @@ const volume = { id: volumeId, size: 12, status: "available", attachments: [], "
 const name = "Nightly & archive";
 const create = { volumeId, size: 12, name };
 const target = { id, volumeId, name };
+const backupRow = (id: string, status = "available") => ({ id, status, name, volume_id: volumeId });
+const otherBackupId = (index: number) => `1a2cfe02-2296-4367-a537-${String(index).padStart(12, "0")}`;
+const nextLink = { rel: "next" };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv("SUNRISE_SESSION_SECRET", "test-cinder-backup-readback-cursor-secret");
   mock.guard.mockResolvedValue({ ok: true, context: { scope } });
   mock.enabled.mockReturnValue(true);
   mock.request.mockResolvedValue({ volume });
@@ -33,6 +37,7 @@ beforeEach(() => {
     scope, data: transform({ backup: { id } }, 202), message: "Requested",
   }));
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("create a full volume backup", () => {
   it("rechecks the scoped source and sends only the full, detached create request", async () => {
@@ -109,5 +114,46 @@ describe("backup creation readback", () => {
     mock.request.mockResolvedValueOnce({ backups: [{ id, name, status: "available", volume_id: volumeId, "os-backup-project-attr:project_id": "different-project" }] });
     await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({ ok: false });
     expect(mock.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([["available", "succeeded"], ["error", "failed"]])(
+    "settles the exact %s backup beyond 20 newer same-name backups", async (status, data) => {
+      const newer = Array.from({ length: 20 }, (_, index) => backupRow(otherBackupId(index)));
+      const exact = backupRow(id, status);
+      mock.request.mockResolvedValueOnce({ backups: [...newer, exact] }).mockResolvedValueOnce({ backups: [exact] });
+      await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({ ok: true, data, scope });
+      expect(mock.request).toHaveBeenCalledTimes(2);
+      const params = new URLSearchParams(mock.request.mock.calls[1][0].path.split("?")[1]);
+      expect(Object.fromEntries(params)).toMatchObject({ volume_id: volumeId, name, marker: newer[19].id });
+      expect(params.has("all_tenants")).toBe(false);
+    },
+  );
+
+  it("retries from the first page when a continuation marker disappears", async () => {
+    const first = backupRow(otherBackupId(1));
+    mock.request.mockResolvedValueOnce({ backups: [first], backups_links: [nextLink] })
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Missing marker"))
+      .mockResolvedValueOnce({ backups: [backupRow(id)] });
+    await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({
+      ok: false, error: { code: "not-found", retryable: true },
+    });
+    await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({ ok: true, data: "succeeded" });
+    expect(mock.request.mock.calls[2][0].path).not.toContain("marker=");
+  });
+
+  it("stops a cyclic continuation without reporting success or missing the timeout silently", async () => {
+    const first = { backups: [backupRow(otherBackupId(1))], backups_links: [nextLink] };
+    const second = { backups: [backupRow(otherBackupId(2))], backups_links: [nextLink] };
+    mock.request.mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(first);
+    await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({ ok: true, data: "unverified" });
+    expect(mock.request).toHaveBeenCalledTimes(3);
+  });
+
+  it("caps the work of an inconclusive scan", async () => {
+    for (let i = 0; i < 10; i++) {
+      mock.request.mockResolvedValueOnce({ backups: [backupRow(otherBackupId(i))], backups_links: [nextLink] });
+    }
+    await expect(getCinderBackupCreateStatus(scope, target)).resolves.toMatchObject({ ok: true, data: "unverified" });
+    expect(mock.request).toHaveBeenCalledTimes(10);
   });
 });
