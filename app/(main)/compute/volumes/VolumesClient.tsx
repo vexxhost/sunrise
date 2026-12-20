@@ -8,6 +8,7 @@ import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigatio
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { Button } from "@/components/ui/button";
 import {
+  Archive,
   Camera,
   ChevronsLeft,
   HardDrive,
@@ -34,6 +35,7 @@ import {
   canDetachVolume,
   canEditVolume,
   canSnapshotVolume,
+  isAvailableDetachedVolume,
   isVolumeTransitioning,
 } from "@/lib/openstack/storage-lifecycle";
 import {
@@ -272,6 +274,12 @@ export function VolumesClient({ regionId, projectId, filters }: VolumesClientPro
         onClick: (rows, trigger) => openAction("snapshot", rows, trigger),
         isDisabled: (rows: Volume[]) =>
           rows.length !== 1 || !canSnapshotVolume(rows[0]),
+      },
+      {
+        label: "Create backup",
+        icon: Archive,
+        onClick: (rows, trigger) => openAction("backup", rows, trigger),
+        isDisabled: (rows) => rows.length !== 1 || !isAvailableDetachedVolume(rows[0]),
       },
       {
         label: "Delete",

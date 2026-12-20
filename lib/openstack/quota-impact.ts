@@ -164,6 +164,14 @@ export function cinderSnapshotQuotaImpacts(
   return quotaRequestImpacts(metrics, requests);
 }
 
+export function cinderBackupQuotaImpacts(metrics: QuotaMetric[], size: number) {
+  if (!Number.isInteger(size) || size <= 0) return [];
+  return quotaRequestImpacts(metrics, [
+    { metricId: "backups", requested: 1 },
+    { metricId: "backup_gigabytes", requested: size },
+  ]);
+}
+
 export function cinderVolumeExtendQuotaImpacts(
   metrics: QuotaMetric[], previousSize: number, size: number, volumeTypeName?: string,
 ) {

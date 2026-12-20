@@ -4,6 +4,7 @@ export const projectToken = "e2e-block-storage-project";
 export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
+export const createdBackupName = "Fixture full backup";
 export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
 export const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
@@ -63,6 +64,8 @@ const backups = Array.from({ length: 22 }, (_, i) => ({
   size: 12,
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
+const createdBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a640";
+let backupReadyAt = 0;
 
 const snapshots = Array.from({ length: 21 }, (_, i) => ({
   id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a7${String(i + 1).padStart(2, "0")}`,
@@ -93,6 +96,20 @@ export function blockStorageFixture(method, url, headers, body) {
     if (extensionReads || body?.["os-extend"]?.new_size !== volume.size + 1) return json({}, 409);
     extensionReads = 2;
     return json(null, 202);
+  }
+  if (method === "POST" && url.pathname === `${endpoint}/backups`) {
+    if (token !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
+    const backup = body?.backup;
+    if (backup?.volume_id !== volumeId || backup.name !== createdBackupName || backup.force !== false ||
+      backup.incremental !== false || backup.snapshot_id || backupReadyAt) return json({}, 400);
+    backupReadyAt = Date.now() + 5_000;
+    backups.unshift({
+      id: createdBackupId, name: backup.name, description: backup.description, volume_id: volumeId,
+      status: "creating", size: sourceVolume.size, is_incremental: false, has_dependent_backups: false,
+      created_at: new Date().toISOString(),
+    });
+    return json({ backup: { id: createdBackupId } }, 202);
   }
   if (method !== "GET") return null;
   switch (url.pathname) {
@@ -156,7 +173,8 @@ export function blockStorageFixture(method, url, headers, body) {
     case `${endpoint}/backups/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
-      const selected = backups.filter((row) =>
+      const selected = backups.map((row) => row.id === createdBackupId && Date.now() >= backupReadyAt
+        ? { ...row, status: "available" } : row).filter((row) =>
         ["name", "status", "volume_id"].every(
           (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
         ),
