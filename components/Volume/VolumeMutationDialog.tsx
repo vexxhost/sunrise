@@ -49,7 +49,11 @@ import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions
 import { setCinderVolumeBootable } from "@/lib/openstack/cinder-volume-bootable-actions";
 import { retypeCinderVolume } from "@/lib/openstack/cinder-volume-retype-actions";
 import { cinderRetypePublicType, cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
-import { cinderVolumeSize, MAX_CINDER_VOLUME_SIZE_GIB } from "@/lib/openstack/cinder-volume-extend-receipt";
+import {
+  cinderVolumeSize,
+  getCinderAttachedVolumeExtendTarget,
+  MAX_CINDER_VOLUME_SIZE_GIB,
+} from "@/lib/openstack/cinder-volume-extend-receipt";
 import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
@@ -59,6 +63,7 @@ export type VolumeMutationKind =
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
+  allowAttachedExtension?: boolean;
   onCloseAutoFocus: (event: Event, deletionAccepted?: boolean) => void;
   onComplete: () => Promise<void> | void;
   onDeleteSuccess?: () => Promise<void> | void;
@@ -89,6 +94,7 @@ function serverLabel(server: Server) {
 
 export function VolumeMutationDialog({
   action,
+  allowAttachedExtension = false,
   onCloseAutoFocus,
   onComplete,
   onDeleteSuccess,
@@ -129,6 +135,11 @@ export function VolumeMutationDialog({
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
   const [size, setSize] = useState("");
+  const [extensionReview] = useState(() => ({
+    size: volume?.size ?? 0,
+    attachment: action === "extend" && allowAttachedExtension && volume
+      ? getCinderAttachedVolumeExtendTarget(volume) : undefined,
+  }));
   const [originalBootable] = useState(() => volumeBootableFlag(volume?.bootable));
   const [previousTypeId] = useState(() => cinderRetypeTypeId.safeParse(volume?.volume_type_id).data);
   const [targetTypeId, setTargetTypeId] = useState("");
@@ -152,9 +163,15 @@ export function VolumeMutationDialog({
   const quotaMetrics =
     quota.data?.status === "available" ? quota.data.metrics : [];
   const newSize = cinderVolumeSize.safeParse(Number(size)).data;
-  const extensionValid = volume && canExtendVolume(volume) && newSize !== undefined && newSize > volume.size;
+  const reviewedAttachment = extensionReview.attachment;
+  const currentAttachment = action === "extend" && allowAttachedExtension && volume
+    ? getCinderAttachedVolumeExtendTarget(volume) : undefined;
+  const extensionSourceValid = volume && volume.size === extensionReview.size &&
+    (reviewedAttachment ? currentAttachment?.serverId === reviewedAttachment.serverId &&
+      currentAttachment.attachmentId === reviewedAttachment.attachmentId : canExtendVolume(volume));
+  const extensionValid = extensionSourceValid && newSize !== undefined && newSize > extensionReview.size;
   const quotaImpacts = action === "extend"
-    ? cinderVolumeExtendQuotaImpacts(quotaMetrics, volume?.size ?? 0, newSize ?? 0, volume?.volume_type)
+    ? cinderVolumeExtendQuotaImpacts(quotaMetrics, extensionReview.size, newSize ?? 0, volume?.volume_type)
     : cinderSnapshotQuotaImpacts(quotaMetrics, volume?.volume_type);
   const quotaIssues = quotaImpactIssues(quotaImpacts);
   const quotaUnavailableMessage = quotaQueryUnavailableMessage(
@@ -263,11 +280,13 @@ export function VolumeMutationDialog({
     } else if (action === "extend") {
       if (!extensionValid || quotaIssues.length > 0) return;
       run(async () => {
-        const result = await extendCinderVolume(scope, { id: volume.id, previousSize: volume.size, size: newSize });
+        const result = await extendCinderVolume(scope, {
+          id: volume.id, previousSize: extensionReview.size, size: newSize, attachment: reviewedAttachment,
+        });
         if (result.ok) {
-          const { id, name, previousSize, size } = result.data;
+          const { id, name, previousSize, size, attachment } = result.data;
           registerOperation({
-            kind: "volume-extend", resourceId: id, name, previousSize, size,
+            kind: "volume-extend", resourceId: id, name, previousSize, size, attachment,
             scope: { projectId: result.scope.projectId, regionId: result.scope.regionId ?? scope.regionId },
             requestId: result.requestId,
           });
@@ -326,7 +345,9 @@ export function VolumeMutationDialog({
               {action === "bootable" && (originalBootable
                 ? "This removes the volume from boot volume choices. Volume data is unchanged."
                 : "This marks the volume as a boot source. It does not install an operating system or check whether the disk can boot.")}
-              {action === "extend" && "Increase the capacity of this detached volume. This cannot be undone by shrinking the volume."}
+              {action === "extend" && (reviewedAttachment
+                ? "The volume will stay attached. Check the new capacity in the guest before growing any partition or filesystem. This size increase cannot be undone."
+                : "Increase the capacity of this detached volume. This cannot be undone by shrinking the volume.")}
               {action === "retype" && "Cinder will apply the new type only if it can do so without migrating the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
@@ -404,14 +425,17 @@ export function VolumeMutationDialog({
 
           {action === "extend" ? (
             <>
-              <p className="text-sm text-muted-foreground">Current size: {volume.size} GiB</p>
+              <p className="text-sm text-muted-foreground">Current size: {extensionReview.size} GiB</p>
+              {!extensionSourceValid ? (
+                <MutationAlert>The volume size or attachment changed. Close this dialog and review the volume before extending it.</MutationAlert>
+              ) : null}
               <div className="space-y-1.5">
                 <Label htmlFor={sizeId}>New size (GiB)</Label>
                 <Input
                   id={sizeId}
                   type="number"
                   inputMode="numeric"
-                  min={volume.size + 1}
+                  min={extensionReview.size + 1}
                   max={MAX_CINDER_VOLUME_SIZE_GIB}
                   step={1}
                   value={size}

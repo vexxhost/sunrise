@@ -211,7 +211,9 @@ function OperationObserver({
         case "share-resize":
           return getResizeStatus(scope, { kind: message.kind, id: resourceId, size: message.size, direction: message.direction });
         case "volume-extend":
-          return getCinderVolumeExtendStatus(scope, { id: resourceId, size: message.size, previousSize: message.previousSize });
+          return getCinderVolumeExtendStatus(scope, {
+            id: resourceId, size: message.size, previousSize: message.previousSize, attachment: message.attachment,
+          });
         case "volume-retype":
           return getCinderVolumeRetypeStatus(scope, { id: resourceId, previousTypeId: message.previousTypeId, targetTypeId: message.targetTypeId });
         case "share-recycle-change":

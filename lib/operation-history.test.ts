@@ -60,6 +60,22 @@ describe("tab-scoped operation history", () => {
     ]);
     expect(store().getSnapshot()).toEqual([pending]);
   });
+  it("restores an attached Cinder extension without losing the exact attachment", () => {
+    const { saveRaw, store } = fixture();
+    const pending = createOperationMessage({
+      kind: "volume-extend", scope, resourceId: otherId, name: "QA volume",
+      previousSize: 1, size: 2, attachment: { serverId: vmId, attachmentId: otherId },
+    }, now - 60_000, 1);
+    saveRaw([
+      pending,
+      { ...pending, key: operationKey(pending, 2), attachment: { serverId: vmId, attachmentId: "invalid" } },
+    ]);
+    expect(store().getSnapshot()).toEqual([pending]);
+    saveRaw(settleOperationMessage([pending], pending.key, "succeeded", now));
+    expect(notificationHistoryRows(store().getSnapshot())[0].details).toMatchObject({
+      reason: "Cinder capacity: 2 GiB. Verify the new size in the guest.",
+    });
+  });
   it("restores an exact Cinder volume retype and expires it without a false success", () => {
     const { saveRaw, store } = fixture();
     const pending = createOperationMessage({
