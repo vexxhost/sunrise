@@ -60,6 +60,7 @@ import {
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus, getCinderVolumeRestoreStatus } from "@/lib/openstack/cinder-volume-status-actions";
 import { getCinderBackupCreateStatus } from "@/lib/openstack/cinder-backup-create-actions";
+import { getCinderBackupDeleteStatus } from "@/lib/openstack/cinder-backup-delete-actions";
 import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
 import { getCinderVolumeRetypeStatus } from "@/lib/openstack/cinder-volume-retype-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
@@ -279,6 +280,8 @@ function OperationObserver({
           return getStorageSnapshotStatus(scope, message.kind, resourceId, message.sourceId);
         case "volume-backup-create":
           return getCinderBackupCreateStatus(scope, { id: resourceId, volumeId: message.sourceId, name: message.name });
+        case "volume-backup-delete":
+          return getCinderBackupDeleteStatus(scope, { id: resourceId, volumeId: message.sourceId, name: message.backupName });
         case "octavia-listener-create":
         case "octavia-pool-create":
         case "octavia-listener-delete":
@@ -528,6 +531,11 @@ export function OperationsProvider({
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
         if (message.kind === "volume-backup-restore" && outcome === "succeeded")
           void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
+      }
+      if (message.kind === "volume-backup-delete") {
+        const { regionId, projectId } = message.scope;
+        void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "volume-backups"] });
+        void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "storage"] });
       }
       if (message.kind === "instance-interface-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;

@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { attachedVolumeId, backupName, createdBackupName, restoredVolumeId, restoredVolumeName, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
+import { attachedVolumeId, backupName, createdBackupName, disposableBackupId, restoredVolumeId, restoredVolumeName, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
@@ -159,4 +159,46 @@ test("restoring a backup from the next page tracks the new volume", async ({ bas
   await toast.getByRole("link", { name: "View volume", exact: true }).click();
   await expect(page).toHaveURL(`/compute/volumes/${restoredVolumeId}`);
   await expect(page.getByRole("heading", { name: restoredVolumeName, exact: true })).toBeVisible();
+});
+
+test("normal backup deletion blocks a parent and confirms the exact failed backup is gone", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(`/compute/backups?volume=${volumeId}`);
+  const row = (name: string) => page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) });
+  const actions = page.getByRole("button", { name: "Actions", exact: true });
+  const remove = page.getByRole("menuitem", { name: "Delete backup", exact: true });
+  await row("Daily backup 1").getByRole("checkbox", { name: "Select row" }).check();
+  await actions.press("Enter");
+  await expect(remove).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Next backup page" }).press("Enter");
+  await expect(actions).toBeDisabled();
+
+  const failed = row(backupName);
+  await failed.getByRole("checkbox", { name: "Select row" }).check();
+  await actions.press("Enter");
+  await remove.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Delete backup?", exact: true });
+  await expect(dialog.getByText(backupName, { exact: true })).toBeVisible();
+  await expect(dialog.getByText(disposableBackupId, { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+  await expect(actions).toBeFocused();
+  await expect(failed).toBeVisible();
+  await actions.press("Enter");
+  await remove.press("Enter");
+  await dialog.getByRole("button", { name: "Delete backup", exact: true }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Volume backup deleted", { exact: true })).toHaveCount(0);
+
+  await page.goto("/compute/snapshots");
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Volume backup deleted" });
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole("link", { name: "View backups", exact: true }).click();
+  await expect(page).toHaveURL("/compute/backups");
+  const search = page.getByRole("searchbox", { name: "Backup name", exact: true });
+  await search.fill(backupName);
+  await search.press("Enter");
+  await expect(page.getByText("No backups match this name", { exact: true }).filter({ visible: true })).toBeVisible();
 });

@@ -685,6 +685,21 @@ describe("tab-scoped operation history", () => {
     expect(store().getSnapshot()).toEqual(history.getSnapshot());
   });
 
+  it("resumes a pending backup delete and preserves the earlier backup's removal marker", () => {
+    const { store, saveRaw } = fixture();
+    const target = { resourceId: otherId, scope, name: "QA backup", sourceId: vmId };
+    const created = createOperationMessage({ ...target, kind: "volume-backup-create" }, now - 60, 1);
+    const [ready] = settleOperationMessage([created], created.key, "succeeded", now - 50);
+    const deleting = createOperationMessage({ ...target, kind: "volume-backup-delete", backupName: target.name }, now - 20, 2);
+    saveRaw([deleting, ready]);
+    expect(store().getSnapshot()).toEqual([deleting, ready]);
+    const [removed, old] = settleOperationMessage([deleting, ready], deleting.key, "succeeded", now);
+    saveRaw([removed, old]);
+    expect(store().getSnapshot()).toEqual([removed, { ...ready, deletedResources: ["volume-backup"] }]);
+    saveRaw([old]);
+    expect(store().getSnapshot()).toEqual([{ ...ready, deletedResources: ["volume-backup"] }]);
+  });
+
   it("drops malformed or forged entries and strips anything outside the allowed model", () => {
     const { store, saveRaw, storage } = fixture();
     const good = launch();

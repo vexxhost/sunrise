@@ -5,6 +5,7 @@ import { parseCinderMessageFilter } from "./cinder-message-filter";
 const cinderOperations = new Set<OperationMessage["kind"]>([
   "volume-create",
   "volume-backup-create",
+  "volume-backup-delete",
   "volume-backup-restore",
   "volume-delete",
   "volume-extend",

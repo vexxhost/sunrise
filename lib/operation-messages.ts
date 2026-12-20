@@ -205,6 +205,7 @@ type ObservedOperationKind =
   | "volume-attachment-change"
   | "volume-delete"
   | "volume-backup-create"
+  | "volume-backup-delete"
   | "volume-backup-restore"
   | "volume-extend"
   | "volume-retype"
@@ -218,7 +219,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-backup-create" | "volume-extend" | "volume-retype" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-backup-create" | "volume-backup-delete" | "volume-extend" | "volume-retype" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -250,6 +251,7 @@ export type OperationRequest = {
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
   | { kind: "volume-backup-create"; sourceId: string }
+  | { kind: "volume-backup-delete"; sourceId: string | null; backupName: string | null }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-bucket-delete"; unconfirmed?: true }
@@ -309,6 +311,7 @@ export function operationReadbackTiming(request: OperationRequest) {
     case "magnum-node-group-resize":
       return { interval: 20_000, deadline: 60 * minute };
     case "volume-backup-create":
+    case "volume-backup-delete":
     case "volume-backup-restore":
       return { interval: 10_000, deadline: 60 * minute };
     case "magnum-node-group-bounds":
@@ -367,7 +370,7 @@ export function createOperationMessage(
   const complete = !isObservedOperation(request);
   const unconfirmed = request.kind === "s3-bucket-delete" && request.unconfirmed;
   const repeatable = isResize(request) || isInstanceLifecycleKind(request.kind) ||
-    request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "volume-retype" || request.kind === "instance-interface-change" ||
+    request.kind === "volume-attachment-change" || request.kind === "volume-delete" || request.kind === "volume-backup-delete" || request.kind === "volume-retype" || request.kind === "instance-interface-change" ||
     request.kind === "share-delete" || request.kind === "share-recycle-change" || request.kind === "load-balancer-delete" ||
     request.kind === "magnum-cluster-delete" || request.kind === "magnum-cluster-upgrade" || isMagnumNodeGroupChangeKind(request.kind) ||
     request.kind === "share-access-change" || request.kind === "dns-recordset-change" || request.kind === "dns-zone-delete" ||
@@ -394,7 +397,7 @@ export function messagesForScope(
 }
 
 export const deletionResourceKinds = [
-  "volume", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset", "barbican-order",
+  "volume", "volume-backup", "volume-snapshot", "share-snapshot", "instance", "share", "image", "load-balancer", "dns-zone", "dns-recordset", "barbican-order",
   "magnum-cluster", "magnum-node-group", "magnum-template",
   "octavia-listener", "octavia-pool", "octavia-member", "octavia-health-monitor", "octavia-l7-policy", "octavia-l7-rule",
 ] as const;
@@ -409,7 +412,7 @@ type OctaviaChildDeletionTarget =
   | { kind: "octavia-listener" | "octavia-pool"; id: string; loadBalancerId: string }
   | OctaviaBackendDeletionTarget | OctaviaRoutingDeletionTarget;
 type MagnumNodeGroupDeletionTarget = { kind: "magnum-node-group"; id: string; clusterId: string };
-type DeletionTarget = { kind: "volume" | "instance" | "share" | "image" | "load-balancer" | "dns-zone" | "barbican-order" | "magnum-cluster" | "magnum-template"; id: string }
+type DeletionTarget = { kind: "volume" | "volume-backup" | "instance" | "share" | "image" | "load-balancer" | "dns-zone" | "barbican-order" | "magnum-cluster" | "magnum-template"; id: string }
   | { kind: "volume-snapshot" | "share-snapshot"; id: string; sourceId: string }
   | ({ kind: "dns-recordset"; id: string } & Pick<RecordsetRemovalReceipt, "zoneId" | "zoneAccess">)
   | OctaviaChildDeletionTarget
@@ -479,6 +482,7 @@ function octaviaChildLink(target: OctaviaChildDeletionTarget) {
 
 const deletionDestinations = {
   volume: { detailKind: "volume", href: "/compute/volumes", actionLabel: "View volumes", label: "Resource deleted" },
+  "volume-backup": { href: "/compute/backups", actionLabel: "View backups", label: "Backup deleted" },
   "volume-snapshot": { detailKind: "instance-snapshot", href: "/compute/snapshots", actionLabel: "View snapshots", label: "Resource deleted" },
   "share-snapshot": { detailKind: "share-snapshot", href: "/shared-file-systems/snapshots", actionLabel: "View snapshots", label: "Snapshot removed" },
   instance: { detailKind: "instance", href: "/compute/instances", actionLabel: "View instances", label: "Resource deleted" },
@@ -616,6 +620,9 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return [{ kind: "volume", id }, { kind: "instance", id: message.serverId }];
     case "volume-delete":
       return message.state === "succeeded" ? [] : [{ kind: "volume", id }];
+    case "volume-backup-create":
+    case "volume-backup-delete":
+      return message.kind === "volume-backup-delete" && message.state === "succeeded" ? [] : [{ kind: "volume-backup", id }];
     case "volume-snapshot-create":
       return [{ kind: "volume", id: message.sourceId }, { kind: "volume-snapshot", id, sourceId: message.sourceId }];
     case "share-snapshot-create":
@@ -695,6 +702,8 @@ export function confirmedDeletionKeys(message: OperationMessage) {
         : [];
     case "volume-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "volume", id })] : [];
+    case "volume-backup-delete":
+      return state === "succeeded" ? [deletionKey(scope, { kind: "volume-backup", id })] : [];
     case "share-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "share", id })] : [];
     case "volume-snapshot-delete":
@@ -950,6 +959,7 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
   // Match the link itself: some receipts can link to an independently surviving resource.
   const target = potentialDeletionLinks(message).find((target) => {
     if (!message.deletedResources?.includes(target.kind)) return false;
+    if (target.kind === "volume-backup") return true;
     if (target.kind === "dns-recordset") {
       return details.href === zoneRecordsetsHref(target.zoneId, target.id, target.zoneAccess);
     }
@@ -1403,6 +1413,16 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : state === "failed" ? "Volume backup failed" : "Volume backup not verified",
       serviceName: notificationServiceNames.volume,
       href: volumeBackupsHref(message.sourceId, null, message.name),
+      actionLabel: "View backups",
+    };
+  }
+  if (kind === "volume-backup-delete") {
+    return {
+      title: state === "succeeded" ? "Volume backup deleted"
+        : state === "pending" ? "Volume backup deletion requested"
+        : state === "failed" ? "Volume backup deletion failed" : "Volume backup deletion not verified",
+      serviceName: notificationServiceNames.volume,
+      href: state === "succeeded" ? volumeBackupsHref() : volumeBackupsHref(message.sourceId, null, message.backupName),
       actionLabel: "View backups",
     };
   }

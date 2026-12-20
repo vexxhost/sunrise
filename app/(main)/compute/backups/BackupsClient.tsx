@@ -5,8 +5,9 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, ArchiveRestore, ChevronsLeft } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronsLeft, Trash2 } from "lucide-react";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
+import { useOperations } from "@/components/operations/OperationsProvider";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
@@ -17,6 +18,7 @@ import {
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
 import { BackupQuotas } from "@/components/Volume/BackupQuotas";
+import { BackupDeleteDialog } from "@/components/Volume/BackupDeleteDialog";
 import { BackupRestoreDialog } from "@/components/Volume/BackupRestoreDialog";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
 import { Button } from "@/components/ui/button";
@@ -29,11 +31,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import type { CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
+import type { CinderBackupInventoryPage, CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
 import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
-import type { CinderBackupInventoryPage } from "@/lib/openstack/cinder-backup-restore-actions";
 import { cinderVolumeSize } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
+import { cinderBackupDeletionBlocker } from "@/lib/openstack/storage-lifecycle";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import { resourceDetailHref, volumeBackupsHref } from "@/lib/resource-detail-paths";
@@ -44,6 +46,10 @@ type Backup = Extract<
 >["data"]["backups"][number];
 
 type BackupScope = { regionId?: string; projectId?: string };
+type BackupActionTarget = { inventory: CinderBackupInventoryPage } & (
+  | { kind: "restore"; backup: { id: string; name: string; size: number } }
+  | { kind: "delete"; backup: { id: string; name: string } }
+);
 
 const layout: CompactTableLayout<Backup> = {
   primary: { id: "name", label: "Name" },
@@ -199,7 +205,7 @@ function BackupDetails({
           <ResourceDetailFact label="Volume size">
             {backupSize(backup)}
           </ResourceDetailFact>
-          <ResourceDetailFact label="Dependent backups">
+          <ResourceDetailFact label="Dependent backups" detail={backup.has_dependent_backups === true ? cinderBackupDeletionBlocker(backup) : undefined}>
             {backup.has_dependent_backups == null
               ? "Not reported"
               : backup.has_dependent_backups
@@ -311,26 +317,35 @@ export function BackupsClient({
   const scoped = Boolean(regionId && projectId);
   const listRef = useRef<HTMLElement>(null);
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(() => listRef.current);
-  const [restoreTarget, setRestoreTarget] = useState<{
-    backup: { id: string; name: string; size: number };
-    inventory: CinderBackupInventoryPage;
-  } | null>(null);
-  const rowActions = useMemo<DataTableRowAction<Backup>[]>(() => [{
-    label: "Restore to new volume",
-    icon: ArchiveRestore,
-    isDisabled: (rows) => !scoped || rows.length !== 1 || rows[0].status !== "available" ||
-      !cinderVolumeSize.safeParse(rows[0].size).success,
-    onClick: (rows, trigger) => {
-      const backup = rows[0];
-      const size = cinderVolumeSize.safeParse(backup?.size).data;
-      if (rows.length !== 1 || backup?.status !== "available" || size === undefined) return;
-      triggerRef.current = trigger;
-      setRestoreTarget({
-        backup: { id: backup.id, name: backupName(backup), size },
-        inventory: { cursor, volumeId, status, name: nameFilter },
-      });
-    },
-  }], [cursor, nameFilter, scoped, status, triggerRef, volumeId]);
+  const [target, setTarget] = useState<BackupActionTarget | null>(null);
+  const { messages } = useOperations();
+  const rowActions = useMemo<DataTableRowAction<Backup>[]>(() => {
+    const inventory = { cursor, volumeId, status, name: nameFilter };
+    const deleting = new Set(messages.filter(({ kind, state }) => kind === "volume-backup-delete" && state === "pending")
+      .map(({ resourceId }) => resourceId));
+    return [{
+      label: "Restore to new volume",
+      icon: ArchiveRestore,
+      isDisabled: (rows) => !scoped || rows.length !== 1 || deleting.has(rows[0].id) || rows[0].status !== "available" ||
+        !cinderVolumeSize.safeParse(rows[0].size).success,
+      onClick: ([backup], trigger) => {
+        const size = cinderVolumeSize.safeParse(backup?.size).data;
+        if (!backup || size === undefined) return;
+        triggerRef.current = trigger;
+        setTarget({ kind: "restore", backup: { id: backup.id, name: backupName(backup), size }, inventory });
+      },
+    }, {
+      label: "Delete backup",
+      icon: Trash2,
+      variant: "destructive",
+      isDisabled: (rows) => !scoped || rows.length !== 1 || deleting.has(rows[0].id) || Boolean(cinderBackupDeletionBlocker(rows[0])),
+      onClick: ([backup], trigger) => {
+        if (!backup) return;
+        triggerRef.current = trigger;
+        setTarget({ kind: "delete", backup: { id: backup.id, name: backupName(backup) }, inventory });
+      },
+    }];
+  }, [cursor, messages, nameFilter, scoped, status, triggerRef, volumeId]);
   const columns = useMemo(
     () => backupColumns({ regionId, projectId }, volumeId, status, nameFilter),
     [regionId, projectId, volumeId, status, nameFilter],
@@ -436,10 +451,13 @@ export function BackupsClient({
           Return to first page
         </Button>
       ) : null}
-      {restoreTarget && regionId && projectId ? (
-        <BackupRestoreDialog {...restoreTarget} scope={{ regionId, projectId }}
-          onClose={() => setRestoreTarget(null)} onCloseAutoFocus={onCloseAutoFocus} />
-      ) : null}
+      {target && regionId && projectId && (target.kind === "restore" ? (
+        <BackupRestoreDialog {...target} scope={{ regionId, projectId }}
+          onClose={() => setTarget(null)} onCloseAutoFocus={onCloseAutoFocus} />
+      ) : (
+        <BackupDeleteDialog {...target} scope={{ regionId, projectId }}
+          onClose={() => setTarget(null)} onCloseAutoFocus={onCloseAutoFocus} />
+      ))}
     </section>
   );
 }
