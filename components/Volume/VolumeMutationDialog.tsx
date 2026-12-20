@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
+import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -41,10 +42,13 @@ import {
   updateVolumeAction,
 } from "@/lib/openstack/cinder-actions";
 import {
+  cinderBackupQuotaImpacts,
   cinderSnapshotQuotaImpacts,
   cinderVolumeExtendQuotaImpacts,
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
+import { couldBeUnconfirmedOpenStackWrite } from "@/lib/mutations";
+import { createCinderBackup } from "@/lib/openstack/cinder-backup-create-actions";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
 import { setCinderVolumeBootable } from "@/lib/openstack/cinder-volume-bootable-actions";
 import { retypeCinderVolume } from "@/lib/openstack/cinder-volume-retype-actions";
@@ -55,11 +59,12 @@ import {
   MAX_CINDER_VOLUME_SIZE_GIB,
 } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
+import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
 
 export type VolumeMutationKind =
-  "attach" | "bootable" | "delete" | "detach" | "edit" | "extend" | "retype" | "snapshot";
+  "attach" | "backup" | "bootable" | "delete" | "detach" | "edit" | "extend" | "retype" | "snapshot";
 
 interface VolumeMutationDialogProps {
   action: VolumeMutationKind | null;
@@ -104,10 +109,11 @@ export function VolumeMutationDialog({
   volumes,
 }: VolumeMutationDialogProps) {
   const queryClient = useQueryClient();
-  const { registerOperation } = useOperations();
+  const { messages, registerOperation } = useOperations();
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
   const volume = volumes[0];
+  const isCopy = action === "snapshot" || action === "backup";
   const attachments = (volume?.attachments ?? []).filter(({ server_id }) => server_id);
   const servers = useQuery({
     ...serversQueryOptions(regionId, projectId),
@@ -121,12 +127,11 @@ export function VolumeMutationDialog({
     [servers.data],
   );
   const [name, setName] = useState(
-    action === "snapshot"
-      ? `${volume?.name || "volume"}-snapshot`
-      : volume?.name || "",
+    action === "backup" ? `${(volume?.name?.trim() || "volume").slice(0, 248)}-backup`
+      : action === "snapshot" ? `${volume?.name || "volume"}-snapshot` : volume?.name || "",
   );
   const [description, setDescription] = useState(
-    action === "snapshot" ? "" : volume?.description || "",
+    isCopy ? "" : volume?.description || "",
   );
   const [serverId, setServerId] = useState("");
   const [attachmentServerId, setAttachmentServerId] = useState(
@@ -155,10 +160,11 @@ export function VolumeMutationDialog({
   }), [action, previousTypeId, volume?.multiattach, volumeTypes.data]);
   const sizeId = useId();
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmedBackup, setUnconfirmedBackup] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
-    enabled: (action === "snapshot" || action === "extend") && Boolean(regionId && projectId),
+    enabled: (isCopy || action === "extend") && Boolean(regionId && projectId),
   });
   const quotaMetrics =
     quota.data?.status === "available" ? quota.data.metrics : [];
@@ -172,7 +178,8 @@ export function VolumeMutationDialog({
   const extensionValid = extensionSourceValid && newSize !== undefined && newSize > extensionReview.size;
   const quotaImpacts = action === "extend"
     ? cinderVolumeExtendQuotaImpacts(quotaMetrics, extensionReview.size, newSize ?? 0, volume?.volume_type)
-    : cinderSnapshotQuotaImpacts(quotaMetrics, volume?.volume_type);
+    : action === "backup" ? cinderBackupQuotaImpacts(quotaMetrics, extensionReview.size)
+      : cinderSnapshotQuotaImpacts(quotaMetrics, volume?.volume_type);
   const quotaIssues = quotaImpactIssues(quotaImpacts);
   const quotaUnavailableMessage = quotaQueryUnavailableMessage(
     quota,
@@ -231,6 +238,7 @@ export function VolumeMutationDialog({
 
   const title = {
     attach: "Attach volume",
+    backup: "Create backup",
     bootable: "Change bootable status",
     detach: "Detach volume",
     edit: "Edit volume",
@@ -240,6 +248,7 @@ export function VolumeMutationDialog({
   }[action];
   const submitLabel = {
     attach: "Attach",
+    backup: "Create backup",
     bootable: originalBootable ? "Mark not bootable" : "Mark bootable",
     detach: "Detach",
     edit: "Save changes",
@@ -253,6 +262,8 @@ export function VolumeMutationDialog({
     isAvailableDetachedVolume(volume) && !volume.group_id && !volume.consistencygroup_id;
   const retypeValid = retypeSourceValid && !volumeTypes.isError &&
     retypeChoices.some(({ id }) => id === targetTypeId);
+  const backupValid = volume.size === extensionReview.size && isAvailableDetachedVolume(volume) &&
+    !messages.some((entry) => entry.kind === "volume-backup-create" && entry.sourceId === volume.id && entry.state === "pending");
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -303,6 +314,29 @@ export function VolumeMutationDialog({
         registerSnapshot("volume-snapshot-create", volume.id, result, name);
         return result;
       });
+    } else if (action === "backup") {
+      if (!backupValid || unconfirmedBackup || quotaIssues.length) return;
+      run(async () => {
+        const unknownResult = () => {
+          setUnconfirmedBackup(name.trim());
+          return { ok: false, error: { message: "Could not confirm submission. Check Backups before trying again." } };
+        };
+        const result = await createCinderBackup(scope, {
+          volumeId: volume.id, size: extensionReview.size, name, description,
+        }).catch(() => null);
+        if (!result || (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))) return unknownResult();
+        if (!result.ok) return result;
+        if (!result.scope.regionId) return unknownResult();
+        registerOperation({
+          kind: "volume-backup-create", resourceId: result.data.id, sourceId: result.data.volumeId,
+          name: result.data.name, requestId: result.requestId,
+          scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+        });
+        const prefix = [regionId, projectId];
+        for (const key of [["volume-backups"], ["project-quotas", "storage"]])
+          void queryClient.invalidateQueries({ queryKey: [...prefix, ...key] });
+        return result;
+      });
     } else if (action === "attach") {
       run(async () => {
         const result = await attachVolumeAction(scope, {
@@ -351,6 +385,7 @@ export function VolumeMutationDialog({
               {action === "retype" && "Cinder will apply the new type only if it can do so without migrating the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
+              {action === "backup" && "Create a full backup of this detached volume."}
             </DialogDescription>
           </DialogHeader>
 
@@ -385,11 +420,11 @@ export function VolumeMutationDialog({
             </div>
           ) : null}
 
-          {(action === "edit" || action === "snapshot") && (
+          {(action === "edit" || isCopy) && (
             <>
               <div className="space-y-1.5">
                 <Label htmlFor="volume-mutation-name">
-                  {action === "snapshot" ? "Snapshot name" : "Name"}
+                  {action === "snapshot" ? "Snapshot name" : action === "backup" ? "Backup name" : "Name"}
                 </Label>
                 <Input
                   id="volume-mutation-name"
@@ -414,12 +449,20 @@ export function VolumeMutationDialog({
             </>
           )}
 
-          {action === "snapshot" ? (
+          {action === "backup" ? (
+            <p className="text-sm text-muted-foreground wrap-anywhere">
+              Source: {volume.name || "Unnamed volume"} ({extensionReview.size} GiB)
+            </p>
+          ) : null}
+
+          {isCopy ? (
             <QuotaImpactPreview
               impacts={quotaImpacts}
               loading={quota.isLoading}
               unavailableMessage={quotaUnavailableMessage}
-              description="Snapshot count quotas are projected. Cinder validates storage quota because operators can configure snapshots not to consume gigabyte quota."
+              description={action === "snapshot"
+                ? "Snapshot count quotas are projected. Cinder validates storage quota because operators can configure snapshots not to consume gigabyte quota."
+                : undefined}
             />
           ) : null}
 
@@ -532,13 +575,19 @@ export function VolumeMutationDialog({
           )}
 
           {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {action === "backup" && unconfirmedBackup ? (
+            <ResourceLink href={volumeBackupsHref(volume.id, null, unconfirmedBackup)}>View backups</ResourceLink>
+          ) : null}
+          {action === "backup" && !backupValid && !error ? (
+            <MutationAlert>The source volume changed or already has a backup in progress. Refresh the volume before trying again.</MutationAlert>
+          ) : null}
           {action === "bootable" && !bootableValid && !error ? (
             <MutationAlert>Only available, detached volumes can change bootable status here.</MutationAlert>
           ) : null}
           {action === "retype" && !retypeSourceValid && !error ? (
             <MutationAlert>The volume changed. Close this dialog and review the current volume before trying again.</MutationAlert>
           ) : null}
-          {(action === "snapshot" || action === "extend") && quotaIssues.length ? (
+          {(isCopy || action === "extend") && quotaIssues.length ? (
             <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
           ) : null}
 
@@ -557,9 +606,10 @@ export function VolumeMutationDialog({
               loading={isPending}
               disabled={
                 isPending ||
-                ((action === "edit" || action === "snapshot") &&
+                ((action === "edit" || isCopy) &&
                   !name.trim()) ||
-                (action === "snapshot" && quotaIssues.length > 0) ||
+                (isCopy && quotaIssues.length > 0) ||
+                (action === "backup" && (!backupValid || unconfirmedBackup !== null)) ||
                 (action === "bootable" && !bootableValid) ||
                 (action === "retype" && !retypeValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||

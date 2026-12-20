@@ -10,7 +10,7 @@ import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
-import { resourceDetailHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, volumeBackupsHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
 export type OperationScope = { projectId: string; regionId: string };
@@ -204,6 +204,7 @@ type ObservedOperationKind =
   | "barbican-order-create"
   | "volume-attachment-change"
   | "volume-delete"
+  | "volume-backup-create"
   | "volume-extend"
   | "volume-retype"
   | "instance-interface-change"
@@ -216,7 +217,7 @@ export type OperationRequest = {
   scope: OperationScope;
   requestId?: string;
 } & (
-  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-extend" | "volume-retype" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
+  | { kind: Exclude<ObservedOperationKind, "instance-launch-batch" | BatchOperationKind | "instance-snapshot-create" | "instance-resize" | InstanceLifecycleKind | "share-resize" | "share-recycle-change" | "share-access-change" | "dns-zone-import" | "dns-zone-export" | "dns-recordset-change" | "magnum-cluster-create" | "magnum-node-group-create" | "magnum-cluster-delete" | "magnum-cluster-upgrade" | MagnumNodeGroupChangeKind | "barbican-order-create" | "volume-attachment-change" | "volume-backup-create" | "volume-extend" | "volume-retype" | "instance-interface-change" | StorageSnapshotOperationKind | OctaviaComponentOperationKind> }
   | { kind: "instance-launch-batch"; instanceCount: number }
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
@@ -247,6 +248,7 @@ export type OperationRequest = {
   | ({ kind: "volume-retype" } & CinderVolumeRetypeTarget)
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
+  | { kind: "volume-backup-create"; sourceId: string }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }
   | { kind: "s3-bucket-delete"; unconfirmed?: true }
@@ -305,6 +307,8 @@ export function operationReadbackTiming(request: OperationRequest) {
     case "magnum-cluster-upgrade":
     case "magnum-node-group-resize":
       return { interval: 20_000, deadline: 60 * minute };
+    case "volume-backup-create":
+      return { interval: 10_000, deadline: 60 * minute };
     case "magnum-node-group-bounds":
     case "volume-retype":
       return { interval: 5_000, deadline: 2 * minute };
@@ -1387,6 +1391,16 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       href: snapshot ? "/compute/snapshots" : "/compute/volumes",
       actionLabel: `View ${plural}`,
       ...(reason ? { reason } : {}),
+    };
+  }
+  if (kind === "volume-backup-create") {
+    return {
+      title: state === "succeeded" ? "Volume backup ready"
+        : state === "pending" ? "Volume backup requested"
+        : state === "failed" ? "Volume backup failed" : "Volume backup not verified",
+      serviceName: notificationServiceNames.volume,
+      href: volumeBackupsHref(message.sourceId, null, message.name),
+      actionLabel: "View backups",
     };
   }
   if (kind === "volume-delete" || kind === "share-delete") {

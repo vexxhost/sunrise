@@ -59,6 +59,7 @@ import {
   type OperationRequest,
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "@/lib/openstack/cinder-volume-status-actions";
+import { getCinderBackupCreateStatus } from "@/lib/openstack/cinder-backup-create-actions";
 import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
 import { getCinderVolumeRetypeStatus } from "@/lib/openstack/cinder-volume-retype-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
@@ -275,6 +276,8 @@ function OperationObserver({
         case "volume-snapshot-delete":
         case "share-snapshot-delete":
           return getStorageSnapshotStatus(scope, message.kind, resourceId, message.sourceId);
+        case "volume-backup-create":
+          return getCinderBackupCreateStatus(scope, { id: resourceId, volumeId: message.sourceId, name: message.name });
         case "octavia-listener-create":
         case "octavia-pool-create":
         case "octavia-listener-delete":
@@ -513,6 +516,12 @@ export function OperationsProvider({
         if (message.kind === "volume-retype") {
           keys.push(["nova-boot-volume", message.resourceId], ["nova-boot-volume-candidates"], ["nova-boot-snapshot"]);
         }
+        for (const key of keys)
+          void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+      }
+      if (message.kind === "volume-backup-create") {
+        const { regionId, projectId } = message.scope;
+        const keys = [["volume-backups"], ["volume", message.sourceId], ["volumes"], ["project-quotas", "storage"]];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }

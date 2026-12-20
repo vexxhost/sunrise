@@ -81,6 +81,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
+  message.extend({ kind: z.literal("volume-backup-create"), sourceId: uuid, name: z.string().min(1).max(255) }),
   message.extend({ kind: z.literal("volume-extend"), ...cinderVolumeExtendTarget.shape })
     .refine(({ size, previousSize, state }) => size > previousSize && state !== "review-required"),
   message.extend({ kind: z.literal("volume-retype"), ...cinderVolumeRetypeTarget.shape })

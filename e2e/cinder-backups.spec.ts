@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { backupName, volumeId } from "./support/fake-block-storage.mjs";
+import { attachedVolumeId, backupName, createdBackupName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
@@ -87,4 +87,31 @@ test("returning from a backup source volume restores the filtered inventory page
   await expect(page).toHaveURL("/compute/backups");
   await expect(daily).toBeVisible();
   await expect(nightly).toHaveCount(0);
+});
+
+test("a full backup is tracked after leaving the volume detail", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(`/compute/volumes/${attachedVolumeId}`);
+  await expect(page.getByRole("button", { name: "Create backup", exact: true })).toBeDisabled();
+  await page.goto(`/compute/volumes/${volumeId}`);
+  await page.getByRole("button", { name: "Create backup", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Create backup", exact: true });
+  await expect(dialog.getByRole("progressbar", { name: "Volume backups projected quota usage" })).toBeVisible();
+  await expect(dialog.getByRole("progressbar", { name: "Backup storage projected quota usage" })).toBeVisible();
+  await expect(dialog.getByLabel("Backup name")).toHaveValue("Fixture source volume-backup");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await dialog.getByLabel("Backup name").fill(createdBackupName);
+  await dialog.getByRole("button", { name: "Create backup", exact: true }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Volume backup ready", { exact: true })).toHaveCount(0);
+
+  await page.goto("/compute/snapshots");
+  await expect(page.getByRole("heading", { name: "Snapshots", exact: true })).toBeVisible();
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Volume backup ready" });
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole("link", { name: "View backups", exact: true }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/compute/backups" &&
+    url.searchParams.get("volume") === volumeId && url.searchParams.get("name") === createdBackupName);
+  await expect(page.getByRole("button", { name: createdBackupName, exact: true })).toBeVisible();
 });

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Camera, Link2, Link2Off, Scaling, Trash2 } from "lucide-react";
+import { Archive, Camera, Link2, Link2Off, Scaling, Trash2 } from "lucide-react";
 import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { EditActionButton } from "@/components/resources/EditActionButton";
@@ -91,6 +91,9 @@ export function VolumeDetailClient({
   );
   const retypePending = messages.some(
     (entry) => entry.kind === "volume-retype" && entry.resourceId === volume.id && entry.state === "pending",
+  );
+  const backupPending = messages.some(
+    (entry) => entry.kind === "volume-backup-create" && entry.sourceId === volume.id && entry.state === "pending",
   );
   const ownsVolume = Boolean(
     projectId &&
@@ -182,6 +185,21 @@ export function VolumeDetailClient({
             <Camera className="size-4" />
             <span className="hidden sm:inline">Snapshot</span>
           </Button>
+          {ownsVolume ? (
+            <Button
+              variant="outline"
+              size="icon-lg"
+              className="sm:w-auto sm:px-4"
+              aria-label="Create backup"
+              aria-haspopup="dialog"
+              title="Create backup"
+              disabled={!isAvailableDetachedVolume(volume) || backupPending}
+              onClick={(event) => openAction("backup", event)}
+            >
+              <Archive className="size-4" />
+              <span className="hidden sm:inline">Backup</span>
+            </Button>
+          ) : null}
           <VolumeActions
             key={JSON.stringify([regionId, projectId, volume.id])}
             focusAfterCloseId="volume-detail-heading"
