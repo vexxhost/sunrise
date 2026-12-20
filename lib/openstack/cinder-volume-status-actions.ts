@@ -31,10 +31,14 @@ export async function getCinderVolumeDeleteStatus(
   return getVolumeStatus(scope, id, "deletion");
 }
 
+export async function getCinderVolumeRestoreStatus(scope: MutationScope, id: unknown) {
+  return getVolumeStatus(scope, id, "restore");
+}
+
 async function getVolumeStatus(
   scope: MutationScope,
   id: unknown,
-  action: "creation" | "deletion",
+  action: "creation" | "deletion" | "restore",
 ): Promise<MutationResult<OperationReadback>> {
   const requestedId = cinderVolumeId.safeParse(id);
   if (!requestedId.success) {
@@ -73,10 +77,11 @@ async function getVolumeStatus(
       );
     }
 
-    const data = deleting
-      ? cinderDeletionOutcome(volume.status)
-      : volume.status === "error" ? "failed"
-        : volume.status === "available" || volume.status === "in-use" ? "succeeded" : "pending";
+    const { status } = volume;
+    const data = deleting ? cinderDeletionOutcome(status)
+      : status === "available" || status === "in-use" ? "succeeded"
+        : status === "error" || (action === "restore" && status === "error_restoring") ? "failed"
+          : action === "restore" && status !== "creating" && status !== "restoring-backup" ? "unverified" : "pending";
     return mutationSuccess({ data, message, scope: active });
   } catch (error) {
     unstable_rethrow(error);

@@ -169,6 +169,23 @@ describe("operation message history", () => {
     expect(operationMessageDetails(unknown)).toMatchObject({ href: "/compute/volumes", deletedResource: { label: "Resource deleted" } });
   });
 
+  it("links restore outcomes to the destination and clears the detail link if it is deleted", () => {
+    const target = { scope: baseScope, resourceId: "ad659c69-c0a0-4b56-8b09-32b5e5dab4dd", name: "Recovered disk" };
+    const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
+    const pending = createOperationMessage({ ...target, kind: "volume-backup-restore", requestId }, 10, 1);
+    const [ready] = settleOperationMessage([pending], pending.key, "succeeded", 15);
+    const [failed] = settleOperationMessage([pending], pending.key, "failed", 15);
+    expect(operationMessageDetails(pending)).toMatchObject({ href: "/compute/volumes?name=Recovered+disk" });
+    expect(operationMessageDetails(ready)).toMatchObject({ title: "Volume restored", href: `/compute/volumes/${target.resourceId}` });
+    expect(operationMessageDetails(failed)).toMatchObject({
+      title: "Volume restore failed", href: `/compute/volumes/${target.resourceId}`,
+      diagnostic: { href: `/compute/volumes/messages?q=${requestId}` },
+    });
+    const deletion = createOperationMessage({ ...target, kind: "volume-delete" }, 20, 2);
+    const [, old] = settleOperationMessage([deletion, ready], deletion.key, "succeeded", 25);
+    expect(operationMessageDetails(old)).toMatchObject({ href: "/compute/volumes", deletedResource: { label: "Resource deleted" } });
+  });
+
   it("invalidates a snapshot detail only after confirmation for its exact kind, source, and scope", () => {
     const snapshot = {
       kind: "volume-snapshot-create" as const, scope: baseScope, resourceId: "snapshot-a", sourceId: "volume-a", name: "Snapshot",

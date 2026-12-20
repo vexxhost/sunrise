@@ -5,6 +5,9 @@ export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
 export const createdBackupName = "Fixture full backup";
+export const restoredVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a845";
+export const restoredVolumeName = "Fixture recovered disk";
+export const unconfirmedRestoreName = "Fixture restore without worker";
 export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
 export const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
@@ -65,7 +68,13 @@ const backups = Array.from({ length: 22 }, (_, i) => ({
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
 const createdBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a640";
+const restoreBackupId = backups.at(-1).id;
 let backupReadyAt = 0;
+let restoreReadyAt = 0;
+
+function currentVolume(volume) {
+  return volume.id === restoredVolumeId && Date.now() >= restoreReadyAt ? { ...volume, status: "available" } : volume;
+}
 
 const snapshots = Array.from({ length: 21 }, (_, i) => ({
   id: `cb30f2d5-a938-4fa9-aa11-8538b6c0a7${String(i + 1).padStart(2, "0")}`,
@@ -111,6 +120,20 @@ export function blockStorageFixture(method, url, headers, body) {
     });
     return json({ backup: { id: createdBackupId } }, 202);
   }
+  if (method === "POST" && url.pathname === `${endpoint}/backups/${restoreBackupId}/restore`) {
+    if (token !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
+    if (body?.restore?.name === unconfirmedRestoreName) return json({}, 404);
+    if (body?.restore?.name !== restoredVolumeName || Object.keys(body.restore).length !== 1 || restoreReadyAt) return json({}, 400);
+    restoreReadyAt = Date.now() + 5_000;
+    volumes.unshift({
+      ...sourceVolume, id: restoredVolumeId, name: restoredVolumeName,
+      status: "restoring-backup", created_at: new Date().toISOString(),
+    });
+    return json({ restore: {
+      backup_id: restoreBackupId, volume_id: restoredVolumeId, volume_name: restoredVolumeName,
+    } }, 202);
+  }
   if (method !== "GET") return null;
   switch (url.pathname) {
     case "/v3/auth/tokens":
@@ -147,7 +170,7 @@ export function blockStorageFixture(method, url, headers, body) {
     case `${endpoint}/volumes/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
-      const selected = volumes.filter((row) =>
+      const selected = volumes.map(currentVolume).filter((row) =>
         ["name", "status"].every(
           (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
         ),
@@ -173,8 +196,11 @@ export function blockStorageFixture(method, url, headers, body) {
     case `${endpoint}/backups/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
-      const selected = backups.map((row) => row.id === createdBackupId && Date.now() >= backupReadyAt
-        ? { ...row, status: "available" } : row).filter((row) =>
+      const selected = backups.map((row) => {
+        if (row.id === createdBackupId && Date.now() >= backupReadyAt) return { ...row, status: "available" };
+        if (row.id === restoreBackupId && Date.now() < restoreReadyAt) return { ...row, status: "restoring" };
+        return row;
+      }).filter((row) =>
         ["name", "status", "volume_id"].every(
           (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
         ),
@@ -205,7 +231,7 @@ export function blockStorageFixture(method, url, headers, body) {
           if (extensionReads) return json({ volume: { ...volume, status: "extending" } });
           volume.size += 1;
         }
-        return json({ volume });
+        return json({ volume: currentVolume(volume) });
       }
       const snapshot = snapshots.find(({ id }) => url.pathname === `${endpoint}/snapshots/${id}`);
       if (snapshot) return token === projectToken ? json({ snapshot }) : json({}, 401);

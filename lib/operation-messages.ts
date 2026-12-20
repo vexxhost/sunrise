@@ -10,7 +10,7 @@ import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
-import { resourceDetailHref, volumeBackupsHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
 export type OperationScope = { projectId: string; regionId: string };
@@ -205,6 +205,7 @@ type ObservedOperationKind =
   | "volume-attachment-change"
   | "volume-delete"
   | "volume-backup-create"
+  | "volume-backup-restore"
   | "volume-extend"
   | "volume-retype"
   | "instance-interface-change"
@@ -308,6 +309,7 @@ export function operationReadbackTiming(request: OperationRequest) {
     case "magnum-node-group-resize":
       return { interval: 20_000, deadline: 60 * minute };
     case "volume-backup-create":
+    case "volume-backup-restore":
       return { interval: 10_000, deadline: 60 * minute };
     case "magnum-node-group-bounds":
     case "volume-retype":
@@ -598,6 +600,7 @@ function potentialDeletionLinks(message: OperationMessage): DeletionTarget[] {
       return target ? [{ kind: "instance", id: target.id }] : [];
     }
     case "volume-create":
+    case "volume-backup-restore":
     case "volume-extend":
     case "volume-retype":
       return [{ kind: "volume", id }];
@@ -1401,6 +1404,17 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.volume,
       href: volumeBackupsHref(message.sourceId, null, message.name),
       actionLabel: "View backups",
+    };
+  }
+  if (kind === "volume-backup-restore") {
+    const found = state === "succeeded" || state === "failed";
+    return {
+      title: state === "succeeded" ? "Volume restored"
+        : state === "pending" ? "Volume restore requested"
+        : state === "failed" ? "Volume restore failed" : "Volume restore not verified",
+      serviceName: notificationServiceNames.volume,
+      href: found ? resourceDetailHref("volume", resourceId) : volumeInventoryHref(null, message.name),
+      actionLabel: found ? "View volume" : "View volumes",
     };
   }
   if (kind === "volume-delete" || kind === "share-delete") {

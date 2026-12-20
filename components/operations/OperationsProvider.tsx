@@ -58,7 +58,7 @@ import {
   type OperationSettlement,
   type OperationRequest,
 } from "@/lib/operation-messages";
-import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus } from "@/lib/openstack/cinder-volume-status-actions";
+import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus, getCinderVolumeRestoreStatus } from "@/lib/openstack/cinder-volume-status-actions";
 import { getCinderBackupCreateStatus } from "@/lib/openstack/cinder-backup-create-actions";
 import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
 import { getCinderVolumeRetypeStatus } from "@/lib/openstack/cinder-volume-retype-actions";
@@ -95,6 +95,7 @@ import { getVolumeAttachmentStatus } from "@/lib/openstack/volume-attachment-sta
 const readOperationStatus = {
   "instance-launch": getNovaLaunchStatus,
   "volume-create": getCinderVolumeCreateStatus,
+  "volume-backup-restore": getCinderVolumeRestoreStatus,
   "volume-delete": getCinderVolumeDeleteStatus,
   "load-balancer-create": getOctaviaLoadBalancerCreateStatus,
   "load-balancer-delete": getOctaviaLoadBalancerDeleteStatus,
@@ -519,11 +520,14 @@ export function OperationsProvider({
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
       }
-      if (message.kind === "volume-backup-create") {
+      if (message.kind === "volume-backup-create" || message.kind === "volume-backup-restore") {
         const { regionId, projectId } = message.scope;
-        const keys = [["volume-backups"], ["volume", message.sourceId], ["volumes"], ["project-quotas", "storage"]];
+        const volumeId = message.kind === "volume-backup-create" ? message.sourceId : message.resourceId;
+        const keys = [["volume-backups"], ["volume", volumeId], ["volumes"], ["project-quotas", "storage"]];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+        if (message.kind === "volume-backup-restore" && outcome === "succeeded")
+          void queryClient.invalidateQueries({ queryKey: globalSearchIndexKey(regionId, projectId), exact: true });
       }
       if (message.kind === "instance-interface-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
