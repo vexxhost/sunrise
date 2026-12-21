@@ -21,9 +21,9 @@ describe("Cinder deletion submission outcomes", () => {
       requestId: "req-delete",
       message: "Deletion requested.",
     });
-    expect(classify(success())).toEqual({ state: "accepted", requestId: "req-delete" });
+    expect(classify(success())).toMatchObject({ state: "accepted", result: { requestId: "req-delete" } });
     expect(classify(success({ ...scope, projectId: "12345678-1234-1234-1234-123456789abc" })))
-      .toEqual({ state: "accepted", requestId: "req-delete" });
+      .toMatchObject({ state: "accepted", result: { requestId: "req-delete" } });
     expect(classify(success({ ...scope, projectId: "another-project" }))).toEqual({ state: "unconfirmed" });
     expect(classify(success({ ...scope, regionId: "RegionTwo" }))).toEqual({ state: "unconfirmed" });
   });

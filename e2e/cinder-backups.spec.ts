@@ -229,37 +229,63 @@ test("selected backups share one confirmation and one notification for accepted 
   await signInToLocalFixture(context, baseURL);
   await page.setViewportSize({ width: 320, height: 680 });
   await page.goto(`/compute/backups?volume=${volumeId}`);
-  const backupNames = ["Daily backup 2", "Daily backup 3", "Daily backup 4"];
+  const backupNames = ["Daily backup 2", "Daily backup 3", "Daily backup 4", "Daily backup 5"];
   for (const name of backupNames) {
     await page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) })
       .getByRole("checkbox", { name: "Select row" }).check();
   }
-  await expect(page.getByText("3 selected", { exact: true })).toBeVisible();
+  await expect(page.getByText("4 selected", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear selection", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Actions", exact: true }).press("Enter");
   const restore = page.getByRole("menuitem", { name: "Restore to new volume", exact: true });
   await expect(restore).toBeDisabled();
   await expect(restore).toHaveAccessibleDescription("Select one backup.");
   await page.getByRole("menuitem", { name: "Delete backup", exact: true }).press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Delete 3 backups?", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Delete 4 backups?", exact: true });
   for (const name of backupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  const confirm = dialog.getByRole("button", { name: "Delete 3 backups", exact: true });
-  await confirm.press("Enter");
-  await expect(dialog.getByRole("alert")).toContainText("2 of 3 deletion requests accepted");
-  await expect(confirm).toBeDisabled();
-  await expect(dialog.getByText(backupNames[0], { exact: true })).toHaveCount(0);
-  await expect(dialog.getByText(backupNames[2], { exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
-  await expect(dialog).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Delete 4 backups", exact: true }).press("Enter");
+  const report = page.getByRole("dialog", { name: "Deletion results", exact: true });
+  await expect(report.getByText("2 of 4 deletion requests accepted.", { exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(report.getByRole("list", { name: "Unresolved deletion requests" })).toBeFocused();
+  const issues = report.getByRole("listitem");
+  await expect(issues).toHaveCount(2);
+  await expect(issues.filter({ hasText: backupNames[2] })).toContainText("Rejected.");
+  await expect(issues.filter({ hasText: backupNames[3] })).toContainText("Unconfirmed. Check this backup's status before trying again.");
+  await expect(report.getByRole("button", { name: /^(Delete|Retry)/ })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await report.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
+  await expect(report).toHaveCount(0);
 
   await page.goto("/compute/snapshots");
   const toast = page.locator("[data-sonner-toast]").filter({ hasText: "2 backups deleted" });
   await expect(toast).toBeVisible({ timeout: 15_000 });
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(1);
   await toast.getByRole("link", { name: "View backups", exact: true }).click();
-  await expect(page.getByRole("button", { name: backupNames[2], exact: true })).toBeVisible();
+  for (const name of backupNames.slice(2)) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   for (const name of backupNames.slice(0, 2)) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+});
+
+test("an unconfirmed single backup deletion can only be closed", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.goto(`/compute/backups?volume=${volumeId}`);
+  const row = page.getByRole("row").filter({
+    has: page.getByRole("button", { name: "Daily backup 5", exact: true }),
+  });
+  await row.getByRole("checkbox", { name: "Select row" }).check();
+  await page.getByRole("button", { name: "Actions", exact: true }).press("Enter");
+  await page.getByRole("menuitem", { name: "Delete backup", exact: true }).press("Enter");
+  await page.getByRole("dialog", { name: "Delete backup?", exact: true })
+    .getByRole("button", { name: "Delete backup", exact: true }).press("Enter");
+  const report = page.getByRole("dialog", { name: "Deletion results", exact: true });
+  await expect(report.getByText("No deletion requests were confirmed as accepted.", { exact: true })).toBeFocused();
+  const issue = report.getByRole("listitem");
+  await expect(issue).toContainText("Daily backup 5");
+  await expect(issue).toContainText("Unconfirmed.");
+  await expect(report.getByRole("button", { name: /^(Delete|Retry)/ })).toHaveCount(0);
+  await report.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
+  await expect(report).toHaveCount(0);
 });
 
 test("an incremental backup requires a parent and retains its mode after navigation", async ({ baseURL, context, page }) => {

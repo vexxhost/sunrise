@@ -46,13 +46,13 @@ export type MutationIssue = {
   resource?: string;
 };
 
-export type MutationResult<T = undefined> =
+export type MutationResult<T = undefined, TIssue extends MutationIssue = MutationIssue> =
   | {
       ok: true;
       status: "success" | "partial";
       data: T;
       message: string;
-      issues?: MutationIssue[];
+      issues?: TIssue[];
       requestId?: string;
       scope: MutationScope;
     }
@@ -273,7 +273,7 @@ export function mutationFailure(
   return { ok: false, status: "error", error, scope };
 }
 
-export function mutationSuccess<T>({
+export function mutationSuccess<T, TIssue extends MutationIssue = MutationIssue>({
   data,
   message,
   scope,
@@ -283,9 +283,9 @@ export function mutationSuccess<T>({
   data: T;
   message: string;
   scope: MutationScope;
-  issues?: MutationIssue[];
+  issues?: TIssue[];
   requestId?: string;
-}): MutationResult<T> {
+}): MutationResult<T, TIssue> {
   return {
     ok: true,
     status: issues?.length ? "partial" : "success",
