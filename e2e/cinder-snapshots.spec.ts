@@ -19,6 +19,18 @@ test("volume details open the paged Snapshots table for that source only", async
   await expect(last).toHaveCount(0);
   await first.getByRole("checkbox", { name: "Select row" }).check();
   await expect(actions).toBeEnabled();
+  await table.getByRole("row").filter({
+    has: page.getByRole("link", { name: "Source snapshot 2", exact: true }),
+  }).getByRole("checkbox", { name: "Select row" }).check();
+  await actions.press("Enter");
+  const remove = page.getByRole("menuitem", { name: "Delete", exact: true });
+  await expect(remove).toBeFocused();
+  await expect(remove).toBeDisabled();
+  await expect(remove).toHaveAccessibleDescription("Source snapshot 2: Only available or failed snapshots can be deleted.");
+  await page.keyboard.press("Space");
+  await expect(remove).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Next snapshot page" }).press("Enter");
   await expect(last).toBeVisible();

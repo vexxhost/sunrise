@@ -136,9 +136,12 @@ export function SnapshotsClient({ regionId, projectId, filters }: SnapshotsClien
           triggerRef.current = trigger;
           setDeleteTargets(rows);
         },
-        isDisabled: (rows: SnapshotRow[]) =>
-          rows.length === 0 ||
-          rows.some((snapshot) => !canDeleteSnapshot(snapshot)),
+        getDisabledReason: (rows) => {
+          const blocked = rows.find((snapshot) => !canDeleteSnapshot(snapshot));
+          if (!blocked) return;
+          const reason = "Only available or failed snapshots can be deleted.";
+          return rows.length === 1 ? reason : `${blocked.name || "Unnamed snapshot"}: ${reason}`;
+        },
       },
     ],
     [triggerRef],

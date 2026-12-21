@@ -19,6 +19,9 @@ test("the project volume list pages and searches without carrying selection betw
   await attached.getByRole("checkbox", { name: "Select row" }).check();
   await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
   await actions.press("Enter");
+  const remove = page.getByRole("menuitem", { name: "Delete", exact: true });
+  await expect(remove).toBeDisabled();
+  await expect(remove).toHaveAccessibleDescription("Detach this volume before deleting it.");
   await page.getByRole("menuitem", { name: "Detach from instance", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Detach volume" });
   await expect(dialog.getByRole("combobox", { name: "Attachment" })).toContainText(attachedInstance);
@@ -75,6 +78,13 @@ test("the selection summary tracks the page and excludes filtered rows from acti
   await expect(selectPage).toBeChecked();
   await expect(page.getByText(`${rowCount} selected`, { exact: true })).toBeVisible();
   expect(await actions.boundingBox()).toEqual(actionsBefore);
+  await actions.press("Enter");
+  const createBackup = page.getByRole("menuitem", { name: "Create backup", exact: true });
+  await expect(createBackup).toBeDisabled();
+  await expect(createBackup).toHaveAccessibleDescription("Select one volume.");
+  await expect(page.getByRole("menuitem", { name: "Delete", exact: true }))
+    .toHaveAccessibleDescription("Project disk 1: Detach this volume before deleting it.");
+  await page.keyboard.press("Escape");
 
   await filter.click();
   await page.getByRole("option", { name: "Name", exact: true }).click();

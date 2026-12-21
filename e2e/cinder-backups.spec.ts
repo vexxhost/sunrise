@@ -185,8 +185,15 @@ test("normal backup deletion blocks a parent and confirms the exact failed backu
   const remove = page.getByRole("menuitem", { name: "Delete backup", exact: true });
   await row("Daily backup 1").getByRole("checkbox", { name: "Select row" }).check();
   await actions.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await expect(remove).toBeFocused();
   await expect(remove).toBeDisabled();
+  await expect(remove).toHaveAccessibleDescription("Delete dependent backups before deleting this backup.");
+  await page.keyboard.press("Enter");
+  await expect(remove).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
   await page.getByRole("button", { name: "Next backup page" }).press("Enter");
   await expect(actions).toBeDisabled();
 
@@ -230,7 +237,9 @@ test("selected backups share one confirmation and one notification for accepted 
   await expect(page.getByText("3 selected", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear selection", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Actions", exact: true }).press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Restore to new volume", exact: true })).toBeDisabled();
+  const restore = page.getByRole("menuitem", { name: "Restore to new volume", exact: true });
+  await expect(restore).toBeDisabled();
+  await expect(restore).toHaveAccessibleDescription("Select one backup.");
   await page.getByRole("menuitem", { name: "Delete backup", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Delete 3 backups?", exact: true });
   for (const name of backupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
