@@ -251,43 +251,57 @@ export function VolumesClient({ regionId, projectId, filters }: VolumesClientPro
         label: "Edit",
         icon: Pencil,
         onClick: (rows, trigger) => openAction("edit", rows, trigger),
-        isDisabled: (rows: Volume[]) =>
-          rows.length !== 1 || !canEditVolume(rows[0]),
+        requiresSingleSelection: true,
+        getDisabledReason: ([volume]) =>
+          canEditVolume(volume) ? undefined : "Wait for the current volume operation to finish.",
       },
       {
         label: "Attach to instance",
         icon: Link2,
         onClick: (rows, trigger) => openAction("attach", rows, trigger),
-        isDisabled: (rows: Volume[]) =>
-          rows.length !== 1 || !canAttachVolume(rows[0]),
+        requiresSingleSelection: true,
+        getDisabledReason: ([volume]) =>
+          canAttachVolume(volume) ? undefined : "The volume must be available or support multiple attachments while in use.",
       },
       {
         label: "Detach from instance",
         icon: Link2Off,
         onClick: (rows, trigger) => openAction("detach", rows, trigger),
-        isDisabled: (rows: Volume[]) =>
-          rows.length !== 1 || !canDetachVolume(rows[0]),
+        requiresSingleSelection: true,
+        getDisabledReason: ([volume]) =>
+          canDetachVolume(volume) ? undefined : "The volume must be in use with a reported instance attachment.",
       },
       {
         label: "Create snapshot",
         icon: Camera,
         onClick: (rows, trigger) => openAction("snapshot", rows, trigger),
-        isDisabled: (rows: Volume[]) =>
-          rows.length !== 1 || !canSnapshotVolume(rows[0]),
+        requiresSingleSelection: true,
+        getDisabledReason: ([volume]) =>
+          canSnapshotVolume(volume) ? undefined : "Only available or in-use volumes can be snapshotted.",
       },
       {
         label: "Create backup",
         icon: Archive,
         onClick: (rows, trigger) => openAction("backup", rows, trigger),
-        isDisabled: (rows) => rows.length !== 1 || !isAvailableDetachedVolume(rows[0]),
+        requiresSingleSelection: true,
+        getDisabledReason: ([volume]) =>
+          isAvailableDetachedVolume(volume) ? undefined : "Only available, detached volumes can be backed up.",
       },
       {
         label: "Delete",
         icon: Trash2,
         variant: "destructive" as const,
         onClick: (rows, trigger) => openAction("delete", rows, trigger),
-        isDisabled: (rows: Volume[]) =>
-          rows.length === 0 || rows.some((volume) => !canDeleteVolume(volume)),
+        getDisabledReason: (rows) => {
+          const blocked = rows.find((volume) => !canDeleteVolume(volume));
+          if (!blocked) return;
+          const reason = blocked.attachments.length > 0
+            ? "Detach this volume before deleting it."
+            : blocked.group_id
+              ? "Remove this volume from its group before deleting it."
+              : "This volume's current status does not allow deletion.";
+          return rows.length === 1 ? reason : `${blocked.name || "Unnamed volume"}: ${reason}`;
+        },
       },
     ],
     [openAction],

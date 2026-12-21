@@ -335,13 +335,25 @@ export function BackupsClient({
       if (message.kind === "volume-backup-delete-batch") return message.targets.filter(({ outcome }) => !outcome).map(({ id }) => id);
       return [];
     }));
-    const canDelete = (rows: Backup[]) => scoped && rows.length > 0 && rows.every((backup) =>
-      !deleting.has(backup.id) && !cinderBackupDeletionBlocker(backup));
+    const getDeleteReason = (backups: Backup[]) => {
+      if (!scoped) return "Select a project and region.";
+      for (const backup of backups) {
+        const reason = deleting.has(backup.id)
+          ? "Deletion is already pending for this backup."
+          : cinderBackupDeletionBlocker(backup);
+        if (reason) return backups.length === 1 ? reason : `${backupName(backup)}: ${reason}`;
+      }
+    };
     return [{
       label: "Restore to new volume",
       icon: ArchiveRestore,
-      isDisabled: (rows) => !scoped || rows.length !== 1 || deleting.has(rows[0].id) || rows[0].status !== "available" ||
-        !cinderVolumeSize.safeParse(rows[0].size).success,
+      requiresSingleSelection: true,
+      getDisabledReason: ([backup]) => {
+        if (!scoped) return "Select a project and region.";
+        if (deleting.has(backup.id)) return "Deletion is already pending for this backup.";
+        if (backup.status !== "available") return "Only available backups can be restored.";
+        if (!cinderVolumeSize.safeParse(backup.size).success) return "No valid backup size was reported.";
+      },
       onClick: ([backup], trigger) => {
         const size = cinderVolumeSize.safeParse(backup?.size).data;
         if (!backup || size === undefined) return;
@@ -352,10 +364,9 @@ export function BackupsClient({
       label: "Delete backup",
       icon: Trash2,
       variant: "destructive",
-      description: "Available or failed backups without dependents.",
-      isDisabled: (rows) => !canDelete(rows),
+      getDisabledReason: getDeleteReason,
       onClick: (backups, trigger) => {
-        if (!canDelete(backups)) return;
+        if (backups.length === 0 || getDeleteReason(backups)) return;
         triggerRef.current = trigger;
         setTarget({ kind: "delete", backups: backups.map((backup) => ({ id: backup.id, name: backupName(backup) })), inventory });
       },

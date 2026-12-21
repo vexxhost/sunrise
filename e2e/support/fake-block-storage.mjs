@@ -106,7 +106,7 @@ const snapshots = Array.from({ length: 21 }, (_, i) => ({
   name: `Source snapshot ${i + 1}`,
   description: `Recovery point ${i + 1}`,
   volume_id: volumeId,
-  status: i === 20 ? "error" : "available",
+  status: i === 20 ? "error" : i === 1 ? "creating" : "available",
   size: 12,
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
   "os-extended-snapshot-attributes:project_id": projectId,

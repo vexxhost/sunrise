@@ -20,6 +20,7 @@ import {
 import { DataTableDialogButton } from "./Dialog";
 import { useIsHydrated } from "@/hooks/useIsHydrated";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 interface DataTableToolbarProps<TData> {
   table?: Table<TData>;
@@ -147,41 +148,53 @@ export function DataTableToolbar<TData>({
                 <DropdownMenuContent align="end">
                   {rowActions.map((action, index) => {
                     const Icon = action.icon;
-                    const descriptionId = action.description
+                    const unavailable = selectedRows.length === 0;
+                    const reason = unavailable
+                      ? undefined
+                      : action.requiresSingleSelection && selectedRows.length !== 1
+                        ? `Select one ${resourceName}.`
+                        : action.getDisabledReason?.(selectedRows);
+                    const disabled = unavailable || Boolean(reason) ||
+                      (action.isDisabled?.(selectedRows) ?? false);
+                    const description = reason ?? action.description;
+                    const descriptionId = description
                       ? `${actionId}-action-${index}`
                       : undefined;
+                    // Keep explained actions in the arrow-key order so their reason is announced.
                     return (
                       <DropdownMenuItem
                         key={index}
-                        aria-label={action.description ? action.label : undefined}
+                        aria-label={description ? action.label : undefined}
                         aria-describedby={descriptionId}
-                        textValue={action.description ? action.label : undefined}
+                        textValue={action.label}
                         variant={
-                          action.variant === "destructive"
+                          !reason && action.variant === "destructive"
                             ? "destructive"
                             : "default"
                         }
-                        disabled={action.isDisabled?.(selectedRows) ?? false}
-                        onClick={() => {
-                          if (selectedRows.length > 0) {
-                            action.onClick(selectedRows, rowActionsTrigger.current);
+                        disabled={disabled && !reason}
+                        aria-disabled={disabled || undefined}
+                        onSelect={(event) => {
+                          if (disabled) {
+                            event.preventDefault();
+                            return;
                           }
+                          action.onClick(selectedRows, rowActionsTrigger.current);
                         }}
-                        className={
-                          action.description
-                            ? "cursor-pointer items-start [&_svg]:mt-0.5"
-                            : "gap-2 cursor-pointer"
-                        }
+                        className={cn(
+                          reason ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer",
+                          description && "items-start [&_svg]:mt-0.5",
+                        )}
                       >
                         {Icon && <Icon aria-hidden className="h-4 w-4" />}
-                        {action.description ? (
+                        {description ? (
                           <span className="block min-w-0">
                             <span className="block">{action.label}</span>
                             <span
                               id={descriptionId}
                               className="mt-0.5 block max-w-56 wrap-anywhere text-xs leading-snug text-muted-foreground"
                             >
-                              {action.description}
+                              {description}
                             </span>
                           </span>
                         ) : (
