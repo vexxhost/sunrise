@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { attachedVolumeId, backupName, createdBackupName, disposableBackupId, incrementalBackupName, restoredVolumeId, restoredVolumeName, unbackedVolumeId, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
+import { attachedVolumeId, backupName, createdBackupName, disposableBackupId, incrementalBackupName, opaqueBackupFailure, opaqueFailureBackupName, restoredVolumeId, restoredVolumeName, unbackedVolumeId, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
@@ -24,6 +24,8 @@ test("backup search applies name and status together and keeps the source filter
   await expect(nightly).toBeVisible();
   await nightly.press("Enter");
   const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("The backup did not finish before the backup service restarted.", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "View messages", exact: true })).toHaveAttribute("href", `/compute/volumes/messages?q=${disposableBackupId}`);
   await expect(dialog.getByRole("link", { name: "View source volume", exact: true })).toBeVisible();
   await dialog.getByRole("link", { name: "View backups from this volume" }).press("Enter");
   await expect(page).toHaveURL(url =>
@@ -46,6 +48,18 @@ test("backup search applies name and status together and keeps the source filter
   await nameInput.fill("Nightly");
   await nameInput.press("Enter");
   await expect(inventory.getByText("No backups match these filters", { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
+test("backup details show a generic failure reason without exposing backend error text", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(`/compute/backups?${new URLSearchParams({ name: opaqueFailureBackupName })}`);
+  await page.getByRole("button", { name: opaqueFailureBackupName, exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: opaqueFailureBackupName, exact: true });
+  await expect(dialog.getByText("Failure reason", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("No user-readable failure reason is available.", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(opaqueBackupFailure, { exact: true })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
 test("an expired backup page can restart without clearing the status filter", async ({ baseURL, context, page }) => {

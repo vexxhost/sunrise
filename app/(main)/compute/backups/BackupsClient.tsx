@@ -165,6 +165,11 @@ function BackupDetails({
   volumeFilterHref?: string;
 }) {
   const name = backupName(backup);
+  const failureReason = backup.status === "error" || backup.status === "error_deleting"
+    ? backup.failureReason === "interrupted-by-service-restart"
+      ? "The backup did not finish before the backup service restarted."
+      : "No user-readable failure reason is available."
+    : null;
   return (
     <Dialog>
       <ResourceNameCell
@@ -200,6 +205,11 @@ function BackupDetails({
           <ResourceDetailFact label="Mode">
             {backupMode(backup)}
           </ResourceDetailFact>
+          {failureReason ? (
+            <div className="col-span-full">
+              <ResourceDetailFact label="Failure reason">{failureReason}</ResourceDetailFact>
+            </div>
+          ) : null}
           <ResourceDetailFact label="Volume size">
             {backupSize(backup)}
           </ResourceDetailFact>

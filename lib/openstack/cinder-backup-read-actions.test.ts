@@ -263,6 +263,27 @@ describe("Cinder project backup inventory", () => {
     });
   });
 
+  it("publishes only the recognized creation interruption on a failed backup", async () => {
+    const interrupted = "incomplete backup reset on manager restart";
+    const raw = "private backend error at /var/lib/cinder/fixture";
+    mock.request.mockResolvedValueOnce({ backups: [
+      { ...backup(1), status: "error", fail_reason: interrupted },
+      { ...backup(2), status: "error", fail_reason: `${interrupted}: ${raw}` },
+      { ...backup(3), status: "error_deleting", fail_reason: interrupted },
+      { ...backup(4), status: "available", fail_reason: interrupted },
+      { ...backup(5), status: "error", fail_reason: { detail: raw } },
+    ] });
+    const result = await listCinderBackupPage(scope, null);
+    if (!result.ok) throw new Error(result.error.message);
+    const [known, ...other] = result.data.backups;
+    expect(known.failureReason).toBe("interrupted-by-service-restart");
+    expect(other.every((row) => row.failureReason === undefined)).toBe(true);
+    const body = JSON.stringify(result);
+    expect(body).not.toContain("fail_reason");
+    expect(body).not.toContain(interrupted);
+    expect(body).not.toContain(raw);
+  });
+
   it("continues from the last displayed backup, not the lookahead row or a URL supplied by Cinder", async () => {
     const rows = Array.from({ length: 21 }, (_, index) => backup(index));
     mock.request.mockResolvedValueOnce({

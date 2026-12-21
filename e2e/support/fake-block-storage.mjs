@@ -4,6 +4,8 @@ export const projectToken = "e2e-block-storage-project";
 export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
+export const opaqueFailureBackupName = "Fixture unavailable backup copy";
+export const opaqueBackupFailure = "synthetic backend error at /var/lib/cinder/fixture";
 export const createdBackupName = "Fixture full backup";
 export const incrementalBackupName = "Fixture incremental backup";
 export const restoredVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a845";
@@ -67,12 +69,17 @@ const backups = Array.from({ length: 22 }, (_, i) => ({
   volume_id: volumeId,
   status: i === 20 ? "error" : "available",
   size: 12,
+  ...(i === 20 ? { fail_reason: "incomplete backup reset on manager restart" } : {}),
   has_dependent_backups: i === 0,
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
 const createdBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a640";
 const incrementalBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a641";
 const restoreBackupId = backups.at(-1).id;
+backups.push({
+  ...backups.at(-1), id: "cb30f2d5-a938-4fa9-aa11-8538b6c0a623",
+  name: opaqueFailureBackupName, status: "error_deleting", fail_reason: opaqueBackupFailure,
+});
 export const disposableBackupId = backups.find(({ name }) => name === backupName).id;
 const batchDeleteIds = new Set(backups.slice(1, 4).map(({ id }) => id));
 const rejectedDeleteId = backups[3].id;
