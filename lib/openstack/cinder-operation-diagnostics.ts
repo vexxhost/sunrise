@@ -16,7 +16,7 @@ const cinderOperations = new Set<OperationMessage["kind"]>([
 
 export type CinderDeletionBatch = Extract<
   OperationMessage,
-  { kind: "volume-delete-batch" | "volume-snapshot-delete-batch" }
+  { kind: "volume-delete-batch" | "volume-snapshot-delete-batch" | "volume-backup-delete-batch" }
 >;
 
 export function isCinderDeletionBatch(
@@ -24,7 +24,8 @@ export function isCinderDeletionBatch(
 ): message is CinderDeletionBatch {
   return (
     message.kind === "volume-delete-batch" ||
-    message.kind === "volume-snapshot-delete-batch"
+    message.kind === "volume-snapshot-delete-batch" ||
+    message.kind === "volume-backup-delete-batch"
   );
 }
 

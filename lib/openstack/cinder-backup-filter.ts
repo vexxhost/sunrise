@@ -3,6 +3,7 @@ import { cinderSourceVolumeId } from "./cinder-source-volume";
 import { cinderResourceNameFilter } from "./cinder-resource-name";
 
 export const cinderBackupVolumeFilter = cinderSourceVolumeId.nullable();
+export const CINDER_BACKUP_PAGE_SIZE = 20;
 
 export const cinderBackupStatuses = [
   "available",

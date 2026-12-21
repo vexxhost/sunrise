@@ -203,6 +203,27 @@ describe("operation message history", () => {
     expect(others).toEqual([sameName, restored, foreign]);
   });
 
+  it("reports a partial backup deletion and retains the failed backup's historical link", () => {
+    const make = (resourceId: string) => {
+      const request = createOperationMessage({
+        resourceId, scope: baseScope, sourceId: "volume-a", name: "Daily copy", kind: "volume-backup-create",
+      }, 10, 1);
+      return settleOperationMessage([request], request.key, "succeeded", 15)[0];
+    };
+    const removed = make("backup-a");
+    const kept = make("backup-b");
+    const batch = createOperationMessage({
+      resourceId: "batch-a", scope: baseScope, kind: "volume-backup-delete-batch", name: "Bulk backup deletion",
+      targets: [removed, kept].map(({ resourceId }) => ({ id: resourceId, sourceId: "volume-a", backupName: "Daily copy" })),
+    }, 20, 2);
+    const [finished, old, survivor] = updateOperationBatch([batch, removed, kept], batch.key, [
+      { id: removed.resourceId, outcome: "succeeded" }, { id: kept.resourceId, outcome: "failed" },
+    ], 30);
+    expect(operationMessageDetails(finished)).toMatchObject({ title: "Backup deletion incomplete", reason: "1 deleted; 1 failed", href: "/compute/backups" });
+    expect(operationMessageDetails(old)).toMatchObject({ href: "/compute/backups", deletedResource: { label: "Backup deleted" } });
+    expect(survivor).toBe(kept);
+  });
+
   it("invalidates a snapshot detail only after confirmation for its exact kind, source, and scope", () => {
     const snapshot = {
       kind: "volume-snapshot-create" as const, scope: baseScope, resourceId: "snapshot-a", sourceId: "volume-a", name: "Snapshot",

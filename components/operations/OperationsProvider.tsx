@@ -60,7 +60,7 @@ import {
 } from "@/lib/operation-messages";
 import { getCinderVolumeCreateStatus, getCinderVolumeDeleteBatchStatus, getCinderVolumeDeleteStatus, getCinderVolumeRestoreStatus } from "@/lib/openstack/cinder-volume-status-actions";
 import { getCinderBackupCreateStatus } from "@/lib/openstack/cinder-backup-create-actions";
-import { getCinderBackupDeleteStatus } from "@/lib/openstack/cinder-backup-delete-actions";
+import { getCinderBackupDeleteBatchStatus, getCinderBackupDeleteStatus } from "@/lib/openstack/cinder-backup-delete-actions";
 import { getCinderVolumeExtendStatus } from "@/lib/openstack/cinder-volume-extend-actions";
 import { getCinderVolumeRetypeStatus } from "@/lib/openstack/cinder-volume-retype-actions";
 import { getBarbicanOrderStatus } from "@/lib/openstack/barbican-order-status-actions";
@@ -356,6 +356,8 @@ function BatchOperationObserver({
           return getCinderVolumeDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome));
         case "volume-snapshot-delete-batch":
           return getCinderSnapshotDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome));
+        case "volume-backup-delete-batch":
+          return getCinderBackupDeleteBatchStatus(scope, message.targets.filter(({ outcome }) => !outcome));
       }
     },
     staleTime: 0,
@@ -658,7 +660,11 @@ export function OperationsProvider({
       previous.targets.some((target) => !target.outcome && target.id === id && target.requestId === requestId),
     );
     if (!resolved.length) return;
-    if (message.kind !== "instance-lifecycle-batch") {
+    if (message.kind === "volume-backup-delete-batch") {
+      void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "volume-backups"] });
+      if (resolved.some(({ outcome }) => outcome === "succeeded"))
+        void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "project-quotas", "storage"] });
+    } else if (message.kind !== "instance-lifecycle-batch") {
       const snapshot = message.kind === "volume-snapshot-delete-batch";
       const list = snapshot ? snapshotPagesKey(message.scope) : [regionId, projectId, "volumes"];
       void queryClient.invalidateQueries({ queryKey: list });

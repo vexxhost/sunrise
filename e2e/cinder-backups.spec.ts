@@ -11,7 +11,7 @@ test("backup search applies name and status together and keeps the source filter
   const nightly = inventory.getByRole("button", { name: backupName, exact: true });
   const nameInput = page.getByRole("searchbox", { name: "Backup name", exact: true });
   await expect(daily).toBeVisible();
-  await expect(inventory.getByText("22 used", { exact: true })).toBeVisible();
+  await expect(inventory.getByRole("heading", { name: "Backup quotas" })).toHaveCount(0);
   await expect(nightly).toHaveCount(0);
 
   await nameInput.fill(backupName);
@@ -201,4 +201,37 @@ test("normal backup deletion blocks a parent and confirms the exact failed backu
   await search.fill(backupName);
   await search.press("Enter");
   await expect(page.getByText("No backups match this name", { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
+test("selected backups share one confirmation and one notification for accepted deletions", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto(`/compute/backups?volume=${volumeId}`);
+  const backupNames = ["Daily backup 2", "Daily backup 3", "Daily backup 4"];
+  for (const name of backupNames) {
+    await page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) })
+      .getByRole("checkbox", { name: "Select row" }).check();
+  }
+  await page.getByRole("button", { name: "Actions", exact: true }).press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Restore to new volume", exact: true })).toBeDisabled();
+  await page.getByRole("menuitem", { name: "Delete backup", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Delete 3 backups?", exact: true });
+  for (const name of backupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const confirm = dialog.getByRole("button", { name: "Delete 3 backups", exact: true });
+  await confirm.press("Enter");
+  await expect(dialog.getByRole("alert")).toContainText("2 of 3 deletion requests accepted");
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByText(backupNames[0], { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText(backupNames[2], { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  await page.goto("/compute/snapshots");
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "2 backups deleted" });
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(1);
+  await toast.getByRole("link", { name: "View backups", exact: true }).click();
+  await expect(page.getByRole("button", { name: backupNames[2], exact: true })).toBeVisible();
+  for (const name of backupNames.slice(0, 2)) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
 });

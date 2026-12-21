@@ -10,7 +10,7 @@ import {
   reconcileDeletionHistory,
   type OperationMessage,
 } from "@/lib/operation-messages";
-import { volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
+import { volumeBackupDeleteBatchTargets, volumeDeleteBatchTargets, volumeSnapshotDeleteBatchTargets } from "@/lib/openstack/cinder-deletion-receipts";
 import { cinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { cinderVolumeRetypeTarget } from "@/lib/openstack/cinder-volume-retype-receipt";
 import { recordsetProvisioningTarget, recordsetZoneTarget } from "@/lib/openstack/designate-recordset-receipts";
@@ -83,6 +83,7 @@ const storedMessage = z.discriminatedUnion("kind", [
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
   message.extend({ kind: z.literal("volume-backup-create"), sourceId: uuid, name: z.string().min(1).max(255) }),
   message.extend({ kind: z.literal("volume-backup-delete"), sourceId: uuid.nullable(), backupName: z.string().max(255).nullable() }),
+  message.extend({ kind: z.literal("volume-backup-delete-batch"), targets: volumeBackupDeleteBatchTargets }),
   message.extend({ kind: z.literal("volume-extend"), ...cinderVolumeExtendTarget.shape })
     .refine(({ size, previousSize, state }) => size > previousSize && state !== "review-required"),
   message.extend({ kind: z.literal("volume-retype"), ...cinderVolumeRetypeTarget.shape })

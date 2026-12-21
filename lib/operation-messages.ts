@@ -1,6 +1,6 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { notificationServiceNames, type NotificationServiceName } from "@/lib/notification-preferences";
-import type { VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
+import type { VolumeBackupDeleteBatchTarget, VolumeDeleteBatchTarget, VolumeSnapshotDeleteBatchTarget } from "@/lib/openstack/cinder-deletion-receipts";
 import { cinderFailureDiagnostic } from "@/lib/openstack/cinder-operation-diagnostics";
 import type { CinderVolumeExtendTarget } from "@/lib/openstack/cinder-volume-extend-receipt";
 import type { CinderVolumeRetypeTarget } from "@/lib/openstack/cinder-volume-retype-receipt";
@@ -117,7 +117,7 @@ const operationKinds = {
 } as const;
 
 export type StorageSnapshotDeleteKind = "volume-snapshot-delete" | "share-snapshot-delete";
-type BatchOperationKind = "instance-lifecycle-batch" | "volume-delete-batch" | "volume-snapshot-delete-batch";
+type BatchOperationKind = "instance-lifecycle-batch" | "volume-delete-batch" | "volume-snapshot-delete-batch" | "volume-backup-delete-batch";
 export type StorageSnapshotOperationKind =
   | "volume-snapshot-create"
   | "share-snapshot-create"
@@ -224,6 +224,7 @@ export type OperationRequest = {
   | ({ kind: "instance-lifecycle-batch" } & NovaLifecycleBatchReceipt)
   | { kind: "volume-delete-batch"; targets: VolumeDeleteBatchTarget[] }
   | { kind: "volume-snapshot-delete-batch"; targets: VolumeSnapshotDeleteBatchTarget[] }
+  | { kind: "volume-backup-delete-batch"; targets: VolumeBackupDeleteBatchTarget[] }
   | { kind: "instance-snapshot-create"; instanceId: string; bootVolumeId: string | null }
   | { kind: "instance-resize"; flavorId: string }
   | { kind: SimpleInstanceLifecycleKind }
@@ -288,7 +289,8 @@ export type BatchOperationObservation = Omit<VolumeDeleteBatchTarget, "outcome">
 };
 
 export function isBatchOperation(message: OperationMessage): message is BatchOperationMessage {
-  return message.kind === "instance-lifecycle-batch" || message.kind === "volume-delete-batch" || message.kind === "volume-snapshot-delete-batch";
+  return message.kind === "instance-lifecycle-batch" || message.kind === "volume-delete-batch" ||
+    message.kind === "volume-snapshot-delete-batch" || message.kind === "volume-backup-delete-batch";
 }
 
 const HISTORY_LIMIT = 50;
@@ -312,6 +314,7 @@ export function operationReadbackTiming(request: OperationRequest) {
       return { interval: 20_000, deadline: 60 * minute };
     case "volume-backup-create":
     case "volume-backup-delete":
+    case "volume-backup-delete-batch":
     case "volume-backup-restore":
       return { interval: 10_000, deadline: 60 * minute };
     case "magnum-node-group-bounds":
@@ -704,6 +707,9 @@ export function confirmedDeletionKeys(message: OperationMessage) {
       return state === "succeeded" ? [deletionKey(scope, { kind: "volume", id })] : [];
     case "volume-backup-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "volume-backup", id })] : [];
+    case "volume-backup-delete-batch":
+      return message.targets.filter(({ outcome }) => outcome === "succeeded")
+        .map(({ id }) => deletionKey(scope, { kind: "volume-backup", id }));
     case "share-delete":
       return state === "succeeded" ? [deletionKey(scope, { kind: "share", id })] : [];
     case "volume-snapshot-delete":
@@ -1384,14 +1390,15 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       actionLabel: batch ? "View activity" : "View instances",
     };
   }
-  if (kind === "volume-delete-batch" || kind === "volume-snapshot-delete-batch") {
+  if (kind === "volume-delete-batch" || kind === "volume-snapshot-delete-batch" || kind === "volume-backup-delete-batch") {
     const count = message.targets.length;
     const deleted = message.targets.filter(({ outcome }) => outcome === "succeeded").length;
     const failed = message.targets.filter(({ outcome }) => outcome === "failed").length;
     const unknown = message.targets.filter(({ outcome }) => outcome === "unverified").length;
     const snapshot = kind === "volume-snapshot-delete-batch";
-    const resource = snapshot ? "Snapshot" : "Volume";
-    const plural = snapshot ? "snapshots" : "volumes";
+    const backup = kind === "volume-backup-delete-batch";
+    const resource = snapshot ? "Snapshot" : backup ? "Backup" : "Volume";
+    const plural = snapshot ? "snapshots" : backup ? "backups" : "volumes";
     const name = count === 1 ? resource.toLowerCase() : plural;
     const reason = state === "pending" ? `${deleted + failed + unknown} of ${count} checked`
       : state === "succeeded" ? undefined
@@ -1401,7 +1408,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : state === "pending" ? `Deleting ${count} ${name}`
         : state === "failed" ? `${resource} deletion incomplete` : `${resource} deletion not verified`,
       serviceName: notificationServiceNames.volume,
-      href: snapshot ? "/compute/snapshots" : "/compute/volumes",
+      href: snapshot ? "/compute/snapshots" : backup ? volumeBackupsHref() : "/compute/volumes",
       actionLabel: `View ${plural}`,
       ...(reason ? { reason } : {}),
     };

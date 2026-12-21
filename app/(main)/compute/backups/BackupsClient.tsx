@@ -17,7 +17,6 @@ import {
 } from "@/components/resources/ResourceDetailSections";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { ResourceStatusBadge } from "@/components/resources/ResourceStatusBadge";
-import { BackupQuotas } from "@/components/Volume/BackupQuotas";
 import { BackupDeleteDialog } from "@/components/Volume/BackupDeleteDialog";
 import { BackupRestoreDialog } from "@/components/Volume/BackupRestoreDialog";
 import { CinderStatusWithMessages } from "@/components/Volume/CinderStatusWithMessages";
@@ -34,7 +33,6 @@ import {
 import type { CinderBackupInventoryPage, CinderBackupStatusFilter } from "@/lib/openstack/cinder-backup-filter";
 import { listCinderBackupPage, verifyCinderBackupSources } from "@/lib/openstack/cinder-backup-read-actions";
 import { cinderVolumeSize } from "@/lib/openstack/cinder-volume-extend-receipt";
-import { projectQuotaQueryOptions } from "@/hooks/queries/useQuotas";
 import { cinderBackupDeletionBlocker } from "@/lib/openstack/storage-lifecycle";
 import { formatBackupStatus } from "@/lib/openstack/storage-status";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
@@ -48,7 +46,7 @@ type Backup = Extract<
 type BackupScope = { regionId?: string; projectId?: string };
 type BackupActionTarget = { inventory: CinderBackupInventoryPage } & (
   | { kind: "restore"; backup: { id: string; name: string; size: number } }
-  | { kind: "delete"; backup: { id: string; name: string } }
+  | { kind: "delete"; backups: { id: string; name: string }[] }
 );
 
 const layout: CompactTableLayout<Backup> = {
@@ -321,8 +319,14 @@ export function BackupsClient({
   const { messages } = useOperations();
   const rowActions = useMemo<DataTableRowAction<Backup>[]>(() => {
     const inventory = { cursor, volumeId, status, name: nameFilter };
-    const deleting = new Set(messages.filter(({ kind, state }) => kind === "volume-backup-delete" && state === "pending")
-      .map(({ resourceId }) => resourceId));
+    const deleting = new Set(messages.flatMap((message) => {
+      if (message.state !== "pending") return [];
+      if (message.kind === "volume-backup-delete") return [message.resourceId];
+      if (message.kind === "volume-backup-delete-batch") return message.targets.filter(({ outcome }) => !outcome).map(({ id }) => id);
+      return [];
+    }));
+    const canDelete = (rows: Backup[]) => scoped && rows.length > 0 && rows.every((backup) =>
+      !deleting.has(backup.id) && !cinderBackupDeletionBlocker(backup));
     return [{
       label: "Restore to new volume",
       icon: ArchiveRestore,
@@ -338,11 +342,12 @@ export function BackupsClient({
       label: "Delete backup",
       icon: Trash2,
       variant: "destructive",
-      isDisabled: (rows) => !scoped || rows.length !== 1 || deleting.has(rows[0].id) || Boolean(cinderBackupDeletionBlocker(rows[0])),
-      onClick: ([backup], trigger) => {
-        if (!backup) return;
+      description: "Available or failed backups without dependents.",
+      isDisabled: (rows) => !canDelete(rows),
+      onClick: (backups, trigger) => {
+        if (!canDelete(backups)) return;
         triggerRef.current = trigger;
-        setTarget({ kind: "delete", backup: { id: backup.id, name: backupName(backup) }, inventory });
+        setTarget({ kind: "delete", backups: backups.map((backup) => ({ id: backup.id, name: backupName(backup) })), inventory });
       },
     }];
   }, [cursor, messages, nameFilter, scoped, status, triggerRef, volumeId]);
@@ -357,15 +362,6 @@ export function BackupsClient({
     enabled: scoped,
     retry: false,
   });
-  const quota = useQuery({
-    ...projectQuotaQueryOptions(regionId, projectId, "storage"),
-    retry: false,
-  });
-  const quotaState = quota.isPending
-    ? "loading"
-    : !quota.isError && quota.data?.status === "available"
-      ? "available"
-      : "unavailable";
   const page = !query.isError && query.data?.ok ? query.data.data : null;
   const error = !scoped
     ? "Select a project and region to view backups."
@@ -386,9 +382,6 @@ export function BackupsClient({
 
   return (
     <section ref={listRef} tabIndex={-1} aria-label="Backup inventory" className="space-y-3">
-      {scoped ? (
-        <BackupQuotas metrics={quota.data?.metrics ?? []} state={quotaState} />
-      ) : null}
       <DataTable
         compactLayout={layout}
         columns={columns}
@@ -414,14 +407,7 @@ export function BackupsClient({
         }
         processServerPageLocally
         isRefetching={query.isFetching}
-        refetch={
-          scoped
-            ? () => {
-                void query.refetch();
-                void quota.refetch();
-              }
-            : undefined
-        }
+        refetch={scoped ? () => void query.refetch() : undefined}
         serverPageNavigation={
           next || history.length > 0 ? (
             <CursorPageNavigation

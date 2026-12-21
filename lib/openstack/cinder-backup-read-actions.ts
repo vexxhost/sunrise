@@ -12,7 +12,7 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { cinderDetailApiVersion } from "./capabilities-server";
-import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { CINDER_BACKUP_PAGE_SIZE as pageSize, cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
 import { cinderResourceNameFilter, matchesCinderResourceName } from "./cinder-resource-name";
 import {
   createCinderPageCursor,
@@ -27,7 +27,6 @@ import {
 import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
-const pageSize = 20;
 const scopeSchema = z.object({
   regionId: z.string().min(1),
   projectId: z.string().min(1),

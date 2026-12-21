@@ -26,7 +26,7 @@ export function CinderDeletionTargets({
 }) {
   const id = useId();
   const resource =
-    message.kind === "volume-snapshot-delete-batch" ? "Snapshot" : "Volume";
+    message.kind === "volume-snapshot-delete-batch" ? "Snapshot" : message.kind === "volume-backup-delete-batch" ? "Backup" : "Volume";
 
   return (
     <ResourceDiagnostics
@@ -54,13 +54,16 @@ export function CinderDeletionTargets({
               </span>
             </h3>
             <ul className="divide-y border-y">
-              {targets.map(({ id, requestId }) => {
+              {targets.map((target) => {
+                const { id, requestId } = target;
+                const backupName = "backupName" in target && typeof target.backupName === "string" ? target.backupName : null;
                 const diagnostic =
                   outcome === "failed"
                     ? cinderDiagnosticLink({ resourceId: id, requestId })
                     : undefined;
                 return (
                   <li key={id} className="min-w-0 space-y-2 px-1 py-2.5">
+                    {backupName ? <p className="text-sm font-medium wrap-anywhere">{backupName}</p> : null}
                     <dl className="grid min-w-0 gap-2 sm:grid-cols-2 sm:gap-4">
                       <ResourceDetailFact label={`${resource} ID`}>
                         <ResourceDetailId
