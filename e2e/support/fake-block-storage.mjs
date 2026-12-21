@@ -5,12 +5,14 @@ export const unscopedToken = "e2e-block-storage-unscoped";
 export const requestId = "req-21fda59b-7770-4b9d-9e44-34ddbd2003a3";
 export const backupName = "Nightly & archive";
 export const createdBackupName = "Fixture full backup";
+export const incrementalBackupName = "Fixture incremental backup";
 export const restoredVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a845";
 export const restoredVolumeName = "Fixture recovered disk";
 export const unconfirmedRestoreName = "Fixture restore without worker";
 export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
 export const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
+export const unbackedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a802";
 export const olderVolumeName = "Archive disk & logs";
 const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
 const endpoint = `/v3/${projectId}`;
@@ -69,11 +71,12 @@ const backups = Array.from({ length: 22 }, (_, i) => ({
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
 const createdBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a640";
+const incrementalBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a641";
 const restoreBackupId = backups.at(-1).id;
 export const disposableBackupId = backups.find(({ name }) => name === backupName).id;
 const batchDeleteIds = new Set(backups.slice(1, 4).map(({ id }) => id));
 const rejectedDeleteId = backups[3].id;
-let backupReadyAt = 0;
+const backupReadyAt = new Map();
 let restoreReadyAt = 0;
 const backupDeletedAt = new Map();
 
@@ -82,7 +85,7 @@ function currentVolume(volume) {
 }
 
 function currentBackup(backup) {
-  if (backup.id === createdBackupId && Date.now() >= backupReadyAt) return { ...backup, status: "available" };
+  if (backupReadyAt.has(backup.id) && Date.now() >= backupReadyAt.get(backup.id)) return { ...backup, status: "available" };
   if (backup.id === restoreBackupId && Date.now() < restoreReadyAt) return { ...backup, status: "restoring" };
   const removedAt = backupDeletedAt.get(backup.id);
   if (removedAt) {
@@ -125,15 +128,22 @@ export function blockStorageFixture(method, url, headers, body) {
     if (token !== projectToken) return json({}, 403);
     if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
     const backup = body?.backup;
-    if (backup?.volume_id !== volumeId || backup.name !== createdBackupName || backup.force !== false ||
-      backup.incremental !== false || backup.snapshot_id || backupReadyAt) return json({}, 400);
-    backupReadyAt = Date.now() + 5_000;
+    const incremental = backup?.name === incrementalBackupName;
+    const id = incremental ? incrementalBackupId : createdBackupId;
+    if (backup?.volume_id !== volumeId || (!incremental && backup.name !== createdBackupName) || backup.force !== false ||
+      backup.incremental !== incremental || backup.snapshot_id || backupReadyAt.has(id)) return json({}, 400);
+    if (incremental) {
+      const parent = backups.find((row) => row.volume_id === volumeId && currentBackup(row)?.status === "available");
+      if (!parent) return json({}, 400);
+      parent.has_dependent_backups = true;
+    }
+    backupReadyAt.set(id, Date.now() + 5_000);
     backups.unshift({
-      id: createdBackupId, name: backup.name, description: backup.description, volume_id: volumeId,
-      status: "creating", size: sourceVolume.size, is_incremental: false, has_dependent_backups: false,
+      id, name: backup.name, description: backup.description, volume_id: volumeId,
+      status: "creating", size: sourceVolume.size, is_incremental: incremental, has_dependent_backups: false,
       created_at: new Date().toISOString(),
     });
-    return json({ backup: { id: createdBackupId } }, 202);
+    return json({ backup: { id } }, 202);
   }
   if (method === "POST" && url.pathname === `${endpoint}/backups/${restoreBackupId}/restore`) {
     if (token !== projectToken) return json({}, 403);

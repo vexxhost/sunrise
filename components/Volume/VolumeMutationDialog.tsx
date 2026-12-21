@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -49,6 +50,7 @@ import {
 } from "@/lib/openstack/quota-impact";
 import { couldBeUnconfirmedOpenStackWrite } from "@/lib/mutations";
 import { createCinderBackup } from "@/lib/openstack/cinder-backup-create-actions";
+import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
 import { setCinderVolumeBootable } from "@/lib/openstack/cinder-volume-bootable-actions";
 import { retypeCinderVolume } from "@/lib/openstack/cinder-volume-retype-actions";
@@ -161,7 +163,17 @@ export function VolumeMutationDialog({
   const sizeId = useId();
   const [error, setError] = useState<string | null>(null);
   const [unconfirmedBackup, setUnconfirmedBackup] = useState<string | null>(null);
+  const [backupMode, setBackupMode] = useState<"full" | "incremental">("full");
+  const backupModeId = useId();
   const [isPending, startTransition] = useTransition();
+  const backupParents = useQuery({
+    queryKey: [regionId, projectId, "volume-backups", volume?.id, "available", null, null],
+    queryFn: () => listCinderBackupPage({ regionId, projectId }, null, volume!.id, "available"),
+    enabled: action === "backup" && Boolean(regionId && projectId && volume),
+    retry: false,
+  });
+  const canCreateIncremental = !backupParents.isError && !backupParents.isFetching &&
+    backupParents.data?.ok === true && backupParents.data.data.backups.length > 0;
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "storage"),
     enabled: (isCopy || action === "extend") && Boolean(regionId && projectId),
@@ -315,21 +327,21 @@ export function VolumeMutationDialog({
         return result;
       });
     } else if (action === "backup") {
-      if (!backupValid || unconfirmedBackup || quotaIssues.length) return;
+      if (!backupValid || unconfirmedBackup || quotaIssues.length || (backupMode === "incremental" && !canCreateIncremental)) return;
       run(async () => {
         const unknownResult = () => {
           setUnconfirmedBackup(name.trim());
           return { ok: false, error: { message: "Could not confirm submission. Check Backups before trying again." } };
         };
         const result = await createCinderBackup(scope, {
-          volumeId: volume.id, size: extensionReview.size, name, description,
+          volumeId: volume.id, size: extensionReview.size, name, description, mode: backupMode,
         }).catch(() => null);
         if (!result || (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))) return unknownResult();
         if (!result.ok) return result;
         if (!result.scope.regionId) return unknownResult();
         registerOperation({
           kind: "volume-backup-create", resourceId: result.data.id, sourceId: result.data.volumeId,
-          name: result.data.name, requestId: result.requestId,
+          name: result.data.name, requestId: result.requestId, incremental: result.data.incremental,
           scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
         });
         const prefix = [regionId, projectId];
@@ -385,7 +397,7 @@ export function VolumeMutationDialog({
               {action === "retype" && "Cinder will apply the new type only if it can do so without migrating the volume."}
               {action === "snapshot" &&
                 "Capture a point-in-time copy of this volume."}
-              {action === "backup" && "Create a full backup of this detached volume."}
+              {action === "backup" && "Back up this detached volume."}
             </DialogDescription>
           </DialogHeader>
 
@@ -450,9 +462,31 @@ export function VolumeMutationDialog({
           )}
 
           {action === "backup" ? (
-            <p className="text-sm text-muted-foreground wrap-anywhere">
-              Source: {volume.name || "Unnamed volume"} ({extensionReview.size} GiB)
-            </p>
+            <>
+              <p className="text-sm text-muted-foreground wrap-anywhere">
+                Source: {volume.name || "Unnamed volume"} ({extensionReview.size} GiB)
+              </p>
+              <div className="space-y-2">
+                <p id={backupModeId} className="text-sm font-medium">Backup mode</p>
+                <RadioGroup aria-labelledby={backupModeId} aria-describedby={`${backupModeId}-context`}
+                  value={backupMode} onValueChange={(value) => setBackupMode(value === "incremental" ? "incremental" : "full")}
+                  className="flex flex-wrap gap-4" disabled={isPending || unconfirmedBackup !== null}>
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="full" id={`${backupModeId}-full`} />
+                    <Label htmlFor={`${backupModeId}-full`}>Full</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="incremental" id={`${backupModeId}-incremental`} disabled={!canCreateIncremental} />
+                    <Label htmlFor={`${backupModeId}-incremental`}>Incremental</Label>
+                  </div>
+                </RadioGroup>
+                <p id={`${backupModeId}-context`} className="text-xs text-muted-foreground">
+                  {backupParents.isFetching ? "Checking for available backups…" : backupParents.data?.ok
+                    ? (canCreateIncremental ? "Cinder chooses the parent for an incremental backup." : "Incremental requires an available backup of this volume.")
+                    : "Could not check for an available backup. Full backup is still available."}
+                </p>
+              </div>
+            </>
           ) : null}
 
           {isCopy ? (
@@ -462,7 +496,7 @@ export function VolumeMutationDialog({
               unavailableMessage={quotaUnavailableMessage}
               description={action === "snapshot"
                 ? "Snapshot count quotas are projected. Cinder validates storage quota because operators can configure snapshots not to consume gigabyte quota."
-                : undefined}
+                : "Both modes reserve the full volume size against backup quota."}
             />
           ) : null}
 
@@ -610,6 +644,7 @@ export function VolumeMutationDialog({
                   !name.trim()) ||
                 (isCopy && quotaIssues.length > 0) ||
                 (action === "backup" && (!backupValid || unconfirmedBackup !== null)) ||
+                (action === "backup" && backupMode === "incremental" && !canCreateIncremental) ||
                 (action === "bootable" && !bootableValid) ||
                 (action === "retype" && !retypeValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||

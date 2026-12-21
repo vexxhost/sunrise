@@ -279,7 +279,9 @@ function OperationObserver({
         case "share-snapshot-delete":
           return getStorageSnapshotStatus(scope, message.kind, resourceId, message.sourceId);
         case "volume-backup-create":
-          return getCinderBackupCreateStatus(scope, { id: resourceId, volumeId: message.sourceId, name: message.name });
+          return getCinderBackupCreateStatus(scope, {
+            id: resourceId, volumeId: message.sourceId, name: message.name, incremental: message.incremental,
+          });
         case "volume-backup-delete":
           return getCinderBackupDeleteStatus(scope, { id: resourceId, volumeId: message.sourceId, name: message.backupName });
         case "octavia-listener-create":
