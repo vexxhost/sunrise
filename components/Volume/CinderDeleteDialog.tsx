@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { deleteSnapshotAction, deleteVolumeAction } from "@/lib/openstack/cinder-actions";
@@ -12,6 +12,7 @@ import {
   MAX_CINDER_DELETE_BATCH_SIZE, volumeDeleteBatchTargets, volumeDeleteReceipt,
   volumeSnapshotDeleteBatchTargets, volumeSnapshotDeleteReceipt,
 } from "@/lib/openstack/cinder-deletion-receipts";
+import { CinderDeletionIssues, CinderDeletionSummary } from "./CinderDeletionResults";
 
 interface CinderDeleteDialogProps {
   kind: "volume" | "snapshot";
@@ -37,7 +38,6 @@ export function CinderDeleteDialog({
   const { registerOperation } = useOperations();
   const deletionAccepted = useRef(false);
   const inFlight = useRef(false);
-  const summaryRef = useRef<HTMLSpanElement>(null);
   const [outcome, setOutcome] = useState<{
     accepted: number;
     issues: Map<string, CinderDeletionIssue>;
@@ -51,10 +51,6 @@ export function CinderDeleteDialog({
   const limitExceeded = targets.length > MAX_CINDER_DELETE_BATCH_SIZE;
   const snapshot = kind === "snapshot";
   const batch = resources.length > 1;
-
-  useEffect(() => {
-    if (outcome && !pending) summaryRef.current?.focus();
-  }, [outcome, pending]);
 
   const confirm = () => {
     if (inFlight.current || pending || limitExceeded || !targets.length) return;
@@ -83,7 +79,7 @@ export function CinderDeleteDialog({
           issues.delete(id);
           deletionAccepted.current = true;
           const label = name || id;
-          const requestId = volumeDeleteReceipt.shape.requestId.safeParse(submission.requestId).data;
+          const requestId = volumeDeleteReceipt.shape.requestId.safeParse(submission.result.requestId).data;
           if (batch) {
             const schema = snapshot ? volumeSnapshotDeleteReceipt : volumeDeleteReceipt;
             const receipt = schema.safeParse({ id, sourceId, requestId });
@@ -138,9 +134,7 @@ export function CinderDeleteDialog({
       onOpenChange={(open) => !open && !inFlight.current && onOpenChange(false)}
       title={outcome ? "Deletion results" : `Delete ${kind}s?`}
       description={outcome ? (
-        <span ref={summaryRef} tabIndex={-1}>
-          {outcome.accepted} of {resources.length} deletion requests accepted.
-        </span>
+        <CinderDeletionSummary accepted={outcome.accepted} total={resources.length} pending={pending} />
       ) : snapshot
         ? "This permanently removes the selected point-in-time copies. Volumes already created from them are not affected."
         : "This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."}
@@ -154,28 +148,14 @@ export function CinderDeleteDialog({
       variant="destructive"
       onConfirm={confirm}
     >
-      <ul
-        aria-label={outcome ? "Unresolved deletion requests" : `Selected ${kind}s`}
-        tabIndex={outcome ? 0 : undefined}
-        className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere"
-      >
-        {resources.map(({ id, name }) => {
-          const issue = outcome?.issues.get(id);
-          if (outcome && !issue) return null;
-          return (
-            <li key={id} className="py-2">
-              <p className={issue ? "font-medium" : undefined}>{name || id}</p>
-              {issue && (
-                <p className="text-muted-foreground">
-                  {issue.state === "unconfirmed"
-                    ? `Unconfirmed. Check this ${kind}'s status before trying again.`
-                    : `Rejected${issue.retryable ? " (retry available)" : ""}. ${issue.message}`}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {outcome ? (
+        <CinderDeletionIssues kind={kind} resources={resources} issues={outcome.issues} />
+      ) : (
+        <ul aria-label={`Selected ${kind}s`}
+          className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere">
+          {resources.map(({ id, name }) => <li key={id} className="py-2">{name || id}</li>)}
+        </ul>
+      )}
     </MutationConfirmationDialog>
   );
 }

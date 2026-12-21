@@ -3,7 +3,7 @@
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { validationFailure } from "@/lib/mutation-input";
-import { couldBeUnconfirmedOpenStackWrite, mutationFailure, mutationSuccess, type MutationResult, type MutationScope } from "@/lib/mutations";
+import { mutationFailure, mutationSuccess, type MutationResult, type MutationScope } from "@/lib/mutations";
 import { guardMutationContext } from "@/lib/mutation-context";
 import type { BatchOperationObservation, OperationReadback } from "@/lib/operation-messages";
 import { CINDER_BACKUP_PAGE_SIZE, cinderBackupInventoryPage, cinderBackupVolumeFilter, type CinderBackupInventoryPage } from "./cinder-backup-filter";
@@ -12,6 +12,7 @@ import { listCinderBackupPage } from "./cinder-backup-read-actions";
 import { cinderResourceNameFilter } from "./cinder-resource-name";
 import { volumeBackupDeleteBatchTargets, volumeBackupDeleteReceipt, type VolumeBackupDeleteBatchTarget } from "./cinder-deletion-receipts";
 import { retryableDeletionRead } from "./cinder-deletion-readback";
+import { classifyCinderDeletionSubmission, type CinderDeletionIssue } from "./cinder-deletion-submission";
 import { cinderVolumeService } from "./cinder-volume-read.server";
 import { executeOpenStackMutation } from "./mutations";
 import { OpenStackRequestError } from "./request";
@@ -88,21 +89,25 @@ export async function deleteCinderBackupBatch(scope: unknown, input: unknown) {
   if (!selection.ok) return selection;
   const { scope: active, data: selected } = selection;
   const accepted: VolumeBackupDeleteBatchTarget[] = [];
-  const issues: { resource: string; message: string }[] = [];
+  const issues: { resource: string; state: CinderDeletionIssue["state"]; message: string }[] = [];
   for (let offset = 0; offset < selected.length; offset += concurrentBackupRequests) {
     const group = selected.slice(offset, offset + concurrentBackupRequests);
     const results = await Promise.allSettled(group.map((backup) => submitBackupDelete(active, backup)));
     for (const [index, response] of results.entries()) {
       const { id } = group[index];
-      const result = response.status === "fulfilled" ? response.value : null;
-      if (result?.ok) {
+      const submission = classifyCinderDeletionSubmission(response, active);
+      if (submission.state === "accepted") {
+        const { result } = submission;
         const requestId = volumeBackupDeleteReceipt.shape.requestId.safeParse(result.requestId).data;
         accepted.push({ ...result.data, requestId });
       } else {
-        const error = result?.error;
-        const unconfirmed = !error || couldBeUnconfirmedOpenStackWrite(error) ||
-          (error.requestAttempted !== false && error.status === 408);
-        issues.push({ resource: id, message: unconfirmed ? "Could not confirm submission. Check Backups before retrying." : error.message });
+        issues.push({
+          resource: id,
+          state: submission.state,
+          message: submission.state === "rejected"
+            ? submission.message
+            : "Could not confirm submission. Check Backups before retrying.",
+        });
       }
     }
   }

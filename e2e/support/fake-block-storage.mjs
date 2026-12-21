@@ -81,8 +81,9 @@ backups.push({
   name: opaqueFailureBackupName, status: "error_deleting", fail_reason: opaqueBackupFailure,
 });
 export const disposableBackupId = backups.find(({ name }) => name === backupName).id;
-const batchDeleteIds = new Set(backups.slice(1, 4).map(({ id }) => id));
+const batchDeleteIds = new Set(backups.slice(1, 5).map(({ id }) => id));
 const rejectedDeleteId = backups[3].id;
+const unconfirmedDeleteId = backups[4].id;
 const backupReadyAt = new Map();
 let restoreReadyAt = 0;
 const backupDeletedAt = new Map();
@@ -189,6 +190,7 @@ export function blockStorageFixture(method, url, headers, body) {
     if (token !== projectToken) return json({}, 403);
     if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
     if (detailBackup.id === rejectedDeleteId || backupDeletedAt.has(detailBackup.id)) return json({}, 409);
+    if (detailBackup.id === unconfirmedDeleteId) return json({}, 503);
     backupDeletedAt.set(detailBackup.id, Date.now() + 5_000);
     return json(null, 202);
   }

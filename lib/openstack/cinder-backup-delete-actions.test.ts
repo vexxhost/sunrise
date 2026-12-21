@@ -180,11 +180,22 @@ describe("bulk Cinder backup deletion", () => {
       .mockRejectedValueOnce(new Error("Request interrupted"));
     await expect(deleteCinderBackupBatch(scope, { ...batch, backupIds: [...batch.backupIds, thirdId] })).resolves.toMatchObject({
       ok: true, status: "partial", data: [{ id: backupId, requestId: "req-accepted" }], issues: [
-        { resource: otherId, message: expect.stringContaining("current status and dependencies") },
-        { resource: thirdId, message: expect.stringContaining("Could not confirm submission") },
+        { resource: otherId, state: "rejected", message: expect.stringContaining("current status and dependencies") },
+        { resource: thirdId, state: "unconfirmed", message: expect.stringContaining("Could not confirm submission") },
       ],
     });
     expect(mock.mutate).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not track a receipt reported in a different scope", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [backup, second] });
+    mock.mutate.mockImplementationOnce(async ({ transform }) => mutationSuccess({
+      scope: { ...scope, regionId: "RegionTwo" }, data: transform(null, 202), message: "Requested",
+    }));
+    await expect(deleteCinderBackupBatch(scope, batch)).resolves.toMatchObject({
+      ok: true, status: "partial", data: [{ id: otherId }], issues: [{ resource: backupId, state: "unconfirmed" }],
+    });
+    expect(mock.mutate).toHaveBeenCalledTimes(2);
   });
 
   it("reports terminal outcomes separately and leaves running targets pending", async () => {
