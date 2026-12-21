@@ -6,14 +6,14 @@ import {
   type MutationError,
   type MutationResult,
 } from "@/lib/mutations";
-import { classifyCinderDeletionSubmission } from "./cinder-deletion-submission";
+import { classifyMutationSubmission } from "./mutation-submission";
 
 const scope = { projectId: "12345678123412341234123456789abc", regionId: "RegionOne" };
 const classify = (result: MutationResult<null>) =>
-  classifyCinderDeletionSubmission({ status: "fulfilled", value: result }, scope);
-const failure = (status: number) => mutationFailure(mutationErrorForStatus(status, "delete a volume"), scope);
+  classifyMutationSubmission({ status: "fulfilled", value: result }, scope);
+const failure = (status: number) => mutationFailure(mutationErrorForStatus(status, "change this resource"), scope);
 
-describe("Cinder deletion submission outcomes", () => {
+describe("OpenStack mutation submission outcomes", () => {
   it("accepts a receipt only in the expected scope", () => {
     const success = (active = scope) => mutationSuccess({
       scope: active,
@@ -54,8 +54,20 @@ describe("Cinder deletion submission outcomes", () => {
     }, scope))).toEqual({ state: "rejected", message: "Catalog unavailable.", retryable: false });
   });
 
+  it("does not retry a conflict detected by Nova's current-state check", () => {
+    expect(classify(mutationFailure({
+      code: "conflict", message: "The lock reason changed.", retryable: false,
+    }, scope))).toEqual({ state: "rejected", message: "The lock reason changed.", retryable: false });
+  });
+
+  it("does not treat a rate-limited preflight read as a rejected write", () => {
+    expect(classify(mutationFailure({
+      ...mutationErrorForStatus(429, "read this instance"), requestAttempted: false,
+    }, scope))).toMatchObject({ state: "rejected", retryable: false });
+  });
+
   it("does not allow replay when the action throws", () => {
-    expect(classifyCinderDeletionSubmission({ status: "rejected", reason: new Error("transport lost") }, scope))
+    expect(classifyMutationSubmission({ status: "rejected", reason: new Error("transport lost") }, scope))
       .toEqual({ state: "unconfirmed" });
   });
 });

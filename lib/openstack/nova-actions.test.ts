@@ -1276,7 +1276,15 @@ describe("Nova mutation actions", () => {
     );
     await expect(
       runServerLifecycleAction(scope, serverId, "pause"),
-    ).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    ).resolves.toMatchObject({ ok: false, error: { code: "not-found", requestAttempted: false } });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("reports a rate-limited preflight read without attempting the action", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(429, "Rate limited"));
+    await expect(runServerLifecycleAction(scope, serverId, "pause")).resolves.toMatchObject({
+      ok: false, error: { code: "rate-limited", requestAttempted: false },
+    });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 

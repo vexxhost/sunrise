@@ -6,14 +6,14 @@ import {
   type MutationScope,
 } from "@/lib/mutations";
 
-export type CinderDeletionIssue =
+export type MutationSubmissionIssue =
   | { state: "unconfirmed" }
   | { state: "rejected"; message: string; retryable: boolean };
 
-export function classifyCinderDeletionSubmission<T, TIssue extends MutationIssue>(
+export function classifyMutationSubmission<T, TIssue extends MutationIssue>(
   submission: PromiseSettledResult<MutationResult<T, TIssue>>,
   scope: MutationScope,
-): CinderDeletionIssue | { state: "accepted"; result: Extract<MutationResult<T, TIssue>, { ok: true }> } {
+): MutationSubmissionIssue | { state: "accepted"; result: Extract<MutationResult<T, TIssue>, { ok: true }> } {
   if (submission.status === "rejected") return { state: "unconfirmed" };
   const result = submission.value;
   if (result.ok) {
@@ -32,6 +32,7 @@ export function classifyCinderDeletionSubmission<T, TIssue extends MutationIssue
   return {
     state: "rejected",
     message: error.message,
-    retryable: error.retryable && (error.status === 409 || error.status === 412 || error.status === 429),
+    retryable: error.requestAttempted !== false && error.retryable &&
+      (error.status === 409 || error.status === 412 || error.status === 429),
   };
 }

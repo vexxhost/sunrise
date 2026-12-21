@@ -2,17 +2,17 @@
 
 import { useRef, useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { MutationSubmissionIssues, MutationSubmissionSummary } from "@/components/mutations/MutationSubmissionResults";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { deleteSnapshotAction, deleteVolumeAction } from "@/lib/openstack/cinder-actions";
 import {
-  classifyCinderDeletionSubmission,
-  type CinderDeletionIssue,
-} from "@/lib/openstack/cinder-deletion-submission";
+  classifyMutationSubmission,
+  type MutationSubmissionIssue,
+} from "@/lib/openstack/mutation-submission";
 import {
   MAX_CINDER_DELETE_BATCH_SIZE, volumeDeleteBatchTargets, volumeDeleteReceipt,
   volumeSnapshotDeleteBatchTargets, volumeSnapshotDeleteReceipt,
 } from "@/lib/openstack/cinder-deletion-receipts";
-import { CinderDeletionIssues, CinderDeletionSummary } from "./CinderDeletionResults";
 
 interface CinderDeleteDialogProps {
   kind: "volume" | "snapshot";
@@ -40,7 +40,7 @@ export function CinderDeleteDialog({
   const inFlight = useRef(false);
   const [outcome, setOutcome] = useState<{
     accepted: number;
-    issues: Map<string, CinderDeletionIssue>;
+    issues: Map<string, MutationSubmissionIssue>;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -70,7 +70,7 @@ export function CinderDeleteDialog({
         let accepted = 0;
         for (const [index, result] of results.entries()) {
           const { id, name, sourceId } = targets[index];
-          const submission = classifyCinderDeletionSubmission(result, scope);
+          const submission = classifyMutationSubmission(result, scope);
           if (submission.state !== "accepted") {
             issues.set(id, submission);
             continue;
@@ -134,7 +134,7 @@ export function CinderDeleteDialog({
       onOpenChange={(open) => !open && !inFlight.current && onOpenChange(false)}
       title={outcome ? "Deletion results" : `Delete ${kind}s?`}
       description={outcome ? (
-        <CinderDeletionSummary accepted={outcome.accepted} total={resources.length} pending={pending} />
+        <MutationSubmissionSummary accepted={outcome.accepted} total={resources.length} pending={pending} requestLabel="deletion request" />
       ) : snapshot
         ? "This permanently removes the selected point-in-time copies. Volumes already created from them are not affected."
         : "This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."}
@@ -149,7 +149,8 @@ export function CinderDeleteDialog({
       onConfirm={confirm}
     >
       {outcome ? (
-        <CinderDeletionIssues kind={kind} resources={resources} issues={outcome.issues} />
+        <MutationSubmissionIssues resources={resources} issues={outcome.issues} label="Unresolved deletion requests"
+          unconfirmedMessage={`Check this ${kind}'s status before trying again.`} />
       ) : (
         <ul aria-label={`Selected ${kind}s`}
           className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere">
