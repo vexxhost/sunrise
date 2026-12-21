@@ -46,6 +46,7 @@ const backupPage = z.object({
         name: z.string().nullish(),
         description: z.string().nullish(),
         status: z.string().min(1),
+        fail_reason: z.unknown().optional(),
         volume_id: sourceId,
         snapshot_id: sourceId,
         size: z.number().int().nonnegative().nullish(),
@@ -212,7 +213,13 @@ export async function listCinderBackupPage(
 
     const backups = page.backups
       .slice(0, pageSize)
-      .map(({ [projectAttribute]: _, ...backup }) => backup);
+      .map(({ [projectAttribute]: _, fail_reason, ...backup }) => ({
+        ...backup,
+        // Cinder can store arbitrary backend exception text here. Only expose recognized codes.
+        ...(backup.status === "error" && fail_reason === "incomplete backup reset on manager restart"
+          ? { failureReason: "interrupted-by-service-restart" as const }
+          : {}),
+      }));
     const more =
       page.backups.length > pageSize ||
       page.backups_links?.some(({ rel }) => rel === "next");
