@@ -65,15 +65,27 @@ const backups = Array.from({ length: 22 }, (_, i) => ({
   volume_id: volumeId,
   status: i === 20 ? "error" : "available",
   size: 12,
+  has_dependent_backups: i === 0,
   created_at: new Date(Date.UTC(2025, 0, 1, 0, 0, -i)).toISOString(),
 }));
 const createdBackupId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a640";
 const restoreBackupId = backups.at(-1).id;
+export const disposableBackupId = backups.find(({ name }) => name === backupName).id;
 let backupReadyAt = 0;
 let restoreReadyAt = 0;
+let backupDeletedAt = 0;
 
 function currentVolume(volume) {
   return volume.id === restoredVolumeId && Date.now() >= restoreReadyAt ? { ...volume, status: "available" } : volume;
+}
+
+function currentBackup(backup) {
+  if (backup.id === createdBackupId && Date.now() >= backupReadyAt) return { ...backup, status: "available" };
+  if (backup.id === restoreBackupId && Date.now() < restoreReadyAt) return { ...backup, status: "restoring" };
+  if (backup.id === disposableBackupId && backupDeletedAt) {
+    return Date.now() >= backupDeletedAt ? null : { ...backup, status: "deleting" };
+  }
+  return backup;
 }
 
 const snapshots = Array.from({ length: 21 }, (_, i) => ({
@@ -133,6 +145,13 @@ export function blockStorageFixture(method, url, headers, body) {
     return json({ restore: {
       backup_id: restoreBackupId, volume_id: restoredVolumeId, volume_name: restoredVolumeName,
     } }, 202);
+  }
+  if (method === "DELETE" && url.pathname === `${endpoint}/backups/${disposableBackupId}`) {
+    if (token !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
+    if (backupDeletedAt) return json({}, 409);
+    backupDeletedAt = Date.now() + 5_000;
+    return json(null, 202);
   }
   if (method !== "GET") return null;
   switch (url.pathname) {
@@ -196,11 +215,7 @@ export function blockStorageFixture(method, url, headers, body) {
     case `${endpoint}/backups/detail`: {
       if (token !== projectToken || url.searchParams.has("all_tenants")) return json({}, 403);
       if (url.searchParams.get("limit") !== "21") return json({}, 400);
-      const selected = backups.map((row) => {
-        if (row.id === createdBackupId && Date.now() >= backupReadyAt) return { ...row, status: "available" };
-        if (row.id === restoreBackupId && Date.now() < restoreReadyAt) return { ...row, status: "restoring" };
-        return row;
-      }).filter((row) =>
+      const selected = backups.map(currentBackup).filter((row) => row &&
         ["name", "status", "volume_id"].every(
           (field) => !url.searchParams.has(field) || row[field] === url.searchParams.get(field),
         ),
@@ -210,6 +225,11 @@ export function blockStorageFixture(method, url, headers, body) {
       const index = marker ? selected.findIndex(({ id }) => id === marker) : -1;
       if (marker && index === -1) return json({}, 404);
       return json({ backups: selected.slice(index + 1, index + 22) });
+    }
+    case `${endpoint}/backups/${disposableBackupId}`: {
+      if (token !== projectToken) return json({}, 403);
+      const backup = currentBackup(backups.find(({ id }) => id === disposableBackupId));
+      return backup ? json({ backup }) : json({}, 404);
     }
     case `${endpoint}/messages`:
       break;

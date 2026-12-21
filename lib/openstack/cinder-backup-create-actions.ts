@@ -5,7 +5,7 @@ import { z } from "zod";
 import { validationFailure } from "@/lib/mutation-input";
 import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
 import type { OperationReadback } from "@/lib/operation-messages";
-import { listCinderBackupPage } from "./cinder-backup-read-actions";
+import { findCinderBackupInventoryEntry } from "./cinder-backup-inventory-lookup.server";
 import { MAX_CINDER_RESOURCE_NAME } from "./cinder-resource-name";
 import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
 import { cinderVolumeId, cinderVolumeIdentity, cinderVolumeService, getCinderVolumeReadContext, matchesCinderVolume } from "./cinder-volume-read.server";
@@ -27,7 +27,6 @@ const backupCreate = z.object({
 });
 const backupCreated = z.object({ backup: z.object({ id: backupId }) });
 const backupReference = z.object({ id: backupId, volumeId: cinderVolumeId, name: backupName });
-const maxReadbackPages = 10;
 
 export async function createCinderBackup(scope: unknown, input: unknown): Promise<MutationResult<{
   id: string; volumeId: string; name: string;
@@ -91,28 +90,11 @@ export async function getCinderBackupCreateStatus(scope: unknown, reference: unk
   if (!target.success) return mutationFailure({
     code: "validation-failed", message: "Invalid backup reference.", retryable: false,
   });
-  const { id, volumeId, name } = target.data;
-  // The token-scoped list excludes other projects even when the owner attribute is hidden.
-  let cursor: string | null = null;
-  const seen = new Set<string>();
-  for (let page = 1; ; page++) {
-    const result = await listCinderBackupPage(scope, cursor, volumeId, null, name);
-    if (!result.ok) {
-      // A deleted marker can invalidate this scan. The next poll starts from page one.
-      return cursor && result.error.code === "not-found"
-        ? mutationFailure({ ...result.error, retryable: true }, result.scope)
-        : result;
-    }
-    const { backups, nextCursor } = result.data;
-    const backup = backups.find((row) => row.id === id && row.volume_id === volumeId);
-    const checked = (data: OperationReadback) => mutationSuccess({
-      scope: result.scope, data, message: "Backup creation status checked.",
-    });
-    if (backup) return checked(backup.status === "available" ? "succeeded" : backup.status === "error" ? "failed"
-      : backup.status === "creating" ? "pending" : "unverified");
-    if (!nextCursor) return checked("pending");
-    if (page === maxReadbackPages || seen.has(nextCursor)) return checked("unverified");
-    seen.add(nextCursor);
-    cursor = nextCursor;
-  }
+  const result = await findCinderBackupInventoryEntry(scope, target.data);
+  if (!result.ok) return result;
+  const backup = result.data;
+  const data = backup === "unverified" ? "unverified" : backup === "not-listed" ? "pending"
+    : backup.status === "available" ? "succeeded" : backup.status === "error" ? "failed"
+      : backup.status === "creating" ? "pending" : "unverified";
+  return mutationSuccess({ scope: result.scope, data, message: "Backup creation status checked." });
 }

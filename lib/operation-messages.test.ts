@@ -186,6 +186,23 @@ describe("operation message history", () => {
     expect(operationMessageDetails(old)).toMatchObject({ href: "/compute/volumes", deletedResource: { label: "Resource deleted" } });
   });
 
+  it("retires only the exact backup link after confirmed deletion", () => {
+    const target = { scope: baseScope, resourceId: "backup-a", sourceId: "volume-a", name: "Daily copy" };
+    const create = createOperationMessage({ ...target, kind: "volume-backup-create" }, 10, 1);
+    const [ready] = settleOperationMessage([create], create.key, "succeeded", 15);
+    const sameName = createOperationMessage({ ...target, kind: "volume-backup-create", resourceId: "backup-b" }, 14, 2);
+    const restored = createOperationMessage({ ...target, kind: "volume-backup-restore", resourceId: "destination" }, 17, 3);
+    const deletion = createOperationMessage({ ...target, kind: "volume-backup-delete", backupName: target.name }, 20, 4);
+    const foreign = createOperationMessage({ ...target, scope: { ...baseScope, projectId: "other" }, kind: "volume-backup-create" }, 10, 1);
+    expect(operationMessageDetails(ready)).toMatchObject({ href: "/compute/backups?volume=volume-a&name=Daily+copy" });
+    expect(settleOperationMessage([deletion, ready], deletion.key, "failed", 25)[1]).toBe(ready);
+    expect(settleOperationMessage([deletion, ready], deletion.key, "unverified", 25)[1]).toBe(ready);
+    const [deleted, old, ...others] = settleOperationMessage([deletion, ready, sameName, restored, foreign], deletion.key, "succeeded", 30);
+    expect(operationMessageDetails(deleted)).toMatchObject({ title: "Volume backup deleted", href: "/compute/backups" });
+    expect(operationMessageDetails(old)).toMatchObject({ href: "/compute/backups", deletedResource: { label: "Backup deleted" } });
+    expect(others).toEqual([sameName, restored, foreign]);
+  });
+
   it("invalidates a snapshot detail only after confirmation for its exact kind, source, and scope", () => {
     const snapshot = {
       kind: "volume-snapshot-create" as const, scope: baseScope, resourceId: "snapshot-a", sourceId: "volume-a", name: "Snapshot",

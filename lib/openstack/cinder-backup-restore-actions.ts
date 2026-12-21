@@ -3,9 +3,9 @@
 import { z } from "zod";
 import { validationFailure } from "@/lib/mutation-input";
 import { mutationFailure } from "@/lib/mutations";
-import { cinderBackupStatusFilter, cinderBackupVolumeFilter } from "./cinder-backup-filter";
+import { cinderBackupInventoryPage } from "./cinder-backup-filter";
 import { listCinderBackupPage } from "./cinder-backup-read-actions";
-import { cinderResourceNameFilter, MAX_CINDER_RESOURCE_NAME } from "./cinder-resource-name";
+import { MAX_CINDER_RESOURCE_NAME } from "./cinder-resource-name";
 import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
 import { cinderVolumeId, cinderVolumeService } from "./cinder-volume-read.server";
 import { executeOpenStackMutation } from "./mutations";
@@ -14,19 +14,12 @@ const restoreRequest = z.strictObject({
   backupId: z.uuid().toLowerCase(),
   size: cinderVolumeSize,
   name: z.string().trim().min(1).max(MAX_CINDER_RESOURCE_NAME),
-  inventory: z.strictObject({
-    cursor: z.string().max(512).nullable(),
-    volumeId: cinderBackupVolumeFilter,
-    status: cinderBackupStatusFilter,
-    name: cinderResourceNameFilter,
-  }),
+  inventory: cinderBackupInventoryPage,
 });
 
 const restoreResponse = z.object({
   restore: z.object({ backup_id: z.uuid().toLowerCase(), volume_id: cinderVolumeId, volume_name: z.string() }),
 });
-
-export type CinderBackupInventoryPage = z.input<typeof restoreRequest>["inventory"];
 
 export async function restoreCinderBackupToNewVolume(scope: unknown, input: unknown) {
   const parsed = restoreRequest.safeParse(input);

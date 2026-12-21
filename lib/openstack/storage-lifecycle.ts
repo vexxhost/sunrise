@@ -87,3 +87,10 @@ export function isSnapshotTransitioning(snapshot: Pick<Snapshot, "status">) {
 export function canDeleteSnapshot(snapshot: Pick<Snapshot, "status">) {
   return snapshot.status === "available" || snapshot.status === "error";
 }
+
+export function cinderBackupDeletionBlocker(backup: { status: string; has_dependent_backups?: boolean | null }) {
+  if (backup.has_dependent_backups === true) return "Delete dependent backups before deleting this backup.";
+  if (backup.status !== "available" && backup.status !== "error") return "Only available or failed backups can be deleted.";
+  if (backup.has_dependent_backups !== false) return "Cinder did not report whether this backup has dependents.";
+  return null;
+}

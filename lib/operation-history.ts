@@ -82,6 +82,7 @@ const storedMessage = z.discriminatedUnion("kind", [
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
   message.extend({ kind: z.literal("volume-backup-create"), sourceId: uuid, name: z.string().min(1).max(255) }),
+  message.extend({ kind: z.literal("volume-backup-delete"), sourceId: uuid.nullable(), backupName: z.string().max(255).nullable() }),
   message.extend({ kind: z.literal("volume-extend"), ...cinderVolumeExtendTarget.shape })
     .refine(({ size, previousSize, state }) => size > previousSize && state !== "review-required"),
   message.extend({ kind: z.literal("volume-retype"), ...cinderVolumeRetypeTarget.shape })
