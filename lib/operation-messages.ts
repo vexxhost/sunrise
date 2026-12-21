@@ -251,7 +251,7 @@ export type OperationRequest = {
   | ({ kind: "volume-retype" } & CinderVolumeRetypeTarget)
   | { kind: "instance-interface-change"; action: "attach" | "detach"; ports: { portId: string; requestId: string }[] }
   | { kind: StorageSnapshotOperationKind; sourceId: string }
-  | { kind: "volume-backup-create"; sourceId: string }
+  | { kind: "volume-backup-create"; sourceId: string; incremental?: boolean }
   | { kind: "volume-backup-delete"; sourceId: string | null; backupName: string | null }
   | OctaviaComponentTarget
   | { kind: "s3-bucket-create" | "glance-image-upload" }

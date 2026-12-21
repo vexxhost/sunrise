@@ -81,7 +81,7 @@ const storedMessage = z.discriminatedUnion("kind", [
     targets: novaLifecycleBatchTargets,
   }),
   message.extend({ kind: z.literal("volume-delete-batch"), targets: volumeDeleteBatchTargets }),
-  message.extend({ kind: z.literal("volume-backup-create"), sourceId: uuid, name: z.string().min(1).max(255) }),
+  message.extend({ kind: z.literal("volume-backup-create"), sourceId: uuid, name: z.string().min(1).max(255), incremental: z.boolean().optional() }),
   message.extend({ kind: z.literal("volume-backup-delete"), sourceId: uuid.nullable(), backupName: z.string().max(255).nullable() }),
   message.extend({ kind: z.literal("volume-backup-delete-batch"), targets: volumeBackupDeleteBatchTargets }),
   message.extend({ kind: z.literal("volume-extend"), ...cinderVolumeExtendTarget.shape })

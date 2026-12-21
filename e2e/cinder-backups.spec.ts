@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { attachedVolumeId, backupName, createdBackupName, disposableBackupId, restoredVolumeId, restoredVolumeName, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
+import { attachedVolumeId, backupName, createdBackupName, disposableBackupId, incrementalBackupName, restoredVolumeId, restoredVolumeName, unbackedVolumeId, unconfirmedRestoreName, volumeId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("backup search applies name and status together and keeps the source filter", async ({ baseURL, context, page }) => {
@@ -100,6 +100,7 @@ test("a full backup is tracked after leaving the volume detail", async ({ baseUR
   await expect(dialog.getByRole("progressbar", { name: "Volume backups projected quota usage" })).toBeVisible();
   await expect(dialog.getByRole("progressbar", { name: "Backup storage projected quota usage" })).toBeVisible();
   await expect(dialog.getByLabel("Backup name")).toHaveValue("Fixture source volume-backup");
+  await expect(dialog.getByRole("radio", { name: "Full", exact: true })).toBeChecked();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await dialog.getByLabel("Backup name").fill(createdBackupName);
   await dialog.getByRole("button", { name: "Create backup", exact: true }).press("Enter");
@@ -234,4 +235,37 @@ test("selected backups share one confirmation and one notification for accepted 
   await toast.getByRole("link", { name: "View backups", exact: true }).click();
   await expect(page.getByRole("button", { name: backupNames[2], exact: true })).toBeVisible();
   for (const name of backupNames.slice(0, 2)) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+});
+
+test("an incremental backup requires a parent and retains its mode after navigation", async ({ baseURL, context, page }) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 320, height: 680 });
+  const dialog = page.getByRole("dialog", { name: "Create backup", exact: true });
+  const incremental = dialog.getByRole("radio", { name: "Incremental", exact: true });
+  const open = page.getByRole("button", { name: "Create backup", exact: true });
+  await page.goto(`/compute/volumes/${unbackedVolumeId}`);
+  await open.press("Enter");
+  await expect(dialog.getByText("Incremental requires an available backup of this volume.")).toBeVisible();
+  await expect(incremental).toBeDisabled();
+  await expect(dialog.getByRole("radio", { name: "Full", exact: true })).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Create backup", exact: true })).toBeEnabled();
+
+  await page.goto(`/compute/volumes/${volumeId}`);
+  await open.press("Enter");
+  await expect(incremental).toBeEnabled();
+  await incremental.click();
+  await expect(incremental).toBeChecked();
+  await expect(dialog.getByText("Both modes reserve the full volume size against backup quota.")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await dialog.getByLabel("Backup name").fill(incrementalBackupName);
+  await dialog.getByRole("button", { name: "Create backup", exact: true }).press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  await page.goto("/compute/snapshots");
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Volume backup ready" });
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  await toast.getByRole("link", { name: "View backups", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("volume") === volumeId && url.searchParams.get("name") === incrementalBackupName);
+  await page.getByRole("button", { name: incrementalBackupName, exact: true }).press("Enter");
+  await expect(page.getByRole("dialog", { name: incrementalBackupName, exact: true }).getByText("Incremental", { exact: true })).toBeVisible();
 });

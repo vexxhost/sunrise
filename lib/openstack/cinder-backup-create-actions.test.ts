@@ -95,6 +95,49 @@ describe("create a full volume backup", () => {
   });
 });
 
+describe("incremental Cinder volume backups", () => {
+  const incremental = { ...create, mode: "incremental" };
+
+  it("revalidates an available project backup of the same volume and asks Cinder to pick the parent", async () => {
+    mock.request.mockResolvedValueOnce({ volume }).mockResolvedValueOnce({
+      backups: [{ ...backupRow(otherBackupId(1)), is_incremental: true }],
+    });
+    await expect(createCinderBackup(scope, incremental)).resolves.toMatchObject({
+      ok: true, data: { ...target, incremental: true },
+    });
+    const params = new URLSearchParams(mock.request.mock.calls[1][0].path.split("?")[1]);
+    expect(Object.fromEntries(params)).toMatchObject({ volume_id: volumeId, status: "available" });
+    expect(params.has("all_tenants")).toBe(false);
+    expect(mock.mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "POST", path: "/backups", apiVersion: "volume 3.0",
+      body: { backup: { volume_id: volumeId, name, description: undefined, force: false, incremental: true } },
+    }));
+  });
+
+  it.each([
+    { backups: [] }, { backups: [backupRow(id, "creating")] },
+    { backups: [{ ...backupRow(id), volume_id: otherBackupId(2) }] },
+    { backups: [{ ...backupRow(id), "os-backup-project-attr:project_id": "foreign" }] },
+  ])("fails closed without an available backup of that exact volume: %j", async (page) => {
+    mock.request.mockResolvedValueOnce({ volume }).mockResolvedValueOnce(page);
+    await expect(createCinderBackup(scope, incremental)).resolves.toMatchObject({ ok: false });
+    expect(mock.mutate).not.toHaveBeenCalled();
+  });
+
+  it("treats a failed parent check as no write attempted", async () => {
+    mock.request.mockResolvedValueOnce({ volume }).mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    await expect(createCinderBackup(scope, incremental)).resolves.toMatchObject({ ok: false, error: { requestAttempted: false } });
+    expect(mock.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, "succeeded"], [false, "unverified"], [undefined, "unverified"]])(
+    "settles a ready incremental backup with reported mode %s as %s", async (is_incremental, data) => {
+      mock.request.mockResolvedValueOnce({ backups: [{ ...backupRow(id), is_incremental }] });
+      await expect(getCinderBackupCreateStatus(scope, { ...target, incremental: true })).resolves.toMatchObject({ ok: true, data });
+    },
+  );
+});
+
 describe("backup creation readback", () => {
   it.each([["creating", "pending"], ["available", "succeeded"], ["error", "failed"], ["deleting", "unverified"]])(
     "maps the exact backup's %s state to %s", async (status, data) => {
