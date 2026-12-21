@@ -15,12 +15,13 @@ vi.mock("./capabilities-server", () => ({
 }));
 
 import { listCinderBackupPage } from "./cinder-backup-read-actions";
-import { deleteCinderBackup, getCinderBackupDeleteStatus } from "./cinder-backup-delete-actions";
+import { deleteCinderBackup, deleteCinderBackupBatch, getCinderBackupDeleteBatchStatus, getCinderBackupDeleteStatus } from "./cinder-backup-delete-actions";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const backupId = "1a2cfe02-2296-4367-a537-16eae9d45d63";
 const volumeId = "3735a710-d548-4138-8bda-8a0a6037f67d";
 const otherId = "ad659c69-c0a0-4b56-8b09-32b5e5dab4dd";
+const thirdId = "07033460-83ec-4759-841d-3e6ee3f867ec";
 const backup = { id: backupId, status: "available", name: "Fixture backup", volume_id: volumeId, has_dependent_backups: false };
 const inventory = { cursor: null, volumeId: null, status: null, name: null };
 const input = { backupId, inventory };
@@ -134,5 +135,74 @@ describe("Cinder backup deletion readback", () => {
     await expect(getCinderBackupDeleteStatus(scope, reference)).resolves.toMatchObject({ ok: false });
     expect(mock.request).toHaveBeenCalledTimes(1);
     expect(mock.mutate).not.toHaveBeenCalled();
+  });
+});
+
+describe("bulk Cinder backup deletion", () => {
+  const second = { ...backup, id: otherId, name: "Second backup", status: "error" };
+  const batch = { backupIds: [backupId, otherId], inventory };
+
+  it("revalidates the page once and submits one ordinary delete for each selected ID", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [backup, second] });
+    await expect(deleteCinderBackupBatch(scope, batch)).resolves.toMatchObject({
+      ok: true, status: "success", data: [{ id: backupId, backupName: backup.name }, { id: otherId, backupName: second.name }],
+    });
+    expect(mock.request).toHaveBeenCalledTimes(1);
+    expect(mock.mutate.mock.calls.map(([{ method, path, body }]) => [method, path, body])).toEqual([
+      ["DELETE", `/backups/${backupId}`, undefined], ["DELETE", `/backups/${otherId}`, undefined],
+    ]);
+  });
+
+  it.each([
+    { backupIds: [] }, { backupIds: [backupId] }, { backupIds: [backupId, backupId.toUpperCase()] },
+    { backupIds: Array.from({ length: 21 }, (_, index) => `1a2cfe02-2296-4367-a537-${String(index).padStart(12, "0")}`) },
+  ])(
+    "rejects malformed, duplicate, or oversized selections %j", async ({ backupIds }) => {
+      await expect(deleteCinderBackupBatch(scope, { ...batch, backupIds })).resolves.toMatchObject({ ok: false });
+      expect(mock.request).not.toHaveBeenCalled();
+      expect(mock.mutate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ backups: [backup] }, { backups: [backup, { ...second, has_dependent_backups: true }] }])(
+    "submits nothing when a selected target vanished or gained dependents", async (page) => {
+      mock.request.mockResolvedValueOnce(page);
+      await expect(deleteCinderBackupBatch(scope, batch)).resolves.toMatchObject({ ok: false });
+      expect(mock.mutate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps accepted receipts and separately reports rejected and unconfirmed submissions without retrying", async () => {
+    mock.request.mockResolvedValueOnce({ backups: [backup, second, { ...backup, id: thirdId }] });
+    mock.mutate.mockImplementationOnce(async ({ transform }) => mutationSuccess({
+      scope, data: transform(null, 202), message: "Requested", requestId: "req-accepted",
+    })).mockResolvedValueOnce(mutationFailure({ code: "conflict", status: 409, message: "Private details", retryable: true }, scope))
+      .mockRejectedValueOnce(new Error("Request interrupted"));
+    await expect(deleteCinderBackupBatch(scope, { ...batch, backupIds: [...batch.backupIds, thirdId] })).resolves.toMatchObject({
+      ok: true, status: "partial", data: [{ id: backupId, requestId: "req-accepted" }], issues: [
+        { resource: otherId, message: expect.stringContaining("current status and dependencies") },
+        { resource: thirdId, message: expect.stringContaining("Could not confirm submission") },
+      ],
+    });
+    expect(mock.mutate).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports terminal outcomes separately and leaves running targets pending", async () => {
+    mock.request.mockImplementation(async ({ path }) => {
+      if (path === `/backups/${backupId}`) throw new OpenStackRequestError(404, "Missing backup");
+      const name = new URL(path, "http://fixture.invalid").searchParams.get("name");
+      return { backups: name === second.name ? [{ ...second, status: "error_deleting" }]
+        : name === "Third backup" ? [{ ...backup, id: thirdId, name, status: "deleting" }] : [] };
+    });
+    const result = await getCinderBackupDeleteBatchStatus(scope, [
+      { id: backupId, requestId: "req-first", sourceId: volumeId, backupName: backup.name },
+      { id: otherId, requestId: "req-second", sourceId: volumeId, backupName: second.name },
+      { id: thirdId, sourceId: volumeId, backupName: "Third backup" },
+    ]);
+    expect(result).toMatchObject({ ok: true, data: expect.arrayContaining([
+      { id: backupId, requestId: "req-first", outcome: "succeeded" },
+      { id: otherId, requestId: "req-second", outcome: "failed" },
+    ]) });
+    if (result.ok) expect(result.data).toHaveLength(2);
   });
 });
