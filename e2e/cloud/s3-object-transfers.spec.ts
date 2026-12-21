@@ -93,7 +93,7 @@ async function uploadSmallFiles(page: Page, mode: Mode, bucket: string) {
   expect(await readFile(await first.path(), "utf8")).toBe(FILES[0].body);
 
   await objectTable(page)
-    .getByRole("checkbox", { name: "Select all", exact: true })
+    .getByRole("checkbox", { name: "Select all rows on this page", exact: true })
     .press("Space");
   await page.getByRole("button", { name: "Actions", exact: true }).click();
   const downloadSelected = page.getByRole("menuitem", {
@@ -309,7 +309,7 @@ async function cleanBucket(
   }
   if (names.length) {
     await objectTable(page)
-      .getByRole("checkbox", { name: "Select all", exact: true })
+      .getByRole("checkbox", { name: "Select all rows on this page", exact: true })
       .press("Space");
     await page.getByRole("button", { name: "Actions", exact: true }).click();
     await page

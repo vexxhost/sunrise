@@ -227,6 +227,8 @@ test("selected backups share one confirmation and one notification for accepted 
     await page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: true }) })
       .getByRole("checkbox", { name: "Select row" }).check();
   }
+  await expect(page.getByText("3 selected", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear selection", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Actions", exact: true }).press("Enter");
   await expect(page.getByRole("menuitem", { name: "Restore to new volume", exact: true })).toBeDisabled();
   await page.getByRole("menuitem", { name: "Delete backup", exact: true }).press("Enter");

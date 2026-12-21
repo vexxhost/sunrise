@@ -172,7 +172,7 @@ export function DataTable<TData, TValue>({
             onCheckedChange={(value) =>
               table.toggleAllPageRowsSelected(!!value)
             }
-            aria-label="Select all"
+            aria-label="Select all rows on this page"
           />
         ),
         cell: ({ row }) => (
@@ -297,6 +297,16 @@ export function DataTable<TData, TValue>({
   }, [pageCount, pageIndex, preserveClientPage, table]);
 
   const pageRows = table.getRowModel().rows;
+  const actionRows = rowActions.length
+    ? table.getFilteredSelectedRowModel().rows.map((row) => row.original)
+    : [];
+  const selection = rowActions.length
+    ? {
+        rows: actionRows,
+        hiddenCount: table.getSelectedRowModel().rows.length - actionRows.length,
+        clear: () => table.resetRowSelection(true),
+      }
+    : undefined;
   const pageRowOriginals = React.useMemo(
     () => pageRows.map((row) => row.original),
     [pageRows],
@@ -325,6 +335,7 @@ export function DataTable<TData, TValue>({
         forceVisibleColumnIds={forceVisibleColumnIds}
         resourceName={resourceName}
         rowActions={rowActions}
+        selection={selection}
         isRefetching={isRefetching}
         refetch={refetch}
         filterFields={filterFields}
