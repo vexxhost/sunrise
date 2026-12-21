@@ -137,7 +137,7 @@ test("direct S3 pages recover the current folder and keep opaque tokens and sele
     page.getByRole("combobox", { name: "Filter page", exact: true }),
   ).toBeVisible();
   await objects
-    .getByRole("checkbox", { name: "Select all", exact: true })
+    .getByRole("checkbox", { name: "Select all rows on this page", exact: true })
     .press("Space");
   await expect(actions).toBeEnabled();
   await next.click();

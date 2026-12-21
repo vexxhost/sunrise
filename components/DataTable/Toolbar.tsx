@@ -3,7 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { useId, useRef } from "react";
-import { RefreshCw, Filter as FilterIcon, ChevronDown } from "lucide-react";
+import { RefreshCw, Filter as FilterIcon, ChevronDown, X } from "lucide-react";
 import { FilterBuilder } from "./FilterBuilder";
 import { ActiveTableFilters } from "./ActiveFilters";
 import type { TableFilter, TableFilterField } from "@/lib/data-table-filters";
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DataTableDialogButton } from "./Dialog";
 import { useIsHydrated } from "@/hooks/useIsHydrated";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface DataTableToolbarProps<TData> {
   table?: Table<TData>;
@@ -28,6 +29,7 @@ interface DataTableToolbarProps<TData> {
   forceVisibleColumnIds?: string[];
   resourceName: string;
   rowActions?: DataTableRowAction<TData>[];
+  selection?: { rows: TData[]; hiddenCount: number; clear: () => void };
   isRefetching?: boolean;
   refetch?: () => void;
   filterFields?: TableFilterField[];
@@ -44,6 +46,7 @@ export function DataTableToolbar<TData>({
   forceVisibleColumnIds = [],
   resourceName,
   rowActions = [],
+  selection,
   isRefetching = false,
   refetch,
   filterFields = [],
@@ -57,6 +60,9 @@ export function DataTableToolbar<TData>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const rowActionsTrigger = useRef<HTMLButtonElement>(null);
   const actionId = useId();
+  const selectedRows = selection?.rows ?? [];
+  const hiddenCount = selection?.hiddenCount ?? 0;
+  const canClear = selectedRows.length > 0 || hiddenCount > 0;
   const filterControls =
     hasTable &&
     (serverPageNavigation === undefined || filterLabel !== undefined) &&
@@ -94,78 +100,99 @@ export function DataTableToolbar<TData>({
             : hasTable && <DataTablePagination table={table} />}
 
           {rowActions.length > 0 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  ref={rowActionsTrigger}
-                  variant="outline"
-                  size="lg"
-                  disabled={
-                    !hasTable ||
-                    (hasTable &&
-                      table.getFilteredSelectedRowModel().rows.length === 0)
-                  }
-                >
-                  Actions
-                  <ChevronDown className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {rowActions.map((action, index) => {
-                  const Icon = action.icon;
-                  const descriptionId = action.description
-                    ? `${actionId}-action-${index}`
-                    : undefined;
-                  const selectedRows = hasTable
-                    ? table
-                        .getFilteredSelectedRowModel()
-                        .rows.map((row) => row.original)
-                    : [];
-                  return (
-                    <DropdownMenuItem
-                      key={index}
-                      aria-label={action.description ? action.label : undefined}
-                      aria-describedby={descriptionId}
-                      textValue={action.description ? action.label : undefined}
-                      variant={
-                        action.variant === "destructive"
-                          ? "destructive"
-                          : "default"
-                      }
-                      disabled={action.isDisabled?.(selectedRows) ?? false}
-                      onClick={() => {
-                        if (hasTable) {
-                          action.onClick(
-                            selectedRows,
-                            rowActionsTrigger.current,
-                          );
+            <div className="flex items-center gap-1">
+              <div
+                role="status"
+                aria-atomic="true"
+                className="w-24 text-right text-xs leading-tight tabular-nums text-muted-foreground"
+              >
+                <div>{selectedRows.length} selected</div>
+                {hiddenCount > 0 && (
+                  <div>
+                    {hiddenCount} hidden<span className="sr-only"> by filters</span>
+                  </div>
+                )}
+              </div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Clear selection"
+                    aria-disabled={!canClear}
+                    tabIndex={canClear ? 0 : -1}
+                    onClick={() => {
+                      if (canClear) selection?.clear();
+                    }}
+                    className="shrink-0 text-muted-foreground aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+                  >
+                    <X aria-hidden />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Clear selection</TooltipContent>
+              </Tooltip>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    ref={rowActionsTrigger}
+                    variant="outline"
+                    size="lg"
+                    disabled={selectedRows.length === 0}
+                  >
+                    Actions
+                    <ChevronDown className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {rowActions.map((action, index) => {
+                    const Icon = action.icon;
+                    const descriptionId = action.description
+                      ? `${actionId}-action-${index}`
+                      : undefined;
+                    return (
+                      <DropdownMenuItem
+                        key={index}
+                        aria-label={action.description ? action.label : undefined}
+                        aria-describedby={descriptionId}
+                        textValue={action.description ? action.label : undefined}
+                        variant={
+                          action.variant === "destructive"
+                            ? "destructive"
+                            : "default"
                         }
-                      }}
-                      className={
-                        action.description
-                          ? "cursor-pointer items-start [&_svg]:mt-0.5"
-                          : "gap-2 cursor-pointer"
-                      }
-                    >
-                      {Icon && <Icon aria-hidden className="h-4 w-4" />}
-                      {action.description ? (
-                        <span className="block min-w-0">
-                          <span className="block">{action.label}</span>
-                          <span
-                            id={descriptionId}
-                            className="mt-0.5 block max-w-56 wrap-anywhere text-xs leading-snug text-muted-foreground"
-                          >
-                            {action.description}
+                        disabled={action.isDisabled?.(selectedRows) ?? false}
+                        onClick={() => {
+                          if (selectedRows.length > 0) {
+                            action.onClick(selectedRows, rowActionsTrigger.current);
+                          }
+                        }}
+                        className={
+                          action.description
+                            ? "cursor-pointer items-start [&_svg]:mt-0.5"
+                            : "gap-2 cursor-pointer"
+                        }
+                      >
+                        {Icon && <Icon aria-hidden className="h-4 w-4" />}
+                        {action.description ? (
+                          <span className="block min-w-0">
+                            <span className="block">{action.label}</span>
+                            <span
+                              id={descriptionId}
+                              className="mt-0.5 block max-w-56 wrap-anywhere text-xs leading-snug text-muted-foreground"
+                            >
+                              {action.description}
+                            </span>
                           </span>
-                        </span>
-                      ) : (
-                        action.label
-                      )}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                        ) : (
+                          action.label
+                        )}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           )}
 
           <ButtonGroup>
