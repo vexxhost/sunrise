@@ -16,6 +16,7 @@ type MutationConfirmationDialogProps = {
   children?: React.ReactNode;
   confirmLabel?: string;
   confirmDisabled?: boolean;
+  hideConfirm?: boolean;
   cancelLabel?: string;
   description: React.ReactNode;
   error?: React.ReactNode;
@@ -35,6 +36,7 @@ export function MutationConfirmationDialog({
   children,
   confirmLabel = "Confirm",
   confirmDisabled = false,
+  hideConfirm = false,
   cancelLabel = "Cancel",
   description,
   error,
@@ -75,16 +77,18 @@ export function MutationConfirmationDialog({
           >
             {cancelLabel}
           </Button>
-          <Button
-            type="button"
-            variant={destructive ? "destructive" : "default"}
-            disabled={confirmDisabled}
-            loading={pending}
-            onClick={() => void onConfirm()}
-          >
-            {destructive ? <Trash2 className="size-4" /> : null}
-            {pending ? pendingLabel : confirmLabel}
-          </Button>
+          {!hideConfirm && (
+            <Button
+              type="button"
+              variant={destructive ? "destructive" : "default"}
+              disabled={confirmDisabled}
+              loading={pending}
+              onClick={() => void onConfirm()}
+            >
+              {destructive ? <Trash2 className="size-4" /> : null}
+              {pending ? pendingLabel : confirmLabel}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

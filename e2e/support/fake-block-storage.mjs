@@ -118,10 +118,28 @@ snapshots.unshift({
   volume_id: resourceId,
 });
 
+const deletionStatuses = [[202], [409, 202], [503], [400], [403]];
+const deletionResponses = new Map(
+  [
+    ["volumes", volumes.slice(2, 7)],
+    ["snapshots", snapshots.slice(3, 8)],
+  ].flatMap(([kind, resources]) =>
+    resources.map(({ id }, index) => [`${endpoint}/${kind}/${id}`, [...deletionStatuses[index]]]),
+  ),
+);
+
 export function blockStorageFixture(method, url, headers, body) {
   const token = headers["x-auth-token"];
   const authenticated = token === projectToken || token === unscopedToken;
   const json = (body, status = 200) => ({ status, body });
+
+  const deletion = deletionResponses.get(url.pathname);
+  if (method === "DELETE" && deletion) {
+    if (token !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "volume 3.0") return json({}, 406);
+    const status = deletion.shift();
+    return status ? json(null, status) : json({ message: "Unexpected replay" }, 400);
+  }
 
   if (method === "POST" && url.pathname === `${endpoint}/volumes/${attachedVolumeId}/action`) {
     if (token !== projectToken) return json({}, 403);

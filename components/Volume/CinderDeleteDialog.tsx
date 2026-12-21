@@ -1,10 +1,13 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { useOperations } from "@/components/operations/OperationsProvider";
-import { normalizeMutationProjectId } from "@/lib/mutations";
 import { deleteSnapshotAction, deleteVolumeAction } from "@/lib/openstack/cinder-actions";
+import {
+  classifyCinderDeletionSubmission,
+  type CinderDeletionIssue,
+} from "@/lib/openstack/cinder-deletion-submission";
 import {
   MAX_CINDER_DELETE_BATCH_SIZE, volumeDeleteBatchTargets, volumeDeleteReceipt,
   volumeSnapshotDeleteBatchTargets, volumeSnapshotDeleteReceipt,
@@ -33,84 +36,96 @@ export function CinderDeleteDialog({
 }: CinderDeleteDialogProps) {
   const { registerOperation } = useOperations();
   const deletionAccepted = useRef(false);
-  const [submitted, setSubmitted] = useState<string[]>([]);
+  const inFlight = useRef(false);
+  const summaryRef = useRef<HTMLSpanElement>(null);
+  const [outcome, setOutcome] = useState<{
+    accepted: number;
+    issues: Map<string, CinderDeletionIssue>;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const remaining = resources.filter(({ id }) => !submitted.includes(id));
-  const limitExceeded = remaining.length > MAX_CINDER_DELETE_BATCH_SIZE;
+  const targets = outcome ? resources.filter(({ id }) => {
+    const issue = outcome.issues.get(id);
+    return issue?.state === "rejected" && issue.retryable;
+  }) : resources;
+  const limitExceeded = targets.length > MAX_CINDER_DELETE_BATCH_SIZE;
   const snapshot = kind === "snapshot";
   const batch = resources.length > 1;
 
+  useEffect(() => {
+    if (outcome && !pending) summaryRef.current?.focus();
+  }, [outcome, pending]);
+
   const confirm = () => {
-    if (pending || limitExceeded || !remaining.length) return;
+    if (inFlight.current || pending || limitExceeded || !targets.length) return;
     if (!projectId || !regionId) {
       setError(`Select a project and region before deleting ${kind}s.`);
       return;
     }
+    inFlight.current = true;
     startTransition(async () => {
       setError(null);
       const scope = { projectId, regionId };
       const remove = snapshot ? deleteSnapshotAction : deleteVolumeAction;
-      const results = await Promise.allSettled(remaining.map(({ id }) => remove(scope, id)));
-      const failures: string[] = [];
-      const accepted: string[] = [];
-      const receipts: { id: string; sourceId?: string; requestId?: string }[] = [];
-      for (const [index, result] of results.entries()) {
-        const { id, name, sourceId } = remaining[index];
-        const label = name || id;
-        if (result.status === "rejected") {
-          failures.push(`${label}: Could not confirm the request. Check the ${kind} status before retrying.`);
-          continue;
+      try {
+        const results = await Promise.allSettled(targets.map(async ({ id }) => remove(scope, id)));
+        const issues = new Map(outcome?.issues);
+        const receipts: { id: string; sourceId?: string; requestId?: string }[] = [];
+        let accepted = 0;
+        for (const [index, result] of results.entries()) {
+          const { id, name, sourceId } = targets[index];
+          const submission = classifyCinderDeletionSubmission(result, scope);
+          if (submission.state !== "accepted") {
+            issues.set(id, submission);
+            continue;
+          }
+          accepted++;
+          issues.delete(id);
+          deletionAccepted.current = true;
+          const label = name || id;
+          const requestId = volumeDeleteReceipt.shape.requestId.safeParse(submission.requestId).data;
+          if (batch) {
+            const schema = snapshot ? volumeSnapshotDeleteReceipt : volumeDeleteReceipt;
+            const receipt = schema.safeParse({ id, sourceId, requestId });
+            if (receipt.success) receipts.push(receipt.data);
+          } else if (!snapshot) {
+            registerOperation({ kind: "volume-delete", resourceId: id, name: label, scope, requestId });
+          } else if (sourceId) {
+            registerOperation({ kind: "volume-snapshot-delete", resourceId: id, sourceId, name: label, scope, requestId });
+          }
         }
-        const response = result.value;
-        if (!response.ok) {
-          failures.push(batch ? `${label}: ${response.error.message}` : response.error.message);
-          continue;
-        }
-        accepted.push(id);
-        if (response.scope.regionId !== regionId ||
-          normalizeMutationProjectId(response.scope.projectId) !== normalizeMutationProjectId(projectId)) continue;
-        const requestId = volumeDeleteReceipt.shape.requestId.safeParse(response.requestId).data;
-        if (batch) {
-          const schema = snapshot ? volumeSnapshotDeleteReceipt : volumeDeleteReceipt;
-          const receipt = schema.safeParse({ id, sourceId, requestId });
-          if (receipt.success) receipts.push(receipt.data);
-        } else if (!snapshot) {
-          registerOperation({ kind: "volume-delete", resourceId: id, name: label, scope, requestId });
-        } else if (sourceId) {
-          registerOperation({ kind: "volume-snapshot-delete", resourceId: id, sourceId, name: label, scope, requestId });
-        }
-      }
 
-      if (receipts.length) {
-        const details = {
-          resourceId: crypto.randomUUID(), scope,
-          name: receipts.length < remaining.length ? `${receipts.length} of ${remaining.length} requests tracked`
-            : snapshot ? "Bulk volume snapshot deletion" : "Bulk volume deletion",
-        };
-        if (snapshot) {
-          const targets = volumeSnapshotDeleteBatchTargets.safeParse(receipts);
-          if (targets.success) registerOperation({ ...details, kind: "volume-snapshot-delete-batch", targets: targets.data });
-        } else {
-          const targets = volumeDeleteBatchTargets.safeParse(receipts);
-          if (targets.success) registerOperation({ ...details, kind: "volume-delete-batch", targets: targets.data });
+        if (receipts.length) {
+          const details = {
+            resourceId: crypto.randomUUID(), scope,
+            name: receipts.length < targets.length ? `${receipts.length} of ${targets.length} requests tracked`
+              : snapshot ? "Bulk volume snapshot deletion" : "Bulk volume deletion",
+          };
+          if (snapshot) {
+            const tracked = volumeSnapshotDeleteBatchTargets.safeParse(receipts);
+            if (tracked.success) registerOperation({ ...details, kind: "volume-snapshot-delete-batch", targets: tracked.data });
+          } else {
+            const tracked = volumeDeleteBatchTargets.safeParse(receipts);
+            if (tracked.success) registerOperation({ ...details, kind: "volume-delete-batch", targets: tracked.data });
+          }
         }
-      }
 
-      if (accepted.length) deletionAccepted.current = true;
-      if (failures.length) {
-        if (accepted.length) setSubmitted((current) => [...current, ...accepted]);
-        if (accepted.length || snapshot) void onComplete();
-        const prefix = accepted.length ? `${accepted.length} of ${remaining.length} requests accepted. ` : "";
-        setError(prefix + failures.slice(0, 3).join(" ") +
-          (failures.length > 3 ? ` ${failures.length - 3} other requests were not accepted.` : ""));
-        return;
+        // A slow or failed inventory refresh must not delay partial results.
+        const refresh = Promise.resolve().then(onComplete).catch(() => undefined);
+        if (issues.size) {
+          startTransition(() => {
+            setOutcome({ accepted: (outcome?.accepted ?? 0) + accepted, issues });
+          });
+          return;
+        }
+        await refresh;
+        startTransition(() => {
+          onOpenChange(false);
+          void onDeleteSuccess?.();
+        });
+      } finally {
+        inFlight.current = false;
       }
-      await onComplete();
-      startTransition(() => {
-        onOpenChange(false);
-        void onDeleteSuccess?.();
-      });
     });
   };
 
@@ -120,22 +135,47 @@ export function CinderDeleteDialog({
       onCloseAutoFocus={(event) =>
         onCloseAutoFocus(event, deletionAccepted.current)
       }
-      onOpenChange={(open) => !open && onOpenChange(false)}
-      title={`Delete ${kind}s?`}
-      description={snapshot
+      onOpenChange={(open) => !open && !inFlight.current && onOpenChange(false)}
+      title={outcome ? "Deletion results" : `Delete ${kind}s?`}
+      description={outcome ? (
+        <span ref={summaryRef} tabIndex={-1}>
+          {outcome.accepted} of {resources.length} deletion requests accepted.
+        </span>
+      ) : snapshot
         ? "This permanently removes the selected point-in-time copies. Volumes already created from them are not affected."
         : "This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."}
-      confirmLabel={`Delete ${kind}s`}
+      cancelLabel={outcome ? "Close" : "Cancel"}
+      confirmLabel={outcome ? `Retry ${targets.length} ${targets.length === 1 ? "request" : "requests"}` : `Delete ${kind}s`}
       pendingLabel="Deleting"
       pending={pending}
-      confirmDisabled={limitExceeded || !remaining.length}
+      confirmDisabled={limitExceeded || !targets.length}
+      hideConfirm={Boolean(outcome && !targets.length)}
       error={limitExceeded ? `Select up to ${MAX_CINDER_DELETE_BATCH_SIZE} ${kind}s per deletion.` : error}
       variant="destructive"
       onConfirm={confirm}
     >
-      <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-        {remaining.map(({ id, name }) => <div key={id} className="truncate py-1">{name || id}</div>)}
-      </div>
+      <ul
+        aria-label={outcome ? "Unresolved deletion requests" : `Selected ${kind}s`}
+        tabIndex={outcome ? 0 : undefined}
+        className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere"
+      >
+        {resources.map(({ id, name }) => {
+          const issue = outcome?.issues.get(id);
+          if (outcome && !issue) return null;
+          return (
+            <li key={id} className="py-2">
+              <p className={issue ? "font-medium" : undefined}>{name || id}</p>
+              {issue && (
+                <p className="text-muted-foreground">
+                  {issue.state === "unconfirmed"
+                    ? `Unconfirmed. Check this ${kind}'s status before trying again.`
+                    : `Rejected${issue.retryable ? " (retry available)" : ""}. ${issue.message}`}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </MutationConfirmationDialog>
   );
 }
