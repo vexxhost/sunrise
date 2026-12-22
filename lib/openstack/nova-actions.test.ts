@@ -1637,6 +1637,9 @@ describe("Nova mutation actions", () => {
         path: "/os-keypairs/operator.key",
       }),
     );
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform(null, 204)).toBeNull();
+    expect(() => transform(null, 202)).toThrow("did not confirm");
   });
 
   it("retrieves console output through a constrained Nova action", async () => {

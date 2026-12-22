@@ -559,7 +559,10 @@ export async function deleteUserMessageAction(
     guarded.context.scope,
     "user message",
   );
-  if (!existing.ok) return existing.result;
+  if (!existing.ok) return mutationFailure(
+    { ...existing.result.error, requestAttempted: false },
+    existing.result.scope,
+  );
 
   return executeOpenStackMutation<null>({
     actionLabel: "delete this user message",
@@ -575,7 +578,11 @@ export async function deleteUserMessageAction(
       "/shared-file-systems/user-messages",
       `/shared-file-systems/user-messages/${parsedId.value}`,
     ],
-    successMessage: "User message deleted.",
+    successMessage: "User message deletion requested.",
+    transform: (_payload, status) => {
+      if (status !== 202) throw new Error("Manila did not acknowledge user message deletion");
+      return null;
+    },
   });
 }
 

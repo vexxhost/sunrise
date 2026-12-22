@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { blockStorageFixture } from "./fake-block-storage.mjs";
 import { novaFixture } from "./fake-nova.mjs";
 import { glanceFixture } from "./fake-glance.mjs";
+import { manilaFixture } from "./fake-manila.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
 const port = Number(process.env.SUNRISE_E2E_IDENTITY_PROVIDER_PORT ?? "18888");
@@ -49,6 +50,7 @@ const server = createServer((request, response) => {
   const respond = (body) => {
     const fixture = novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers) ??
+      manilaFixture(request.method, url, request.headers) ??
       blockStorageFixture(request.method, url, request.headers, body);
     if (fixture) {
       send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body), fixture.headers);

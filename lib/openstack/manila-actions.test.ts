@@ -301,7 +301,7 @@ describe("Manila mutation actions", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
-  it("preflights and deletes a project user message", async () => {
+  it("preflights a project user message and requires a deletion acknowledgement", async () => {
     await deleteUserMessageAction(scope, "message-a");
 
     expect(mocks.getUserMessage).toHaveBeenCalledWith("message-a");
@@ -311,8 +311,20 @@ describe("Manila mutation actions", () => {
         path: "/project-a/messages/message-a",
         apiVersion: "2.51",
         apiVersionHeader: "X-OpenStack-Manila-API-Version",
+        successMessage: "User message deletion requested.",
       }),
     );
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform(null, 202)).toBeNull();
+    expect(() => transform(null, 200)).toThrow("did not acknowledge");
+  });
+
+  it("does not attempt deletion after a rejected user message preflight read", async () => {
+    mocks.getUserMessage.mockRejectedValueOnce({ name: "OpenStackRequestError", status: 429 });
+    await expect(deleteUserMessageAction(scope, "message-a")).resolves.toMatchObject({
+      ok: false, error: { code: "rate-limited", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("narrows share creation to supported Manila fields", async () => {
