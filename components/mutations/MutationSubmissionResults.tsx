@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { CinderDeletionIssue } from "@/lib/openstack/cinder-deletion-submission";
+import type { MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
 
-export function CinderDeletionSummary({ accepted, total, pending }: {
+export function MutationSubmissionSummary({ accepted, total, pending, requestLabel = "request" }: {
   accepted: number;
   total: number;
   pending: boolean;
+  requestLabel?: string;
 }) {
   const summaryRef = useRef<HTMLSpanElement>(null);
 
@@ -16,21 +17,22 @@ export function CinderDeletionSummary({ accepted, total, pending }: {
 
   return (
     <span ref={summaryRef} tabIndex={-1}>
-      {accepted === 0 ? "No deletion requests were confirmed as accepted."
-        : `${accepted} of ${total} deletion requests accepted.`}
+      {accepted === 0 ? `No ${requestLabel}s were confirmed as accepted.`
+        : `${accepted} of ${total} ${requestLabel}s accepted.`}
     </span>
   );
 }
 
-export function CinderDeletionIssues({ kind, resources, issues, showIds = false }: {
-  kind: "volume" | "snapshot" | "backup";
+export function MutationSubmissionIssues({ resources, issues, unconfirmedMessage, label = "Unresolved requests", showIds = false }: {
   resources: { id: string; name?: string | null }[];
-  issues: ReadonlyMap<string, CinderDeletionIssue>;
+  issues: ReadonlyMap<string, MutationSubmissionIssue>;
+  unconfirmedMessage: string;
+  label?: string;
   showIds?: boolean;
 }) {
   return (
     <ul
-      aria-label="Unresolved deletion requests"
+      aria-label={label}
       tabIndex={0}
       className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere"
     >
@@ -43,7 +45,7 @@ export function CinderDeletionIssues({ kind, resources, issues, showIds = false 
             {showIds && <p className="font-mono text-xs text-muted-foreground">{id}</p>}
             <p className="text-muted-foreground">
               {issue.state === "unconfirmed"
-                ? `Unconfirmed. Check this ${kind}'s status before trying again.`
+                ? `Unconfirmed. ${unconfirmedMessage}`
                 : `Rejected${issue.retryable ? " (retry available)" : ""}. ${issue.message}`}
             </p>
           </li>

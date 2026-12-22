@@ -3,13 +3,13 @@
 import { useRef, useState, useTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { MutationSubmissionIssues, MutationSubmissionSummary } from "@/components/mutations/MutationSubmissionResults";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import type { OperationScope } from "@/lib/operation-messages";
 import { deleteCinderBackup, deleteCinderBackupBatch } from "@/lib/openstack/cinder-backup-delete-actions";
 import type { CinderBackupInventoryPage } from "@/lib/openstack/cinder-backup-filter";
-import { classifyCinderDeletionSubmission, type CinderDeletionIssue } from "@/lib/openstack/cinder-deletion-submission";
-import { CinderDeletionIssues, CinderDeletionSummary } from "./CinderDeletionResults";
+import { classifyMutationSubmission, type MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
 
 export function BackupDeleteDialog({ backups, inventory, scope, onClose, onCloseAutoFocus }: {
   backups: { id: string; name: string }[];
@@ -24,7 +24,7 @@ export function BackupDeleteDialog({ backups, inventory, scope, onClose, onClose
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<{
     accepted: number;
-    issues: Map<string, CinderDeletionIssue>;
+    issues: Map<string, MutationSubmissionIssue>;
   } | null>(null);
   const [pending, startTransition] = useTransition();
   const submitting = useRef(false);
@@ -43,7 +43,7 @@ export function BackupDeleteDialog({ backups, inventory, scope, onClose, onClose
       setError(null);
       try {
         const [response] = await Promise.allSettled([submitSelection()]);
-        const submission = classifyCinderDeletionSubmission(response, scope);
+        const submission = classifyMutationSubmission(response, scope);
         if (submission.state === "rejected") {
           setError(submission.message);
           return;
@@ -68,7 +68,7 @@ export function BackupDeleteDialog({ backups, inventory, scope, onClose, onClose
           });
         }
         if (result.issues?.length) {
-          const issues = new Map<string, CinderDeletionIssue>();
+          const issues = new Map<string, MutationSubmissionIssue>();
           for (const { resource, state, message } of result.issues) {
             issues.set(resource, state === "rejected" ? { state, message, retryable: false } : { state });
           }
@@ -86,14 +86,15 @@ export function BackupDeleteDialog({ backups, inventory, scope, onClose, onClose
     <MutationConfirmationDialog open title={outcome ? "Deletion results" : bulk ? `Delete ${backups.length} backups?` : "Delete backup?"}
       confirmLabel={bulk ? `Delete ${backups.length} backups` : "Delete backup"} pendingLabel="Deleting"
       description={outcome ? (
-        <CinderDeletionSummary accepted={outcome.accepted} total={backups.length} pending={pending} />
+        <MutationSubmissionSummary accepted={outcome.accepted} total={backups.length} pending={pending} requestLabel="deletion request" />
       ) : bulk
         ? "This permanently removes the selected backups. Source volumes and any volumes already restored from them are not affected."
         : "This permanently removes the backup. The source volume and any volumes already restored from it are not affected."}
       cancelLabel={outcome ? "Close" : "Cancel"} hideConfirm={Boolean(outcome)} pending={pending} error={error} variant="destructive"
       onConfirm={confirm} onCloseAutoFocus={onCloseAutoFocus} onOpenChange={(open) => !open && !submitting.current && onClose()}>
       {outcome ? (
-        <CinderDeletionIssues kind="backup" resources={backups} issues={outcome.issues} showIds />
+        <MutationSubmissionIssues resources={backups} issues={outcome.issues} label="Unresolved deletion requests"
+          unconfirmedMessage="Check this backup's status before trying again." showIds />
       ) : (
         <ul className="min-w-0 max-h-40 divide-y overflow-y-auto">
           {backups.map(({ id, name }) => (

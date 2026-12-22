@@ -3,10 +3,13 @@
 import { useRef, useState, useTransition } from "react";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import {
+  MutationSubmissionIssues,
+  MutationSubmissionSummary,
+} from "@/components/mutations/MutationSubmissionResults";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { normalizeMutationProjectId } from "@/lib/mutations";
 import {
   instanceLifecycleOperations,
   type SimpleInstanceLifecycleKind,
@@ -20,7 +23,10 @@ import {
   novaLifecycleReceipt,
   type NovaLifecycleBatchTarget,
 } from "@/lib/openstack/nova-lifecycle-receipts";
-import { novaLifecycleSubmissionFailure } from "@/lib/openstack/nova-lifecycle-submission";
+import {
+  classifyMutationSubmission,
+  type MutationSubmissionIssue,
+} from "@/lib/openstack/mutation-submission";
 import {
   MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
@@ -163,10 +169,6 @@ interface InstanceLifecycleDialogProps {
   regionId?: string;
 }
 
-type FailedTarget = ReturnType<typeof novaLifecycleSubmissionFailure> & {
-  instance: Server;
-};
-
 export function InstanceLifecycleDialog({
   action,
   instances,
@@ -182,90 +184,70 @@ export function InstanceLifecycleDialog({
   const inFlight = useRef(false);
   const [outcome, setOutcome] = useState<{
     accepted: number;
-    failures: FailedTarget[];
+    issues: Map<string, MutationSubmissionIssue>;
   } | null>(null);
 
   const copy = ACTION_COPY[action];
   const operationKind = trackedActions[action];
-  const visibleInstances = outcome
-    ? outcome.failures.map(({ instance }) => instance)
-    : instances;
   const targets = outcome
-    ? outcome.failures
-        .filter(({ retryable }) => retryable)
-        .map(({ instance }) => instance)
+    ? instances.filter(({ id }) => {
+        const issue = outcome.issues.get(id);
+        return issue?.state === "rejected" && issue.retryable;
+      })
     : instances;
 
   const handleConfirm = () => {
-    if (inFlight.current || !targets.length || !projectId || !regionId) return;
+    if (inFlight.current || isPending || !targets.length || !projectId || !regionId) return;
 
     inFlight.current = true;
     startTransition(async () => {
-      const results = await Promise.allSettled(
-        targets.map(async (instance) =>
-          action === "delete"
-            ? deleteServerAction({ projectId, regionId }, instance.id)
-            : runServerLifecycleAction(
-                { projectId, regionId },
-                instance.id,
-                action,
-                action === "lock"
-                  ? { lockReason }
-                  : action === "unlock"
-                    ? { expectedLockReason: instance.locked_reason }
-                    : undefined,
-              ),
-        ),
-      );
-      const failures =
-        outcome?.failures.filter(({ retryable }) => !retryable) ?? [];
-      const receipts: NovaLifecycleBatchTarget[] = [];
-      const acceptedInstances = targets.filter((instance, index) => {
-        const request = results[index];
-        const label = instance.name || instance.id;
-        if (request.status === "fulfilled") {
-          const result = request.value;
-          if (result.ok) {
-            if (
-              targets.length === 1 &&
-              operationKind &&
-              result.requestId &&
-              result.scope.regionId
-            ) {
+      try {
+        const scope = { projectId, regionId };
+        const results = await Promise.allSettled(
+          targets.map(async (instance) =>
+            action === "delete"
+              ? deleteServerAction(scope, instance.id)
+              : runServerLifecycleAction(
+                  scope,
+                  instance.id,
+                  action,
+                  action === "lock"
+                    ? { lockReason }
+                    : action === "unlock"
+                      ? { expectedLockReason: instance.locked_reason }
+                      : undefined,
+                ),
+          ),
+        );
+        const issues = new Map(outcome?.issues);
+        const receipts: NovaLifecycleBatchTarget[] = [];
+        const acceptedInstances = targets.filter((instance, index) => {
+          const submission = classifyMutationSubmission(results[index], scope);
+          if (submission.state !== "accepted") {
+            issues.set(instance.id, submission);
+            return false;
+          }
+          issues.delete(instance.id);
+          const receipt = novaLifecycleReceipt.safeParse({
+            id: instance.id,
+            requestId: submission.result.requestId,
+          });
+          if (operationKind && receipt.success) {
+            if (targets.length === 1) {
               registerOperation({
                 kind: operationKind,
-                resourceId: instance.id,
-                name: label,
-                scope: {
-                  regionId: result.scope.regionId,
-                  projectId: result.scope.projectId,
-                },
-                requestId: result.requestId,
+                resourceId: receipt.data.id,
+                name: instance.name || instance.id,
+                scope,
+                requestId: receipt.data.requestId,
               });
-            } else if (
-              operationKind &&
-              result.scope.regionId === regionId &&
-              normalizeMutationProjectId(result.scope.projectId) ===
-                normalizeMutationProjectId(projectId)
-            ) {
-              const receipt = novaLifecycleReceipt.safeParse({
-                id: instance.id,
-                requestId: result.requestId,
-              });
-              if (receipt.success) receipts.push(receipt.data);
+            } else {
+              receipts.push(receipt.data);
             }
-            return true;
           }
-          failures.push({
-            instance,
-            ...novaLifecycleSubmissionFailure(result.error),
-          });
-        } else {
-          failures.push({ instance, ...novaLifecycleSubmissionFailure() });
-        }
-        return false;
-      });
-      try {
+          return true;
+        });
+
         if (targets.length > 1 && operationKind) {
           const batchTargets = novaLifecycleBatchTargets.safeParse(receipts);
           if (batchTargets.success) {
@@ -277,22 +259,21 @@ export function InstanceLifecycleDialog({
                 receipts.length < targets.length
                   ? `${receipts.length} of ${targets.length} requests tracked`
                   : `Bulk ${copy.confirmLabel.toLowerCase()}`,
-              scope: { projectId, regionId },
+              scope,
               targets: batchTargets.data,
             });
           }
         }
-        try {
-          await onComplete(action, acceptedInstances);
-        } catch {
-          // A failed refresh must not make an accepted request retryable.
-        }
-        if (failures.length) {
+        const refresh = Promise.resolve()
+          .then(() => onComplete(action, acceptedInstances))
+          .catch(() => undefined);
+        if (issues.size) {
           setOutcome({
             accepted: (outcome?.accepted ?? 0) + acceptedInstances.length,
-            failures,
+            issues,
           });
         } else {
+          await refresh;
           onClose();
         }
       } finally {
@@ -308,51 +289,45 @@ export function InstanceLifecycleDialog({
         if (!open && !inFlight.current) onClose();
       }}
       onCloseAutoFocus={onCloseAutoFocus}
-      title={copy.title}
-      description={copy.description}
+      title={outcome ? "Action results" : copy.title}
+      description={outcome ? (
+        <MutationSubmissionSummary accepted={outcome.accepted} total={instances.length} pending={isPending} />
+      ) : copy.description}
       confirmLabel={
-        outcome && targets.length
-          ? "Retry rejected requests"
+        outcome
+          ? `Retry ${targets.length} ${targets.length === 1 ? "request" : "requests"}`
           : copy.confirmLabel
       }
       confirmDisabled={!targets.length || !projectId || !regionId}
+      hideConfirm={Boolean(outcome && !targets.length)}
       cancelLabel={outcome ? "Close" : "Cancel"}
       pendingLabel={copy.pendingLabel}
       pending={isPending}
       error={
-        outcome ? (
-          <div className="max-h-36 space-y-1 overflow-y-auto wrap-anywhere">
-            {outcome.accepted > 0 ? (
-              <p>
-                {outcome.accepted} of {instances.length} requests accepted.
-              </p>
-            ) : null}
-            {outcome.failures.map(({ instance, message }) => (
-              <p key={instance.id}>
-                {instance.name || instance.id}: {message}
-              </p>
-            ))}
-          </div>
-        ) : !projectId || !regionId ? (
+        !projectId || !regionId ? (
           "Select a project and region before changing instances."
         ) : null
       }
       variant={copy.destructive ? "destructive" : "default"}
       onConfirm={handleConfirm}
     >
-      <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-        {visibleInstances.map((instance) => (
-          <div key={instance.id} className="truncate py-1">
-            {instance.name || instance.id}
-            {action === "unlock" && instance.locked_reason ? (
-              <p className="wrap-anywhere whitespace-normal text-muted-foreground">
-                {instance.locked_reason}
-              </p>
-            ) : null}
-          </div>
-        ))}
-      </div>
-      {action === "lock" ? (
+      {outcome ? (
+        <MutationSubmissionIssues resources={instances} issues={outcome.issues}
+          unconfirmedMessage="Check instance Activity before trying again." />
+      ) : (
+        <ul aria-label="Selected instances"
+          className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere">
+          {instances.map((instance) => (
+            <li key={instance.id} className="py-2">
+              {instance.name || instance.id}
+              {action === "unlock" && instance.locked_reason ? (
+                <p className="text-muted-foreground">{instance.locked_reason}</p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {action === "lock" && targets.length ? (
         <div className="space-y-2">
           <Label htmlFor="instance-lock-reason">Lock reason (optional)</Label>
           <Input

@@ -1083,20 +1083,16 @@ export async function runServerLifecycleAction(
       errorMode: "throw",
     });
   } catch (error) {
-    return mutationFailure(
-      error instanceof OpenStackRequestError
-        ? mutationErrorForStatus(error.status, "read this instance")
-        : {
-            code:
-              error instanceof OpenStackConnectionError
-                ? "network-error"
-                : "service-error",
-            message:
-              "Could not check the current instance state. No action was sent.",
-            retryable: true,
-          },
-      active,
-    );
+    const failure = error instanceof OpenStackRequestError
+      ? mutationErrorForStatus(error.status, "read this instance")
+      : {
+          code: error instanceof OpenStackConnectionError
+            ? "network-error" as const
+            : "service-error" as const,
+          message: "Could not check the current instance state. No action was sent.",
+          retryable: true,
+        };
+    return mutationFailure({ ...failure, requestAttempted: false }, active);
   }
   const target = lifecycleTargetSchema.safeParse(payload);
   if (!target.success) {
@@ -1106,6 +1102,7 @@ export async function runServerLifecycleAction(
         message:
           "Nova did not return verifiable instance state. No action was sent.",
         retryable: true,
+        requestAttempted: false,
       },
       active,
     );

@@ -1,12 +1,13 @@
 import { createServer } from "node:http";
 import { blockStorageFixture } from "./fake-block-storage.mjs";
+import { novaFixture } from "./fake-nova.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
 const port = Number(process.env.SUNRISE_E2E_IDENTITY_PROVIDER_PORT ?? "18888");
 const issuer = `http://${host}:${port}/realms/e2e`;
 
-function send(response, status, contentType, body) {
-  response.writeHead(status, { "content-type": contentType });
+function send(response, status, contentType, body, headers) {
+  response.writeHead(status, { "content-type": contentType, ...headers });
   response.end(body);
 }
 
@@ -45,9 +46,10 @@ const server = createServer((request, response) => {
   }
 
   const respond = (body) => {
-    const fixture = blockStorageFixture(request.method, url, request.headers, body);
+    const fixture = novaFixture(request.method, url, request.headers, body) ??
+      blockStorageFixture(request.method, url, request.headers, body);
     if (fixture) {
-      send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body));
+      send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body), fixture.headers);
     } else {
       send(response, 404, "text/plain; charset=utf-8", "Not found");
     }
