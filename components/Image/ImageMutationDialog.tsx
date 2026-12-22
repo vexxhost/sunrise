@@ -27,7 +27,11 @@ import {
 } from "@/components/ui/select";
 import { deleteImageAction, updateImageAction } from "@/lib/openstack/glance-actions";
 import { MAX_GLANCE_DELETE_BATCH_SIZE, summarizeGlanceImageDeletion } from "@/lib/openstack/glance-image-deletion";
-import type { MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
+import {
+  mergeMutationSubmissionBatch,
+  mutationSubmissionTargets,
+  type MutationSubmissionBatch,
+} from "@/lib/openstack/mutation-submission";
 import type { Image, ImageVisibility } from "@/types/openstack";
 
 export type ImageMutationKind = "delete" | "edit";
@@ -70,17 +74,11 @@ export function ImageMutationDialog({
   const [tags, setTags] = useState((image?.tags ?? []).join(", "));
   const [isProtected, setIsProtected] = useState(image?.protected ?? false);
   const [isHidden, setIsHidden] = useState(image?.os_hidden ?? false);
-  const [outcome, setOutcome] = useState<{
-    deletedCount: number;
-    issues: Map<string, MutationSubmissionIssue>;
-  } | null>(null);
+  const [outcome, setOutcome] = useState<MutationSubmissionBatch | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const deleting = useRef(false);
-  const deleteTargets = outcome ? images.filter(({ id }) => {
-    const issue = outcome.issues.get(id);
-    return issue?.state === "rejected" && issue.retryable;
-  }) : images;
+  const deleteTargets = mutationSubmissionTargets(images, outcome);
   const limitExceeded = deleteTargets.length > MAX_GLANCE_DELETE_BATCH_SIZE;
 
   if (!image) return null;
@@ -100,14 +98,12 @@ export function ImageMutationDialog({
           deleteTargets.map(async ({ id }) => deleteImageAction(scope, id)),
         );
         const { deletedCount, issues, notification } = summarizeGlanceImageDeletion(scope, deleteTargets, results);
-        const remainingIssues = new Map(outcome?.issues);
-        for (const { id } of deleteTargets) remainingIssues.delete(id);
-        for (const [id, issue] of issues) remainingIssues.set(id, issue);
         if (notification) registerOperation(notification);
 
         const refresh = Promise.resolve().then(() => onComplete(deletedCount)).catch(() => undefined);
-        if (remainingIssues.size) {
-          setOutcome({ deletedCount: (outcome?.deletedCount ?? 0) + deletedCount, issues: remainingIssues });
+        const next = mergeMutationSubmissionBatch(outcome, deleteTargets, deletedCount, issues);
+        if (next.issues.size) {
+          setOutcome(next);
           return;
         }
         await refresh;
@@ -129,7 +125,7 @@ export function ImageMutationDialog({
         onOpenChange={(open) => !open && !deleting.current && close()}
         title={outcome ? "Deletion results" : "Delete images?"}
         description={outcome ? (
-          <MutationSubmissionSummary count={outcome.deletedCount} total={images.length} pending={isPending}
+          <MutationSubmissionSummary count={outcome.confirmed} total={images.length} pending={isPending}
             resourceLabel="images" resultLabel="deleted" />
         ) : "This permanently removes the selected images from Glance. Protected images must be unprotected first."}
         confirmLabel={outcome ? `Retry ${deleteTargets.length} ${deleteTargets.length === 1 ? "request" : "requests"}` : "Delete images"}

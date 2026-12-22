@@ -25,6 +25,9 @@ import {
 } from "@/lib/openstack/nova-lifecycle-receipts";
 import {
   classifyMutationSubmission,
+  mergeMutationSubmissionBatch,
+  mutationSubmissionTargets,
+  type MutationSubmissionBatch,
   type MutationSubmissionIssue,
 } from "@/lib/openstack/mutation-submission";
 import {
@@ -182,19 +185,11 @@ export function InstanceLifecycleDialog({
   const [lockReason, setLockReason] = useState("");
   const [isPending, startTransition] = useTransition();
   const inFlight = useRef(false);
-  const [outcome, setOutcome] = useState<{
-    accepted: number;
-    issues: Map<string, MutationSubmissionIssue>;
-  } | null>(null);
+  const [outcome, setOutcome] = useState<MutationSubmissionBatch | null>(null);
 
   const copy = ACTION_COPY[action];
   const operationKind = trackedActions[action];
-  const targets = outcome
-    ? instances.filter(({ id }) => {
-        const issue = outcome.issues.get(id);
-        return issue?.state === "rejected" && issue.retryable;
-      })
-    : instances;
+  const targets = mutationSubmissionTargets(instances, outcome);
 
   const handleConfirm = () => {
     if (inFlight.current || isPending || !targets.length || !projectId || !regionId) return;
@@ -219,7 +214,7 @@ export function InstanceLifecycleDialog({
                 ),
           ),
         );
-        const issues = new Map(outcome?.issues);
+        const issues = new Map<string, MutationSubmissionIssue>();
         const receipts: NovaLifecycleBatchTarget[] = [];
         const acceptedInstances = targets.filter((instance, index) => {
           const submission = classifyMutationSubmission(results[index], scope);
@@ -227,7 +222,6 @@ export function InstanceLifecycleDialog({
             issues.set(instance.id, submission);
             return false;
           }
-          issues.delete(instance.id);
           const receipt = novaLifecycleReceipt.safeParse({
             id: instance.id,
             requestId: submission.result.requestId,
@@ -267,11 +261,9 @@ export function InstanceLifecycleDialog({
         const refresh = Promise.resolve()
           .then(() => onComplete(action, acceptedInstances))
           .catch(() => undefined);
-        if (issues.size) {
-          setOutcome({
-            accepted: (outcome?.accepted ?? 0) + acceptedInstances.length,
-            issues,
-          });
+        const next = mergeMutationSubmissionBatch(outcome, targets, acceptedInstances.length, issues);
+        if (next.issues.size) {
+          setOutcome(next);
         } else {
           await refresh;
           onClose();
@@ -291,7 +283,7 @@ export function InstanceLifecycleDialog({
       onCloseAutoFocus={onCloseAutoFocus}
       title={outcome ? "Action results" : copy.title}
       description={outcome ? (
-        <MutationSubmissionSummary count={outcome.accepted} total={instances.length} pending={isPending} />
+        <MutationSubmissionSummary count={outcome.confirmed} total={instances.length} pending={isPending} />
       ) : copy.description}
       confirmLabel={
         outcome

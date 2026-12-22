@@ -7,6 +7,9 @@ import { useOperations } from "@/components/operations/OperationsProvider";
 import { deleteSnapshotAction, deleteVolumeAction } from "@/lib/openstack/cinder-actions";
 import {
   classifyMutationSubmission,
+  mergeMutationSubmissionBatch,
+  mutationSubmissionTargets,
+  type MutationSubmissionBatch,
   type MutationSubmissionIssue,
 } from "@/lib/openstack/mutation-submission";
 import {
@@ -38,16 +41,10 @@ export function CinderDeleteDialog({
   const { registerOperation } = useOperations();
   const deletionAccepted = useRef(false);
   const inFlight = useRef(false);
-  const [outcome, setOutcome] = useState<{
-    accepted: number;
-    issues: Map<string, MutationSubmissionIssue>;
-  } | null>(null);
+  const [outcome, setOutcome] = useState<MutationSubmissionBatch | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const targets = outcome ? resources.filter(({ id }) => {
-    const issue = outcome.issues.get(id);
-    return issue?.state === "rejected" && issue.retryable;
-  }) : resources;
+  const targets = mutationSubmissionTargets(resources, outcome);
   const limitExceeded = targets.length > MAX_CINDER_DELETE_BATCH_SIZE;
   const snapshot = kind === "snapshot";
   const batch = resources.length > 1;
@@ -65,7 +62,7 @@ export function CinderDeleteDialog({
       const remove = snapshot ? deleteSnapshotAction : deleteVolumeAction;
       try {
         const results = await Promise.allSettled(targets.map(async ({ id }) => remove(scope, id)));
-        const issues = new Map(outcome?.issues);
+        const issues = new Map<string, MutationSubmissionIssue>();
         const receipts: { id: string; sourceId?: string; requestId?: string }[] = [];
         let accepted = 0;
         for (const [index, result] of results.entries()) {
@@ -76,7 +73,6 @@ export function CinderDeleteDialog({
             continue;
           }
           accepted++;
-          issues.delete(id);
           deletionAccepted.current = true;
           const label = name || id;
           const requestId = volumeDeleteReceipt.shape.requestId.safeParse(submission.result.requestId).data;
@@ -108,9 +104,10 @@ export function CinderDeleteDialog({
 
         // A slow or failed inventory refresh must not delay partial results.
         const refresh = Promise.resolve().then(onComplete).catch(() => undefined);
-        if (issues.size) {
+        const next = mergeMutationSubmissionBatch(outcome, targets, accepted, issues);
+        if (next.issues.size) {
           startTransition(() => {
-            setOutcome({ accepted: (outcome?.accepted ?? 0) + accepted, issues });
+            setOutcome(next);
           });
           return;
         }
@@ -134,7 +131,7 @@ export function CinderDeleteDialog({
       onOpenChange={(open) => !open && !inFlight.current && onOpenChange(false)}
       title={outcome ? "Deletion results" : `Delete ${kind}s?`}
       description={outcome ? (
-        <MutationSubmissionSummary count={outcome.accepted} total={resources.length} pending={pending} resourceLabel="deletion requests" />
+        <MutationSubmissionSummary count={outcome.confirmed} total={resources.length} pending={pending} resourceLabel="deletion requests" />
       ) : snapshot
         ? "This permanently removes the selected point-in-time copies. Volumes already created from them are not affected."
         : "This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."}

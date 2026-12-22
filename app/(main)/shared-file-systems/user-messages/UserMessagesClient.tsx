@@ -134,18 +134,18 @@ export function UserMessagesClient({
   );
   const closeDialog = useCallback(() => setTargets([]), []);
   const refreshAfterDelete = useCallback(
-    async (deletedMessages: ManilaUserMessage[]) => {
+    async (acceptedIds: string[]) => {
       triggerRef.current = null;
       await queryClient.invalidateQueries({ queryKey: query.queryKey });
       await Promise.all(
-        deletedMessages.map((message) =>
+        acceptedIds.map((id) =>
           queryClient.invalidateQueries({
             queryKey: [
               regionId,
               projectId,
               "manila",
               "user-message",
-              message.id,
+              id,
             ],
           }),
         ),

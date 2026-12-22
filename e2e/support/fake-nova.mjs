@@ -14,6 +14,15 @@ const servers = ["Accepted", "Retryable", "Unconfirmed", "Denied", "Preflight"].
   flavor: { original_name: "Fixture flavor", vcpus: 1, ram: 512, disk: 8 },
 }));
 const stopResponses = [[202], [409, 202], [408], [403], []];
+const keypairs = ["confirmed", "retryable", "unconfirmed", "denied", "unacknowledged"].map((label) => ({
+  name: `fixture-${label}-key`,
+  type: "ssh",
+  public_key: "fixture public key",
+  fingerprint: "fixture",
+  created_at: "2025-01-01T00:00:00Z",
+}));
+const keypairDeletes = [[204], [409, 204], [503], [403], [202]];
+const deletedKeys = new Set();
 
 export function novaFixture(method, url, headers, body) {
   const json = (body, status = 200, headers) => ({ status, body, headers });
@@ -23,6 +32,22 @@ export function novaFixture(method, url, headers, body) {
     return json({ servers: servers.filter((server) => !status || server.status === status) });
   }
   if (method === "GET" && url.pathname === "/v2.1/flavors/detail") return json({ flavors: [] });
+  if (method === "GET" && url.pathname === "/v2.1/os-keypairs") {
+    if (headers["x-auth-token"] !== projectToken) return json({}, 403);
+    return json({
+      keypairs: keypairs.filter(({ name }) => !deletedKeys.has(name)).map((keypair) => ({ keypair })),
+    });
+  }
+  if (method === "DELETE" && url.pathname.startsWith("/v2.1/os-keypairs/")) {
+    if (headers["x-auth-token"] !== projectToken) return json({}, 403);
+    if (headers["openstack-api-version"] !== "compute 2.79") return json({}, 406);
+    const index = keypairs.findIndex(({ name }) => url.pathname === `/v2.1/os-keypairs/${name}`);
+    if (index < 0) return json({}, 404);
+    const status = keypairDeletes[index].shift();
+    if (!status) return json({ message: "Unexpected replay" }, 400);
+    if (status === 204) deletedKeys.add(keypairs[index].name);
+    return json(null, status);
+  }
 
   const [, id, path] = url.pathname.match(/^\/v2\.1\/servers\/([^/]+)(.*)$/) ?? [];
   const index = servers.findIndex((server) => server.id === id);

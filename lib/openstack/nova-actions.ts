@@ -1352,6 +1352,10 @@ export async function deleteKeypairAction(
     apiVersion: API_VERSION,
     invalidates: ["/compute", "/compute/key-pairs", "/quotas"],
     successMessage: `Key pair ${parsed.value} deleted.`,
+    transform: (_payload, status) => {
+      if (status !== 204) throw new Error("Nova did not confirm key pair deletion");
+      return null;
+    },
   });
 }
 

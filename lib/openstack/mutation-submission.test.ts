@@ -6,7 +6,12 @@ import {
   type MutationError,
   type MutationResult,
 } from "@/lib/mutations";
-import { classifyMutationSubmission } from "./mutation-submission";
+import {
+  classifyMutationSubmission,
+  mergeMutationSubmissionBatch,
+  mutationSubmissionTargets,
+  type MutationSubmissionIssue,
+} from "./mutation-submission";
 
 const scope = { projectId: "12345678123412341234123456789abc", regionId: "RegionOne" };
 const classify = (result: MutationResult<null>) =>
@@ -69,5 +74,25 @@ describe("OpenStack mutation submission outcomes", () => {
   it("does not allow replay when the action throws", () => {
     expect(classifyMutationSubmission({ status: "rejected", reason: new Error("transport lost") }, scope))
       .toEqual({ state: "unconfirmed" });
+  });
+});
+
+describe("mutation batch retries", () => {
+  it("only retries explicit transient rejections and keeps untouched results across rounds", () => {
+    const resources = ["confirmed", "conflict", "timeout", "denied"].map((id) => ({ id }));
+    const issues = new Map<string, MutationSubmissionIssue>([
+      ["conflict", { state: "rejected", message: "Conflict", retryable: true }],
+      ["timeout", { state: "unconfirmed" }],
+      ["denied", { state: "rejected", message: "Denied", retryable: false }],
+    ]);
+    expect(mutationSubmissionTargets(resources, null)).toEqual(resources);
+    const first = mergeMutationSubmissionBatch(null, resources, 1, issues);
+    const targets = mutationSubmissionTargets(resources, first);
+    expect(targets).toEqual([{ id: "conflict" }]);
+    const second = mergeMutationSubmissionBatch(first, targets, 1, new Map());
+    expect(second.confirmed).toBe(2);
+    expect([...second.issues]).toEqual([...issues].slice(1));
+    expect(first.issues.has("conflict")).toBe(true);
+    expect(mutationSubmissionTargets(resources, second)).toEqual([]);
   });
 });
