@@ -134,7 +134,7 @@ export function CinderDeleteDialog({
       onOpenChange={(open) => !open && !inFlight.current && onOpenChange(false)}
       title={outcome ? "Deletion results" : `Delete ${kind}s?`}
       description={outcome ? (
-        <MutationSubmissionSummary accepted={outcome.accepted} total={resources.length} pending={pending} requestLabel="deletion request" />
+        <MutationSubmissionSummary count={outcome.accepted} total={resources.length} pending={pending} resourceLabel="deletion requests" />
       ) : snapshot
         ? "This permanently removes the selected point-in-time copies. Volumes already created from them are not affected."
         : "This permanently removes the selected volumes. Volumes with attachments, snapshots, or group membership must be cleaned up first."}

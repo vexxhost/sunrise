@@ -291,7 +291,7 @@ export function InstanceLifecycleDialog({
       onCloseAutoFocus={onCloseAutoFocus}
       title={outcome ? "Action results" : copy.title}
       description={outcome ? (
-        <MutationSubmissionSummary accepted={outcome.accepted} total={instances.length} pending={isPending} />
+        <MutationSubmissionSummary count={outcome.accepted} total={instances.length} pending={isPending} />
       ) : copy.description}
       confirmLabel={
         outcome
