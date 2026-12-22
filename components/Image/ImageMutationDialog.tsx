@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
+import { MutationSubmissionIssues, MutationSubmissionSummary } from "@/components/mutations/MutationSubmissionResults";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { deleteImageAction, updateImageAction } from "@/lib/openstack/glance-actions";
 import { MAX_GLANCE_DELETE_BATCH_SIZE, summarizeGlanceImageDeletion } from "@/lib/openstack/glance-image-deletion";
+import type { MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
 import type { Image, ImageVisibility } from "@/types/openstack";
 
 export type ImageMutationKind = "delete" | "edit";
@@ -68,9 +70,17 @@ export function ImageMutationDialog({
   const [tags, setTags] = useState((image?.tags ?? []).join(", "));
   const [isProtected, setIsProtected] = useState(image?.protected ?? false);
   const [isHidden, setIsHidden] = useState(image?.os_hidden ?? false);
-  const [deleteTargets, setDeleteTargets] = useState(images);
+  const [outcome, setOutcome] = useState<{
+    deletedCount: number;
+    issues: Map<string, MutationSubmissionIssue>;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const deleting = useRef(false);
+  const deleteTargets = outcome ? images.filter(({ id }) => {
+    const issue = outcome.issues.get(id);
+    return issue?.state === "rejected" && issue.retryable;
+  }) : images;
   const limitExceeded = deleteTargets.length > MAX_GLANCE_DELETE_BATCH_SIZE;
 
   if (!image) return null;
@@ -80,33 +90,34 @@ export function ImageMutationDialog({
   };
 
   const runDelete = () => {
-    if (isPending || limitExceeded || !deleteTargets.length || !projectId || !regionId) return;
+    if (deleting.current || isPending || limitExceeded || !deleteTargets.length || !projectId || !regionId) return;
     const scope = { projectId, regionId };
+    deleting.current = true;
     startTransition(async () => {
       setError(null);
-      const results = await Promise.allSettled(
-        deleteTargets.map((selected) =>
-          deleteImageAction(scope, selected.id),
-        ),
-      );
-      const { failed, notification } = summarizeGlanceImageDeletion(scope, deleteTargets, results);
-      if (notification) registerOperation(notification);
-      const deletedCount = deleteTargets.length - failed.length;
-      if (failed.length) {
-        setDeleteTargets(failed.map(({ target }) => target));
-        await onComplete(deletedCount);
-        setError(
-          deletedCount > 0
-            ? `${deletedCount} ${deletedCount === 1 ? "image was" : "images were"} deleted. ${failed[0].message} Only the remaining ${failed.length} can be retried.`
-            : failed[0].message,
+      try {
+        const results = await Promise.allSettled(
+          deleteTargets.map(async ({ id }) => deleteImageAction(scope, id)),
         );
-        return;
+        const { deletedCount, issues, notification } = summarizeGlanceImageDeletion(scope, deleteTargets, results);
+        const remainingIssues = new Map(outcome?.issues);
+        for (const { id } of deleteTargets) remainingIssues.delete(id);
+        for (const [id, issue] of issues) remainingIssues.set(id, issue);
+        if (notification) registerOperation(notification);
+
+        const refresh = Promise.resolve().then(() => onComplete(deletedCount)).catch(() => undefined);
+        if (remainingIssues.size) {
+          setOutcome({ deletedCount: (outcome?.deletedCount ?? 0) + deletedCount, issues: remainingIssues });
+          return;
+        }
+        await refresh;
+        startTransition(() => {
+          close();
+          void onDeleteSuccess?.();
+        });
+      } finally {
+        deleting.current = false;
       }
-      await onComplete(deletedCount);
-      startTransition(() => {
-        close();
-        void onDeleteSuccess?.();
-      });
     });
   };
 
@@ -115,24 +126,32 @@ export function ImageMutationDialog({
       <MutationConfirmationDialog
         open
         onCloseAutoFocus={onCloseAutoFocus}
-        onOpenChange={(open) => !open && close()}
-        title="Delete images?"
-        description="This permanently removes the selected images from Glance. Protected images must be unprotected first."
-        confirmLabel="Delete images"
+        onOpenChange={(open) => !open && !deleting.current && close()}
+        title={outcome ? "Deletion results" : "Delete images?"}
+        description={outcome ? (
+          <MutationSubmissionSummary count={outcome.deletedCount} total={images.length} pending={isPending}
+            resourceLabel="images" resultLabel="deleted" />
+        ) : "This permanently removes the selected images from Glance. Protected images must be unprotected first."}
+        confirmLabel={outcome ? `Retry ${deleteTargets.length} ${deleteTargets.length === 1 ? "request" : "requests"}` : "Delete images"}
+        cancelLabel={outcome ? "Close" : "Cancel"}
+        hideConfirm={Boolean(outcome && !deleteTargets.length)}
         pendingLabel="Deleting"
         pending={isPending}
-        confirmDisabled={limitExceeded || !deleteTargets.length}
-        error={limitExceeded ? `Select up to ${MAX_GLANCE_DELETE_BATCH_SIZE} images per deletion.` : error}
+        confirmDisabled={limitExceeded || !deleteTargets.length || !projectId || !regionId}
+        error={limitExceeded ? `Select up to ${MAX_GLANCE_DELETE_BATCH_SIZE} images per deletion.`
+          : !projectId || !regionId ? "Select a project and region before deleting images." : null}
         variant="destructive"
         onConfirm={runDelete}
       >
-        <div className="max-h-36 overflow-y-auto rounded-md border px-3 py-2 text-sm">
-          {deleteTargets.map((selected) => (
-            <div key={selected.id} className="truncate py-1">
-              {selected.name || selected.id}
-            </div>
-          ))}
-        </div>
+        {outcome ? (
+          <MutationSubmissionIssues resources={images} issues={outcome.issues} label="Unresolved image deletions"
+            unconfirmedMessage="Check the image list before trying again." />
+        ) : (
+          <ul aria-label="Selected images"
+            className="max-h-[min(9rem,25dvh)] divide-y overflow-y-auto rounded-md border px-3 text-sm wrap-anywhere">
+            {images.map(({ id, name }) => <li key={id} className="py-2">{name || id}</li>)}
+          </ul>
+        )}
       </MutationConfirmationDialog>
     );
   }

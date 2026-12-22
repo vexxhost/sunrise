@@ -216,6 +216,8 @@ export function blockStorageFixture(method, url, headers, body) {
           endpoints: [{ interface: "public", region: regionId, url: `${url.origin}${endpoint}` }] },
         { name: "nova", type: "compute",
           endpoints: [{ interface: "public", region: regionId, url: `${url.origin}/v2.1` }] },
+        { name: "glance", type: "image",
+          endpoints: [{ interface: "public", region: regionId, url: url.origin }] },
       ] }) : json({}, 401);
     case "/v3":
     case "/v3/":

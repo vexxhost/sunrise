@@ -3,22 +3,23 @@
 import { useEffect, useRef } from "react";
 import type { MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
 
-export function MutationSubmissionSummary({ accepted, total, pending, requestLabel = "request" }: {
-  accepted: number;
+export function MutationSubmissionSummary({ count, total, pending, resourceLabel = "requests", resultLabel = "accepted" }: {
+  count: number;
   total: number;
   pending: boolean;
-  requestLabel?: string;
+  resourceLabel?: string;
+  resultLabel?: "accepted" | "deleted";
 }) {
   const summaryRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!pending) summaryRef.current?.focus();
-  }, [accepted, pending]);
+  }, [count, pending]);
 
   return (
     <span ref={summaryRef} tabIndex={-1}>
-      {accepted === 0 ? `No ${requestLabel}s were confirmed as accepted.`
-        : `${accepted} of ${total} ${requestLabel}s accepted.`}
+      {count === 0 ? `No ${resourceLabel} were confirmed as ${resultLabel}.`
+        : `${count} of ${total} ${resourceLabel} ${resultLabel}.`}
     </span>
   );
 }

@@ -86,7 +86,7 @@ export function BackupDeleteDialog({ backups, inventory, scope, onClose, onClose
     <MutationConfirmationDialog open title={outcome ? "Deletion results" : bulk ? `Delete ${backups.length} backups?` : "Delete backup?"}
       confirmLabel={bulk ? `Delete ${backups.length} backups` : "Delete backup"} pendingLabel="Deleting"
       description={outcome ? (
-        <MutationSubmissionSummary accepted={outcome.accepted} total={backups.length} pending={pending} requestLabel="deletion request" />
+        <MutationSubmissionSummary count={outcome.accepted} total={backups.length} pending={pending} resourceLabel="deletion requests" />
       ) : bulk
         ? "This permanently removes the selected backups. Source volumes and any volumes already restored from them are not affected."
         : "This permanently removes the backup. The source volume and any volumes already restored from it are not affected."}

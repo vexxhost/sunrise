@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
+import { mutationErrorForStatus, mutationFailure, mutationSuccess, type MutationResult } from "@/lib/mutations";
 import { glanceDeletedImageIds, summarizeGlanceImageDeletion } from "./glance-image-deletion";
 
 const scope = { projectId: "46c46c4d397f48728e0affe7c1fe5c40", regionId: "RegionOne" };
@@ -16,40 +16,53 @@ describe("Glance image deletion notification receipts", () => {
     expect(summarizeGlanceImageDeletion(scope, [{ ...first, id: first.id.toUpperCase() }], [
       confirmed(first.id, { ...scope, projectId: "46C46C4D-397F-4872-8E0A-FFE7C1FE5C40" }),
     ])).toEqual({
-      failed: [],
+      deletedCount: 1,
+      issues: new Map(),
       notification: {
         kind: "glance-image-delete", scope, resourceId: first.id, imageIds: [first.id], name: first.name, requestId: "req-deleted",
       },
     });
   });
 
-  it("records one success for a partial bulk submit and retries only rejected targets", () => {
-    const { failed, notification } = summarizeGlanceImageDeletion(scope, [first, second, third, fourth], [
+  it("groups only confirmed deletions and preserves distinct per-image issues", () => {
+    const { deletedCount, issues, notification } = summarizeGlanceImageDeletion(scope, [first, second, third, fourth], [
       confirmed(first.id),
       fulfilled(mutationFailure({ code: "permission-denied", message: "Image is protected.", retryable: false }, scope)),
       confirmed(third.id),
       { status: "rejected", reason: "untrusted exception text" },
     ]);
-    expect(failed).toEqual([
-      { target: second, message: "Image is protected." },
-      { target: fourth, message: "Could not confirm deletion. Check the image list before retrying." },
+    expect(deletedCount).toBe(2);
+    expect([...issues]).toEqual([
+      [second.id, { state: "rejected", message: "Image is protected.", retryable: false }],
+      [fourth.id, { state: "unconfirmed" }],
     ]);
     expect(notification).toEqual({
       kind: "glance-image-delete", scope, resourceId: first.id, imageIds: [first.id, third.id], name: "Bulk image deletion",
     });
   });
 
-  it("does not count missing, partial, already invisible, mismatched or other-scope results", () => {
+  it("permits retry for an explicit transient rejection, but does not offer replay after a timeout", () => {
+    const rejected = (status: number) => fulfilled(mutationFailure(mutationErrorForStatus(status, "delete this image"), scope));
+    const { deletedCount, issues } = summarizeGlanceImageDeletion(scope, [first, second, third, fourth], [
+      rejected(409), rejected(408), rejected(503), rejected(404),
+    ]);
+    expect(deletedCount).toBe(0);
+    expect(issues.get(first.id)).toMatchObject({ state: "rejected", retryable: true });
+    expect(issues.get(second.id)).toEqual({ state: "unconfirmed" });
+    expect(issues.get(third.id)).toEqual({ state: "unconfirmed" });
+    expect(issues.get(fourth.id)).toMatchObject({ state: "rejected", retryable: false });
+  });
+
+  it("does not count missing, partial, mismatched or other-scope results", () => {
     for (const result of [
       [],
       [confirmed(second.id)],
       [confirmed(first.id, { ...scope, projectId: "another-project" })],
       [confirmed(first.id, { ...scope, regionId: "RegionTwo" })],
-      [fulfilled(mutationFailure({ code: "not-found", message: "Not found.", retryable: false }, scope))],
       [fulfilled(mutationSuccess({ scope, data: { id: first.id }, message: "Partial.", issues: [{ message: "Unconfirmed." }] }))],
     ]) {
-      expect(summarizeGlanceImageDeletion(scope, [first], result)).toMatchObject({
-        failed: [{ target: first }], notification: undefined,
+      expect(summarizeGlanceImageDeletion(scope, [first], result)).toEqual({
+        deletedCount: 0, issues: new Map([[first.id, { state: "unconfirmed" }]]), notification: undefined,
       });
     }
   });
