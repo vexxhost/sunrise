@@ -3,6 +3,7 @@ import bytes from "bytes";
 import type { ReactNode } from "react";
 
 import SecurityGroupListByNames from "@/components/Instance/GroupList";
+import { BootImageProperties } from "@/components/Instance/BootImageProperties";
 import { InstanceFault } from "@/components/Instance/InstanceFault";
 import {
   InstanceDiagnostics,
@@ -54,10 +55,14 @@ export function InstanceOverview({
   const storage = useInstanceVolumeReads(server, regionId, projectId);
   const volumeCount = storage.volumeReads.length;
   const flavor = server.flavor;
-  const imageId = server.image ? server.image.id : undefined;
+  const novaImageId = server.image ? server.image.id : undefined;
+  const rootImage = novaImageId ? undefined : storage.rootVolumeImage;
+  const imageId = novaImageId || rootImage?.image_id;
   const canReadImage = Boolean(imageId && regionId && projectId);
   const imageQuery = useQuery({
-    ...imageQueryOptions(regionId, projectId, imageId ?? ""),
+    ...imageQueryOptions(regionId, projectId, imageId ?? "", {
+      optionalReference: true,
+    }),
     enabled: canReadImage,
     retry: false,
   });
@@ -69,6 +74,7 @@ export function InstanceOverview({
     ? {
         id: imageId,
         name: image ? image.name || "Unnamed image" : undefined,
+        recordedName: rootImage?.image_name,
         loading:
           canReadImage && imageQuery.isPending && !imageQuery.errorUpdatedAt,
         retrying: imageQuery.isFetching,
@@ -78,7 +84,7 @@ export function InstanceOverview({
   let bootSource: ReactNode = volumeCount ? "Volume-backed" : "Unknown";
   const attachedVolumes = `${volumeCount} attached ${volumeCount === 1 ? "volume" : "volumes"}`;
   let bootDetail: ReactNode = attachedVolumes;
-  if (bootImage) {
+  if (novaImageId && bootImage) {
     bootDetail = `Image-backed · ${attachedVolumes}`;
     bootSource = bootImage.name ? (
       <ResourceLink
@@ -92,24 +98,22 @@ export function InstanceOverview({
     ) : (
       "Image unavailable"
     );
-  } else {
-    const source = storage.rootVolumeImage;
-    if (source?.image_id) {
-      const name = source.image_name || source.image_id;
+  } else if (rootImage) {
+    if (bootImage?.name) {
       bootDetail = (
         <>
           Source image:{" "}
           <ResourceLink
-            href={resourceDetailHref("image", source.image_id)}
+            href={resourceDetailHref("image", bootImage.id)}
             className="text-foreground"
-            title={name}
+            title={bootImage.name}
           >
-            {name}
+            {bootImage.name}
           </ResourceLink>
         </>
       );
-    } else if (source?.image_name) {
-      bootDetail = `Source image: ${source.image_name}`;
+    } else if (rootImage.image_name) {
+      bootDetail = `Recorded source image: ${rootImage.image_name}`;
     }
   }
 
@@ -179,6 +183,18 @@ export function InstanceOverview({
             bootImage={bootImage}
             storage={storage}
           />
+          {novaImageId || rootImage ? (
+            <BootImageProperties
+              serverId={server.id}
+              serverUpdated={server.updated}
+              novaImageId={novaImageId}
+              rootImage={rootImage}
+              currentImage={image}
+              currentImageLoading={bootImage?.loading}
+              regionId={regionId}
+              projectId={projectId}
+            />
+          ) : null}
           <InstanceInfo
             server={server}
             regionId={regionId}
