@@ -83,7 +83,8 @@ export function imageCatalogQueryOptions(
 export function imageQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
-  id: string
+  id: string,
+  { optionalReference = false }: { optionalReference?: boolean } = {},
 ) {
   return queryOptions({
     queryKey: [regionId, projectId, 'image', id],
@@ -93,7 +94,7 @@ export function imageQueryOptions(
         serviceType: 'image',
         serviceName: 'glance',
         path: `/v2/images/${id}`,
-        errorMode: 'throw',
+        errorMode: optionalReference ? 'return-null' : 'throw',
       });
 
       if (!data) {

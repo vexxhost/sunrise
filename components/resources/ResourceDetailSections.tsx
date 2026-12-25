@@ -56,13 +56,23 @@ export function ResourceDiagnostics({
   children,
   initiallyOpen,
   label = "Diagnostics",
+  onOpenChange,
 }: {
   children: ReactNode;
   initiallyOpen?: boolean;
   label?: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <details open={initiallyOpen} className="group border-y">
+    <details
+      open={initiallyOpen}
+      className="group border-y"
+      onToggle={
+        onOpenChange
+          ? (event) => onOpenChange(event.currentTarget.open)
+          : undefined
+      }
+    >
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 py-2 text-sm font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <ChevronDown
           aria-hidden="true"

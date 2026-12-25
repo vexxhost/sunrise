@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { blockStorageFixture } from "./fake-block-storage.mjs";
 import { novaFixture } from "./fake-nova.mjs";
+import { bootImageFixture } from "./fake-boot-images.mjs";
 import { glanceFixture } from "./fake-glance.mjs";
 import { manilaFixture } from "./fake-manila.mjs";
 
@@ -48,7 +49,8 @@ const server = createServer((request, response) => {
   }
 
   const respond = (body) => {
-    const fixture = novaFixture(request.method, url, request.headers, body) ??
+    const fixture = bootImageFixture(request.method, url, request.headers) ??
+      novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers) ??
       manilaFixture(request.method, url, request.headers) ??
       blockStorageFixture(request.method, url, request.headers, body);

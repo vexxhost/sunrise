@@ -38,6 +38,7 @@ interface VolumeInfoProps {
   bootImage?: {
     id: string;
     name?: string;
+    recordedName?: string;
     loading: boolean;
     retrying: boolean;
     onRetry?: () => void;
@@ -130,10 +131,6 @@ export default function VolumeInfo({
       target?.focus({ preventScroll: true });
     }
   }, [busy]);
-
-  const volumeImage = bootImage ? undefined : storage.rootVolumeImage;
-  const imageId = bootImage?.id || volumeImage?.image_id;
-  const imageName = bootImage?.name || volumeImage?.image_name;
 
   const canChangeAttachment = (volume: Volume) =>
     canRead &&
@@ -281,34 +278,37 @@ export default function VolumeInfo({
       <DetailSection title="Storage and boot" headingRef={headingRef}>
         <DetailField label="Boot source">
           {bootImage && !bootImage.name ? (
-            <StorageReadStatus
-              kind="Image"
-              id={bootImage.id}
-              loading={bootImage.loading}
-              retrying={bootImage.retrying}
-              onRetry={bootImage.onRetry}
-            />
-          ) : imageId ? (
+            <>
+              {bootImage.recordedName ? <p>{bootImage.recordedName}</p> : null}
+              <StorageReadStatus
+                kind="Image"
+                id={bootImage.id}
+                loading={bootImage.loading}
+                retrying={bootImage.retrying}
+                onRetry={bootImage.onRetry}
+              />
+            </>
+          ) : bootImage ? (
             <div className="min-w-0">
               <ResourceLink
-                href={`/compute/images/${encodeURIComponent(imageId)}`}
+                href={`/compute/images/${encodeURIComponent(bootImage.id)}`}
               >
-                {imageName || "Image"}
+                {bootImage.name}
               </ResourceLink>
               <p
                 className="mt-0.5 truncate font-mono text-xs text-muted-foreground"
-                title={imageId}
+                title={bootImage.id}
               >
                 <ResourceLink
-                  href={`/compute/images/${encodeURIComponent(imageId)}`}
+                  href={`/compute/images/${encodeURIComponent(bootImage.id)}`}
                   className="font-mono text-xs"
                 >
-                  {imageId}
+                  {bootImage.id}
                 </ResourceLink>
               </p>
             </div>
-          ) : imageName ? (
-            imageName
+          ) : storage.rootVolumeImage?.image_name ? (
+            storage.rootVolumeImage.image_name
           ) : rootVolumeId ? (
             "Source image not recorded"
           ) : volumeReads.length > 0 ? (

@@ -14,6 +14,9 @@ vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
 vi.mock("@/lib/openstack/nova-instance-configuration-actions", () => ({
   getNovaInstanceConfiguration: vi.fn(),
 }));
+vi.mock("@/lib/openstack/nova-boot-image-properties-actions", () => ({
+  getNovaBootImageProperties: vi.fn(),
+}));
 vi.mock("@/lib/openstack/cinder-actions", () => ({
   detachVolumeAction: vi.fn(),
   updateVolumeAttachmentAction: vi.fn(),
@@ -237,12 +240,17 @@ describe("Instance Overview storage reads", () => {
           ...root.volume_image_metadata!,
           image_id: "root-image-id",
           image_name: "Verified root image",
+          os_distro: "debian",
         },
       },
     );
     client.setQueryData(
       volumeQueryOptions(region, projectId, "data-volume").queryKey,
       volume("data-volume"),
+    );
+    client.setQueryData(
+      imageQueryOptions(region, projectId, "root-image-id").queryKey,
+      { id: "root-image-id", name: "Current root image" } as Image,
     );
 
     const markup = render(client, server(["data-volume", "root-volume"]));
@@ -252,8 +260,9 @@ describe("Instance Overview storage reads", () => {
     expect(header).toContain("Volume-backed");
     expect(header).toContain("Source image:");
     expect(header).toContain(
-      'href="/compute/images/root-image-id">Verified root image</a>',
+      'href="/compute/images/root-image-id">Current root image</a>',
     );
+    expect(markup).toContain("Boot image properties");
     expect(markup).not.toContain('href="/compute/images/data-disk-image-id"');
     expect(markup).toMatch(
       /<button[^>]*disabled[^>]*aria-label="Detach root-volume"/,

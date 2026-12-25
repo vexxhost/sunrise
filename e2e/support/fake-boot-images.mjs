@@ -1,0 +1,114 @@
+import { projectId, projectToken } from "./fake-block-storage.mjs";
+
+const currentImageId = "23374d7b-b27c-4c79-8ac4-bff820dcfe01";
+const missingImageId = "23374d7b-b27c-4c79-8ac4-bff820dcfe02";
+const rootId = "757ca61a-0294-44db-935c-f969709f3801";
+const dataId = "757ca61a-0294-44db-935c-f969709f3802";
+const serverIds = [1, 2, 3].map(
+  (n) => `d7cd477a-f9a2-4f3d-bd1f-84dba2d8710${n}`,
+);
+
+export function bootImageFixture(method, url, headers) {
+  if (method !== "GET") return null;
+  const json = (body, status = 200) => ({ status, body });
+  const authorized = headers["x-auth-token"] === projectToken;
+  const version = headers["openstack-api-version"];
+  if (url.pathname === "/v2.1/" || url.pathname === "/v2.1") {
+    return authorized
+      ? json({
+          version: {
+            id: "v2.1",
+            status: "CURRENT",
+            min_version: "2.1",
+            version: "2.100",
+          },
+        })
+      : json({}, 403);
+  }
+  const serverIndex = serverIds.findIndex(
+    (id) => url.pathname === `/v2.1/servers/${id}`,
+  );
+  if (serverIndex !== -1) {
+    if (!authorized) return json({}, 403);
+    const rootBacked = serverIndex === 2;
+    if (
+      version !== "compute 2.79" &&
+      version !== "compute 2.96" &&
+      (version !== "compute 2.98" || rootBacked)
+    )
+      return json({}, 406);
+    const imageId = serverIndex === 1 ? missingImageId : currentImageId;
+    return json({
+      server: {
+        id: serverIds[serverIndex],
+        tenant_id: projectId,
+        name: "Fixture boot provenance",
+        status: "ACTIVE",
+        addresses: {},
+        created: "2025-01-01T00:00:00Z",
+        updated: "2025-01-01T00:00:01Z",
+        flavor: {
+          original_name: "Fixture flavor",
+          vcpus: 1,
+          ram: 512,
+          disk: 8,
+        },
+        "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+        image: rootBacked
+          ? ""
+          : {
+              id: imageId,
+              ...(version === "compute 2.98"
+                ? {
+                    properties: {
+                      os_distro: "ubuntu",
+                      hw_firmware_type: "bios",
+                    },
+                  }
+                : {}),
+            },
+        "os-extended-volumes:volumes_attached": rootBacked
+          ? [{ id: dataId }, { id: rootId }]
+          : [],
+      },
+    });
+  }
+  if (url.pathname === `/v2/images/${currentImageId}`) {
+    return authorized
+      ? json({
+          id: currentImageId,
+          name: "Fixture current image",
+          os_distro: "debian",
+        })
+      : json({}, 403);
+  }
+  if (url.pathname === `/v2/images/${missingImageId}`) return json({}, 404);
+  const volumeId = [rootId, dataId].find(
+    (id) => url.pathname === `/v3/${projectId}/volumes/${id}`,
+  );
+  if (volumeId) {
+    if (!authorized) return json({}, 403);
+    const root = volumeId === rootId;
+    return json({
+      volume: {
+        id: volumeId,
+        size: 8,
+        name: root ? "Fixture root disk" : "Fixture data disk",
+        status: "in-use",
+        attachments: [
+          {
+            volume_id: volumeId,
+            server_id: serverIds[2],
+            device: root ? "/dev/vda" : "/dev/vdb",
+          },
+        ],
+        volume_image_metadata: {
+          image_id: root ? currentImageId : missingImageId,
+          image_name: root ? "Recorded root image" : "Unrelated data image",
+          os_distro: root ? "fedora" : "alpine",
+        },
+      },
+    });
+  }
+  return null;
+}
