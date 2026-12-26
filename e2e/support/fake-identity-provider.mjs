@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { blockStorageFixture } from "./fake-block-storage.mjs";
 import { novaFixture } from "./fake-nova.mjs";
 import { bootImageFixture } from "./fake-boot-images.mjs";
+import { cinderTransferFixture } from "./fake-cinder-transfers.mjs";
 import { glanceFixture } from "./fake-glance.mjs";
 import { manilaFixture } from "./fake-manila.mjs";
 
@@ -53,6 +54,7 @@ const server = createServer((request, response) => {
       novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers) ??
       manilaFixture(request.method, url, request.headers) ??
+      cinderTransferFixture(request.method, url, request.headers, body) ??
       blockStorageFixture(request.method, url, request.headers, body);
     if (fixture) {
       send(response, fixture.status, "application/json; charset=utf-8", JSON.stringify(fixture.body), fixture.headers);
