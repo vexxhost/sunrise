@@ -15,6 +15,9 @@ import { discoverBlockStorageCapabilities } from "./capabilities-server";
 import { MAX_CINDER_RESOURCE_NAME } from "./cinder-resource-name";
 import {
   canRequestCinderTransfer,
+  cinderTransferAcceptanceInput,
+  cinderTransferId,
+  cinderTransferKey,
   CINDER_TRANSFER_MICROVERSION,
 } from "./cinder-transfer";
 import {
@@ -47,7 +50,7 @@ const createInput = z.strictObject({
   includeSnapshots: z.boolean(),
 });
 const cancelInput = z.strictObject({
-  id: z.uuid().toLowerCase(),
+  id: cinderTransferId,
   volumeId: cinderVolumeId,
 });
 const volumeResponse = z.object({
@@ -57,7 +60,7 @@ const volumeResponse = z.object({
   }),
 });
 const pendingTransfer = z.object({
-  id: cancelInput.shape.id,
+  id: cinderTransferId,
   volume_id: cinderVolumeId,
   source_project_id: z.string().min(1).nullable(),
   destination_project_id: z.null(),
@@ -66,15 +69,21 @@ const pendingTransfer = z.object({
 const transferResponse = z.object({ transfer: pendingTransfer });
 const createdResponse = z.object({
   transfer: pendingTransfer.extend({
-    auth_key: z
-      .string()
-      .regex(/^[A-Fa-f0-9]+$/)
-      .max(255),
+    auth_key: cinderTransferKey,
     no_snapshots: z.boolean(),
     source_project_id: z.string().min(1),
     accepted: z.literal(false),
   }),
 });
+const acceptedResponse = z.object({
+  transfer: z.object({
+    id: cinderTransferId,
+    volume_id: cinderVolumeId,
+    destination_project_id: z.string().optional(),
+    accepted: z.literal(true).optional(),
+  }),
+});
+const volumeIdentityResponse = z.object({ volume: cinderVolumeIdentity });
 
 function preflightFailure(
   scope: MutationScope | undefined,
@@ -87,7 +96,7 @@ function preflightFailure(
   );
 }
 
-async function transferContext(scope: MutationScope, volumeId: string) {
+async function transferScope(scope: MutationScope) {
   const context = await getCinderVolumeReadContext(scope);
   if (!context.ok) return context;
   const { active } = context;
@@ -113,7 +122,7 @@ async function transferContext(scope: MutationScope, volumeId: string) {
       };
 
     const apiVersion = `volume ${support.requestedMicroversion}`;
-    const read = () =>
+    const readVolume = (volumeId: string) =>
       openstackRequest({
         ...cinderVolumeService,
         regionId: active.regionId!,
@@ -121,6 +130,18 @@ async function transferContext(scope: MutationScope, volumeId: string) {
         path: `/volumes/${volumeId}`,
         errorMode: "throw",
       });
+    return { ok: true as const, active, readVolume, apiVersion };
+  } catch (error) {
+    return { ok: false as const, result: transferReadFailure(active, error) };
+  }
+}
+
+async function transferContext(scope: MutationScope, volumeId: string) {
+  const context = await transferScope(scope);
+  if (!context.ok) return context;
+  const { active, apiVersion, readVolume } = context;
+  const read = () => readVolume(volumeId);
+  try {
     const volume = volumeResponse.safeParse(await read()).data?.volume;
     if (!volume || !matchesCinderVolume(volume, volumeId, active.projectId)) {
       return {
@@ -317,5 +338,110 @@ export async function cancelCinderTransfer(scope: unknown, input: unknown) {
     message: confirmed
       ? "Transfer canceled. The volume is available in this project."
       : submitted.message,
+  });
+}
+
+async function confirmsTransferOwnership(
+  active: MutationScope,
+  volumeId: string,
+  readVolume: () => Promise<unknown>,
+) {
+  try {
+    const volume = volumeIdentityResponse.safeParse(await readVolume()).data
+      ?.volume;
+    return Boolean(
+      volume &&
+      volume.status !== "awaiting-transfer" &&
+      matchesCinderVolume(volume, volumeId, active.projectId),
+    );
+  } catch (error) {
+    unstable_rethrow(error);
+    return false;
+  }
+}
+
+export async function acceptCinderTransfer(scope: unknown, input: unknown) {
+  const expected = scopeSchema.safeParse(scope);
+  const parsed = cinderTransferAcceptanceInput.safeParse(input);
+  if (!expected.success || !parsed.success) {
+    return preflightFailure(
+      undefined,
+      "Enter a valid transfer ID and one-time key.",
+    );
+  }
+  const { id, authKey } = parsed.data;
+  const context = await transferScope(expected.data);
+  if (!context.ok) return context.result;
+  const { active, apiVersion, readVolume } = context;
+
+  // The pending transfer is owned by the donor. Only Cinder can validate the key in the recipient's scope.
+  const submitted = await executeOpenStackMutation({
+    ...cinderVolumeService,
+    scope: active,
+    apiVersion,
+    method: "POST",
+    path: `/volume-transfers/${id}/accept`,
+    actionLabel: "accept this volume transfer",
+    // The raw-body path rejects redirects so the one-time key cannot be forwarded elsewhere.
+    rawBody: {
+      contentType: "application/json",
+      text: JSON.stringify({ accept: { auth_key: authKey } }),
+    },
+    successMessage: "Transfer acceptance requested.",
+    transform: (payload, status) => {
+      const transfer = acceptedResponse.safeParse(payload).data?.transfer;
+      if (
+        status !== 202 ||
+        !transfer ||
+        transfer.id !== id ||
+        (transfer.destination_project_id !== undefined &&
+          normalizeMutationProjectId(transfer.destination_project_id) !==
+            normalizeMutationProjectId(active.projectId))
+      ) {
+        throw new Error(
+          "Cinder did not acknowledge the requested transfer acceptance",
+        );
+      }
+      return transfer.volume_id;
+    },
+  });
+  if (!submitted.ok) {
+    const { error } = submitted;
+    if (error.status === undefined) return submitted;
+    const message =
+      error.status === 413
+        ? "Check the receiving project's volume and snapshot quotas before trying again."
+        : [400, 404, 409, 422].includes(error.status)
+          ? "Cinder could not accept this transfer. Check the ID and key, and confirm with the donor that the request is still pending."
+          : mutationErrorForStatus(error.status, "accept this volume transfer")
+              .message;
+    return mutationFailure({ ...error, message }, submitted.scope);
+  }
+  const volumeId = submitted.data;
+  const confirmed = await confirmsTransferOwnership(active, volumeId, () =>
+    readVolume(volumeId),
+  );
+  return mutationSuccess({ ...submitted, data: { volumeId, confirmed } });
+}
+
+export async function checkCinderTransferOwnership(
+  scope: unknown,
+  volumeId: unknown,
+) {
+  const expected = scopeSchema.safeParse(scope);
+  const id = cinderVolumeId.safeParse(volumeId);
+  if (!expected.success || !id.success) {
+    return preflightFailure(undefined, "Invalid received volume reference.");
+  }
+  const context = await transferScope(expected.data);
+  if (!context.ok) return context.result;
+  const { active, readVolume } = context;
+  const confirmed = await confirmsTransferOwnership(active, id.data, () =>
+    readVolume(id.data),
+  );
+  return mutationSuccess({
+    scope: active,
+    data: { confirmed },
+    message: "Volume ownership checked.",
   });
 }

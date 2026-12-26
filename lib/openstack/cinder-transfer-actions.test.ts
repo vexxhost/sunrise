@@ -19,7 +19,9 @@ vi.mock("./capabilities-server", () => ({
 }));
 
 import {
+  acceptCinderTransfer,
   cancelCinderTransfer,
+  checkCinderTransferOwnership,
   createCinderTransfer,
 } from "./cinder-transfer-actions";
 
@@ -258,6 +260,130 @@ describe("Cinder transfer cancellation", () => {
           apiVersion: "volume 3.59",
         }),
       );
+    },
+  );
+});
+
+describe("Cinder transfer acceptance", () => {
+  const credentials = { id, authKey: created.auth_key };
+  const accepted = { id, volume_id: volumeId };
+
+  it("submits once in the recipient scope and verifies only the acknowledged volume", async () => {
+    simulateWrite(
+      {
+        transfer: {
+          ...accepted,
+          auth_key: credentials.authKey,
+          links: ["ignored"],
+        },
+      },
+      202,
+    );
+    const result = await acceptCinderTransfer(scope, credentials);
+    expect(result).toMatchObject({
+      ok: true,
+      data: { volumeId, confirmed: true },
+    });
+    expect(JSON.stringify(result)).not.toContain(credentials.authKey);
+    expect(mock.mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        scope,
+        method: "POST",
+        path: `/volume-transfers/${id}/accept`,
+        apiVersion: "volume 3.59",
+        rawBody: {
+          contentType: "application/json",
+          text: JSON.stringify({ accept: { auth_key: credentials.authKey } }),
+        },
+      }),
+    );
+    expect(mock.read).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: `/volumes/${volumeId}`,
+        regionId: scope.regionId,
+        apiVersion: "volume 3.59",
+      }),
+    );
+    expect(mock.mutate.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.read.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each([
+    { id: volumeId },
+    { accepted: false },
+    { destination_project_id: "other-project" },
+  ])(
+    "treats a contradictory acknowledgement as unconfirmed (%j)",
+    async (changes) => {
+      simulateWrite({ transfer: { ...accepted, ...changes } }, 202);
+      await expect(
+        acceptCinderTransfer(scope, credentials),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "invalid-response" },
+      });
+      expect(mock.mutate).toHaveBeenCalledTimes(1);
+      expect(mock.read).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { "os-vol-tenant-attr:tenant_id": "donor-project" },
+    { "os-vol-tenant-attr:tenant_id": undefined },
+    { status: "awaiting-transfer" },
+    { id },
+  ])("does not confirm visibility as ownership (%j)", async (changes) => {
+    simulateWrite({ transfer: accepted }, 202);
+    mock.read.mockResolvedValueOnce({ volume: { ...volume, ...changes } });
+    await expect(
+      acceptCinderTransfer(scope, credentials),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { volumeId, confirmed: false },
+    });
+    await expect(
+      checkCinderTransferOwnership(scope, volumeId),
+    ).resolves.toMatchObject({ ok: true, data: { confirmed: true } });
+    expect(mock.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects malformed credentials or a changed project without submitting", async () => {
+    await expect(
+      acceptCinderTransfer(scope, {
+        ...credentials,
+        authKey: "https://invalid.example/",
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { requestAttempted: false } });
+    mock.guard.mockResolvedValueOnce({
+      ok: false,
+      result: mutationFailure({
+        code: "context-changed",
+        message: "Scope changed",
+        retryable: false,
+      }),
+    });
+    await expect(
+      acceptCinderTransfer(scope, credentials),
+    ).resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    expect(mock.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 403, 413, 503])(
+    "never returns raw rejection text for %s",
+    async (status) => {
+      mock.mutate.mockResolvedValueOnce(
+        mutationFailure({
+          code: "service-error",
+          status,
+          message: credentials.authKey,
+          retryable: status >= 500,
+        }),
+      );
+      const result = await acceptCinderTransfer(scope, credentials);
+      expect(result).toMatchObject({ ok: false, error: { status } });
+      expect(JSON.stringify(result)).not.toContain(credentials.authKey);
+      expect(mock.read).not.toHaveBeenCalled();
     },
   );
 });
