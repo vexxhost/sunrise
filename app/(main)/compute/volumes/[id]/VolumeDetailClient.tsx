@@ -24,6 +24,7 @@ import { VolumeSnapshots } from "@/components/Volume/VolumeSnapshots";
 import { snapshotPagesKey } from "@/hooks/queries/useCinderSnapshotPage";
 import { VolumeActions } from "@/components/Volume/VolumeActions";
 import { VolumeMetadataEditor } from "@/components/Volume/VolumeMetadataEditor";
+import { VolumeTransferRequest } from "@/components/Volume/VolumeTransferRequest";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -43,6 +44,7 @@ import {
 } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { CINDER_VOLUME_METADATA_ETAG_MICROVERSION } from "@/lib/openstack/cinder-volume-metadata";
 import { cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
+import { canRequestCinderTransfer, CINDER_TRANSFER_MICROVERSION } from "@/lib/openstack/cinder-transfer";
 import { volumeListHref } from "@/lib/resource-detail-paths";
 
 interface VolumeDetailClientProps {
@@ -207,6 +209,15 @@ export function VolumeDetailClient({
             regionId={regionId}
             source={{ kind: "volume", resource: volume }}
           />
+          {ownsVolume && regionId && projectId && microversion &&
+          compareMicroversions(microversion, CINDER_TRANSFER_MICROVERSION) >= 0 ? (
+            <VolumeTransferRequest
+              key={JSON.stringify([regionId, projectId, volume.id])}
+              scope={{ regionId, projectId }}
+              volume={volume}
+              eligible={canRequestCinderTransfer(volume)}
+            />
+          ) : null}
           <EditActionButton
             iconOnlyOnMobile
             label="Edit volume"

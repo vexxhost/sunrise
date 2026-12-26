@@ -13,6 +13,7 @@ import {
 import { isServiceEnabled } from "@/lib/service-policy";
 import { microversionSupport } from "./capabilities";
 import { discoverBlockStorageCapabilities } from "./capabilities-server";
+import { CINDER_TRANSFER_MICROVERSION } from "./cinder-transfer";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -22,7 +23,6 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const pageSize = 20;
-const transferPaginationVersion = "3.59";
 const scopeSchema = z.object({
   regionId: z.string().min(1),
   projectId: z.string().min(1),
@@ -82,7 +82,7 @@ export async function listCinderTransferPage(scope: unknown, cursor: unknown) {
 
     const capability = microversionSupport(
       await discoverBlockStorageCapabilities(regionId),
-      transferPaginationVersion,
+      CINDER_TRANSFER_MICROVERSION,
       "Volume transfer pagination",
     );
     if (capability.status === "unsupported")
