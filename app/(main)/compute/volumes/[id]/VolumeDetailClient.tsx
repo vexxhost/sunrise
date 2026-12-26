@@ -212,7 +212,7 @@ export function VolumeDetailClient({
           {ownsVolume && regionId && projectId && microversion &&
           compareMicroversions(microversion, CINDER_TRANSFER_MICROVERSION) >= 0 ? (
             <VolumeTransferRequest
-              key={JSON.stringify([regionId, projectId, volume.id])}
+              key={JSON.stringify(["transfer-request", regionId, projectId, volume.id])}
               scope={{ regionId, projectId }}
               volume={volume}
               eligible={canRequestCinderTransfer(volume)}
