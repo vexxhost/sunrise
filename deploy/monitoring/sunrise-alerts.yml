@@ -1,0 +1,78 @@
+groups:
+  - name: sunrise
+    interval: 30s
+    rules:
+      - alert: SunriseMetricsTargetMissing
+        expr: absent(up{job="sunrise"})
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: No Sunrise metrics targets are discovered
+          description: Check EndpointSlice discovery and the Sunrise Service selector.
+
+      - alert: SunriseMetricsScrapeFailed
+        expr: up{job="sunrise"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Sunrise metrics scrape failed
+          description: "Prometheus cannot scrape {{ $labels.instance }}. Check the target, network path, and bearer token."
+
+      - alert: SunriseOpenStackFailuresHigh
+        expr: |
+          (
+            sum by (job, service_type) (increase(sunrise_openstack_requests_total{job="sunrise",outcome=~"server_error|network_error|body_error|payload_error|unexpected_status|redirect_error"}[10m]))
+            /
+            sum by (job, service_type) (increase(sunrise_openstack_requests_total{job="sunrise"}[10m]))
+          ) > 0.10
+          and sum by (job, service_type) (increase(sunrise_openstack_requests_total{job="sunrise"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: High Sunrise OpenStack failure rate
+          description: "More than 10% of requests to {{ $labels.service_type }} failed unexpectedly over the last 10 minutes."
+
+      - alert: SunriseAuthRefreshFailuresHigh
+        expr: |
+          (
+            sum by (job, target) (increase(sunrise_auth_refreshes_total{job="sunrise",outcome="error"}[10m]))
+            /
+            sum by (job, target) (increase(sunrise_auth_refreshes_total{job="sunrise"}[10m]))
+          ) > 0.10
+          and sum by (job, target) (increase(sunrise_auth_refreshes_total{job="sunrise"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: High Sunrise authentication refresh failure rate
+          description: "More than 10% of refresh attempts for {{ $labels.target }} returned an error over the last 10 minutes."
+
+      - alert: SunriseRedisReadinessFailed
+        expr: |
+          (sunrise_redis_readiness{job="sunrise"} == 0)
+          and on (job, instance)
+          (increase(sunrise_redis_readiness_duration_seconds_count{job="sunrise",outcome="error"}[5m]) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Sunrise Redis readiness probes are failing
+          description: "Sunrise at {{ $labels.instance }} cannot complete its Redis readiness probe. Check the Redis connection and required writes."
+
+      - alert: SunriseRgwFailuresHigh
+        expr: |
+          (
+            sum by (job, api) (increase(sunrise_rgw_requests_total{job="sunrise",outcome="error",status_code=~"5[0-9][0-9]|none"}[10m]))
+            /
+            sum by (job, api) (increase(sunrise_rgw_requests_total{job="sunrise"}[10m]))
+          ) > 0.10
+          and sum by (job, api) (increase(sunrise_rgw_requests_total{job="sunrise"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: High Sunrise RGW API failure rate
+          description: "More than 10% of server-side RGW {{ $labels.api }} requests returned a server error or no HTTP status over the last 10 minutes."

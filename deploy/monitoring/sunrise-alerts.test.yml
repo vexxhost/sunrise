@@ -1,0 +1,143 @@
+rule_files:
+  - sunrise-alerts.yml
+evaluation_interval: 30s
+
+tests:
+  - name: Missing Sunrise targets do not confuse unrelated jobs
+    interval: 30s
+    input_series:
+      - series: 'up{job="another-app",instance="other:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m30s
+        alertname: SunriseMetricsTargetMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SunriseMetricsTargetMissing
+        exp_alerts:
+          - exp_labels: {job: sunrise, severity: warning}
+            exp_annotations:
+              summary: No Sunrise metrics targets are discovered
+              description: Check EndpointSlice discovery and the Sunrise Service selector.
+      - eval_time: 6m
+        alertname: SunriseMetricsScrapeFailed
+        exp_alerts: []
+
+  - name: A failed scrape names the replica and is distinct from missing discovery
+    interval: 30s
+    input_series:
+      - series: 'up{job="sunrise",instance="healthy:3000"}'
+        values: '1x20'
+      - series: 'up{job="sunrise",instance="unreachable:3000"}'
+        values: '0x20'
+      - series: 'up{job="another-app",instance="other:3000"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m30s
+        alertname: SunriseMetricsScrapeFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SunriseMetricsScrapeFailed
+        exp_alerts:
+          - exp_labels: {job: sunrise, instance: 'unreachable:3000', severity: warning}
+            exp_annotations:
+              summary: Sunrise metrics scrape failed
+              description: Prometheus cannot scrape unreachable:3000. Check the target, network path, and bearer token.
+      - eval_time: 6m
+        alertname: SunriseMetricsTargetMissing
+        exp_alerts: []
+
+  - name: OpenStack aggregates across replicas and ignores client errors and quiet services
+    interval: 30s
+    input_series:
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="one:3000",service_type="compute",method="GET",outcome="success",status_code="200"}'
+        values: '0+8x11 0+8x31'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="one:3000",service_type="compute",method="GET",outcome="server_error",status_code="503"}'
+        values: '0+3x11 0+3x31'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="two:3000",service_type="compute",method="POST",outcome="network_error",status_code="none"}'
+        values: '0+2x43'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="two:3000",service_type="network",outcome="client_error",status_code="403"}'
+        values: '0+9x43'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="two:3000",service_type="network",outcome="success",status_code="200"}'
+        values: '0+13x43'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="two:3000",service_type="network",outcome="server_error",status_code="503"}'
+        values: '0+1x43'
+      - series: 'sunrise_openstack_requests_total{job="sunrise",instance="two:3000",service_type="image",outcome="body_error",status_code="200"}'
+        values: '0x10 1x10 2x10 3x10'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SunriseOpenStackFailuresHigh
+        exp_alerts:
+          - exp_labels: {job: sunrise, service_type: compute, severity: warning}
+            exp_annotations:
+              summary: High Sunrise OpenStack failure rate
+              description: More than 10% of requests to compute failed unexpectedly over the last 10 minutes.
+
+  - name: Auth refresh errors alert but session expiry and reauthentication do not
+    interval: 30s
+    input_series:
+      - series: 'sunrise_auth_refreshes_total{job="sunrise",instance="one:3000",target="keystone",outcome="error"}'
+        values: '0+2x40'
+      - series: 'sunrise_auth_refreshes_total{job="sunrise",instance="two:3000",target="keystone",outcome="success"}'
+        values: '0+6x40'
+      - series: 'sunrise_auth_refreshes_total{job="sunrise",instance="two:3000",target="rgw",outcome="reauthenticate"}'
+        values: '0+7x40'
+      - series: 'sunrise_auth_refreshes_total{job="sunrise",instance="two:3000",target="rgw",outcome="expired"}'
+        values: '0+7x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SunriseAuthRefreshFailuresHigh
+        exp_alerts:
+          - exp_labels: {job: sunrise, target: keystone, severity: warning}
+            exp_annotations:
+              summary: High Sunrise authentication refresh failure rate
+              description: More than 10% of refresh attempts for keystone returned an error over the last 10 minutes.
+
+  - name: Redis requires recent failing probes and resolves on recovery
+    interval: 30s
+    input_series:
+      - series: 'sunrise_redis_readiness{job="sunrise",instance="redis:3000"}'
+        values: '0x21 1x18'
+      - series: 'sunrise_redis_readiness_duration_seconds_count{job="sunrise",instance="redis:3000",outcome="error"}'
+        values: '0+2x21 42x18'
+      - series: 'sunrise_redis_readiness{job="sunrise",instance="cookies:3000"}'
+        values: '0x40'
+      - series: 'sunrise_redis_readiness{job="sunrise",instance="stopped-probing:3000"}'
+        values: '0x40'
+      - series: 'sunrise_redis_readiness_duration_seconds_count{job="sunrise",instance="stopped-probing:3000",outcome="error"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SunriseRedisReadinessFailed
+        exp_alerts:
+          - exp_labels: {job: sunrise, instance: 'redis:3000', severity: warning}
+            exp_annotations:
+              summary: Sunrise Redis readiness probes are failing
+              description: Sunrise at redis:3000 cannot complete its Redis readiness probe. Check the Redis connection and required writes.
+      - eval_time: 15m
+        alertname: SunriseRedisReadinessFailed
+        exp_alerts: []
+
+  - name: RGW includes transport and server failures but not expected denials
+    interval: 30s
+    input_series:
+      - series: 'sunrise_rgw_requests_total{job="sunrise",api="s3",operation="GetObject",outcome="error",status_code="none"}'
+        values: '0+2x40'
+      - series: 'sunrise_rgw_requests_total{job="sunrise",api="s3",operation="GetObject",outcome="success",status_code="200"}'
+        values: '0+12x40'
+      - series: 'sunrise_rgw_requests_total{job="sunrise",api="sts",operation="AssumeRole",outcome="error",status_code="503"}'
+        values: '0+3x40'
+      - series: 'sunrise_rgw_requests_total{job="sunrise",api="iam",operation="GetRole",outcome="error",status_code="403"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SunriseRgwFailuresHigh
+        exp_alerts:
+          - exp_labels: {job: sunrise, api: s3, severity: warning}
+            exp_annotations:
+              summary: High Sunrise RGW API failure rate
+              description: More than 10% of server-side RGW s3 requests returned a server error or no HTTP status over the last 10 minutes.
+          - exp_labels: {job: sunrise, api: sts, severity: warning}
+            exp_annotations:
+              summary: High Sunrise RGW API failure rate
+              description: More than 10% of server-side RGW sts requests returned a server error or no HTTP status over the last 10 minutes.

@@ -87,12 +87,14 @@ Sunrise exposes Prometheus-compatible process and application metrics at
 characters through `SUNRISE_METRICS_BEARER_TOKEN`. Keep the token in a Secret;
 do not place it in `configMap.data`.
 
-Scrape the cluster-internal Sunrise Service on port `http` and send the token as
-an `Authorization: Bearer` header. The same route may still be reachable through
-a catch-all public ingress, but it returns `401` without the token. Monitoring
+Discover the replica endpoints behind the cluster-internal Sunrise Service on
+port `http` and send the token as an `Authorization: Bearer` header. The same
+route may still be reachable through a catch-all public ingress, but it returns
+`401` without the token. Monitoring
 integration such as a `ServiceMonitor` remains deployment-owned so the chart
 does not require a particular Prometheus Operator installation or secret
-layout.
+layout. See the [operator monitoring guide](../../monitoring/README.md) for an
+example scrape job and optional tested alerts.
 
 Application metrics cover session loading, authentication refreshes, Redis
 commands and readiness, RGW S3/IAM/STS calls through server-side AWS SDK
@@ -102,11 +104,6 @@ IDs, project IDs, usernames, request IDs, URLs, bucket names, object keys, and
 role ARNs are kept out of metric labels to preserve bounded cardinality and
 avoid exposing tenant data. Browser-direct transfers and specialized streaming
 routes remain visible through structured logs rather than server metrics.
-
-Application metrics use bounded labels only. Request IDs, upstream request IDs,
-project and resource identifiers, usernames, URLs, and other high-cardinality
-or sensitive values remain in structured logs and are not exported as metric
-labels.
 
 ## External Secrets and rollouts
 
