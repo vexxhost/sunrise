@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ActionLog } from "./ActionLog";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+vi.mock("@/lib/openstack/nova-activity-actions", () => ({ getNovaInstanceActivityRequest: vi.fn() }));
 vi.mock("@/lib/openstack/nova-actions", () => ({
   getServerConsoleOutputAction: vi.fn(),
 }));
@@ -58,18 +60,19 @@ describe("ActionLog", () => {
 
   it("renders a collapsed keyboard button and a copy control for each request", () => {
     const client = new QueryClient();
+    const requestId = "req-00000000-0000-4000-8000-000000000001";
     client.setQueryData(key, [
       {
         action: "create",
-        request_id: "req-original",
+        request_id: requestId,
         start_time: "2026-12-07T04:12:34Z",
       },
     ]);
 
     const markup = render(client);
-    expect(markup).toMatch(
-      /<button[^>]*aria-label="Events for create \(req-original\)"[^>]*aria-expanded="false"/,
-    );
+    expect(markup).toContain(`aria-label="Events for create (${requestId})"`);
+    expect(markup).toContain('aria-expanded="false"');
+    expect(markup).toContain(`href="/compute/instances/server-a/action-log?request=${requestId}"`);
     expect(markup).toContain('aria-label="Copy request ID"');
     expect(markup).not.toContain('aria-label="Action events"');
   });
