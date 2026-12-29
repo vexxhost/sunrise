@@ -4,6 +4,7 @@
 
 import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
+import type { MutationError } from "@/lib/mutations";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
 import { listNovaKeyPairTableRows } from "@/lib/openstack/nova-key-pair-read-actions";
@@ -432,9 +433,13 @@ export function serverActionQueryOptions(
   });
 }
 
-/**
- * Query options for fetching the guest console log for a server
- */
+export class ConsoleOutputError extends Error {
+  constructor(readonly issue: MutationError) {
+    super(issue.message);
+  }
+}
+
+/** Queries the guest console log only when the instance tab is mounted. */
 export function serverConsoleOutputQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
@@ -450,8 +455,18 @@ export function serverConsoleOutputQueryOptions(
       length ?? "full",
     ],
     queryFn: async () => {
-      return getServerConsoleOutputAction(serverId, length, regionId);
+      const result = await getServerConsoleOutputAction(
+        { projectId: projectId!, regionId },
+        serverId,
+        length,
+      );
+      if (!result.ok) throw new ConsoleOutputError(result.error);
+      return result.data;
     },
-    enabled: !!serverId && !!regionId,
+    enabled: Boolean(serverId && regionId && projectId),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }

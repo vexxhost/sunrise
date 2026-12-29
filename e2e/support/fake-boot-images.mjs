@@ -8,11 +8,35 @@ const serverIds = [1, 2, 3].map(
   (n) => `d7cd477a-f9a2-4f3d-bd1f-84dba2d8710${n}`,
 );
 
-export function bootImageFixture(method, url, headers) {
-  if (method !== "GET") return null;
+let recentLogReads = 0;
+
+export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
   const version = headers["openstack-api-version"];
+  if (
+    method === "POST" &&
+    url.pathname === `/v2.1/servers/${serverIds[0]}/action` &&
+    body?.["os-getConsoleOutput"]
+  ) {
+    if (!authorized) return json({}, 403);
+    if (version !== "compute 2.79") return json({}, 406);
+    const { length } = body["os-getConsoleOutput"];
+    if (length === undefined) return json({ output: "x".repeat(2 * 1024 * 1024) });
+    if (length === 35) return json({ output: "Boot complete\nConsole ready\n" });
+    if (length === 80) {
+      switch (recentLogReads++ % 3) {
+        case 0:
+          return json({ output: `${"long-".repeat(150)}\nConsole ready\n` });
+        case 1:
+          return json({}, 503);
+        default:
+          return json({}, 403);
+      }
+    }
+    return json({}, 400);
+  }
+  if (method !== "GET") return null;
   if (url.pathname === "/v2.1/" || url.pathname === "/v2.1") {
     return authorized
       ? json({

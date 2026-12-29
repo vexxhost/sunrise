@@ -3,7 +3,6 @@ import { InstanceDetailClient } from "./InstanceDetailClient";
 import { PrefetchHydrationBoundary } from "@/components/PrefetchHydrationBoundary";
 import {
   serverQueryOptions,
-  serverConsoleOutputQueryOptions,
   flavorsQueryOptions,
 } from "@/hooks/queries/useServers";
 import { makeQueryClient } from "@/lib/query-client";
@@ -63,11 +62,6 @@ export async function InstanceDetailPage({
     flavorsQueryOptions(regionId, projectId),
   ];
 
-  if (activeTab === "log") {
-    queries.push(
-      serverConsoleOutputQueryOptions(regionId, projectId, id, 35) as any,
-    );
-  }
   const [attachmentPolicySupport, neutronCapabilities, designateAvailable] =
     await Promise.all([
       attachmentPolicySupportPromise,

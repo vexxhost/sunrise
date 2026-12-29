@@ -50,7 +50,7 @@ const server = createServer((request, response) => {
   }
 
   const respond = (body) => {
-    const fixture = bootImageFixture(request.method, url, request.headers) ??
+    const fixture = bootImageFixture(request.method, url, request.headers, body) ??
       novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers) ??
       manilaFixture(request.method, url, request.headers) ??
