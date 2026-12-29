@@ -24,15 +24,36 @@ import { OpenStackConnectionError, OpenStackRequestError } from "./request";
 import { openstackRequest } from "./request-server";
 
 const pinnedAvailabilityZoneVersion = "2.96";
+const schedulerHintsVersion = "2.100";
 const uuid = z.uuid().toLowerCase();
+const hintInstanceIds = z
+  .union([uuid.transform((id) => [id]), z.array(uuid)])
+  .transform((ids) => [...new Set(ids)]);
+const schedulerHintsResponse = z.object({
+  group: z
+    .union([uuid, z.tuple([uuid]).transform(([id]) => id)])
+    .optional()
+    .catch(undefined),
+  same_host: hintInstanceIds.optional().catch(undefined),
+  different_host: hintInstanceIds.optional().catch(undefined),
+});
 const configurationResponse = z.object({
   server: z.object({
     id: uuid,
     tenant_id: z.string().min(1),
     "OS-EXT-SRV-ATTR:hostname": z.string().trim().nullish(),
     pinned_availability_zone: z.string().trim().min(1).nullable().optional(),
+    scheduler_hints: z.unknown().optional(),
   }),
 });
+
+function parseSchedulerHints(value: unknown) {
+  const parsed = schedulerHintsResponse.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { group, same_host = [], different_host = [] } = parsed.data;
+  if (!group && !same_host.length && !different_host.length) return undefined;
+  return { group, sameHostIds: same_host, differentHostIds: different_host };
+}
 
 async function guardComputeScope(scope: MutationScope) {
   const guarded = await guardMutationContext(scope);
@@ -158,7 +179,7 @@ export async function getNovaInstanceConfiguration(
         scope: active,
       });
     }
-    if (support.status === "unknown") {
+    if (!support.requestedMicroversion) {
       return mutationFailure(
         {
           code: "service-unavailable",
@@ -168,16 +189,34 @@ export async function getNovaInstanceConfiguration(
         active,
       );
     }
-    const { server } = configurationResponse.parse(
-      await openstackRequest({
+    const hints = microversionSupport(
+      capabilities,
+      schedulerHintsVersion,
+      "Stored scheduling hints",
+    );
+    const baselineVersion = support.requestedMicroversion;
+    let version = hints.requestedMicroversion ?? baselineVersion;
+    const readConfiguration = (requestedVersion: string) =>
+      openstackRequest({
         serviceType: "compute",
         serviceName: "nova",
-        apiVersion: `compute ${support.requestedMicroversion}`,
+        apiVersion: `compute ${requestedVersion}`,
         regionId,
         path: `/servers/${instanceId.data}`,
         errorMode: "throw",
-      }),
-    );
+      });
+    const response = await readConfiguration(version).catch((error: unknown) => {
+      if (
+        version === baselineVersion ||
+        !(error instanceof OpenStackRequestError) ||
+        error.status !== 406
+      ) {
+        throw error;
+      }
+      version = baselineVersion;
+      return readConfiguration(version);
+    });
+    const { server } = configurationResponse.parse(response);
     if (
       server.id !== instanceId.data ||
       normalizeMutationProjectId(server.tenant_id) !==
@@ -203,6 +242,11 @@ export async function getNovaInstanceConfiguration(
             ? server.pinned_availability_zone
             : undefined,
         pinSupported: pin.status === "supported",
+        schedulerHints:
+          hints.status === "supported" &&
+          version === hints.requestedMicroversion
+            ? parseSchedulerHints(server.scheduler_hints)
+            : undefined,
       },
       message: "Instance configuration loaded.",
       scope: active,

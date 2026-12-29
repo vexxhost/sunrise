@@ -65,3 +65,39 @@ for (const { index, source, stored, current } of instances) {
       .toBe(index === 1 ? 390 : 1440);
   });
 }
+
+test("shows stored Nova scheduling hints as copyable IDs on the instance overview", async ({
+  baseURL,
+  context,
+  page,
+}) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/compute/instances/d7cd477a-f9a2-4f3d-bd1f-84dba2d87101");
+
+  await expect(page.getByText("Requested scheduling hints")).toBeVisible();
+  await expect(page.getByText("fixture-instance", { exact: true })).toBeVisible();
+  await expect(page.getByText("fixture-zone", { exact: true })).toBeVisible();
+  await expect(page.getByText("Same host as", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Different host from", { exact: true }),
+  ).toBeVisible();
+  const groupId = "efa9c5fd-c76c-4a43-8275-d85020dc250c";
+  await page
+    .getByRole("button", { name: `Copy server group ID ${groupId}` })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(groupId);
+  await expect(page.getByText("internal-fixture-cell")).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "d7cd477a-f9a2-4f3d-bd1f-84dba2d87102" }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBe(390);
+
+  await page.goto("/compute/instances/d7cd477a-f9a2-4f3d-bd1f-84dba2d87102");
+  await expect(page.getByText("fixture-zone", { exact: true })).toBeVisible();
+  await expect(page.getByText("Requested scheduling hints")).toHaveCount(0);
+});
