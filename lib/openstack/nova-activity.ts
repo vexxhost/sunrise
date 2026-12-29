@@ -3,10 +3,26 @@ import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export const novaActivityRequestParam = "request";
 export const novaActivityRequestIdLength = 40;
+export const novaActivityPageSize = 25;
 export const novaActivityRequestId = z
   .string()
   .length(novaActivityRequestIdLength)
   .regex(/^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+
+export function novaActivityKeys(
+  regionId: string | undefined,
+  projectId: string | undefined,
+  instanceId: string,
+) {
+  const all = [regionId, projectId, "server-activity", instanceId] as const;
+  const requests = [...all, "request"] as const;
+  return {
+    all,
+    requests,
+    page: (cursor: string | null) => [...all, "page", cursor] as const,
+    request: (requestId: string) => [...requests, requestId] as const,
+  };
+}
 
 export function novaActivityHref(instanceId: string, requestId?: string) {
   const history = resourceDetailHref("instance", instanceId).replace(
@@ -33,18 +49,14 @@ const eventSchema = z.object({
   start_time: z.string().nullable(),
   finish_time: z.string().nullable(),
   result: z.string().nullable(),
-  host: z.string().nullish(),
   hostId: z.string().nullish(),
-});
-
-export const novaActivityDetailSchema = z.object({
-  instanceAction: novaActivityActionSchema.extend({
-    events: z.array(eventSchema).optional(),
-  }),
 });
 
 export const novaActivityRequestSchema = z.object({
   instanceAction: novaActivityActionSchema.extend({
-    events: z.array(eventSchema.omit({ host: true })).optional(),
+    events: z
+      .array(eventSchema)
+      .nullish()
+      .transform((events) => events ?? undefined),
   }),
 });

@@ -71,6 +71,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { Label } from "@/components/ui/label";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
+import { novaActivityKeys } from "@/lib/openstack/nova-activity";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import {
   novaBootVolumeImageBlocker,
@@ -259,7 +260,7 @@ export function InstanceDetailActions({
         queryKey: ["global-search-index", regionId, projectId],
       }),
       queryClient.invalidateQueries({
-        queryKey: [regionId, projectId, "server-actions", server.id],
+        queryKey: novaActivityKeys(regionId, projectId, server.id).all,
       }),
       queryClient.invalidateQueries({
         queryKey: [regionId, projectId, "server-interfaces", server.id],
@@ -795,7 +796,7 @@ export function InstanceDetailActions({
           onRequested={() => {
             for (const key of [
               [regionId, projectId, "server", server.id],
-              [regionId, projectId, "server-actions", server.id],
+              novaActivityKeys(regionId, projectId, server.id).all,
             ]) {
               void queryClient.invalidateQueries({ queryKey: key });
             }

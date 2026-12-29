@@ -1,19 +1,31 @@
 "use client";
 
 import { type FormEvent, useId, useState } from "react";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useIsFetching,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { formatDistanceToNow, parseISO } from "date-fns";
-import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsLeft,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import {
-  serverActionsQueryOptions,
-  serverActionQueryOptions,
-} from "@/hooks/queries/useServers";
+import { useInventoryPageHistory } from "@/hooks/useInventoryPageHistory";
 import { normalizeOpenStackTimestamp } from "@/lib/openstack/time";
-import { getNovaInstanceActivityRequest } from "@/lib/openstack/nova-activity-actions";
+import {
+  getNovaInstanceActivityRequest,
+  listNovaInstanceActivityPage,
+} from "@/lib/openstack/nova-activity-actions";
 import {
   novaActivityHref,
+  novaActivityKeys,
   novaActivityRequestId,
   novaActivityRequestIdLength,
   novaActivityRequestParam,
@@ -24,6 +36,7 @@ import {
 } from "@/components/resources/ResourceDetailSections";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
+import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -69,7 +82,7 @@ function EventDetails({ events }: { events: ServerActionEvent[] | undefined }) {
           <TableHead>Result</TableHead>
           <TableHead>Started</TableHead>
           <TableHead>Finished</TableHead>
-          <TableHead>Host</TableHead>
+          <TableHead>Host ID</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -79,14 +92,28 @@ function EventDetails({ events }: { events: ServerActionEvent[] | undefined }) {
             <TableCell>{event.result ?? "-"}</TableCell>
             <TableCell>{formatTime(event.start_time)}</TableCell>
             <TableCell>{formatTime(event.finish_time)}</TableCell>
-            <TableCell className="font-mono text-xs">
-              {event.host ?? event.hostId ?? "-"}
-            </TableCell>
+            <TableCell className="font-mono text-xs">{event.hostId ?? "-"}</TableCell>
           </TableRow>
         ))}
       </TableBody>
     </Table>
   );
+}
+
+function activityRequestQuery(
+  { regionId, projectId, serverId }: ActionLogProps,
+  requestId: string,
+) {
+  return queryOptions({
+    queryKey: novaActivityKeys(regionId, projectId, serverId).request(requestId),
+    queryFn: () => getNovaInstanceActivityRequest(
+      { projectId: projectId!, regionId }, serverId, requestId,
+    ),
+    enabled: Boolean(projectId && regionId),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
 }
 
 function ActionEvents({
@@ -96,11 +123,12 @@ function ActionEvents({
   requestId,
 }: ActionLogProps & { requestId: string }) {
   const eventsQuery = useQuery(
-    serverActionQueryOptions(regionId, projectId, serverId, requestId),
+    activityRequestQuery({ regionId, projectId, serverId }, requestId),
   );
-  const events = eventsQuery.data?.events;
+  const action = !eventsQuery.isError && eventsQuery.data?.ok ? eventsQuery.data.data : null;
+  const failure = eventsQuery.data?.ok === false ? eventsQuery.data.error : null;
   const failed =
-    eventsQuery.isError ||
+    eventsQuery.isError || Boolean(failure) ||
     (eventsQuery.isPending && eventsQuery.errorUpdatedAt > 0);
 
   if (eventsQuery.isPending && !failed) {
@@ -116,25 +144,23 @@ function ActionEvents({
       {failed ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="status" className="text-sm text-destructive">
-            {eventsQuery.data
-              ? "Could not refresh events."
-              : "Activity events unavailable."}
+            {failure?.message ?? "Activity events unavailable."}
           </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            loading={eventsQuery.isFetching}
-            onClick={() => void eventsQuery.refetch()}
-          >
-            <RefreshCw />
-            Retry events
-          </Button>
+          {failure?.retryable !== false ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={eventsQuery.isFetching}
+              onClick={() => void eventsQuery.refetch()}
+            >
+              <RefreshCw />
+              Retry events
+            </Button>
+          ) : null}
         </div>
       ) : null}
-      {eventsQuery.data && (!failed || events?.length) ? (
-        <EventDetails events={events} />
-      ) : null}
+      {action ? <EventDetails events={action.events} /> : null}
     </div>
   );
 }
@@ -145,27 +171,30 @@ function ActivityRow({
 }: ActionLogProps & { action: ServerAction }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const supportedId = novaActivityRequestId.safeParse(action.request_id).success;
   return (
     <>
       <TableRow>
         <TableCell className="w-10">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Events for ${action.action} (${action.request_id})`}
-            aria-expanded={expanded}
-            aria-controls={expanded ? detailsId : undefined}
-            title={expanded ? "Collapse events" : "Expand events"}
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded ? <ChevronDown /> : <ChevronRight />}
-          </Button>
+          {supportedId ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Events for ${action.action} (${action.request_id})`}
+              aria-expanded={expanded}
+              aria-controls={expanded ? detailsId : undefined}
+              title={expanded ? "Collapse events" : "Expand events"}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? <ChevronDown /> : <ChevronRight />}
+            </Button>
+          ) : null}
         </TableCell>
         <TableCell className="font-medium">{action.action}</TableCell>
         <TableCell>
           <div className="flex items-center gap-1">
-            {novaActivityRequestId.safeParse(action.request_id).success ? (
+            {supportedId ? (
               <Link
                 href={novaActivityHref(scope.serverId, action.request_id)}
                 prefetch={false}
@@ -207,21 +236,38 @@ function ActivityRow({
 function ActivityHistory(scope: ActionLogProps) {
   const { serverId, regionId, projectId } = scope;
   const queryClient = useQueryClient();
-  const activity = useQuery(
-    serverActionsQueryOptions(regionId, projectId, serverId),
-  );
-  const eventKey = [regionId, projectId, "server-action", serverId];
-  const fetchingEvents = useIsFetching({ queryKey: eventKey }) > 0;
-  const actions = activity.data;
   const canRead = Boolean(regionId && projectId && serverId);
+  const [history, setHistory] = useInventoryPageHistory(
+    canRead
+      ? JSON.stringify(["nova-activity", regionId, projectId, serverId])
+      : null,
+  );
+  const cursor = history.at(-1) ?? null;
+  const keys = novaActivityKeys(regionId, projectId, serverId);
+  const activity = useQuery({
+    queryKey: keys.page(cursor),
+    queryFn: () => listNovaInstanceActivityPage(
+      { projectId: projectId!, regionId }, serverId, cursor,
+    ),
+    enabled: canRead,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const eventKey = keys.requests;
+  const fetchingEvents = useIsFetching({ queryKey: eventKey }) > 0;
+  const page = !activity.isError && activity.data?.ok ? activity.data.data : null;
+  const failure = activity.data?.ok === false ? activity.data.error : null;
   const failed =
-    activity.isError || (activity.isPending && activity.errorUpdatedAt > 0);
+    activity.isError || Boolean(failure) || (activity.isPending && activity.errorUpdatedAt > 0);
+  const next = page?.nextCursor;
+  const cyclic = Boolean(next && history.includes(next));
 
   return (
     <section className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">Instance activity</h2>
-        {canRead ? (
+        {canRead && failure?.retryable !== false ? (
           <Button
             type="button"
             variant="outline"
@@ -242,20 +288,20 @@ function ActivityHistory(scope: ActionLogProps) {
       </div>
       {failed || !canRead ? (
         <p role="status" className="text-sm text-destructive">
-          {actions
-            ? "Could not refresh activity."
-            : "Instance activity unavailable."}
+          {failure?.message ?? "Instance activity unavailable."}
         </p>
       ) : activity.isPending ? (
         <p role="status" className="text-sm text-muted-foreground">
           Loading activity...
         </p>
       ) : null}
-      {actions?.length === 0 && !failed ? (
+      {page?.actions.length === 0 && !failed ? (
         <p className="text-sm text-muted-foreground">
-          No actions recorded for this instance.
+          {cursor
+            ? "No more activity for this instance."
+            : "No actions recorded for this instance."}
         </p>
-      ) : actions?.length ? (
+      ) : page?.actions.length ? (
         <Table aria-label="Activity history">
           <TableHeader>
             <TableRow>
@@ -270,11 +316,35 @@ function ActivityHistory(scope: ActionLogProps) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {actions.map((action) => (
+            {page.actions.map((action) => (
               <ActivityRow key={action.request_id} action={action} {...scope} />
             ))}
           </TableBody>
         </Table>
+      ) : null}
+      {next || history.length ? (
+        <CursorPageNavigation
+          label="Instance activity pages"
+          resource="activity"
+          pageNumber={history.length + 1}
+          canNext={Boolean(next && !cyclic && !activity.isFetching)}
+          onPrevious={() => setHistory((previous) => previous.slice(0, -1))}
+          onNext={() => {
+            if (next) {
+              setHistory((previous) => previous.includes(next) ? previous : [...previous, next]);
+            }
+          }}
+        />
+      ) : null}
+      {cyclic ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not continue this activity history.
+        </p>
+      ) : null}
+      {cursor && (failed || cyclic) ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => setHistory([])}>
+          <ChevronsLeft /> Return to first page
+        </Button>
       ) : null}
     </section>
   );
@@ -287,18 +357,9 @@ function ActivityRequest({
   requestId,
 }: ActionLogProps & { requestId: string }) {
   const canRead = Boolean(projectId && regionId);
-  const query = useQuery({
-    queryKey: [regionId, projectId, "server-activity-request", serverId, requestId],
-    queryFn: () => getNovaInstanceActivityRequest(
-      { projectId: projectId!, regionId },
-      serverId,
-      requestId,
-    ),
-    enabled: canRead,
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
+  const query = useQuery(
+    activityRequestQuery({ regionId, projectId, serverId }, requestId),
+  );
   const result = query.isError ? undefined : query.data;
   const action = result?.ok ? result.data : undefined;
   const failure = result?.ok === false ? result.error : undefined;

@@ -68,6 +68,8 @@ describe("public OpenStack read action", () => {
     "/servers/../os-hypervisors",
     "/servers/%2e%2e/os-hypervisors",
     "/os-hypervisors",
+    "/servers/server-a/os-instance-actions",
+    "/servers/server-a/os-instance-actions/req-a",
   ])(
     "rejects a path outside the selected service endpoint: %s",
     async (path) => {
