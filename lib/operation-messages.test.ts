@@ -533,10 +533,11 @@ describe("operation message history", () => {
     expect(operationMessageDetails(ready)).toMatchObject({
       title: "Instance rebuilt", href: "/compute/instances/vm-a/overview",
     });
-    const second = createOperationMessage({ ...request, requestId: "req-rebuild-b" }, 2, 3);
+    const requestId = "req-3a80cfde-1504-402c-8e7c-83961f217003";
+    const second = createOperationMessage({ ...request, requestId }, 2, 3);
     const [failed] = settleOperationMessage(addOperationMessage([ready], second), second.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
-      title: "Instance rebuild failed", href: "/compute/instances/vm-a/action-log",
+      title: "Instance rebuild failed", href: `/compute/instances/vm-a/action-log?request=${requestId}`,
     });
   });
 
@@ -602,7 +603,7 @@ describe("operation message history", () => {
     }, 0, 1);
     const attachment = createOperationMessage({
       ...request, kind: "volume-attachment-change", action: "attach", serverId: request.resourceId,
-      resourceId: "volume-a", requestId: "req-volume",
+      resourceId: "volume-a", requestId: "req-3a80cfde-1504-402c-8e7c-83961f217003",
     }, 0, 1);
     const otherScope = launch(request.resourceId, { ...baseScope, projectId: "other-project" });
     const otherRegion = launch(request.resourceId, { ...baseScope, regionId: "RegionTwo" });
@@ -612,7 +613,11 @@ describe("operation message history", () => {
     const applyDeletion = (entries: OperationMessage[]) =>
       settleOperationMessage([remove, ...entries], remove.key, { state: "succeeded", permanentlyDeleted: true }, 3).slice(1);
 
-    const result = applyDeletion([completed(interfaces, "succeeded"), completed(snapshot, "failed"), completed(attachment, "failed")]);
+    const failedAttachment = completed(attachment, "failed");
+    expect(operationMessageDetails(failedAttachment).href).toBe(
+      `/compute/instances/vm-a/action-log?request=${attachment.requestId}`,
+    );
+    const result = applyDeletion([completed(interfaces, "succeeded"), completed(snapshot, "failed"), failedAttachment]);
     for (const entry of result) {
       expect(operationMessageDetails(entry)).toMatchObject({ href: "/compute/instances", actionLabel: "View instances" });
     }

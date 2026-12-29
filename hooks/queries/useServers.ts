@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { MutationError } from "@/lib/mutations";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
+import { novaActivityActionSchema, novaActivityDetailSchema } from "@/lib/openstack/nova-activity";
 import { listNovaKeyPairTableRows } from "@/lib/openstack/nova-key-pair-read-actions";
 import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
 import type { NovaServerCollection } from "@/lib/openstack/nova-server-pages";
@@ -323,33 +324,8 @@ export function keypairQueryOptions(
   });
 }
 
-const activityActionSchema = z.object({
-  action: z.string(),
-  instance_uuid: z.string(),
-  request_id: z.string().min(1),
-  user_id: z.string().nullable(),
-  project_id: z.string().nullable(),
-  start_time: z.string(),
-  message: z.string().nullable(),
-});
 const activityListSchema = z.object({
-  instanceActions: z.array(activityActionSchema),
-});
-const activityDetailSchema = z.object({
-  instanceAction: activityActionSchema.extend({
-    events: z
-      .array(
-        z.object({
-          event: z.string(),
-          start_time: z.string().nullable(),
-          finish_time: z.string().nullable(),
-          result: z.string().nullable(),
-          host: z.string().nullish(),
-          hostId: z.string().nullish(),
-        }),
-      )
-      .optional(),
-  }),
+  instanceActions: z.array(novaActivityActionSchema),
 });
 
 /**
@@ -416,7 +392,7 @@ export function serverActionQueryOptions(
         errorMode: "throw",
       });
 
-      const parsed = activityDetailSchema.safeParse(data);
+      const parsed = novaActivityDetailSchema.safeParse(data);
       const action = parsed.data?.instanceAction;
       if (
         !action ||

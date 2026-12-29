@@ -9,6 +9,7 @@ import type { MagnumBoundsTarget } from "@/lib/openstack/magnum-bounds-receipt";
 import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
+import { novaActivityHref } from "@/lib/openstack/nova-activity";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
@@ -988,8 +989,12 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       (kind === "magnum-cluster" && (details.href === magnumNodeGroupsHref(id) ||
         details.href.startsWith(`${magnumNodeGroupsHref(id)}/`))) ||
       (kind === "dns-zone" && (details.href.startsWith(`${detailHref}?`) || details.href.startsWith(`${detailHref}#`))) ||
-      (kind === "share" && details.href === `${detailHref}#access-rules`) || (kind === "instance" &&
-      ["/action-log", "/interfaces"].some((tab) => details.href === detailHref.replace(/\/overview$/, tab)));
+      (kind === "share" && details.href === `${detailHref}#access-rules`) ||
+      (kind === "instance" && (
+        details.href === detailHref.replace(/\/overview$/, "/interfaces") ||
+        details.href === novaActivityHref(id) ||
+        details.href.startsWith(`${novaActivityHref(id)}?`)
+      ));
   });
   if (!target) return details;
   if (target.kind === "dns-recordset") {
@@ -1076,7 +1081,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : `Could not verify ${action} for ${unverified} ${unverified === 1 ? "instance" : "instances"}`,
       serviceName: notificationServiceNames.compute,
       href: activityTarget
-        ? resourceDetailHref("instance", activityTarget.id).replace(/\/overview$/, "/action-log")
+        ? novaActivityHref(activityTarget.id, activityTarget.requestId)
         : "/compute/instances",
       actionLabel: activityTarget ? "View activity" : "View instances",
       reason: state === "pending" ? `${count - unresolved} of ${count} checked`
@@ -1092,7 +1097,9 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       title: state === "succeeded" ? (attach ? "Interface attached" : multiple ? "Interfaces detached" : "Interface detached")
         : `Interface ${attach ? "attachment" : multiple ? "detachments" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
-      href: resourceDetailHref("instance", resourceId).replace(/\/overview$/, activity ? "/action-log" : "/interfaces"),
+      href: activity
+        ? novaActivityHref(resourceId, multiple ? undefined : message.ports[0]?.requestId)
+        : resourceDetailHref("instance", resourceId).replace(/\/overview$/, "/interfaces"),
       actionLabel: activity ? "View activity" : "View interfaces",
     };
   }
@@ -1114,7 +1121,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : `Volume ${attach ? "attachment" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.volume,
       href: state === "failed"
-        ? resourceDetailHref("instance", message.serverId).replace(/\/overview$/, "/action-log")
+        ? novaActivityHref(message.serverId, message.requestId)
         : resourceDetailHref("volume", resourceId),
       actionLabel: state === "failed" ? "View activity" : "View volume",
     };
@@ -1240,7 +1247,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       title: state === "succeeded" ? `Instance ${success}`
         : `Instance ${deletion ? "deletion" : action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
-      href: deletion ? "/compute/instances" : activity ? href.replace(/\/overview$/, "/action-log") : href,
+      href: deletion ? "/compute/instances" : activity ? novaActivityHref(resourceId, message.requestId) : href,
       actionLabel: deletion ? "View instances" : activity ? "View activity" : "View instance",
     };
   }
@@ -1306,7 +1313,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       title: `${title} ${review ? "ready to review" : state === "succeeded" ? "complete"
         : state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: instance ? notificationServiceNames.compute : notificationServiceNames.share,
-      href: activity ? href.replace(/\/overview$/, "/action-log") : href,
+      href: activity ? novaActivityHref(resourceId, message.requestId) : href,
       actionLabel: review ? "Review resize" : activity ? "View activity" : instance ? "View instance" : "View share",
       ...(kind === "share-resize" && state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
     };

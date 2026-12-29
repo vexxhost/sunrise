@@ -52,6 +52,36 @@ export function bootImageFixture(method, url, headers, body) {
         })
       : json({}, 403);
   }
+  const activityPath = `/v2.1/servers/${serverIds[1]}/os-instance-actions`;
+  if (url.pathname === activityPath || url.pathname.startsWith(`${activityPath}/`)) {
+    if (!authorized) return json({}, 403);
+    if (version !== "compute 2.79") return json({}, 406);
+    const summary = {
+      action: "start",
+      instance_uuid: serverIds[1],
+      project_id: projectId,
+      user_id: null,
+      request_id: `req-${serverIds[1]}`,
+      start_time: "2025-01-01T00:00:00Z",
+      message: null,
+    };
+    if (url.pathname === activityPath) return json({ instanceActions: [summary] });
+    const olderRequest = `req-${serverIds[2]}`;
+    if (url.pathname !== `${activityPath}/${olderRequest}`) return json({}, 404);
+    return json({ instanceAction: {
+      ...summary,
+      action: "stop",
+      request_id: olderRequest,
+      events: [{
+        event: "compute_stop_instance",
+        start_time: null,
+        finish_time: "2025-01-01T00:01:00Z",
+        result: "Success",
+        host: "internal-fixture-host",
+        traceback: "internal trace",
+      }],
+    } });
+  }
   const serverIndex = serverIds.findIndex(
     (id) => url.pathname === `/v2.1/servers/${id}`,
   );
