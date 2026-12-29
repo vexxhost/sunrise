@@ -1,12 +1,20 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { RotateCw } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { serverConsoleOutputQueryOptions } from "@/hooks/queries/useServers";
+import {
+  ConsoleOutputError,
+  serverConsoleOutputQueryOptions,
+} from "@/hooks/queries/useServers";
+import {
+  DEFAULT_NOVA_CONSOLE_LINES,
+  MAX_NOVA_CONSOLE_LINES,
+} from "@/lib/openstack/nova-console-output";
 
 interface ConsoleLogProps {
   serverId: string;
@@ -14,83 +22,135 @@ interface ConsoleLogProps {
   projectId?: string;
 }
 
-const DEFAULT_LOG_LENGTH = 35;
-
-function parseLogLength(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return DEFAULT_LOG_LENGTH;
-  }
-
-  return parsed;
+function downloadLog(serverId: string, output: string) {
+  const url = URL.createObjectURL(
+    new Blob([output], { type: "text/plain;charset=utf-8" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `system-log-${serverId}.txt`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 export function ConsoleLog({ serverId, regionId, projectId }: ConsoleLogProps) {
-  const [lengthInput, setLengthInput] = useState(String(DEFAULT_LOG_LENGTH));
-  const [logLength, setLogLength] = useState<number | null>(DEFAULT_LOG_LENGTH);
-  const { data, error, isError, isFetching, refetch } = useQuery(
+  const lengthId = useId();
+  const [lengthInput, setLengthInput] = useState(String(DEFAULT_NOVA_CONSOLE_LINES));
+  const [logLength, setLogLength] = useState<number | null>(DEFAULT_NOVA_CONSOLE_LINES);
+  const query = useQuery(
     serverConsoleOutputQueryOptions(regionId, projectId, serverId, logLength),
   );
+  const hasScope = Boolean(projectId && regionId);
+  const issue =
+    query.error instanceof ConsoleOutputError ? query.error.issue : undefined;
+  const output = query.data ?? undefined;
+
+  const requestLength = (length: number | null) => {
+    if (length === logLength) void query.refetch();
+    else setLogLength(length);
+  };
 
   const applyLength = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setLogLength(parseLogLength(lengthInput));
-  };
-
-  const viewFullLog = () => {
-    setLogLength(null);
+    const length = Number(lengthInput);
+    if (Number.isInteger(length) && length >= 1 && length <= MAX_NOVA_CONSOLE_LINES) {
+      requestLength(length);
+    }
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <h2 className="text-xl font-semibold tracking-tight">Instance Console Log</h2>
-        <form className="flex flex-wrap items-center gap-2" onSubmit={applyLength}>
-          <Label htmlFor="instance-console-log-length">Log Length</Label>
-          <Input
-            id="instance-console-log-length"
-            type="number"
-            min={1}
-            value={lengthInput}
-            onChange={(event) => setLengthInput(event.target.value)}
-            className="w-28"
-          />
-          <Button type="submit" disabled={isFetching}>
-            Go
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={viewFullLog}
-            disabled={isFetching && logLength === null}
-          >
-            View Full Log
-          </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">Console output</h2>
+        <div className="flex items-center gap-1">
+          {output ? (
+            <>
+              <CopyButton size="icon-sm" value={output} label="Copy system log" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Download system log"
+                title="Download system log"
+                onClick={() => downloadLog(serverId, output)}
+              >
+                <Download />
+              </Button>
+            </>
+          ) : null}
           <Button
             type="button"
             variant="ghost"
-            size="icon"
-            onClick={() => refetch()}
-            title="Refresh log"
-            loading={isFetching}
+            size="icon-sm"
+            aria-label="Refresh system log"
+            title="Refresh system log"
+            loading={query.isFetching}
+            disabled={!hasScope}
+            onClick={() => void query.refetch()}
           >
-            <RotateCw className="h-4 w-4" />
-            <span className="sr-only">Refresh log</span>
+            <RefreshCw />
+          </Button>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <form className="flex flex-wrap items-center gap-2" onSubmit={applyLength}>
+          <Label htmlFor={lengthId}>Recent lines</Label>
+          <Input
+            id={lengthId}
+            type="number"
+            min={1}
+            max={MAX_NOVA_CONSOLE_LINES}
+            step={1}
+            required
+            value={lengthInput}
+            onChange={(event) => setLengthInput(event.target.value)}
+            className="h-8 w-24"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            disabled={query.isFetching || !hasScope}
+          >
+            Apply
           </Button>
         </form>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={query.isFetching || !hasScope}
+          onClick={() => requestLength(null)}
+        >
+          View full log
+        </Button>
       </div>
 
-      {isError ? (
-        <p className="text-sm text-destructive">
-          {(error as Error)?.message ?? "Failed to load console log."}
+      {query.isError ? (
+        <p role="status" className="text-sm text-destructive wrap-anywhere">
+          {output
+            ? "Could not refresh the log. Showing the last loaded output."
+            : (issue?.message ?? "Could not load the system log.")}
         </p>
-      ) : (
-        <pre className="max-h-[65vh] min-h-96 overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-xs leading-relaxed text-foreground whitespace-pre-wrap">
-          {isFetching && !data
-            ? "Loading console log..."
-            : data || "No console output returned."}
+      ) : !hasScope ? (
+        <p className="text-sm text-muted-foreground">System log unavailable.</p>
+      ) : output === undefined ? (
+        <p role="status" className="text-sm text-muted-foreground">Loading system log...</p>
+      ) : null}
+      {output ? (
+        <pre
+          tabIndex={0}
+          role="region"
+          aria-label="System log output"
+          className="max-h-[65vh] min-w-0 overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere"
+        >
+          {output}
         </pre>
-      )}
+      ) : output === "" ? (
+        <p className="text-sm text-muted-foreground">
+          No console output returned.
+        </p>
+      ) : null}
     </div>
   );
 }

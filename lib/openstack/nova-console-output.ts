@@ -1,0 +1,3 @@
+export const DEFAULT_NOVA_CONSOLE_LINES = 35;
+export const MAX_NOVA_CONSOLE_LINES = 10_000;
+export const MAX_NOVA_CONSOLE_RESPONSE_MIB = 2;

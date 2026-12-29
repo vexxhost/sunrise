@@ -30,6 +30,8 @@ export class OpenStackConnectionError extends Error {
 
 export class OpenStackPayloadError extends Error {}
 
+export class OpenStackResponseTooLargeError extends Error {}
+
 export function serviceVersionedPath(
   endpoint: string,
   version: string,

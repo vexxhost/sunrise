@@ -15,6 +15,7 @@ import { getServiceEndpoint } from "./catalog";
 import {
   OpenStackConnectionError,
   OpenStackRequestError,
+  OpenStackResponseTooLargeError,
   serviceUrl,
 } from "./request";
 import { openstackRequestId } from "./request-id";
@@ -36,6 +37,33 @@ export interface OpenStackRequestOptions {
   errorMode?: "return-null" | "throw";
   endpointOverride?: string;
   parseJson?: (text: string, headers: Headers) => unknown;
+  maxResponseBytes?: number;
+}
+
+async function readBoundedResponse(response: Response, maxBytes: number) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new OpenStackResponseTooLargeError(
+          "OpenStack response exceeded the size limit",
+        );
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /**
@@ -59,6 +87,7 @@ export async function openstackRequest<T = unknown>({
   errorMode = "return-null",
   endpointOverride,
   parseJson,
+  maxResponseBytes,
 }: OpenStackRequestOptions): Promise<T | null> {
   const requestId = await currentSunriseRequestId();
   const session = await getSession();
@@ -167,7 +196,10 @@ export async function openstackRequest<T = unknown>({
 
   let text: string;
   try {
-    text = await response.text();
+    text =
+      maxResponseBytes === undefined
+        ? await response.text()
+        : await readBoundedResponse(response, maxResponseBytes);
   } catch (error) {
     observeOpenStackRequest({
       durationSeconds: elapsedSeconds(startedAt),
@@ -186,6 +218,9 @@ export async function openstackRequest<T = unknown>({
       status: response.status,
       upstreamRequestId: openstackRequestId(response),
     });
+    if (errorMode === "throw" && error instanceof OpenStackResponseTooLargeError) {
+      throw error;
+    }
     return null;
   }
 

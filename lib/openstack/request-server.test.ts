@@ -19,6 +19,7 @@ vi.mock("@/lib/openstack/catalog", () => ({
 import {
   isOpenStackNotFoundError,
   OpenStackRequestError,
+  OpenStackResponseTooLargeError,
 } from "@/lib/openstack/request";
 import { openstackRequest } from "@/lib/openstack/request-server";
 import { metricsRegistry, resetMetricsForTests } from "@/lib/metrics";
@@ -129,6 +130,50 @@ describe("server-only OpenStack requests", () => {
       path: "/volumes/volume-a/metadata",
       parseJson: (text, headers) => ({ body: JSON.parse(text), etag: headers.get("etag") }),
     })).resolves.toEqual({ body: { metadata: {} }, etag: "revision" });
+  });
+
+  it("decodes an exact-size bounded response even across UTF-8 chunk boundaries", async () => {
+    const bytes = new TextEncoder().encode('{"output":"\u00e9"}');
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    await expect(openstackRequest({
+      regionId: "RegionOne",
+      serviceType: "compute",
+      serviceName: "nova",
+      path: "/servers/server-a/action",
+      maxResponseBytes: bytes.length,
+      errorMode: "throw",
+    })).resolves.toEqual({ output: "\u00e9" });
+  });
+
+  it("cancels the response stream when actual bytes exceed the limit", async () => {
+    const cancel = vi.fn();
+    const parseJson = vi.fn();
+    const response = new Response(new ReadableStream({
+      pull(controller) {
+        controller.enqueue(Uint8Array.of(1, 2));
+      },
+      cancel,
+    }), { headers: { "content-length": "1" } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    await expect(openstackRequest({
+      regionId: "RegionOne",
+      serviceType: "compute",
+      serviceName: "nova",
+      path: "/servers/server-a/action",
+      maxResponseBytes: 3,
+      errorMode: "throw",
+      parseJson,
+    })).rejects.toBeInstanceOf(OpenStackResponseTooLargeError);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(parseJson).not.toHaveBeenCalled();
   });
 
   it("rejects reads above the configured regional microversion ceiling", async () => {

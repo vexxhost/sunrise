@@ -65,7 +65,10 @@ import {
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
 import { MAX_NOVA_USER_DATA_BYTES } from "@/lib/openstack/nova-launch";
-import { OpenStackRequestError } from "@/lib/openstack/request";
+import {
+  OpenStackRequestError,
+  OpenStackResponseTooLargeError,
+} from "@/lib/openstack/request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const networkId = "00000000-0000-4000-8000-000000000001";
@@ -1642,27 +1645,87 @@ describe("Nova mutation actions", () => {
     expect(() => transform(null, 202)).toThrow("did not confirm");
   });
 
-  it("retrieves console output through a constrained Nova action", async () => {
+  it.each([200, null])("retrieves scoped console output (length %s)", async (length) => {
+    mocks.openstackRequest.mockResolvedValueOnce({ server: lifecycleTarget });
     await expect(
-      getServerConsoleOutputAction("server-a", 200, "RegionOne"),
-    ).resolves.toBe("boot complete");
+      getServerConsoleOutputAction(scope, serverId.toUpperCase(), length),
+    ).resolves.toMatchObject({ ok: true, data: "boot complete", scope });
 
-    expect(mocks.openstackRequest).toHaveBeenCalledWith({
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      path: `/servers/${serverId}`,
+      regionId: scope.regionId,
+    }));
+    expect(mocks.openstackRequest).toHaveBeenNthCalledWith(2, {
       regionId: "RegionOne",
       serviceType: "compute",
       serviceName: "nova",
-      path: "/servers/server-a/action",
+      path: `/servers/${serverId}/action`,
       method: "POST",
       apiVersion: "compute 2.79",
-      body: { "os-getConsoleOutput": { length: 200 } },
+      maxResponseBytes: 2 * 1024 * 1024,
+      errorMode: "throw",
+      body: { "os-getConsoleOutput": length === null ? {} : { length } },
     });
   });
 
-  it("rejects invalid console output requests before contacting Nova", async () => {
+  it.each([
+    ["server-a", 35],
+    [serverId, -1],
+    [serverId, 10_001],
+    [serverId, 1.5],
+  ])("rejects invalid console output requests before contacting Nova (%s, %s)", async (id, length) => {
     await expect(
-      getServerConsoleOutputAction("server-a", -1, "RegionOne"),
-    ).rejects.toThrow("Invalid console output request");
+      getServerConsoleOutputAction(scope, id, length),
+    ).resolves.toMatchObject({ ok: false, error: { code: "validation-failed" } });
 
     expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it("does not contact Nova for a stale scope or disabled region", async () => {
+    mocks.guard.mockResolvedValueOnce({
+      ok: false,
+      result: { ok: false, error: { code: "context-changed" } },
+    });
+    await expect(getServerConsoleOutputAction(scope, serverId, 35)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "context-changed" },
+    });
+    mocks.imageEnabled.mockReturnValueOnce(false);
+    await expect(getServerConsoleOutputAction(scope, serverId, 35)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-unavailable" },
+    });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...lifecycleTarget, tenant_id: "another-project" },
+    { ...lifecycleTarget, id: portId },
+  ])("does not fetch console output for a different project or server", async (server) => {
+    mocks.openstackRequest.mockResolvedValueOnce({ server });
+    await expect(getServerConsoleOutputAction(scope, serverId, 35)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "not-found" },
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a shorter log request without exposing an oversized or partial response", async () => {
+    mocks.openstackRequest
+      .mockResolvedValueOnce({ server: lifecycleTarget })
+      .mockRejectedValueOnce(new OpenStackResponseTooLargeError());
+    await expect(getServerConsoleOutputAction(scope, serverId, null)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed", message: "The log response exceeded 2 MiB. Request fewer lines." },
+    });
+    expect(mocks.openstackRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { output: "", expected: { ok: true, data: "" } },
+    { output: {}, expected: { ok: false, error: { code: "invalid-response" } } },
+  ])("distinguishes empty console output from malformed output", async ({ output, expected }) => {
+    mocks.openstackRequest.mockResolvedValueOnce({ server: lifecycleTarget }).mockResolvedValueOnce({ output });
+    await expect(getServerConsoleOutputAction(scope, serverId, 35)).resolves.toMatchObject(expected);
   });
 });

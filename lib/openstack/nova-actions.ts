@@ -26,6 +26,10 @@ import {
 } from "./nova-launch";
 import { getNovaBootSnapshotAction } from "./nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "./nova-launch-volume-actions";
+import {
+  MAX_NOVA_CONSOLE_LINES,
+  MAX_NOVA_CONSOLE_RESPONSE_MIB,
+} from "./nova-console-output";
 import { novaLaunchBatchSize, novaLaunchReservationId } from "./nova-launch-reservation";
 import { getNovaServerGroup } from "./nova-server-group-actions";
 import { resolveNovaHostnameApiVersion } from "./nova-instance-configuration-actions";
@@ -52,7 +56,11 @@ import {
   interfaceNetworkSchema,
   isInstanceAttachmentNetwork,
 } from "./nova-interface-attachment";
-import { OpenStackConnectionError, OpenStackRequestError } from "./request";
+import {
+  OpenStackConnectionError,
+  OpenStackRequestError,
+  OpenStackResponseTooLargeError,
+} from "./request";
 import {
   canRunServerLifecycleAction,
   canModifyServerAttachments,
@@ -67,7 +75,6 @@ import type {
   RescueServerRequest,
   Server,
   ServerConsole,
-  ServerConsoleOutputResponse,
   VncConsoleType,
 } from "@/types/openstack";
 
@@ -270,7 +277,16 @@ const resizeServerSchema = z.object({
 const serverSecurityGroupSchema = z.object({
   groupName: z.string().trim().min(1).max(255),
 });
-const consoleOutputLengthSchema = z.number().int().positive().nullable();
+const consoleOutputLengthSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(MAX_NOVA_CONSOLE_LINES)
+  .nullable();
+const consoleOutputTargetSchema = z.object({
+  server: z.object({ id: serverIdSchema, tenant_id: z.string().min(1) }),
+});
+const consoleOutputResponseSchema = z.object({ output: z.string() });
 
 export type LaunchServerInput = z.input<typeof launchServerSchema>;
 export type RebuildServerInput = z.input<typeof rebuildServerSchema>;
@@ -1558,29 +1574,91 @@ export async function getVncConsoleAction(
 }
 
 export async function getServerConsoleOutputAction(
-  serverId: string,
-  length: number | null,
-  regionId?: string,
-): Promise<string> {
-  const parsedId = resourceIdSchema.safeParse(serverId);
+  scope: MutationScope,
+  serverId: unknown,
+  length: unknown,
+): Promise<MutationResult<string>> {
+  const parsedId = serverIdSchema.safeParse(serverId);
   const parsedLength = consoleOutputLengthSchema.safeParse(length);
   if (!parsedId.success || !parsedLength.success) {
-    throw new Error("Invalid console output request");
+    return validationFailure(scope, "Invalid system log request.");
   }
 
-  const data = await openstackRequest<ServerConsoleOutputResponse>({
-    regionId: await resolveRegionId(regionId),
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  if (!isServiceEnabled(getServicePolicy(), SERVICE_TYPE, regionId)) {
+    return mutationFailure(
+      {
+        code: "service-unavailable",
+        message: "Compute is unavailable in this region.",
+        retryable: false,
+      },
+      active,
+    );
+  }
+
+  const request = {
+    regionId,
     serviceType: SERVICE_TYPE,
     serviceName: SERVICE_NAME,
-    path: `/servers/${encodeURIComponent(parsedId.data)}/action`,
-    method: "POST",
     apiVersion: API_VERSION,
-    body: {
-      "os-getConsoleOutput":
-        parsedLength.data === null ? {} : { length: parsedLength.data },
-    },
-  });
+    errorMode: "throw" as const,
+  };
+  const path = `/servers/${parsedId.data}`;
+  try {
+    const { server } = consoleOutputTargetSchema.parse(
+      await openstackRequest({ ...request, path }),
+    );
+    if (
+      server.id !== parsedId.data ||
+      normalizeMutationProjectId(server.tenant_id) !==
+        normalizeMutationProjectId(active.projectId)
+    ) {
+      return mutationFailure(
+        mutationErrorForStatus(404, "read the system log"),
+        active,
+      );
+    }
 
-  if (!data) throw new Error("Failed to fetch console log");
-  return data.output ?? "";
+    const { output } = consoleOutputResponseSchema.parse(
+      await openstackRequest({
+        ...request,
+        path: `${path}/action`,
+        method: "POST",
+        maxResponseBytes: MAX_NOVA_CONSOLE_RESPONSE_MIB * 1024 * 1024,
+        body: {
+          "os-getConsoleOutput":
+            parsedLength.data === null ? {} : { length: parsedLength.data },
+        },
+      }),
+    );
+    return mutationSuccess({
+      data: output,
+      message: "System log loaded.",
+      scope: active,
+    });
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof OpenStackResponseTooLargeError) {
+      return validationFailure(
+        active,
+        `The log response exceeded ${MAX_NOVA_CONSOLE_RESPONSE_MIB} MiB. Request fewer lines.`,
+      );
+    }
+    return mutationFailure(
+      error instanceof OpenStackRequestError
+        ? mutationErrorForStatus(error.status, "read the system log")
+        : {
+            code:
+              error instanceof OpenStackConnectionError
+                ? "network-error"
+                : "invalid-response",
+            message: "Could not read the system log.",
+            retryable: true,
+          },
+      active,
+    );
+  }
 }
