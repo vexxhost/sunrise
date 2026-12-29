@@ -439,6 +439,13 @@ export class ConsoleOutputError extends Error {
   }
 }
 
+const retainConsoleOutputOn = new Set<MutationError["code"]>([
+  "network-error",
+  "rate-limited",
+  "service-error",
+  "invalid-response",
+]);
+
 /** Queries the guest console log only when the instance tab is mounted. */
 export function serverConsoleOutputQueryOptions(
   regionId: string | undefined,
@@ -454,14 +461,25 @@ export function serverConsoleOutputQueryOptions(
       serverId,
       length ?? "full",
     ],
-    queryFn: async () => {
-      const result = await getServerConsoleOutputAction(
-        { projectId: projectId!, regionId },
-        serverId,
-        length,
-      );
-      if (!result.ok) throw new ConsoleOutputError(result.error);
-      return result.data;
+    queryFn: async ({ client, queryKey }): Promise<string | null> => {
+      try {
+        const result = await getServerConsoleOutputAction(
+          { projectId: projectId!, regionId },
+          serverId,
+          length,
+        );
+        if (!result.ok) throw new ConsoleOutputError(result.error);
+        return result.data;
+      } catch (error) {
+        if (
+          !(error instanceof ConsoleOutputError) ||
+          !retainConsoleOutputOn.has(error.issue.code)
+        ) {
+          // A later transient error must not restore output after access is lost.
+          client.setQueryData(queryKey, null);
+        }
+        throw error;
+      }
     },
     enabled: Boolean(serverId && regionId && projectId),
     gcTime: 0,

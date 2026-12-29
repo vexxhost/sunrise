@@ -52,5 +52,17 @@ test("the system log supports bounded reads, mobile export, and safe refresh fai
     "Your current role does not have permission to read the system log.",
   );
   await expect(log).toHaveCount(0);
+
+  await refresh.click();
+  await expect(page.getByRole("status")).toHaveText(
+    "The cloud service could not complete this action. Try again shortly.",
+  );
+  await expect(log).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Copy system log" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Download system log" })).toHaveCount(0);
+
+  await refresh.click();
+  await expect(log).toHaveText("Fresh console output");
+  await expect(page.getByRole("button", { name: "Copy system log" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download system log" })).toBeVisible();
 });

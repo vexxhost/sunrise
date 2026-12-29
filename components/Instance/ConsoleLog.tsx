@@ -43,12 +43,7 @@ export function ConsoleLog({ serverId, regionId, projectId }: ConsoleLogProps) {
   const hasScope = Boolean(projectId && regionId);
   const issue =
     query.error instanceof ConsoleOutputError ? query.error.issue : undefined;
-  const allowPrevious =
-    issue?.code === "network-error" ||
-    issue?.code === "rate-limited" ||
-    issue?.code === "service-error" ||
-    issue?.code === "invalid-response";
-  const output = !query.isError || allowPrevious ? query.data : undefined;
+  const output = query.data ?? undefined;
 
   const requestLength = (length: number | null) => {
     if (length === logLength) void query.refetch();

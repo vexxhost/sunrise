@@ -15,10 +15,13 @@ vi.mock("@/lib/openstack/nova-server-page-actions", () => ({
 }));
 
 import { openstack } from "@/lib/openstack/actions";
+import { mutationFailure, mutationSuccess } from "@/lib/mutations";
+import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
 import {
   instanceListQueryOptions,
   serverActionQueryOptions,
   serverActionsQueryOptions,
+  serverConsoleOutputQueryOptions,
   serverInterfacesQueryOptions,
   serversQueryOptions,
 } from "@/hooks/queries/useServers";
@@ -27,6 +30,43 @@ import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-acti
 
 const mockedOpenstack = vi.mocked(openstack);
 const mockedListByTags = vi.mocked(listProjectNovaServersByTags);
+
+describe("serverConsoleOutputQueryOptions", () => {
+  it.each(["permission-denied", "context-changed", "authentication-required"] as const)(
+    "does not restore cached console output after %s",
+    async (code) => {
+      const scope = { projectId: "project-a", regionId: "RegionOne" };
+      const success = (data: string) => mutationSuccess({ data, scope, message: "Loaded" });
+      const unavailable = mutationFailure({
+        code: "service-error",
+        message: "Temporarily unavailable",
+        retryable: true,
+      });
+      vi.mocked(getServerConsoleOutputAction)
+        .mockReset()
+        .mockResolvedValueOnce(success("previous log"))
+        .mockResolvedValueOnce(unavailable)
+        .mockResolvedValueOnce(mutationFailure({ code, message: "Access lost", retryable: false }))
+        .mockResolvedValueOnce(unavailable)
+        .mockResolvedValueOnce(success("fresh log"));
+
+      const client = new QueryClient();
+      const query = serverConsoleOutputQueryOptions(scope.regionId, scope.projectId, "server-a", 35);
+      const read = () => client.fetchQuery({ ...query, staleTime: 0 });
+      const cached = () => client.getQueryData(query.queryKey);
+
+      await expect(read()).resolves.toBe("previous log");
+      await expect(read()).rejects.toThrow("Temporarily unavailable");
+      expect(cached()).toBe("previous log");
+      await expect(read()).rejects.toThrow("Access lost");
+      expect(cached()).toBeNull();
+      await expect(read()).rejects.toThrow("Temporarily unavailable");
+      expect(cached()).toBeNull();
+      await expect(read()).resolves.toBe("fresh log");
+      expect(cached()).toBe("fresh log");
+    },
+  );
+});
 
 it("only treats a valid empty Nova interface response as no attachments", async () => {
   mockedOpenstack

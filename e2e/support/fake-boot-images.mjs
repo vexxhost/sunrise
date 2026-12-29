@@ -25,13 +25,16 @@ export function bootImageFixture(method, url, headers, body) {
     if (length === undefined) return json({ output: "x".repeat(2 * 1024 * 1024) });
     if (length === 35) return json({ output: "Boot complete\nConsole ready\n" });
     if (length === 80) {
-      switch (recentLogReads++ % 3) {
+      switch (recentLogReads++ % 5) {
         case 0:
           return json({ output: `${"long-".repeat(150)}\nConsole ready\n` });
         case 1:
+        case 3:
           return json({}, 503);
-        default:
+        case 2:
           return json({}, 403);
+        default:
+          return json({ output: "Fresh console output\n" });
       }
     }
     return json({}, 400);
