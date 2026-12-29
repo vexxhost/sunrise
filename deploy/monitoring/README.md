@@ -62,6 +62,6 @@ promtool check config --syntax-only prometheus.example.yml
 promtool test rules sunrise-alerts.test.yml
 ```
 
-CI runs the same commands with the pinned Prometheus LTS image. The test data
-is synthetic; it does not check network connectivity, configuration in a live
-cluster, or Alertmanager routes.
+These checks are run manually for now. The test data is synthetic; it does not
+check network connectivity, configuration in a live cluster, or Alertmanager
+routes.
