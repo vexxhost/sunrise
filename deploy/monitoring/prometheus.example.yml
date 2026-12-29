@@ -1,0 +1,27 @@
+# Copy the scrape job into the deployment's Prometheus configuration.
+# This example assumes one Sunrise Service in the sunrise namespace and IPv4 pod IPs.
+rule_files:
+  - sunrise-alerts.yml
+
+scrape_configs:
+  - job_name: sunrise
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 5s
+    follow_redirects: false
+    authorization:
+      credentials_file: /etc/prometheus/secrets/sunrise/bearer-token
+    kubernetes_sd_configs:
+      - role: endpointslice
+        namespaces:
+          names: [sunrise]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpointslice_port_name]
+        action: keep
+        regex: sunrise;http
+      - source_labels: [__meta_kubernetes_endpointslice_address_target_kind, __meta_kubernetes_endpointslice_address_type]
+        action: keep
+        regex: Pod;IPv4
+      - source_labels: [__meta_kubernetes_endpointslice_endpoint_conditions_terminating]
+        action: drop
+        regex: "true"

@@ -39,6 +39,15 @@ jobs:
       - name: Build application
         run: pnpm build
 
+      # Re-enable after the monitoring documentation and examples are revisited.
+      # - name: Validate Prometheus configuration and alerts
+      #   run: |
+      #     docker run --rm --network none \
+      #       --volume "$PWD/deploy/monitoring:/rules:ro" --workdir /rules \
+      #       --entrypoint /bin/sh \
+      #       prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9 \
+      #       -ec 'promtool check config --syntax-only prometheus.example.yml && promtool test rules sunrise-alerts.test.yml'
+
   browser:
     runs-on: ubuntu-latest
     steps:
