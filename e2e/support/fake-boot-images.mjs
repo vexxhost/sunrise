@@ -10,11 +10,25 @@ const serverIds = [1, 2, 3].map(
 
 let recentLogReads = 0;
 let olderActivityPageReads = 0;
+let consoleRequests = 0;
 
 export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
   const version = headers["openstack-api-version"];
+  if (method === "POST" && url.pathname === `/v2.1/servers/${serverIds[0]}/remote-consoles`) {
+    if (!authorized) return json({}, 403);
+    if (version !== "compute 2.79") return json({}, 406);
+    const { protocol, type } = body?.remote_console ?? {};
+    if (protocol !== "vnc" || type !== "novnc") return json({}, 400);
+    if (++consoleRequests % 3 === 2) return json({}, 503);
+    const path = `/fixture-console-socket?token=fixture-${consoleRequests}`;
+    return json({ remote_console: {
+      protocol,
+      type,
+      url: `http://127.0.0.1:18888/fixture-console?${new URLSearchParams({ path })}`,
+    } });
+  }
   if (
     method === "POST" &&
     url.pathname === `/v2.1/servers/${serverIds[0]}/action` &&

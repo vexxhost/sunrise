@@ -1,8 +1,6 @@
-import { notFound } from "next/navigation";
 import { getSession } from "@/lib/session";
-import { openstack } from "@/lib/openstack/actions";
-import { getRemoteConsoleAction, type ConsoleProtocol } from "@/lib/openstack/console-actions";
-import type { ServerResponse } from "@/types/openstack";
+import { getRemoteConsoleAction } from "@/lib/openstack/console-actions";
+import { ConsoleUnavailable } from "./ConsoleUnavailable";
 import { ConsoleWindow } from "./ConsoleWindow";
 
 export const metadata = {
@@ -11,49 +9,31 @@ export const metadata = {
 
 interface ConsolePageProps {
   params: Promise<{ projectId: string; id: string }>;
-  searchParams: Promise<{ protocol?: ConsoleProtocol; region?: string }>;
+  searchParams: Promise<{ protocol?: string | string[]; region?: string | string[] }>;
 }
 
 export default async function ConsolePage({ params, searchParams }: ConsolePageProps) {
   const { projectId, id } = await params;
   const { protocol = "vnc", region } = await searchParams;
 
-  const session = await getSession();
-  const regionId = region ?? session.regionId;
-  if (!regionId) notFound();
-
-  const serverData = await openstack<ServerResponse>({
-    regionId,
-    serviceType: "compute",
-    serviceName: "nova",
-    path: `/servers/${id}`,
-    apiVersion: "compute 2.79",
-  });
-
-  if (!serverData) notFound();
-
-  let consoleUrl: string | null = null;
-  let consoleRawUrl: string | null = null;
-  let consoleError: string | null = null;
-  try {
-    const remote = await getRemoteConsoleAction(id, protocol, undefined, regionId);
-    consoleUrl = remote.url;
-    consoleRawUrl = remote.rawUrl;
-  } catch (err) {
-    consoleError = err instanceof Error ? err.message : "Failed to open console";
+  const regionId = region ?? (await getSession()).regionId;
+  if (typeof regionId !== "string") {
+    return <ConsoleUnavailable message="No valid region was selected for this console." />;
   }
+  const result = await getRemoteConsoleAction({ projectId, regionId }, id, protocol);
+  if (!result.ok) return <ConsoleUnavailable message={result.error.message} />;
+  const { connection, name, ipv4, protocol: activeProtocol } = result.data;
 
   return (
     <ConsoleWindow
+      key={JSON.stringify([regionId, projectId, id, activeProtocol])}
       serverId={id}
       projectId={projectId}
-      serverName={serverData.server.name}
+      serverName={name}
       regionId={regionId}
-      addresses={serverData.server.addresses}
-      protocol={protocol}
-      initialUrl={consoleUrl}
-      initialRawUrl={consoleRawUrl}
-      initialError={consoleError}
+      ipv4={ipv4}
+      protocol={activeProtocol}
+      initialConnection={connection}
     />
   );
 }

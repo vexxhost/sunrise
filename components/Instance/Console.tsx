@@ -15,31 +15,40 @@ const PROTOCOLS: ConsoleProtocol[] = ["vnc", "serial"];
 
 export function Console({ serverId, projectId, regionId }: ConsoleProps) {
   const [protocol, setProtocol] = useState<ConsoleProtocol>("vnc");
+  const [popupBlocked, setPopupBlocked] = useState(false);
 
-  // Project segment lets the operator open consoles in multiple projects
-  // simultaneously (each popup gets a unique window name keyed by both ids).
-  const projectSegment = projectId ?? "default";
-  const consoleHref =
-    `/console/${projectSegment}/${serverId}` +
-    `?protocol=${protocol}${regionId ? `&region=${regionId}` : ""}`;
+  if (!projectId || !regionId) {
+    return (
+      <p className="text-sm text-muted-foreground">No active project or region.</p>
+    );
+  }
+  const query = new URLSearchParams({ protocol, region: regionId });
+  const consoleHref = `/console/${encodeURIComponent(projectId)}/${encodeURIComponent(serverId)}?${query}`;
 
   const openPopup = () => {
     const features =
       "popup=yes,width=960,height=600,menubar=no,toolbar=no,location=no,status=no";
-    window.open(consoleHref, `console-${projectSegment}-${serverId}`, features);
+    const name = ["console", regionId, projectId, serverId, protocol]
+      .map(encodeURIComponent)
+      .join(":");
+    setPopupBlocked(!window.open(consoleHref, name, features));
   };
 
   return (
     <div className="space-y-6">
       <div>
         <h3 className="text-sm font-medium mb-2">Protocol</h3>
-        <div className="flex gap-1">
+        <div role="group" aria-label="Console protocol" className="flex flex-wrap gap-1">
           {PROTOCOLS.map((p) => (
             <Button
               key={p}
               size="sm"
+              aria-pressed={protocol === p}
               variant={protocol === p ? "default" : "outline"}
-              onClick={() => setProtocol(p)}
+              onClick={() => {
+                setPopupBlocked(false);
+                setProtocol(p);
+              }}
             >
               {p.toUpperCase()}
             </Button>
@@ -47,7 +56,7 @@ export function Console({ serverId, projectId, regionId }: ConsoleProps) {
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button onClick={openPopup}>
           <Monitor className="h-4 w-4" />
           Launch console
@@ -63,10 +72,11 @@ export function Console({ serverId, projectId, regionId }: ConsoleProps) {
         </a>
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        The console opens in a separate window. Tokens are short-lived and single-use — use Reconnect inside
-        the console window to get a fresh session.
-      </p>
+      {popupBlocked ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Console popup was blocked.
+        </p>
+      ) : null}
     </div>
   );
 }
