@@ -3,6 +3,7 @@ import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export const novaActivityRequestParam = "request";
 export const novaActivityRequestIdLength = 40;
+export const novaActivityPageSize = 25;
 export const novaActivityRequestId = z
   .string()
   .length(novaActivityRequestIdLength)
@@ -33,18 +34,14 @@ const eventSchema = z.object({
   start_time: z.string().nullable(),
   finish_time: z.string().nullable(),
   result: z.string().nullable(),
-  host: z.string().nullish(),
   hostId: z.string().nullish(),
-});
-
-export const novaActivityDetailSchema = z.object({
-  instanceAction: novaActivityActionSchema.extend({
-    events: z.array(eventSchema).optional(),
-  }),
 });
 
 export const novaActivityRequestSchema = z.object({
   instanceAction: novaActivityActionSchema.extend({
-    events: z.array(eventSchema.omit({ host: true })).optional(),
+    events: z
+      .array(eventSchema)
+      .nullish()
+      .transform((events) => events ?? undefined),
   }),
 });

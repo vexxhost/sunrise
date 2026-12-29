@@ -28,7 +28,7 @@ const READ_ROUTES: ReadRoute[] = [
     serviceType: "compute",
     serviceName: "nova",
     pathname:
-      /^\/(?:os-availability-zone|servers\/detail|servers\/[^/]+(?:\/os-interface|\/os-instance-actions(?:\/[^/]+)?)?|flavors\/detail|flavors\/[^/]+|os-keypairs(?:\/[^/]+)?)$/,
+      /^\/(?:os-availability-zone|servers\/detail|servers\/[^/]+(?:\/os-interface)?|flavors\/detail|flavors\/[^/]+|os-keypairs(?:\/[^/]+)?)$/,
   },
   {
     serviceType: "image",

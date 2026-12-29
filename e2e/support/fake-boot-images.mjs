@@ -52,26 +52,37 @@ export function bootImageFixture(method, url, headers, body) {
         })
       : json({}, 403);
   }
-  const activityPath = `/v2.1/servers/${serverIds[1]}/os-instance-actions`;
-  if (url.pathname === activityPath || url.pathname.startsWith(`${activityPath}/`)) {
+  const activityServer = serverIds.slice(1).find((id) =>
+    url.pathname.startsWith(`/v2.1/servers/${id}/os-instance-actions`),
+  );
+  if (activityServer) {
+    const activityPath = `/v2.1/servers/${activityServer}/os-instance-actions`;
     if (!authorized) return json({}, 403);
     if (version !== "compute 2.79") return json({}, 406);
     const summary = {
       action: "start",
-      instance_uuid: serverIds[1],
+      instance_uuid: activityServer,
       project_id: projectId,
       user_id: null,
-      request_id: `req-${serverIds[1]}`,
+      request_id: `req-${activityServer}`,
       start_time: "2025-01-01T00:00:00Z",
       message: null,
     };
-    if (url.pathname === activityPath) return json({ instanceActions: [summary] });
     const olderRequest = `req-${serverIds[2]}`;
+    const older = { ...summary, action: "stop", request_id: olderRequest };
+    if (url.pathname === activityPath) {
+      if (url.searchParams.get("limit") !== "25") return json({}, 400);
+      const marker = url.searchParams.get("marker");
+      if (!marker) return json({
+        instanceActions: [summary],
+        links: [{ rel: "next", href: `${activityPath}?limit=25&marker=${summary.request_id}` }],
+      });
+      if (activityServer === serverIds[2] || marker !== summary.request_id) return json({}, 400);
+      return json({ instanceActions: [older] });
+    }
     if (url.pathname !== `${activityPath}/${olderRequest}`) return json({}, 404);
     return json({ instanceAction: {
-      ...summary,
-      action: "stop",
-      request_id: olderRequest,
+      ...older,
       events: [{
         event: "compute_stop_instance",
         start_time: null,

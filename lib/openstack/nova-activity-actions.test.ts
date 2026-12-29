@@ -6,7 +6,8 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mocks.enabled }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.request }));
 
-import { getNovaInstanceActivityRequest } from "./nova-activity-actions";
+import { getNovaInstanceActivityRequest, listNovaInstanceActivityPage } from "./nova-activity-actions";
+import { novaActivityPageSize } from "./nova-activity";
 import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
@@ -23,6 +24,8 @@ const action = {
   start_time: "2026-01-01T00:00:00Z",
   message: null,
 };
+const activityPath = `/servers/${id}/os-instance-actions`;
+const firstPagePath = `${activityPath}?limit=${novaActivityPageSize}`;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -84,5 +87,88 @@ describe("exact Nova instance activity", () => {
     mocks.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
     await expect(getNovaInstanceActivityRequest(scope, id, requestId)).resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it.each([{ events: undefined }, { events: null }, { events: [] }])("distinguishes hidden events from an empty event list (%j)", async ({ events }) => {
+    mocks.request.mockResolvedValueOnce({ instanceAction: { ...action, events } });
+    const result = await getNovaInstanceActivityRequest(scope, id, requestId);
+    expect(result.ok && result.data.events).toEqual(events ?? undefined);
+  });
+});
+
+describe("paged Nova instance activity", () => {
+  it("keeps the fixed limit and uses only the verified marker from Nova's link", async () => {
+    const older = { ...action, action: "start", request_id: `req-${id}` };
+    mocks.request.mockResolvedValueOnce({
+      instanceActions: [action, action],
+      links: [{
+        rel: "next",
+        href: `https://alternate.example/v2.1/${scope.projectId}${activityPath}?limit=2&marker=${requestId}&changes-since=ignored`,
+      }],
+    }).mockResolvedValueOnce(target).mockResolvedValueOnce({ instanceActions: [older] });
+
+    await expect(listNovaInstanceActivityPage(scope, id)).resolves.toMatchObject({
+      ok: true,
+      data: { actions: [action], nextCursor: requestId },
+    });
+    await expect(listNovaInstanceActivityPage(scope, id, requestId)).resolves.toMatchObject({
+      ok: true,
+      data: { actions: [older], nextCursor: null },
+    });
+    expect(mocks.request.mock.calls.map(([request]) => request.path)).toEqual([
+      `/servers/${id}`, firstPagePath,
+      `/servers/${id}`, `${firstPagePath}&marker=${requestId}`,
+    ]);
+  });
+
+  it.each([
+    null,
+    { instanceActions: [{ ...action, instance_uuid: otherId }] },
+    { instanceActions: Array.from({ length: novaActivityPageSize + 1 }, () => action) },
+    { instanceActions: [action], links: [{ rel: "next", href: `${activityPath}?marker=req-invalid` }] },
+    { instanceActions: [action], links: [{ rel: "next", href: `${activityPath}?marker=req-${id}` }] },
+    { instanceActions: [action], links: [{ rel: "next", href: `/different${activityPath.replace(id, otherId)}?marker=${requestId}` }] },
+    { instanceActions: [action], links: [{ rel: "next", href: `${activityPath}?marker=${requestId}&marker=${requestId}` }] },
+  ])("rejects malformed or out-of-scope history responses (%#)", async (payload) => {
+    mocks.request.mockResolvedValueOnce(payload);
+    await expect(listNovaInstanceActivityPage(scope, id)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response" },
+    });
+  });
+
+  it("handles an empty final page, but rejects a non-advancing page", async () => {
+    mocks.request.mockResolvedValueOnce({ instanceActions: [] });
+    await expect(listNovaInstanceActivityPage(scope, id, requestId)).resolves.toMatchObject({
+      ok: true,
+      data: { actions: [], nextCursor: null },
+    });
+    mocks.request.mockResolvedValueOnce(target).mockResolvedValueOnce({ instanceActions: [action] });
+    await expect(listNovaInstanceActivityPage(scope, id, requestId)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response" },
+    });
+  });
+
+  it("validates cursors before any Nova request and distinguishes an expired cursor", async () => {
+    await expect(listNovaInstanceActivityPage(scope, id, "arbitrary text")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed" },
+    });
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockRejectedValueOnce(new OpenStackRequestError(400, "Marker not found"));
+    await expect(listNovaInstanceActivityPage(scope, id, requestId)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "validation-failed", message: expect.stringContaining("Return to the first page") },
+    });
+  });
+
+  it("does not read history after ownership or session scope changes", async () => {
+    mocks.guard.mockResolvedValueOnce({ ok: false, result: { ok: false, error: { code: "context-changed" } } });
+    await expect(listNovaInstanceActivityPage(scope, id)).resolves.toMatchObject({ ok: false, error: { code: "context-changed" } });
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockReset().mockResolvedValueOnce({ server: { id, tenant_id: "different-project" } });
+    await expect(listNovaInstanceActivityPage(scope, id)).resolves.toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 });

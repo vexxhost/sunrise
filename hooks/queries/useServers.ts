@@ -7,7 +7,6 @@ import { z } from "zod";
 import type { MutationError } from "@/lib/mutations";
 import { openstack } from "@/lib/openstack/actions";
 import { getServerConsoleOutputAction } from "@/lib/openstack/nova-actions";
-import { novaActivityActionSchema, novaActivityDetailSchema } from "@/lib/openstack/nova-activity";
 import { listNovaKeyPairTableRows } from "@/lib/openstack/nova-key-pair-read-actions";
 import { listProjectNovaServerPage } from "@/lib/openstack/nova-server-page-actions";
 import type { NovaServerCollection } from "@/lib/openstack/nova-server-pages";
@@ -321,91 +320,6 @@ export function keypairQueryOptions(
       return data.keypair;
     },
     enabled: !!name && !!regionId,
-  });
-}
-
-const activityListSchema = z.object({
-  instanceActions: z.array(novaActivityActionSchema),
-});
-
-/**
- * Query options for fetching the action log for a server
- */
-export function serverActionsQueryOptions(
-  regionId: string | undefined,
-  projectId: string | undefined,
-  serverId: string,
-) {
-  return queryOptions({
-    queryKey: [regionId, projectId, "server-actions", serverId],
-    queryFn: async () => {
-      const data = await openstack<unknown>({
-        regionId: regionId!,
-        serviceType: "compute",
-        serviceName: "nova",
-        path: `/servers/${encodeURIComponent(serverId)}/os-instance-actions`,
-        apiVersion: "compute 2.79",
-        errorMode: "throw",
-      });
-
-      const parsed = activityListSchema.safeParse(data);
-      if (
-        !parsed.success ||
-        parsed.data.instanceActions.some(
-          (action) =>
-            action.instance_uuid.toLowerCase() !== serverId.toLowerCase(),
-        )
-      ) {
-        throw new Error("Unable to read instance activity.");
-      }
-
-      const seen = new Set<string>();
-      return parsed.data.instanceActions.filter(({ request_id }) => {
-        if (seen.has(request_id)) return false;
-        seen.add(request_id);
-        return true;
-      });
-    },
-    enabled: Boolean(serverId && regionId && projectId),
-    retry: false,
-  });
-}
-
-/**
- * Query options for fetching a single action (with events) for a server
- */
-export function serverActionQueryOptions(
-  regionId: string | undefined,
-  projectId: string | undefined,
-  serverId: string,
-  requestId: string,
-) {
-  return queryOptions({
-    queryKey: [regionId, projectId, "server-action", serverId, requestId],
-    queryFn: async () => {
-      const data = await openstack<unknown>({
-        regionId: regionId!,
-        serviceType: "compute",
-        serviceName: "nova",
-        path: `/servers/${encodeURIComponent(serverId)}/os-instance-actions/${encodeURIComponent(requestId)}`,
-        apiVersion: "compute 2.79",
-        errorMode: "throw",
-      });
-
-      const parsed = novaActivityDetailSchema.safeParse(data);
-      const action = parsed.data?.instanceAction;
-      if (
-        !action ||
-        action.instance_uuid.toLowerCase() !== serverId.toLowerCase() ||
-        action.request_id !== requestId
-      ) {
-        throw new Error("Unable to read instance activity events.");
-      }
-
-      return action;
-    },
-    enabled: Boolean(serverId && requestId && regionId && projectId),
-    retry: false,
   });
 }
 
