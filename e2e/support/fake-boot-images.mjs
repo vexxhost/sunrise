@@ -34,6 +34,7 @@ export function bootImageFixture(method, url, headers) {
     if (
       version !== "compute 2.79" &&
       version !== "compute 2.96" &&
+      version !== "compute 2.100" &&
       (version !== "compute 2.98" || rootBacked)
     )
       return json({}, 406);
@@ -54,6 +55,22 @@ export function bootImageFixture(method, url, headers) {
           disk: 8,
         },
         "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+        "OS-EXT-SRV-ATTR:hostname": "fixture-instance",
+        pinned_availability_zone: "fixture-zone",
+        ...(version === "compute 2.100"
+          ? {
+              scheduler_hints: {
+                target_cell: ["internal-fixture-cell"],
+                ...(serverIndex === 0
+                  ? {
+                      group: ["efa9c5fd-c76c-4a43-8275-d85020dc250c"],
+                      same_host: [serverIds[1]],
+                      different_host: [serverIds[2]],
+                    }
+                  : {}),
+              },
+            }
+          : {}),
         image: rootBacked
           ? ""
           : {

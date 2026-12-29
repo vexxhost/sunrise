@@ -21,11 +21,18 @@ import {
   getNovaHostnameSupport,
   getNovaInstanceConfiguration,
 } from "./nova-instance-configuration-actions";
+import { OpenStackRequestError } from "./request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = "00000000-0000-4000-8000-00000000001a";
+const groupId = "00000000-0000-4000-8000-00000000001b";
+const peerId = "00000000-0000-4000-8000-00000000001c";
 const capabilities = {
   discoveryStatus: "available",
+  microversions: { minimum: "2.1", maximum: "2.96" },
+};
+const capabilitiesWithHints = {
+  ...capabilities,
   microversions: { minimum: "2.1", maximum: "2.100" },
 };
 
@@ -93,6 +100,137 @@ describe("reading Nova instance configuration", () => {
     },
   );
 
+  it("reads only recognized scheduling hints with the existing configuration in one request", async () => {
+    mocks.discover.mockResolvedValue(capabilitiesWithHints);
+    mocks.request.mockResolvedValue({
+      server: {
+        id,
+        tenant_id: scope.projectId,
+        "OS-EXT-SRV-ATTR:hostname": "web-01",
+        pinned_availability_zone: "pinned-zone",
+        scheduler_hints: {
+          group: [groupId.toUpperCase()],
+          same_host: [peerId.toUpperCase(), peerId],
+          different_host: id,
+          target_cell: ["internal-cell"],
+          query: ["internal-host-filter"],
+          custom_hint: ["not exposed"],
+        },
+      },
+    });
+    const result = await getNovaInstanceConfiguration(scope, id);
+    expect(result.ok).toBe(true);
+    if (result.ok)
+      expect(result.data).toEqual({
+        status: "available",
+        hostname: "web-01",
+        qualifiedHostnamesSupported: true,
+        pinnedAvailabilityZone: "pinned-zone",
+        pinSupported: true,
+        schedulerHints: {
+          group: groupId,
+          sameHostIds: [peerId],
+          differentHostIds: [id],
+        },
+      });
+    expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ apiVersion: "compute 2.100" }),
+    );
+  });
+
+  it("ignores malformed hints without hiding valid hints or the rest of Configuration", async () => {
+    mocks.discover.mockResolvedValue(capabilitiesWithHints);
+    mocks.request.mockResolvedValue({
+      server: {
+        id,
+        tenant_id: scope.projectId,
+        scheduler_hints: {
+          group: groupId,
+          same_host: [peerId, "not-an-id"],
+          different_host: { id },
+        },
+      },
+    });
+    await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        status: "available",
+        schedulerHints: { group: groupId, sameHostIds: [], differentHostIds: [] },
+      },
+    });
+  });
+
+  it.each([
+    { source: "missing", value: undefined },
+    { source: "null", value: null },
+    { source: "empty", value: {} },
+    { source: "operator-only", value: { target_cell: ["private"] } },
+    { source: "invalid", value: [] },
+  ])(
+    "does not expose hints when the field is $source",
+    async ({ value }) => {
+      mocks.discover.mockResolvedValue(capabilitiesWithHints);
+      mocks.request.mockResolvedValue({
+        server: { id, tenant_id: scope.projectId, scheduler_hints: value },
+      });
+      await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+        ok: true,
+        data: { status: "available", schedulerHints: undefined },
+      });
+    },
+  );
+
+  it("honors a microversion cap below 2.100, even if a response includes hints", async () => {
+    mocks.discover.mockResolvedValue({
+      ...capabilitiesWithHints,
+      configuredMicroversionMaximum: "2.99",
+    });
+    mocks.request.mockResolvedValue({
+      server: {
+        id,
+        tenant_id: scope.projectId,
+        scheduler_hints: { group: [groupId] },
+      },
+    });
+    await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+      ok: true,
+      data: { status: "available", schedulerHints: undefined },
+    });
+    expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ apiVersion: "compute 2.96" }),
+    );
+  });
+
+  it("retries at the baseline when Nova rejects the scheduling-hints microversion", async () => {
+    mocks.discover.mockResolvedValue(capabilitiesWithHints);
+    mocks.request
+      .mockRejectedValueOnce(new OpenStackRequestError(406, "Not Acceptable"))
+      .mockResolvedValueOnce({
+        server: {
+          id,
+          tenant_id: scope.projectId,
+          pinned_availability_zone: "nova",
+        },
+      });
+    await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+      ok: true,
+      data: { pinnedAvailabilityZone: "nova", schedulerHints: undefined },
+    });
+    expect(
+      mocks.request.mock.calls.map(([request]) => request.apiVersion),
+    ).toEqual(["compute 2.100", "compute 2.96"]);
+  });
+
+  it("does not retry a forbidden scheduling-hints read", async () => {
+    mocks.discover.mockResolvedValue(capabilitiesWithHints);
+    mocks.request.mockRejectedValue(new OpenStackRequestError(403, "Forbidden"));
+    await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "permission-denied" },
+    });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { ...capabilities, microversions: { minimum: "2.1", maximum: "2.89" } },
     { ...capabilities, configuredMicroversionMaximum: "2.79" },
@@ -153,7 +291,7 @@ describe("reading Nova instance configuration", () => {
   it("uses the cloud's minimum if it is newer than 2.96", async () => {
     mocks.discover.mockResolvedValue({
       ...capabilities,
-      microversions: { minimum: "2.97", maximum: "2.100" },
+      microversions: { minimum: "2.97", maximum: "2.99" },
     });
     mocks.request.mockResolvedValue({
       server: { id, tenant_id: scope.projectId },
