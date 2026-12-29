@@ -55,6 +55,12 @@ test("instance activity pages keep only the current rows and support older event
   await expect(page.getByText("internal-fixture-host")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
+  const pageRead = table.getByText(/^Fixture page read \d+$/);
+  const originalRead = await pageRead.innerText();
+  await page.getByRole("button", { name: "Refresh instance" }).click();
+  await expect.poll(() => pageRead.innerText()).not.toBe(originalRead);
+  await expect(pager).toContainText("2");
+
   await previous.click();
   await expect(table.getByText("start", { exact: true })).toBeVisible();
   await expect(table.getByText("stop", { exact: true })).toHaveCount(0);

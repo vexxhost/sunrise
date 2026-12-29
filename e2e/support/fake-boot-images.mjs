@@ -9,6 +9,7 @@ const serverIds = [1, 2, 3].map(
 );
 
 let recentLogReads = 0;
+let olderActivityPageReads = 0;
 
 export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
@@ -78,7 +79,10 @@ export function bootImageFixture(method, url, headers, body) {
         links: [{ rel: "next", href: `${activityPath}?limit=25&marker=${summary.request_id}` }],
       });
       if (activityServer === serverIds[2] || marker !== summary.request_id) return json({}, 400);
-      return json({ instanceActions: [older] });
+      return json({ instanceActions: [{
+        ...older,
+        message: `Fixture page read ${++olderActivityPageReads}`,
+      }] });
     }
     if (url.pathname !== `${activityPath}/${olderRequest}`) return json({}, 404);
     return json({ instanceAction: {

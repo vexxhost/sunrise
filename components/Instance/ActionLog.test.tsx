@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { mutationSuccess } from "@/lib/mutations";
+import { novaActivityKeys } from "@/lib/openstack/nova-activity";
 import { ActionLog } from "./ActionLog";
 
 vi.mock("@/lib/openstack/actions", () => ({ openstack: vi.fn() }));
@@ -25,7 +26,7 @@ const scope = {
   projectId: "project-a",
   serverId: "server-a",
 };
-const key = [scope.regionId, scope.projectId, "server-activity-page", scope.serverId, null];
+const key = novaActivityKeys(scope.regionId, scope.projectId, scope.serverId).page(null);
 
 function render(client: QueryClient) {
   return renderToStaticMarkup(

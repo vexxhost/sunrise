@@ -84,6 +84,7 @@ import {
   getMagnumNodeGroupDeleteStatus,
 } from "@/lib/openstack/magnum-delete-status-actions";
 import { getNovaLaunchBatchStatus, getNovaLaunchStatus } from "@/lib/openstack/nova-launch-status-actions";
+import { novaActivityKeys } from "@/lib/openstack/nova-activity";
 import { instanceSnapshotReadback } from "@/lib/openstack/nova-instance-snapshot";
 import { getNovaInterfaceStatus } from "@/lib/openstack/nova-interface-status-actions";
 import { getNovaLifecycleBatchStatus, getNovaLifecycleStatus } from "@/lib/openstack/nova-lifecycle-status-actions";
@@ -545,11 +546,12 @@ export function OperationsProvider({
         const { regionId, projectId } = message.scope;
         const keys = [
           ["servers"], ["server", message.resourceId], ["server-interfaces", message.resourceId],
-          ["server-actions", message.resourceId], ["ports"],
+          ["ports"],
           ...message.ports.map(({ portId }) => ["port", portId]),
         ];
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+        void queryClient.invalidateQueries({ queryKey: novaActivityKeys(regionId, projectId, message.resourceId).all });
       }
       if (message.kind === "share-access-change" && (outcome === "succeeded" || outcome === "failed")) {
         const { regionId, projectId } = message.scope;
@@ -634,11 +636,12 @@ export function OperationsProvider({
       const state = typeof outcome === "string" ? outcome : outcome.state;
       if (isInstanceLifecycleKind(message.kind) && (state === "succeeded" || state === "failed")) {
         const { regionId, projectId } = message.scope;
-        const keys = [["servers"], ["server", message.resourceId], ["server-actions", message.resourceId]];
+        const keys = [["servers"], ["server", message.resourceId]];
         if (message.kind === "instance-rebuild" && message.bootVolumeId)
           keys.push(["volume", message.bootVolumeId]);
         for (const key of keys)
           void queryClient.invalidateQueries({ queryKey: [regionId, projectId, ...key] });
+        void queryClient.invalidateQueries({ queryKey: novaActivityKeys(regionId, projectId, message.resourceId).all });
       }
       const completedAt = Date.now();
       historyStore.update((current) =>
@@ -679,7 +682,7 @@ export function OperationsProvider({
       void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "servers"] });
       for (const { id } of resolved) {
         void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "server", id] });
-        void queryClient.invalidateQueries({ queryKey: [regionId, projectId, "server-actions", id] });
+        void queryClient.invalidateQueries({ queryKey: novaActivityKeys(regionId, projectId, id).all });
       }
     }
   }, [historyStore, queryClient, scopeKey]);

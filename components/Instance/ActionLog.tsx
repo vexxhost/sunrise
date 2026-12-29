@@ -25,6 +25,7 @@ import {
 } from "@/lib/openstack/nova-activity-actions";
 import {
   novaActivityHref,
+  novaActivityKeys,
   novaActivityRequestId,
   novaActivityRequestIdLength,
   novaActivityRequestParam,
@@ -104,7 +105,7 @@ function activityRequestQuery(
   requestId: string,
 ) {
   return queryOptions({
-    queryKey: [regionId, projectId, "server-activity-request", serverId, requestId],
+    queryKey: novaActivityKeys(regionId, projectId, serverId).request(requestId),
     queryFn: () => getNovaInstanceActivityRequest(
       { projectId: projectId!, regionId }, serverId, requestId,
     ),
@@ -242,8 +243,9 @@ function ActivityHistory(scope: ActionLogProps) {
       : null,
   );
   const cursor = history.at(-1) ?? null;
+  const keys = novaActivityKeys(regionId, projectId, serverId);
   const activity = useQuery({
-    queryKey: [regionId, projectId, "server-activity-page", serverId, cursor],
+    queryKey: keys.page(cursor),
     queryFn: () => listNovaInstanceActivityPage(
       { projectId: projectId!, regionId }, serverId, cursor,
     ),
@@ -252,7 +254,7 @@ function ActivityHistory(scope: ActionLogProps) {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
-  const eventKey = [regionId, projectId, "server-activity-request", serverId];
+  const eventKey = keys.requests;
   const fetchingEvents = useIsFetching({ queryKey: eventKey }) > 0;
   const page = !activity.isError && activity.data?.ok ? activity.data.data : null;
   const failure = activity.data?.ok === false ? activity.data.error : null;

@@ -9,6 +9,21 @@ export const novaActivityRequestId = z
   .length(novaActivityRequestIdLength)
   .regex(/^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 
+export function novaActivityKeys(
+  regionId: string | undefined,
+  projectId: string | undefined,
+  instanceId: string,
+) {
+  const all = [regionId, projectId, "server-activity", instanceId] as const;
+  const requests = [...all, "request"] as const;
+  return {
+    all,
+    requests,
+    page: (cursor: string | null) => [...all, "page", cursor] as const,
+    request: (requestId: string) => [...requests, requestId] as const,
+  };
+}
+
 export function novaActivityHref(instanceId: string, requestId?: string) {
   const history = resourceDetailHref("instance", instanceId).replace(
     /\/overview$/,
