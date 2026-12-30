@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import type RFB from "@novnc/novnc";
 import { ExternalLink, Keyboard, RefreshCw } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import {
   Dialog,
   DialogContent,
@@ -14,43 +15,21 @@ import {
 } from "@/components/ui/dialog";
 import {
   getRemoteConsoleAction,
+  type ConsoleConnection,
   type ConsoleProtocol,
 } from "@/lib/openstack/console-actions";
 import { toNoVncWebSocketUrl } from "@/lib/openstack/console-url";
 import { ThemeToggle } from "@/components/navigation/ThemeToggle";
+import { ConsoleUnavailable } from "./ConsoleUnavailable";
 
 interface ConsoleWindowProps {
   serverId: string;
   projectId: string;
   serverName: string;
   regionId: string;
-  addresses?: Record<
-    string,
-    Array<{ addr: string; "OS-EXT-IPS:type"?: string; version?: number }>
-  >;
+  ipv4?: string;
   protocol: ConsoleProtocol;
-  initialUrl: string | null;
-  initialRawUrl: string | null;
-  initialError: string | null;
-}
-
-function pickIp(
-  addresses: ConsoleWindowProps["addresses"],
-  version: number,
-): string | undefined {
-  if (!addresses) return undefined;
-  for (const list of Object.values(addresses)) {
-    for (const a of list) {
-      if ((a.version ?? 4) === version && a["OS-EXT-IPS:type"] === "floating")
-        return a.addr;
-    }
-  }
-  for (const list of Object.values(addresses)) {
-    for (const a of list) {
-      if ((a.version ?? 4) === version) return a.addr;
-    }
-  }
-  return undefined;
+  initialConnection: ConsoleConnection;
 }
 
 export function ConsoleWindow({
@@ -58,15 +37,17 @@ export function ConsoleWindow({
   projectId,
   serverName,
   regionId,
-  addresses,
+  ipv4,
   protocol,
-  initialUrl,
-  initialRawUrl,
-  initialError,
+  initialConnection,
 }: ConsoleWindowProps) {
-  const [url, setUrl] = useState<string | null>(initialUrl);
-  const [rawUrl, setRawUrl] = useState<string | null>(initialRawUrl);
-  const [error, setError] = useState<string | null>(initialError);
+  const [url, setUrl] = useState<string | null>(
+    initialConnection.ok ? initialConnection.url : null,
+  );
+  const [error, setError] = useState<string | null>(
+    initialConnection.ok ? null : initialConnection.error.message,
+  );
+  const [unavailable, setUnavailable] = useState<string | null>(null);
   const [connectedUrl, setConnectedUrl] = useState<string | null>(null);
   const [confirmCtrlAltDelOpen, setConfirmCtrlAltDelOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -74,8 +55,8 @@ export function ConsoleWindow({
   const vncTargetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    document.title = `${serverName} – Console`;
-  }, [serverName]);
+    document.title = unavailable ? "Console unavailable" : `${serverName} – Console`;
+  }, [serverName, unavailable]);
 
   useEffect(() => {
     if (protocol !== "vnc" || !url) return;
@@ -105,11 +86,9 @@ export function ConsoleWindow({
     const onCredentialsRequired = () => {
       if (!disposed) setError("Console credentials are required");
     };
-    const onSecurityFailure = (
-      event: CustomEvent<{ status: number; reason?: string }>,
-    ) => {
+    const onSecurityFailure = () => {
       if (disposed) return;
-      setError(event.detail.reason || "Console authentication failed");
+      setError("Console authentication failed");
     };
 
     const connect = async () => {
@@ -130,13 +109,9 @@ export function ConsoleWindow({
         client.addEventListener("disconnect", onDisconnect);
         client.addEventListener("credentialsrequired", onCredentialsRequired);
         client.addEventListener("securityfailure", onSecurityFailure);
-      } catch (connectionError) {
+      } catch {
         if (disposed) return;
-        setError(
-          connectionError instanceof Error
-            ? connectionError.message
-            : "Failed to initialize console",
-        );
+        setError("Failed to initialize console");
       }
     };
 
@@ -166,36 +141,42 @@ export function ConsoleWindow({
   }, []);
 
   const reconnect = () => {
+    setUrl(null);
+    setConnectedUrl(null);
+    setError(null);
+    setConfirmCtrlAltDelOpen(false);
     startTransition(async () => {
-      setError(null);
-      setConnectedUrl(null);
       try {
-        // projectId is encoded in the URL purely so the operator can keep
-        // multiple sessions open across projects in different popups; the
-        // OpenStack call still scopes via the session's project token.
-        void projectId;
-        const r = await getRemoteConsoleAction(
+        const result = await getRemoteConsoleAction(
+          { projectId, regionId },
           serverId,
           protocol,
-          undefined,
-          regionId,
         );
-        setUrl(r.url);
-        setRawUrl(r.rawUrl);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Failed to reload console",
-        );
+        if (!result.ok) {
+          if (!result.error.retryable || result.error.code === "authentication-required") {
+            setUnavailable(result.error.message);
+          } else {
+            setError(result.error.message);
+          }
+        } else if (result.data.connection.ok) {
+          setUrl(result.data.connection.url);
+        } else {
+          setError(result.data.connection.error.message);
+        }
+      } catch {
+        setError("Failed to reload console");
       }
     });
   };
 
-  const ipv4 = pickIp(addresses, 4);
+  if (unavailable) return <ConsoleUnavailable message={unavailable} />;
+
+  const webUrl = url && /^https?:/i.test(url) ? url : null;
   const canSendKeys =
     connectedUrl === url && url !== null && protocol === "vnc";
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-background text-foreground">
+    <div className="flex h-dvh w-full flex-col bg-background text-foreground">
       <div className="flex-1 min-h-0 relative bg-black">
         {url && protocol === "vnc" ? (
           <>
@@ -205,15 +186,18 @@ export function ConsoleWindow({
               aria-label={`VNC console for ${serverName}`}
             />
             {connectedUrl !== url && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black text-sm text-white/60">
+              <div
+                role="status"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black p-4 text-center text-sm text-white/70"
+              >
                 {error ?? "Connecting console…"}
               </div>
             )}
           </>
-        ) : url ? (
+        ) : webUrl ? (
           <iframe
-            key={url}
-            src={url}
+            key={webUrl}
+            src={webUrl}
             title={`${protocol} console for ${serverName}`}
             className="absolute inset-0 w-full h-full border-0 bg-black"
             // Required for the user to paste into the guest from the host
@@ -221,14 +205,17 @@ export function ConsoleWindow({
             allow="clipboard-read; clipboard-write"
           />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm text-white/60">
-            {error ?? "Loading console…"}
+          <div
+            role="status"
+            className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-white/70"
+          >
+            {url ? "Serial console URL ready" : (error ?? "Loading console...")}
           </div>
         )}
       </div>
-      <div className="flex items-center justify-between gap-4 px-4 py-2 border-t bg-background/95 text-xs shadow-[0_-1px_0_var(--border)]">
-        <div className="flex items-center gap-6 truncate">
-          <span>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background/95 px-3 py-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="min-w-0 wrap-anywhere">
             <span className="text-muted-foreground">SERVER:</span>{" "}
             <span className="font-medium">{serverName}</span>
           </span>
@@ -244,7 +231,7 @@ export function ConsoleWindow({
           </span>
           <span className="uppercase text-muted-foreground">{protocol}</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ThemeToggle />
           <Button
             size="sm"
@@ -261,21 +248,23 @@ export function ConsoleWindow({
             <Keyboard className="h-3.5 w-3.5" />
             Ctrl+Alt+Del
           </Button>
-          {(rawUrl ?? url) && (
+          {webUrl ? (
             <a
               className={buttonVariants({
                 variant: "secondary",
                 size: "sm",
                 className: "gap-2",
               })}
-              href={rawUrl ?? url ?? "#"}
+              href={webUrl}
               target="_blank"
               rel="noreferrer noopener"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Open raw
             </a>
-          )}
+          ) : url ? (
+            <CopyButton value={url} label="Copy serial console URL" size="sm" showLabel />
+          ) : null}
           <Button
             size="sm"
             variant="secondary"
