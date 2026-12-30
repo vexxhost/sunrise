@@ -16,14 +16,14 @@ import {
   normalizeOpenStackTimestamp,
 } from "@/lib/openstack/time";
 import type { AddressItem, Server } from "@/types/openstack";
-import type { ResolvedServerFlavor } from "@/lib/openstack/server-flavor";
+import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import {
   ResourceDetailFact,
   ResourceDetailSummary,
 } from "@/components/resources/ResourceDetailSections";
-import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { imageQueryOptions } from "@/hooks/queries/useImages";
+import { flavorsQueryOptions } from "@/hooks/queries/useServers";
 import { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
@@ -31,8 +31,6 @@ interface InstanceOverviewProps {
   projectId?: string;
   regionId?: string;
   server: Server;
-  flavor: ResolvedServerFlavor;
-  attachmentPolicySupport: OpenStackFeatureSupport;
 }
 
 function primaryAddress(addresses: AddressItem[]) {
@@ -47,9 +45,16 @@ export function InstanceOverview({
   projectId,
   regionId,
   server,
-  flavor: resolvedFlavor,
-  attachmentPolicySupport,
 }: InstanceOverviewProps) {
+  const flavors = useQuery({
+    ...flavorsQueryOptions(regionId, projectId),
+    enabled: Boolean(regionId && projectId),
+    retry: false,
+  });
+  const resolvedFlavor = resolveServerFlavor(
+    server,
+    flavors.isSuccess ? flavors.data : [],
+  );
   const addresses = Object.values(server.addresses).flat();
   const address = primaryAddress(addresses);
   const storage = useInstanceVolumeReads(server, regionId, projectId);
@@ -179,7 +184,6 @@ export function InstanceOverview({
             server={server}
             regionId={regionId}
             projectId={projectId}
-            attachmentPolicySupport={attachmentPolicySupport}
             bootImage={bootImage}
             storage={storage}
           />

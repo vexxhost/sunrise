@@ -81,6 +81,7 @@ describe("instance information", () => {
         mutationSuccess({
           data: {
             status: "available" as const,
+            attachmentPolicySupport: { status: "supported" as const, message: "" },
             pinnedAvailabilityZone: pin,
             pinSupported: true,
             hostname: "web-01.example.org",
@@ -113,6 +114,7 @@ describe("instance information", () => {
       mutationSuccess({
         data: {
           status: "available" as const,
+          attachmentPolicySupport: { status: "supported" as const, message: "" },
           pinSupported: false,
           pinnedAvailabilityZone: undefined,
           hostname: "web-01",

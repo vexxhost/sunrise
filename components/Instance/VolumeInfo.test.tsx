@@ -59,10 +59,8 @@ function render(client: QueryClient, instance: Server) {
     <QueryClientProvider client={client}>
       <InstanceOverview
         server={instance}
-        flavor={{ name: "m1.tiny" }}
         regionId={region}
         projectId={projectId}
-        attachmentPolicySupport={{ status: "supported", message: "" }}
       />
     </QueryClientProvider>,
   );

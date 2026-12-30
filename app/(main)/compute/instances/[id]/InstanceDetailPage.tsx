@@ -1,21 +1,10 @@
 import { getSession } from "@/lib/session";
 import { InstanceDetailClient } from "./InstanceDetailClient";
 import { PrefetchHydrationBoundary } from "@/components/PrefetchHydrationBoundary";
-import {
-  serverQueryOptions,
-  flavorsQueryOptions,
-} from "@/hooks/queries/useServers";
+import { serverQueryOptions } from "@/hooks/queries/useServers";
 import { makeQueryClient } from "@/lib/query-client";
 import type { InstanceDetailTab } from "./tabs";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
-import { microversionSupport } from "@/lib/openstack/capabilities";
-import { isDesignateAvailable } from "@/lib/openstack/designate-server";
-import {
-  discoverComputeCapabilities,
-  discoverNetworkCapabilities,
-  NEUTRON_REVISION_IF_MATCH_EXTENSION,
-  NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
-} from "@/lib/openstack/capabilities-server";
 
 interface InstanceDetailPageProps {
   id: string;
@@ -28,65 +17,20 @@ export async function InstanceDetailPage({
 }: InstanceDetailPageProps) {
   const session = await getSession();
   const { regionId, projectId } = session;
-  // Instance tabs change history without remounting this page.
-  const designateAvailablePromise =
-    regionId && projectId
-      ? isDesignateAvailable(session)
-      : Promise.resolve(false);
-  const neutronCapabilitiesPromise =
-    regionId && projectId
-      ? discoverNetworkCapabilities(regionId)
-      : Promise.resolve(null);
-  const attachmentPolicySupportPromise = regionId
-    ? discoverComputeCapabilities(regionId).then((capabilities) =>
-        microversionSupport(
-          capabilities,
-          NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
-          "Changing delete-with-instance behavior",
-        ),
-      )
-    : Promise.resolve({
-        status: "unknown" as const,
-        message:
-          "Changing delete-with-instance behavior will be verified when used.",
-      });
-
   const queryClient = makeQueryClient();
   const serverQuery = serverQueryOptions(regionId, projectId, id);
   await fetchOpenStackResourceOrRecover(queryClient.fetchQuery(serverQuery), {
     kind: "instance",
     id,
   });
-  const queries: Array<any> = [
-    serverQuery,
-    flavorsQueryOptions(regionId, projectId),
-  ];
-
-  const [attachmentPolicySupport, neutronCapabilities, designateAvailable] =
-    await Promise.all([
-      attachmentPolicySupportPromise,
-      neutronCapabilitiesPromise,
-      designateAvailablePromise,
-    ]);
-
   return (
-    <PrefetchHydrationBoundary queries={queries} queryClient={queryClient}>
+    <PrefetchHydrationBoundary queries={[serverQuery]} queryClient={queryClient}>
       <InstanceDetailClient
         key={`${regionId}:${projectId}:${id}`}
         serverId={id}
         regionId={regionId}
         projectId={projectId}
         activeTab={activeTab}
-        attachmentPolicySupport={attachmentPolicySupport}
-        designateAvailable={designateAvailable}
-        neutronRevisionPreconditions={
-          neutronCapabilities?.discoveryStatus === "available" &&
-          Boolean(
-            neutronCapabilities.extensions?.includes(
-              NEUTRON_REVISION_IF_MATCH_EXTENSION,
-            ),
-          )
-        }
       />
     </PrefetchHydrationBoundary>
   );

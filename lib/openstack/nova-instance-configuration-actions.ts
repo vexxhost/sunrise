@@ -13,7 +13,10 @@ import {
 } from "@/lib/mutations";
 import { isServiceEnabled } from "@/lib/service-policy";
 import { microversionSupport } from "./capabilities";
-import { discoverComputeCapabilities } from "./capabilities-server";
+import {
+  discoverComputeCapabilities,
+  NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
+} from "./capabilities-server";
 import {
   NOVA_FQDN_MICROVERSION,
   NOVA_HOSTNAME_MICROVERSION,
@@ -159,6 +162,11 @@ export async function getNovaInstanceConfiguration(
   const regionId = active.regionId!;
   try {
     const capabilities = await discoverComputeCapabilities(regionId);
+    const attachmentPolicySupport = microversionSupport(
+      capabilities,
+      NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
+      "Changing delete-with-instance behavior",
+    );
     const pin = microversionSupport(
       capabilities,
       pinnedAvailabilityZoneVersion,
@@ -174,7 +182,7 @@ export async function getNovaInstanceConfiguration(
           );
     if (support.status === "unsupported") {
       return mutationSuccess({
-        data: { status: "unsupported" as const },
+        data: { status: "unsupported" as const, attachmentPolicySupport },
         message: support.message,
         scope: active,
       });
@@ -230,6 +238,7 @@ export async function getNovaInstanceConfiguration(
     return mutationSuccess({
       data: {
         status: "available" as const,
+        attachmentPolicySupport,
         hostname: server["OS-EXT-SRV-ATTR:hostname"] || undefined,
         qualifiedHostnamesSupported:
           microversionSupport(

@@ -14,10 +14,7 @@ import { RecentResourceTracker } from "@/components/resources/RecentResourceTrac
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
 import { InstanceDetailActions } from "@/components/Instance/InstanceDetailActions";
 import { InstanceFloatingIps } from "@/components/Instance/InstanceFloatingIps";
-import {
-  flavorsQueryOptions,
-  serverQueryOptions,
-} from "@/hooks/queries/useServers";
+import { serverQueryOptions } from "@/hooks/queries/useServers";
 import {
   SERVER_STATUS_POLL_INTERVAL_MS,
   useServerStatusPolling,
@@ -40,17 +37,13 @@ import {
   canModifyServerAttachments,
   isServerTransitioning,
 } from "@/lib/openstack/server-lifecycle";
-import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
-import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
+import { getNovaNetworkingSupport } from "@/lib/openstack/nova-network-support-actions";
 
 interface InstanceDetailClientProps {
   serverId: string;
   regionId?: string;
   projectId?: string;
   activeTab: InstanceDetailTab;
-  attachmentPolicySupport: OpenStackFeatureSupport;
-  designateAvailable: boolean;
-  neutronRevisionPreconditions: boolean;
 }
 
 const tabContentClass = "mt-4";
@@ -62,9 +55,6 @@ export function InstanceDetailClient({
   regionId,
   projectId,
   activeTab,
-  attachmentPolicySupport,
-  designateAvailable,
-  neutronRevisionPreconditions,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
   const { acceptedTargets, trackAcceptedAction } = useServerStatusPolling(
@@ -83,15 +73,23 @@ export function InstanceDetailClient({
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
-  const { data: flavors } = useSuspenseQuery(
-    flavorsQueryOptions(regionId, projectId),
-  );
-  const resolvedFlavor = resolveServerFlavor(server, flavors);
-
   const pathnameTab = pathname.split("/").filter(Boolean).at(-1);
   const selectedTab =
     pathnameTab && isInstanceDetailTab(pathnameTab) ? pathnameTab : activeTab;
   const networkingOpen = selectedTab === "interfaces";
+  const networkingSupportQuery = useQuery({
+    queryKey: [regionId, projectId, "instance-networking-support"],
+    queryFn: () => getNovaNetworkingSupport({ regionId, projectId: projectId! }),
+    enabled: networkingOpen && Boolean(regionId && projectId),
+    retry: false,
+  });
+  const networkingSupportResult = networkingSupportQuery.data;
+  const networkingSupport =
+    !networkingSupportQuery.isError && networkingSupportResult?.ok
+      ? networkingSupportResult.data
+      : undefined;
+  const networkingSupportFailed =
+    networkingSupportQuery.isError || networkingSupportResult?.ok === false;
   const interfaces = useInstanceInterfaces(
     regionId,
     projectId,
@@ -221,32 +219,37 @@ export function InstanceDetailClient({
             server={server}
             regionId={regionId}
             projectId={projectId}
-            flavor={resolvedFlavor}
-            attachmentPolicySupport={attachmentPolicySupport}
           />
         </TabsContent>
         <TabsContent
           value="interfaces"
           className={`${tabContentClass} space-y-6`}
         >
-          {interfaces.failed || networksQuery.isError ? (
+          {interfaces.failed || networksQuery.isError || networkingSupportFailed ? (
             <MutationAlert variant="warning">
               <p>
                 {interfaces.failed
                   ? interfaces.unavailableIds.length > 0
                     ? `Unavailable interfaces: ${interfaces.unavailableIds.join(", ")}`
                     : "Instance interfaces unavailable."
-                  : "Network details unavailable. Floating IPs cannot be loaded."}
+                  : networksQuery.isError
+                    ? "Network details unavailable. Floating IPs cannot be loaded."
+                    : "Could not check networking options."}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="mt-2"
-                loading={interfaces.fetching || networksQuery.isFetching}
+                loading={
+                  interfaces.fetching ||
+                  networksQuery.isFetching ||
+                  networkingSupportQuery.isFetching
+                }
                 onClick={() => {
                   if (interfaces.failed) void interfaces.refetch();
                   if (networksQuery.isError) void networksQuery.refetch();
+                  if (networkingSupportFailed) void networkingSupportQuery.refetch();
                 }}
               >
                 <RefreshCw />
@@ -271,9 +274,15 @@ export function InstanceDetailClient({
               showTable={interfaces.complete || networkPorts.length > 0}
             />
           </div>
-          {interfaces.complete && regionId && projectId ? (
+          {interfaces.complete && networkingSupportQuery.isPending &&
+          regionId && projectId ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Checking networking options...
+            </p>
+          ) : null}
+          {interfaces.complete && networkingSupport && regionId && projectId ? (
             <InterfaceDns
-              designateAvailable={designateAvailable}
+              designateAvailable={networkingSupport.designateAvailable}
               ports={networkPorts}
               scope={{ projectId, regionId }}
               serverId={server.id}
@@ -281,19 +290,24 @@ export function InstanceDetailClient({
           ) : null}
           {interfaces.complete &&
           networksQuery.isSuccess &&
+          networkingSupport &&
           regionId &&
           projectId ? (
             <InstanceFloatingIps
               key={`${regionId}:${projectId}:${server.id}`}
-              canModify={canModifyNetworking && !networksQuery.isFetching}
-              designateAvailable={designateAvailable}
+              canModify={
+                canModifyNetworking &&
+                !networksQuery.isFetching &&
+                !networkingSupportQuery.isFetching
+              }
+              designateAvailable={networkingSupport.designateAvailable}
               externalNetworkIds={networks
                 .filter((network) => network["router:external"])
                 .map((network) => network.id)}
               ports={networkPorts}
               projectId={projectId}
               regionId={regionId}
-              revisionPreconditions={neutronRevisionPreconditions}
+              revisionPreconditions={networkingSupport.revisionPreconditions}
               serverId={server.id}
             />
           ) : null}
