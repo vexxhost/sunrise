@@ -220,6 +220,8 @@ export function blockStorageFixture(method, url, headers, body) {
           endpoints: [{ interface: "public", region: regionId, url: url.origin }] },
         { name: "manila", type: "sharev2",
           endpoints: [{ interface: "public", region: regionId, url: `${url.origin}/v2` }] },
+        { name: "neutron", type: "network",
+          endpoints: [{ interface: "public", region: regionId, url: url.origin }] },
       ] }) : json({}, 401);
     case "/v3":
     case "/v3/":

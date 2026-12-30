@@ -11,6 +11,7 @@ const serverIds = [1, 2, 3].map(
 let recentLogReads = 0;
 let olderActivityPageReads = 0;
 let consoleRequests = 0;
+const detailReads = { flavors: 0, computeDiscovery: 0, networkDiscovery: 0 };
 
 export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
@@ -55,7 +56,10 @@ export function bootImageFixture(method, url, headers, body) {
     return json({}, 400);
   }
   if (method !== "GET") return null;
+  if (url.pathname === "/fixture-instance-detail-reads") return json(detailReads);
+  if (authorized && url.pathname === "/v2.1/flavors/detail") detailReads.flavors++;
   if (url.pathname === "/v2.1/" || url.pathname === "/v2.1") {
+    if (authorized) detailReads.computeDiscovery++;
     return authorized
       ? json({
           version: {
@@ -66,6 +70,17 @@ export function bootImageFixture(method, url, headers, body) {
           },
         })
       : json({}, 403);
+  }
+  if (url.pathname === "/v2.0/extensions") {
+    if (!authorized) return json({}, 403);
+    detailReads.networkDiscovery++;
+    return json({ extensions: [{ alias: "revision-if-match" }] });
+  }
+  if (url.pathname === "/v2.0/networks") {
+    return authorized ? json({ networks: [] }) : json({}, 403);
+  }
+  if (serverIds.some((id) => url.pathname === `/v2.1/servers/${id}/os-interface`)) {
+    return authorized ? json({ interfaceAttachments: [] }) : json({}, 403);
   }
   const activityServer = serverIds.slice(1).find((id) =>
     url.pathname.startsWith(`/v2.1/servers/${id}/os-instance-actions`),
@@ -171,7 +186,7 @@ export function bootImageFixture(method, url, headers, body) {
                 : {}),
             },
         "os-extended-volumes:volumes_attached": rootBacked
-          ? [{ id: dataId }, { id: rootId }]
+          ? [{ id: dataId, delete_on_termination: false }, { id: rootId }]
           : [],
       },
     });

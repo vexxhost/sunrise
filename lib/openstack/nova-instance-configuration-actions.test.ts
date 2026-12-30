@@ -14,6 +14,7 @@ vi.mock("@/lib/deployment-config", () => ({ getServicePolicy: () => ({}) }));
 vi.mock("@/lib/service-policy", () => ({ isServiceEnabled: mocks.enabled }));
 vi.mock("./capabilities-server", () => ({
   discoverComputeCapabilities: mocks.discover,
+  NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION: "2.85",
 }));
 vi.mock("./request-server", () => ({ openstackRequest: mocks.request }));
 
@@ -62,6 +63,7 @@ describe("reading Nova instance configuration", () => {
     if (result.ok)
       expect(result.data).toEqual({
         status: "available",
+        attachmentPolicySupport: expect.objectContaining({ status: "supported", requestedMicroversion: "2.85" }),
         hostname: "web-01.example.org",
         qualifiedHostnamesSupported: true,
         pinnedAvailabilityZone: "pinned-zone",
@@ -123,6 +125,7 @@ describe("reading Nova instance configuration", () => {
     if (result.ok)
       expect(result.data).toEqual({
         status: "available",
+        attachmentPolicySupport: expect.objectContaining({ status: "supported", requestedMicroversion: "2.85" }),
         hostname: "web-01",
         qualifiedHostnamesSupported: true,
         pinnedAvailabilityZone: "pinned-zone",
@@ -136,6 +139,22 @@ describe("reading Nova instance configuration", () => {
     expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ apiVersion: "compute 2.100" }),
     );
+  });
+
+  it("keeps attachment policy support even when there is no hostname read", async () => {
+    mocks.discover.mockResolvedValue({
+      ...capabilities,
+      microversions: { minimum: "2.1", maximum: "2.88" },
+    });
+    await expect(getNovaInstanceConfiguration(scope, id)).resolves.toMatchObject({
+      ok: true,
+      data: {
+        status: "unsupported",
+        attachmentPolicySupport: { status: "supported", requestedMicroversion: "2.85" },
+      },
+    });
+    expect(mocks.discover).toHaveBeenCalledExactlyOnceWith(scope.regionId);
+    expect(mocks.request).not.toHaveBeenCalled();
   });
 
   it("ignores malformed hints without hiding valid hints or the rest of Configuration", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Server, Volume } from "@/types/openstack";
 import type { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { serverQueryOptions } from "@/hooks/queries/useServers";
@@ -8,6 +8,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
+import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -27,13 +28,11 @@ import {
 import { couldBeUnconfirmedNovaWrite } from "@/lib/openstack/nova-mutation-outcome";
 import { canDetachVolume } from "@/lib/openstack/storage-lifecycle";
 import { Link2Off, RefreshCw } from "lucide-react";
-import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 
 interface VolumeInfoProps {
   server: Server;
   regionId?: string;
   projectId?: string;
-  attachmentPolicySupport: OpenStackFeatureSupport;
   storage: ReturnType<typeof useInstanceVolumeReads>;
   bootImage?: {
     id: string;
@@ -92,7 +91,6 @@ export default function VolumeInfo({
   server,
   regionId,
   projectId,
-  attachmentPolicySupport,
   bootImage,
   storage,
 }: VolumeInfoProps) {
@@ -120,6 +118,23 @@ export default function VolumeInfo({
   const busy = detachPending || policyPending;
   const canRead = Boolean(regionId && projectId);
   const { volumeReads, rootVolumeId, attachmentsById, rolesById } = storage;
+  const hasAttachmentPolicy = volumeReads.some(
+    ({ attachment }) => typeof attachment.delete_on_termination === "boolean",
+  );
+  const canCheckAttachmentPolicy = canRead && hasAttachmentPolicy;
+  const configuration = useQuery({
+    ...instanceConfigurationQueryOptions(
+      { regionId, projectId: projectId ?? "" },
+      server.id,
+    ),
+    enabled: canCheckAttachmentPolicy,
+  });
+  const attachmentPolicySupport = configuration.data?.ok
+    ? configuration.data.data.attachmentPolicySupport
+    : undefined;
+  const attachmentPolicyBlocked =
+    (canCheckAttachmentPolicy && configuration.isPending) ||
+    attachmentPolicySupport?.status === "unsupported";
 
   useEffect(() => {
     if (busy) return;
@@ -220,7 +235,7 @@ export default function VolumeInfo({
       !regionId ||
       !canChangeAttachment(volume) ||
       unconfirmedChanges.has(volume.id) ||
-      attachmentPolicySupport.status === "unsupported"
+      attachmentPolicyBlocked
     )
       return;
     const change = {
@@ -350,7 +365,7 @@ export default function VolumeInfo({
             const policyUnavailable =
               !canChangeAttachment(volume) ||
               typeof policy !== "boolean" ||
-              attachmentPolicySupport.status === "unsupported";
+              attachmentPolicyBlocked;
 
             return (
               <DetailField key={volume.id} label="Attached volume">
@@ -477,7 +492,7 @@ export default function VolumeInfo({
         {attachmentPolicyError ? (
           <MutationAlert>{attachmentPolicyError}</MutationAlert>
         ) : null}
-        {attachmentPolicySupport.status === "unsupported" ? (
+        {hasAttachmentPolicy && attachmentPolicySupport?.status === "unsupported" ? (
           <MutationAlert
             variant="info"
             title="Delete-with-instance changes unavailable"
