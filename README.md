@@ -18,6 +18,25 @@
 
    [http://localhost:9990](http://localhost:9990)
 
+## Glance Image Uploads
+
+Sunrise uploads directly from the browser to the active region's public Glance
+endpoint from the Keystone service catalog. Advertise a browser-reachable
+HTTPS endpoint in each region. There is no upload proxy fallback. Image
+downloads and other catalog operations are unaffected.
+
+In `glance-api.conf`, list the exact browser-facing Sunrise origin in
+`[cors] allowed_origin`; retain Horizon's origin if used. Verify that the
+public ingress passes a `PUT` preflight with `Content-Type` and `X-Auth-Token`
+and supports the intended file size and upload duration. The browser sends the
+original file to `/v2/images/{id}/file`; Sunrise does not relay the bytes.
+
+The signed-in browser uses the active project's Keystone bearer token for
+the upload. The token is not limited to one image or to Glance. Sunrise does
+not persist it in browser storage or put it in a URL, and does not follow
+upload redirects. Ensure the public Glance catalog entries point only to
+trusted endpoints.
+
 ## Nova Console Integration
 
 Sunrise runs the noVNC client in the browser and connects directly to

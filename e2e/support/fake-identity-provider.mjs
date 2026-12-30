@@ -3,7 +3,7 @@ import { blockStorageFixture } from "./fake-block-storage.mjs";
 import { novaFixture } from "./fake-nova.mjs";
 import { bootImageFixture } from "./fake-boot-images.mjs";
 import { cinderTransferFixture } from "./fake-cinder-transfers.mjs";
-import { glanceFixture } from "./fake-glance.mjs";
+import { glanceFixture, handleGlanceFileUpload } from "./fake-glance.mjs";
 import { manilaFixture } from "./fake-manila.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
@@ -49,10 +49,12 @@ const server = createServer((request, response) => {
     return;
   }
 
+  if (handleGlanceFileUpload(request, response, url)) return;
+
   const respond = (body) => {
     const fixture = bootImageFixture(request.method, url, request.headers, body) ??
       novaFixture(request.method, url, request.headers, body) ??
-      glanceFixture(request.method, url, request.headers) ??
+      glanceFixture(request.method, url, request.headers, body) ??
       manilaFixture(request.method, url, request.headers) ??
       cinderTransferFixture(request.method, url, request.headers, body) ??
       blockStorageFixture(request.method, url, request.headers, body);

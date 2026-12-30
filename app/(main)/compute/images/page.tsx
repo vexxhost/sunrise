@@ -39,7 +39,7 @@ export default async function Page({
       resourceName="image"
       actions={
         <ImageActions
-          key={createRequested ? 'create' : 'idle'}
+          key={JSON.stringify([session.regionId, session.projectId, createRequested])}
           regionId={session.regionId}
           projectId={session.projectId}
           initiallyOpen={createRequested}

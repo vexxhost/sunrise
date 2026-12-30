@@ -50,7 +50,7 @@ export type UpdateImageInput = z.input<typeof imageUpdateSchema>;
 
 export async function createImageAction(
   scope: MutationScope,
-  input: CreateImageInput,
+  input: unknown,
 ): Promise<MutationResult<Image>> {
   const parsed = parseInput(imageCreateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
