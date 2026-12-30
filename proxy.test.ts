@@ -53,15 +53,15 @@ describe("request correlation proxy", () => {
     ).toBe(true);
   });
 
-  it("does not buffer Glance upload streams or exempt image detail pages", () => {
+  it("assigns request IDs to the Glance upload preparation route", () => {
     const url = "/compute/images/a86dba58-0043-4cc6-a1bb-69d5e86f3ca3";
     expect(
       unstable_doesMiddlewareMatch({
         config,
         nextConfig: {},
-        url: `${url}/upload`,
+        url: "/api/images/upload-target",
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url })).toBe(
       true,
     );

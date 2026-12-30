@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { File as FileIcon, ImageUp, Plus, Upload, X } from "lucide-react";
 import bytes from "bytes";
@@ -28,10 +28,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { createImageAction } from "@/lib/openstack/glance-actions";
 import { useClearCreateActionIntent } from "@/hooks/useClearCreateActionIntent";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
-import { SUNRISE_REQUEST_ID_HEADER } from "@/lib/request-correlation";
+import type { CreateImageInput } from "@/lib/openstack/glance-actions";
+import { openstackRequestId } from "@/lib/openstack/request-id";
 import { IMAGE_LIST_ID, resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { DiskFormat, ImageVisibility } from "@/types/openstack";
 
@@ -41,9 +41,12 @@ interface ImageActionsProps {
   regionId?: string;
 }
 
-type UploadResult =
-  | { ok: true; requestId?: string }
-  | { ok: false; error: string; requestId?: string };
+type UploadTarget =
+  | { ok: true; id: string; name: string | null; url: string; token: string }
+  | { ok: false; error: string };
+
+type UploadPhase =
+  { kind: "preparing" } | { kind: "sending"; startedAt: number };
 
 const unconfirmedUpload =
   "Could not confirm the upload. Check the image status before retrying.";
@@ -79,75 +82,47 @@ function tagsFromText(value: string) {
   );
 }
 
-function uploadImageData({
-  file,
-  imageId,
-  projectId,
-  regionId,
-  onProgress,
-  onStoring,
-}: {
-  file: File;
-  imageId: string;
-  projectId: string;
-  regionId: string;
-  onProgress: (value: number) => void;
-  onStoring: () => void;
-}) {
-  return new Promise<UploadResult>((resolve) => {
-    const request = new XMLHttpRequest();
-    request.open(
-      "POST",
-      `/compute/images/${encodeURIComponent(imageId)}/upload`,
-    );
-    request.setRequestHeader("X-Sunrise-Project-Id", projectId);
-    request.setRequestHeader("X-Sunrise-Region-Id", regionId);
-    request.setRequestHeader("Content-Type", "application/octet-stream");
-    request.responseType = "json";
-    request.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        onProgress(
-          Math.min(99, Math.round((event.loaded / event.total) * 100)),
-        );
-      }
-    };
-    request.upload.onload = onStoring;
-    request.onload = () => {
-      const response = request.response as {
-        ok?: boolean;
-        imageId?: string;
-        error?: string;
-        requestId?: string;
-      } | null;
-      const requestId =
-        response?.requestId ??
-        request.getResponseHeader(SUNRISE_REQUEST_ID_HEADER) ??
-        undefined;
-      if (
-        request.status === 200 &&
-        response?.ok &&
-        response.imageId === imageId
-      ) {
-        resolve({ ok: true, requestId });
-        return;
-      }
-      resolve({
-        ok: false,
-        error:
-          response?.ok === false && typeof response.error === "string"
-            ? response.error
-            : request.status === 413
-              ? "The upload exceeds this deployment's request size limit."
-              : unconfirmedUpload,
-        requestId,
-      });
-    };
-    request.onerror =
-      request.onabort =
-      request.ontimeout =
-        () => resolve({ ok: false, error: unconfirmedUpload });
-    request.send(file);
-  });
+function uploadError(status: number) {
+  switch (status) {
+    case 401:
+      return "Your cloud session expired. Sign in and try again.";
+    case 403:
+      return "Glance did not allow this upload in the active project.";
+    case 404:
+      return "This image is no longer available.";
+    case 409:
+      return "This image can no longer receive data. Check its current status.";
+    case 413:
+      return "The file exceeds the image size limit or the available image storage quota.";
+    default:
+      return unconfirmedUpload;
+  }
+}
+
+function UploadElapsedTime({ startedAt }: { startedAt: number }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSeconds(Math.floor((performance.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remaining = seconds % 60;
+  const clock = [minutes, remaining]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  return (
+    <span
+      role="timer"
+      aria-label="Upload elapsed time"
+      className="text-xs tabular-nums text-muted-foreground"
+    >
+      Elapsed {hours ? `${hours}:${clock}` : clock}
+    </span>
+  );
 }
 
 export function ImageActions({
@@ -162,6 +137,8 @@ export function ImageActions({
     document.getElementById(IMAGE_LIST_ID),
   );
   const fileInput = useRef<HTMLInputElement>(null);
+  const activeUpload = useRef<AbortController | null>(null);
+  useEffect(() => () => activeUpload.current?.abort(), []);
   const [open, setOpen] = useState(initiallyOpen);
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -177,11 +154,8 @@ export function ImageActions({
   const [isProtected, setIsProtected] = useState(false);
   const [isHidden, setIsHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"catalog" | "sending" | "storing" | null>(
-    null,
-  );
-  const [progress, setProgress] = useState(0);
-  const [isPending, setPending] = useState(false);
+  const [phase, setPhase] = useState<UploadPhase | null>(null);
+  const isPending = phase !== null;
   const metadataLocked = isPending || imageRecord !== null;
 
   const reset = () => {
@@ -197,7 +171,6 @@ export function ImageActions({
     setIsHidden(false);
     setError(null);
     setPhase(null);
-    setProgress(0);
   };
 
   const setDialogOpen = (nextOpen: boolean) => {
@@ -208,59 +181,74 @@ export function ImageActions({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isPending || !projectId || !regionId || !file?.size) return;
+    if (activeUpload.current || !projectId || !regionId || !file?.size) return;
 
-    setPending(true);
+    const controller = new AbortController();
+    activeUpload.current = controller;
+    const scope = { projectId, regionId };
+    setPhase({ kind: "preparing" });
     setError(null);
-    setProgress(0);
     let target = imageRecord;
     try {
-      if (!target) {
-        setPhase("catalog");
-        const created = await createImageAction(
-          { projectId, regionId },
-          {
-            name,
-            diskFormat,
-            containerFormat: "bare",
-            visibility,
-            minDisk,
-            minRam,
-            protected: isProtected,
-            hidden: isHidden,
-            tags: tagsFromText(tags),
-          },
-        );
-        if (!created.ok) {
-          setError(created.error.message);
-          return;
-        }
-        target = {
-          id: created.data.id,
-          name: created.data.name || name.trim(),
-        };
-        setImageRecord(target);
-      }
-
-      setPhase("sending");
-      const uploaded = await uploadImageData({
-        file,
-        imageId: target.id,
-        projectId,
-        regionId,
-        onProgress: setProgress,
-        onStoring: () => setPhase("storing"),
+      const request = target
+        ? { mode: "retry", scope, imageId: target.id }
+        : {
+            mode: "create",
+            scope,
+            metadata: {
+              name,
+              diskFormat,
+              containerFormat: "bare",
+              visibility,
+              minDisk,
+              minRam,
+              protected: isProtected,
+              hidden: isHidden,
+              tags: tagsFromText(tags),
+            } satisfies CreateImageInput,
+          };
+      const response = await fetch("/api/images/upload-target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+        mode: "same-origin",
+        redirect: "error",
+        cache: "no-store",
+        signal: controller.signal,
       });
-      if (!uploaded.ok) {
-        setError(uploaded.error);
+      const prepared = (await response.json()) as UploadTarget;
+      if (!prepared.ok) {
+        setError(prepared.error);
+        return;
+      }
+      if (!response.ok) throw new Error("Upload target was not confirmed");
+
+      target = { id: prepared.id, name: prepared.name || name.trim() };
+      setImageRecord(target);
+      setPhase({ kind: "sending", startedAt: performance.now() });
+      // Fetch refuses redirects; XHR can forward custom auth headers to a new origin.
+      const uploaded = await fetch(prepared.url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Auth-Token": prepared.token,
+        },
+        body: file,
+        credentials: "omit",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (uploaded.status !== 204) {
+        await uploaded.body?.cancel().catch(() => undefined);
+        setError(uploadError(uploaded.status));
         return;
       }
       registerOperation({
         kind: "glance-image-upload",
         resourceId: target.id,
         name: target.name,
-        scope: { projectId, regionId },
-        requestId: uploaded.requestId,
+        scope,
+        requestId: openstackRequestId(uploaded),
       });
       setDialogOpen(false);
     } catch {
@@ -270,7 +258,7 @@ export function ImageActions({
           : "Could not confirm image creation. Check the image list before retrying.",
       );
     } finally {
-      setPending(false);
+      activeUpload.current = null;
       setPhase(null);
       if (target) {
         void queryClient.invalidateQueries({
@@ -280,22 +268,12 @@ export function ImageActions({
     }
   };
 
-  const phaseText =
-    phase === "catalog"
-      ? "Creating image record"
-      : phase === "sending"
-        ? `Sending ${progress}%`
-        : phase === "storing"
-          ? "Glance is storing and validating the image"
-          : null;
   const phaseStatus =
-    phase === "catalog"
-      ? "Creating"
-      : phase === "sending"
-        ? "Uploading"
-        : phase === "storing"
-          ? "Saving"
-          : null;
+    phase?.kind === "preparing"
+      ? "Preparing upload"
+      : phase?.kind === "sending"
+        ? "Uploading to Glance"
+        : null;
 
   return (
     <>
@@ -512,31 +490,12 @@ export function ImageActions({
             </div>
 
             <div className="shrink-0 space-y-3 border-t px-6 py-4">
-              {phaseText ? (
-                <div className="space-y-2">
-                  <div
-                    className="h-1.5 overflow-hidden rounded-full bg-muted"
-                    role="progressbar"
-                    aria-label="Image upload progress"
-                    aria-valuenow={phase === "sending" ? progress : undefined}
-                  >
-                    <div
-                      className={`h-full bg-primary transition-[width] ${phase !== "sending" ? "w-full animate-pulse" : ""}`}
-                      style={
-                        phase === "sending"
-                          ? { width: `${progress}%` }
-                          : undefined
-                      }
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {phaseStatus ? (
-                      <span role="status">
-                        <ProgressStatusBadge label={phaseStatus} />
-                      </span>
-                    ) : null}
-                    <p className="text-xs text-muted-foreground">{phaseText}</p>
-                  </div>
+              {phaseStatus ? (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <ProgressStatusBadge label={phaseStatus} />
+                  {phase?.kind === "sending" ? (
+                    <UploadElapsedTime startedAt={phase.startedAt} />
+                  ) : null}
                 </div>
               ) : null}
               {error ? (
@@ -557,10 +516,14 @@ export function ImageActions({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setDialogOpen(false)}
-                  disabled={isPending}
+                  onClick={() =>
+                    phase?.kind === "sending"
+                      ? activeUpload.current?.abort()
+                      : setDialogOpen(false)
+                  }
+                  disabled={phase?.kind === "preparing"}
                 >
-                  Cancel
+                  {phase?.kind === "sending" ? "Stop upload" : "Cancel"}
                 </Button>
                 <Button
                   type="submit"
@@ -568,7 +531,13 @@ export function ImageActions({
                   loading={isPending}
                 >
                   <Upload className="size-4" />
-                  {imageRecord ? "Retry upload" : "Upload image"}
+                  {phase?.kind === "sending"
+                    ? "Uploading"
+                    : phase?.kind === "preparing"
+                      ? "Preparing"
+                      : imageRecord
+                        ? "Retry upload"
+                        : "Upload image"}
                 </Button>
               </DialogFooter>
             </div>

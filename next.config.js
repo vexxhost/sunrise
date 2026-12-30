@@ -9,7 +9,7 @@ const nextConfig = {
   },
   experimental: {
     // Legacy single-request S3 uploads remain below this ceiling. Multipart
-    // parts and Glance image uploads bypass proxy.ts to preserve raw streams.
+    // parts bypass proxy.ts to preserve raw streams.
     proxyClientMaxBodySize: "10mb",
   },
 };

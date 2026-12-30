@@ -38,6 +38,7 @@ export default defineConfig({
       env: {
         SUNRISE_E2E_IDENTITY_PROVIDER_HOST: host,
         SUNRISE_E2E_IDENTITY_PROVIDER_PORT: String(identityProviderPort),
+        SUNRISE_E2E_APP_ORIGIN: baseURL,
       },
     },
     {
