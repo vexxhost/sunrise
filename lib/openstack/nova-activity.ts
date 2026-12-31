@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { instanceTabHref, withInstanceLinkScope, type InstanceLinkScope } from "./nova-instance-navigation";
 
 export const novaActivityRequestParam = "request";
 export const novaActivityRequestIdLength = 40;
@@ -24,14 +24,13 @@ export function novaActivityKeys(
   };
 }
 
-export function novaActivityHref(instanceId: string, requestId?: string) {
-  const history = resourceDetailHref("instance", instanceId).replace(
-    /\/overview$/,
-    "/action-log",
-  );
+export function novaActivityHref(instanceId: string, requestId?: string, linkScope?: InstanceLinkScope) {
+  const history = instanceTabHref(instanceId, "action-log");
   const parsed = novaActivityRequestId.safeParse(requestId);
-  if (!parsed.success) return history;
-  return `${history}?${new URLSearchParams({ [novaActivityRequestParam]: parsed.data })}`;
+  const href = parsed.success
+    ? `${history}?${new URLSearchParams({ [novaActivityRequestParam]: parsed.data })}`
+    : history;
+  return withInstanceLinkScope(href, linkScope);
 }
 
 export const novaActivityActionSchema = z.object({

@@ -30,6 +30,7 @@ import {
   novaActivityRequestIdLength,
   novaActivityRequestParam,
 } from "@/lib/openstack/nova-activity";
+import type { InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 import {
   ResourceDetailFact,
   ResourceDetailId,
@@ -53,6 +54,7 @@ interface ActionLogProps {
   serverId: string;
   regionId?: string;
   projectId?: string;
+  linkScope?: InstanceLinkScope;
 }
 
 function formatTime(value: string | null | undefined) {
@@ -196,7 +198,7 @@ function ActivityRow({
           <div className="flex items-center gap-1">
             {supportedId ? (
               <Link
-                href={novaActivityHref(scope.serverId, action.request_id)}
+                href={novaActivityHref(scope.serverId, action.request_id, scope.linkScope)}
                 prefetch={false}
                 className="max-w-40 truncate font-mono text-xs underline underline-offset-2"
                 title={action.request_id}
@@ -436,7 +438,7 @@ export function ActionLog(scope: ActionLogProps) {
     }
     if (value.data !== selected) {
       setDraft(undefined);
-      window.history.pushState(null, "", novaActivityHref(scope.serverId, value.data));
+      window.history.pushState(null, "", novaActivityHref(scope.serverId, value.data, scope.linkScope));
     }
   };
 
@@ -470,7 +472,7 @@ export function ActionLog(scope: ActionLogProps) {
         </form>
         {requests.length ? (
           <Link
-            href={novaActivityHref(scope.serverId)}
+            href={novaActivityHref(scope.serverId, undefined, scope.linkScope)}
             prefetch={false}
             scroll={false}
             className={buttonVariants({ variant: "ghost" })}

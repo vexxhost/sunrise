@@ -21,7 +21,7 @@ import {
 } from "@/hooks/queries/useServerStatusPolling";
 import { useInstanceInterfaces } from "@/hooks/queries/useInstanceInterfaces";
 import { usePathname } from "next/navigation";
-import { isInstanceDetailTab, type InstanceDetailTab } from "./tabs";
+import { instanceTabHref, isInstanceDetailTab, type InstanceDetailTab, type InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -44,6 +44,7 @@ interface InstanceDetailClientProps {
   regionId?: string;
   projectId?: string;
   activeTab: InstanceDetailTab;
+  linkScope?: InstanceLinkScope;
 }
 
 const tabContentClass = "mt-4";
@@ -55,6 +56,7 @@ export function InstanceDetailClient({
   regionId,
   projectId,
   activeTab,
+  linkScope,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
   const { acceptedTargets, trackAcceptedAction } = useServerStatusPolling(
@@ -143,11 +145,7 @@ export function InstanceDetailClient({
   const handleTabChange = (value: string) => {
     if (!isInstanceDetailTab(value)) return;
 
-    const nextPath = `/compute/instances/${serverId}/${value}`;
-
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState(null, "", nextPath);
-    }
+    if (value !== selectedTab) window.history.pushState(null, "", instanceTabHref(serverId, value, linkScope));
   };
 
   const transitioning = isServerTransitioning(server);
@@ -248,6 +246,7 @@ export function InstanceDetailClient({
             server={server}
             regionId={regionId}
             projectId={projectId}
+            linkScope={linkScope}
           />
         </TabsContent>
         <TabsContent
@@ -359,12 +358,13 @@ export function InstanceDetailClient({
           value="action-log"
           className={`${tabContentClass} space-y-4`}
         >
-          <InstanceFault server={server} onActivity />
+          <InstanceFault server={server} onActivity linkScope={linkScope} />
           <div className="rounded-md border p-4">
             <ActionLog
               serverId={serverId}
               regionId={regionId}
               projectId={projectId}
+              linkScope={linkScope}
             />
           </div>
         </TabsContent>
