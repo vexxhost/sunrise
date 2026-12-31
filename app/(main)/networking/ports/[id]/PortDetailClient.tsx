@@ -2,6 +2,7 @@
 
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { EthernetPort } from "lucide-react";
+import { z } from "zod";
 
 import { PortDetailActions } from "@/components/Network/PortDetailActions";
 import { PortAllowedAddressPairs, PortFixedAddresses } from "@/components/Network/PortAddressSections";
@@ -18,9 +19,10 @@ import {
   qosPoliciesQueryOptions,
   portSecurityGroupChoicesQueryOptions,
 } from "@/hooks/queries/useNetworks";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { serverQueryOptions } from "@/hooks/queries/useServers";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { neutronPortVnicTypeLabel } from "@/lib/openstack/neutron-port-vnic-types";
 import {
@@ -28,6 +30,9 @@ import {
   neutronPortNumaAffinityPolicyLabel,
 } from "@/lib/openstack/neutron-port-placement";
 import { neutronPortIpAllocationLabel } from "@/lib/openstack/neutron-port-resource-requests";
+import { instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
+
+const serverIdSchema = z.uuid().toLowerCase();
 
 interface PortDetailClientProps {
   allowedAddressPairsSupport: OpenStackFeatureSupport;
@@ -111,18 +116,41 @@ export function PortDetailClient({
       Boolean(port.data.qos_policy_id) ||
       Boolean(port.data.qos_network_policy_id),
   });
-  const servers = useSuspenseQuery(serversQueryOptions(regionId, projectId));
+  const project = normalizeMutationProjectId(projectId);
+  const portProject = port.data.project_id ?? port.data.tenant_id;
+  const computeAttached =
+    port.data.device_owner.startsWith("compute:") &&
+    Boolean(port.data.device_id);
+  const attachedServerId =
+    computeAttached &&
+    project &&
+    normalizeMutationProjectId(portProject) === project
+      ? serverIdSchema.safeParse(port.data.device_id).data
+      : undefined;
+  const attachmentQuery = useQuery({
+    ...serverQueryOptions(regionId, projectId, attachedServerId ?? "", {
+      errorMode: "return-null",
+    }),
+    enabled: Boolean(attachedServerId),
+    retry: false,
+  });
   const groupCatalogStatus = securityGroupSupport.status === "unsupported"
     ? "unsupported"
     : groups.isError ? "failed" : groups.isPending ? "loading" : "ready";
-  const server = servers.data.find(
-    (candidate) => candidate.id === port.data.device_id,
-  );
+  const instance = attachmentQuery.isSuccess ? attachmentQuery.data : undefined;
+  const server =
+    attachedServerId &&
+    typeof instance?.id === "string" &&
+    instance.id.toLowerCase() === attachedServerId &&
+    typeof instance.tenant_id === "string" &&
+    normalizeMutationProjectId(instance.tenant_id) === project
+      ? instance
+      : undefined;
   const routerOwned =
     port.data.device_owner.startsWith("network:router") &&
     Boolean(port.data.device_id);
   const attachmentHref = server
-    ? `/compute/instances/${encodeURIComponent(server.id)}/interfaces`
+    ? instanceTabHref(server.id, "interfaces", { projectId, regionId })
     : routerOwned
       ? `/networking/routers/${encodeURIComponent(port.data.device_id)}`
       : undefined;
@@ -130,7 +158,11 @@ export function PortDetailClient({
     ? server.name || server.id
     : routerOwned
       ? "Router"
-      : port.data.device_owner || "Unattached";
+      : computeAttached
+        ? attachedServerId && attachmentQuery.isPending
+          ? "Loading instance..."
+          : "Instance unavailable"
+        : port.data.device_owner || "Unattached";
   const owned =
     port.data.project_id === projectId || port.data.tenant_id === projectId;
   const portDisplayName = portTableName(port.data);
@@ -174,7 +206,6 @@ export function PortDetailClient({
             groupsLoading={groups.isLoading}
             groupsRetrying={groups.isFetching}
             onRetryGroups={() => void groups.refetch()}
-            servers={servers.data}
             projectId={projectId}
             regionId={regionId}
             rejectMulticastAddressPairs={rejectMulticastAddressPairs}
@@ -255,7 +286,7 @@ export function PortDetailClient({
             label="Attachment"
             value={
               attachmentHref ? (
-                <ResourceLink href={attachmentHref}>
+                <ResourceLink href={attachmentHref} prefetch={false}>
                   {attachmentLabel}
                 </ResourceLink>
               ) : (
@@ -269,6 +300,7 @@ export function PortDetailClient({
               attachmentHref ? (
                 <ResourceLink
                   href={attachmentHref}
+                  prefetch={false}
                   className="font-mono text-xs"
                 >
                   {port.data.device_id}

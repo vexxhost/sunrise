@@ -21,6 +21,7 @@ import {
   instanceListQueryOptions,
   serverConsoleOutputQueryOptions,
   serverInterfacesQueryOptions,
+  serverQueryOptions,
   serversQueryOptions,
 } from "@/hooks/queries/useServers";
 import { listProjectNovaServersByTags } from "@/lib/openstack/nova-tag-filter-actions";
@@ -102,6 +103,20 @@ describe("serversQueryOptions", () => {
     );
   });
 
+  it("reports a recoverable collection failure in the query without caching an empty list", async () => {
+    mockedOpenstack.mockResolvedValueOnce(null).mockResolvedValueOnce({ servers: [] });
+    const query = serversQueryOptions("RegionOne", "project-id", undefined, {
+      errorMode: "return-null",
+    });
+    const client = new QueryClient();
+    await expect(client.fetchQuery(query)).rejects.toThrow("Unable to list servers");
+    expect(client.getQueryData(query.queryKey)).toBeUndefined();
+    await expect(client.fetchQuery(query)).resolves.toEqual([]);
+    expect(mockedOpenstack).toHaveBeenCalledWith(
+      expect.objectContaining({ errorMode: "return-null" }),
+    );
+  });
+
   it("isolates filtered cache entries and delegates to the scoped action", async () => {
     const filter = { mode: "any", tags: ["env:test"] } as const;
     mockedListByTags.mockResolvedValueOnce([]);
@@ -124,6 +139,19 @@ describe("serversQueryOptions", () => {
     );
     expect(mockedOpenstack).not.toHaveBeenCalled();
   });
+});
+
+it("keeps an optional instance read failure out of the server cache", async () => {
+  mockedOpenstack.mockReset().mockResolvedValueOnce(null);
+  const query = serverQueryOptions("RegionOne", "project-id", "instance-id", {
+    errorMode: "return-null",
+  });
+  const client = new QueryClient();
+  await expect(client.fetchQuery(query)).rejects.toThrow("Server not found");
+  expect(client.getQueryData(query.queryKey)).toBeUndefined();
+  expect(mockedOpenstack).toHaveBeenCalledWith(
+    expect.objectContaining({ errorMode: "return-null", path: "/servers/instance-id" }),
+  );
 });
 describe("instanceListQueryOptions", () => {
   it("loads one page, uses a scoped list key, and starts a fresh generation on refresh", async () => {

@@ -26,6 +26,8 @@ import type {
   ComputeAvailabilityZoneListResponse,
 } from "@/types/openstack";
 
+type ServerReadOptions = { errorMode?: "return-null" | "throw" };
+
 export function serverAvailabilityZonesQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
@@ -56,6 +58,7 @@ export function serversQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
   tagFilter?: NovaTagFilter,
+  { errorMode = "throw" }: ServerReadOptions = {},
 ) {
   return queryOptions({
     queryKey: [
@@ -75,7 +78,7 @@ export function serversQueryOptions(
         serviceName: "nova",
         path: "/servers/detail",
         apiVersion: "compute 2.79",
-        errorMode: "throw",
+        errorMode,
       });
 
       if (!data) {
@@ -126,6 +129,7 @@ export function serverQueryOptions(
   regionId: string | undefined,
   projectId: string | undefined,
   id: string,
+  { errorMode = "throw" }: ServerReadOptions = {},
 ) {
   return queryOptions({
     queryKey: [regionId, projectId, "server", id],
@@ -136,10 +140,10 @@ export function serverQueryOptions(
         serviceName: "nova",
         path: `/servers/${encodeURIComponent(id)}`,
         apiVersion: "compute 2.79",
-        errorMode: "throw",
+        errorMode,
       });
 
-      if (!data) {
+      if (!data?.server) {
         throw new Error("Server not found");
       }
 
