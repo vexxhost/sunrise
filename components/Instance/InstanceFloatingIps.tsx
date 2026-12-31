@@ -54,7 +54,7 @@ export function InstanceFloatingIps({
   projectId,
   serverId,
   ports,
-  externalNetworkIds,
+  internalNetworkIds,
   canModify,
   designateAvailable,
   revisionPreconditions,
@@ -63,7 +63,7 @@ export function InstanceFloatingIps({
   projectId: string;
   serverId: string;
   ports: InstancePort[];
-  externalNetworkIds: string[];
+  internalNetworkIds: ReadonlySet<string>;
   canModify: boolean;
   designateAvailable: boolean;
   revisionPreconditions: boolean;
@@ -104,7 +104,7 @@ export function InstanceFloatingIps({
     const bindings = matched.data.filter(
       (address) => address.port_id === port.id,
     );
-    if (!externalNetworkIds.includes(port.network_id)) {
+    if (internalNetworkIds.has(port.network_id.toLowerCase())) {
       for (const { ip_address } of port.fixed_ips) {
         if (
           detectIpVersion(ip_address) === 4 &&

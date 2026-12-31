@@ -5,6 +5,7 @@ import { collectInstanceInterfaceReads } from "./instance-interface-reads";
 function port(id: string, overrides: Partial<Port> = {}): Port {
   return {
     id,
+    network_id: "8f9dde46-a73c-4448-86f8-1a810d47b6e2",
     device_id: "server-a",
     device_owner: "compute:nova",
     tenant_id: "project-a",
@@ -36,6 +37,7 @@ describe("collectInstanceInterfaceReads", () => {
 
   it.each<Partial<Port>>([
     { id: "another-port" },
+    { network_id: "invalid-network" },
     { device_id: "another-server" },
     { device_owner: "network:router_interface" },
     { project_id: "another-project" },

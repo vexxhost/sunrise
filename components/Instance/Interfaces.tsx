@@ -35,7 +35,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { Network as NetworkResource, Port } from "@/types/openstack";
+import type { Port } from "@/types/openstack";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Link2, Link2Off, Network, RefreshCw, ShieldCheck } from "lucide-react";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -56,7 +56,9 @@ import {
   unconfirmedNovaInterfaceAttachmentMessage,
 } from "@/lib/openstack/nova-mutation-outcome";
 
-export const columns: ColumnDef<Port>[] = [
+type InterfacePort = Port & { hasNetworkDetails: boolean };
+
+export const columns: ColumnDef<InterfacePort>[] = [
   {
     accessorKey: "id",
     header: "Port ID",
@@ -88,14 +90,21 @@ export const columns: ColumnDef<Port>[] = [
   {
     accessorKey: "network_name",
     header: "Network",
-    cell: ({ row }) => (
-      <ResourceLink
-        href={`/networking/networks/${encodeURIComponent(row.original.network_id)}`}
-        className={row.original.network_name ? undefined : "font-mono text-xs"}
-      >
-        {row.original.network_name || row.original.network_id}
-      </ResourceLink>
-    ),
+    cell: ({ row }) => {
+      const { network_id, network_name, hasNetworkDetails } = row.original;
+      return hasNetworkDetails ? (
+        <ResourceLink
+          href={`/networking/networks/${encodeURIComponent(network_id)}`}
+          className={network_name ? undefined : "font-mono text-xs"}
+        >
+          {network_name || network_id}
+        </ResourceLink>
+      ) : (
+        <span className="font-mono text-xs text-muted-foreground">
+          {network_id}
+        </span>
+      );
+    },
     meta: {
       fieldType: "string",
       visible: true,
@@ -143,8 +152,7 @@ export const columns: ColumnDef<Port>[] = [
 
 interface InterfacesProps {
   canModify: boolean;
-  networkPorts: Port[];
-  networks: NetworkResource[];
+  networkPorts: InterfacePort[];
   projectId?: string;
   regionId?: string;
   serverId: string;
@@ -157,7 +165,6 @@ type InterfaceDialog = "attach" | "detach" | "security-groups" | null;
 export function Interfaces({
   canModify,
   networkPorts,
-  networks,
   projectId,
   regionId,
   serverId,
@@ -202,7 +209,6 @@ export function Interfaces({
     enabled:
       dialog === "attach" &&
       !unconfirmedAttach &&
-      attachMode === "network" &&
       Boolean(regionId && projectId),
   });
   const attachableNetworks = useMemo(
@@ -243,8 +249,11 @@ export function Interfaces({
     enabled: dialog === "security-groups" && Boolean(regionId && projectId),
   });
   const networkNames = useMemo(
-    () => new Map(networks.map((network) => [network.id, network.name])),
-    [networks],
+    () =>
+      new Map(
+        (networksQuery.data ?? []).map((network) => [network.id, network.name]),
+      ),
+    [networksQuery.data],
   );
   const attachablePorts = useMemo(
     () =>
@@ -568,7 +577,10 @@ export function Interfaces({
   };
 
   return (
-    <section aria-labelledby="instance-interfaces-heading" className="space-y-3 p-3">
+    <section
+      aria-labelledby="instance-interfaces-heading"
+      className="space-y-3 p-3"
+    >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h2
           id="instance-interfaces-heading"

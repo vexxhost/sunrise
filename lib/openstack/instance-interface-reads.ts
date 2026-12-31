@@ -1,5 +1,8 @@
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import type { Port } from "@/types/openstack";
+import { z } from "zod";
+
+const networkId = z.uuid();
 
 type PortRead = {
   status: "pending" | "error" | "success";
@@ -29,6 +32,7 @@ export function collectInstanceInterfaceReads(
       read.status !== "success" ||
       !port ||
       port.id !== id ||
+      !networkId.safeParse(port.network_id).success ||
       port.device_id?.toLowerCase() !== serverId.toLowerCase() ||
       !port.device_owner?.startsWith("compute:") ||
       !project ||

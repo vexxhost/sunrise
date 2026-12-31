@@ -4,13 +4,20 @@ vi.mock("@/lib/mutation-context", () => ({ guardMutationContext: vi.fn() }));
 vi.mock("@/lib/openstack/request-server", () => ({
   openstackRequest: vi.fn(),
 }));
+vi.mock("@/lib/openstack/catalog", () => ({ getServiceEndpoint: vi.fn() }));
 
 import { guardMutationContext } from "@/lib/mutation-context";
-import { listNovaNetworkCatalog } from "./nova-network-catalog-actions";
+import { getServiceEndpoint } from "./catalog";
+import {
+  listNovaAttachedNetworks,
+  listNovaNetworkCatalog,
+} from "./nova-network-catalog-actions";
 import { openstackRequest } from "./request-server";
 
 const guard = vi.mocked(guardMutationContext);
 const read = vi.mocked(openstackRequest);
+const endpoint = vi.mocked(getServiceEndpoint);
+const neutronUrl = "https://network.example.test";
 const scope = { projectId: "project-a", regionId: "RegionOne" };
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -26,7 +33,98 @@ const next = (n: number, collection = "ports") => ({
 describe("Nova Neutron catalog reads", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    guard.mockResolvedValue({ ok: true, context: { scope } });
+    guard.mockResolvedValue({
+      ok: true,
+      context: { scope, projectToken: "scoped-token" },
+    });
+    endpoint.mockResolvedValue(neutronUrl);
+  });
+
+  it("reads the exact project-visible network and returns only its name and type", async () => {
+    read.mockResolvedValue({
+      network: {
+        id: id(1),
+        name: "Shared network",
+        "router:external": false,
+        project_id: "different-owner",
+        "provider:physical_network": "operator-only",
+      },
+    });
+    await expect(
+      listNovaAttachedNetworks(scope, [id(1), id(1)]),
+    ).resolves.toEqual([
+      {
+        id: id(1),
+        name: "Shared network",
+        "router:external": false,
+      },
+    ]);
+    expect(guard).toHaveBeenCalledWith(scope);
+    expect(endpoint).toHaveBeenCalledExactlyOnceWith(
+      scope.regionId,
+      "network",
+      "neutron",
+      "scoped-token",
+    );
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      regionId: scope.regionId,
+      serviceType: "network",
+      serviceName: "neutron",
+      path: `/v2.0/networks/${id(1)}`,
+      errorMode: "throw",
+      endpointOverride: neutronUrl,
+    });
+  });
+
+  it("does not infer an internal network from a missing external flag", async () => {
+    read.mockResolvedValue({ network: { id: id(1) } });
+    await expect(listNovaAttachedNetworks(scope, [id(1)])).resolves.toEqual([
+      { id: id(1) },
+    ]);
+  });
+
+  it("retains only readable networks with matching identifiers", async () => {
+    read.mockResolvedValueOnce({
+      network: { id: id(1), name: "Internal", "router:external": false },
+    });
+    read.mockRejectedValueOnce(new Error("Forbidden"));
+    read.mockResolvedValueOnce({
+      network: { id: id(4), name: "Different network" },
+    });
+    await expect(
+      listNovaAttachedNetworks(scope, [id(1), id(2), id(3)]),
+    ).resolves.toEqual([
+      { id: id(1), name: "Internal", "router:external": false },
+    ]);
+    expect(endpoint).toHaveBeenCalledOnce();
+  });
+
+  it("rejects invalid IDs before reading from Neutron", async () => {
+    await expect(
+      listNovaAttachedNetworks(scope, ["../ports"]),
+    ).rejects.toThrow();
+    expect(endpoint).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch an attached network for a stale project scope", async () => {
+    guard.mockResolvedValue({
+      ok: false,
+      result: {
+        ok: false,
+        status: "error",
+        error: {
+          code: "context-changed",
+          message: "The active project changed.",
+          retryable: true,
+        },
+      },
+    });
+    await expect(listNovaAttachedNetworks(scope, [id(1)])).rejects.toThrow(
+      "active project changed",
+    );
+    expect(endpoint).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("reads every page and does not inherit endpoint, query, or project from Neutron's link", async () => {

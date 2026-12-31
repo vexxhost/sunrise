@@ -8,10 +8,25 @@ const serverIds = [1, 2, 3].map(
   (n) => `d7cd477a-f9a2-4f3d-bd1f-84dba2d8710${n}`,
 );
 
+const attachedNetworks = ["Private fixture network", "External fixture network"].map((name, index) => ({
+  id: `c6ed46d9-60c3-4fdb-bd82-6bf0b8d2910${index + 1}`,
+  name, project_id: projectId, shared: false, admin_state_up: true, subnets: [],
+  "router:external": index === 1,
+}));
+const unavailableNetworkId = "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29103";
+const portNetworks = [attachedNetworks[0].id, attachedNetworks[0].id, attachedNetworks[1].id, unavailableNetworkId];
+const attachedPorts = ["private-a", "private-b", "external", "unverified"].map((name, index) => ({
+  id: `c6ed46d9-60c3-4fdb-bd82-6bf0b8d2920${index + 1}`,
+  name, network_id: portNetworks[index],
+  project_id: projectId, device_id: serverIds[2], device_owner: "compute:nova",
+  admin_state_up: true, status: "ACTIVE", mac_address: `02:00:00:00:00:0${index + 1}`,
+  fixed_ips: [{ ip_address: `192.0.2.${index + 10}`, subnet_id: "" }], security_groups: [],
+}));
+
 let recentLogReads = 0;
 let olderActivityPageReads = 0;
 let consoleRequests = 0;
-const detailReads = { flavors: 0, computeDiscovery: 0, networkDiscovery: 0 };
+const detailReads = { flavors: 0, computeDiscovery: 0, networkDiscovery: 0, networkCatalog: 0, externalNetworks: 0, attachedNetworks: 0 };
 
 export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
@@ -77,10 +92,40 @@ export function bootImageFixture(method, url, headers, body) {
     return json({ extensions: [{ alias: "revision-if-match" }] });
   }
   if (url.pathname === "/v2.0/networks") {
-    return authorized ? json({ networks: [] }) : json({}, 403);
+    if (!authorized) return json({}, 403);
+    if (url.searchParams.get("router:external") === "true") {
+      detailReads.externalNetworks++;
+      return json({ networks: attachedNetworks.filter((network) => network["router:external"]) });
+    }
+    detailReads.networkCatalog++;
+    return json({ networks: attachedNetworks });
+  }
+  if (url.pathname === `/v2.0/networks/${unavailableNetworkId}`) {
+    if (authorized) detailReads.attachedNetworks++;
+    return json({}, 403);
+  }
+  const network = attachedNetworks.find(({ id }) => url.pathname === `/v2.0/networks/${id}`);
+  if (network) {
+    if (!authorized) return json({}, 403);
+    detailReads.attachedNetworks++;
+    return json({ network });
+  }
+  const port = attachedPorts.find(({ id }) => url.pathname === `/v2.0/ports/${id}`);
+  if (port) return authorized ? json({ port }) : json({}, 403);
+  if (url.pathname === "/v2.0/floatingips") {
+    if (!authorized) return json({}, 403);
+    const portId = url.searchParams.get("port_id");
+    const unverifiedPort = attachedPorts[3];
+    return json({ floatingips: portId === unverifiedPort.id ? [{
+      id: "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29301", project_id: projectId,
+      floating_ip_address: "203.0.113.10", port_id: portId,
+      fixed_ip_address: unverifiedPort.fixed_ips[0].ip_address,
+    }] : [] });
   }
   if (serverIds.some((id) => url.pathname === `/v2.1/servers/${id}/os-interface`)) {
-    return authorized ? json({ interfaceAttachments: [] }) : json({}, 403);
+    if (!authorized) return json({}, 403);
+    return json({ interfaceAttachments: url.pathname.includes(serverIds[2])
+      ? attachedPorts.map(({ id }) => ({ port_id: id })) : [] });
   }
   const activityServer = serverIds.slice(1).find((id) =>
     url.pathname.startsWith(`/v2.1/servers/${id}/os-instance-actions`),
