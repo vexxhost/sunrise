@@ -1,5 +1,6 @@
 "use server";
 
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { guardMutationContext } from "@/lib/mutation-context";
@@ -8,6 +9,7 @@ import {
   type MutationScope,
 } from "@/lib/mutations";
 import { openstackRequest } from "@/lib/openstack/request-server";
+import { getServiceEndpoint } from "@/lib/openstack/catalog";
 import { isServiceEnabled } from "@/lib/service-policy";
 import type { Network, Port, SecurityGroup } from "@/types/openstack";
 import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
@@ -36,12 +38,7 @@ const scopeSchema = z.object({
   projectId: z.string().min(1).max(255),
 });
 
-export async function listNovaNetworkCatalog<
-  K extends keyof NovaNetworkCatalog,
->(scope: MutationScope, resource: K): Promise<NovaNetworkCatalog[K]> {
-  if (typeof resource !== "string" || !Object.hasOwn(responseKeys, resource)) {
-    throw new Error("Unknown instance networking catalog.");
-  }
+async function requireNetworkScope(scope: MutationScope) {
   const guarded = await guardMutationContext(scopeSchema.parse(scope));
   if (!guarded.ok) throw new Error(guarded.result.error.message);
 
@@ -49,6 +46,67 @@ export async function listNovaNetworkCatalog<
   if (!regionId || !isServiceEnabled(getServicePolicy(), "network", regionId)) {
     throw new Error("Networking is unavailable in this region.");
   }
+  return { projectId, regionId, projectToken: guarded.context.projectToken! };
+}
+
+const attachedNetworkSchema = z.object({
+  network: z.object({
+    id: resourceId,
+    name: z.string().optional(),
+    "router:external": z.boolean().optional(),
+  }),
+});
+
+export async function listNovaAttachedNetworks(
+  scope: MutationScope,
+  networkIds: string[],
+) {
+  const ids = [...new Set(z.array(resourceId).max(pageSize).parse(networkIds))];
+  const { regionId, projectToken } = await requireNetworkScope(scope);
+  if (!ids.length) return [];
+  const endpoint = await getServiceEndpoint(
+    regionId,
+    "network",
+    "neutron",
+    projectToken,
+  );
+  if (!endpoint) throw new Error("Networking is unavailable in this region.");
+
+  const results: z.output<typeof attachedNetworkSchema>["network"][] = [];
+  const batchSize = 8;
+  for (let index = 0; index < ids.length; index += batchSize) {
+    const batch = await Promise.all(
+      ids.slice(index, index + batchSize).map(async (id) => {
+        try {
+          const { network } = attachedNetworkSchema.parse(
+            await openstackRequest({
+              regionId,
+              serviceType: "network",
+              serviceName: "neutron",
+              path: `/v2.0/networks/${id}`,
+              endpointOverride: endpoint,
+              errorMode: "throw",
+            }),
+          );
+          return network.id === id ? network : null;
+        } catch (error) {
+          unstable_rethrow(error);
+          return null;
+        }
+      }),
+    );
+    for (const network of batch) if (network) results.push(network);
+  }
+  return results;
+}
+
+export async function listNovaNetworkCatalog<
+  K extends keyof NovaNetworkCatalog,
+>(scope: MutationScope, resource: K): Promise<NovaNetworkCatalog[K]> {
+  if (typeof resource !== "string" || !Object.hasOwn(responseKeys, resource)) {
+    throw new Error("Unknown instance networking catalog.");
+  }
+  const { projectId, regionId } = await requireNetworkScope(scope);
   const path = `/v2.0/${resource}`;
   const key = responseKeys[resource];
   const query = new URLSearchParams({ limit: String(pageSize) });
@@ -78,7 +136,11 @@ export async function listNovaNetworkCatalog<
       }
     }
 
-    const marker = neutronCatalogNextMarker(payload[`${key}_links`], path, values.at(-1)?.id);
+    const marker = neutronCatalogNextMarker(
+      payload[`${key}_links`],
+      path,
+      values.at(-1)?.id,
+    );
     if (!marker) return [...entries.values()] as NovaNetworkCatalog[K];
     if (seenMarkers.has(marker))
       throw new Error("Repeated Neutron catalog pagination marker.");

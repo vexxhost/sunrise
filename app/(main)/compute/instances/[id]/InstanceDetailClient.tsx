@@ -19,7 +19,6 @@ import {
   SERVER_STATUS_POLL_INTERVAL_MS,
   useServerStatusPolling,
 } from "@/hooks/queries/useServerStatusPolling";
-import { instanceNetworkCatalogQueryOptions } from "@/hooks/queries/useNetworks";
 import { useInstanceInterfaces } from "@/hooks/queries/useInstanceInterfaces";
 import { usePathname } from "next/navigation";
 import { isInstanceDetailTab, type InstanceDetailTab } from "./tabs";
@@ -38,6 +37,7 @@ import {
   isServerTransitioning,
 } from "@/lib/openstack/server-lifecycle";
 import { getNovaNetworkingSupport } from "@/lib/openstack/nova-network-support-actions";
+import { listNovaAttachedNetworks } from "@/lib/openstack/nova-network-catalog-actions";
 
 interface InstanceDetailClientProps {
   serverId: string;
@@ -79,7 +79,8 @@ export function InstanceDetailClient({
   const networkingOpen = selectedTab === "interfaces";
   const networkingSupportQuery = useQuery({
     queryKey: [regionId, projectId, "instance-networking-support"],
-    queryFn: () => getNovaNetworkingSupport({ regionId, projectId: projectId! }),
+    queryFn: () =>
+      getNovaNetworkingSupport({ regionId, projectId: projectId! }),
     enabled: networkingOpen && Boolean(regionId && projectId),
     retry: false,
   });
@@ -96,16 +97,44 @@ export function InstanceDetailClient({
     serverId,
     networkingOpen,
   );
-  const networksQuery = useQuery({
-    ...instanceNetworkCatalogQueryOptions(regionId, projectId, "networks"),
-    enabled: networkingOpen && Boolean(regionId && projectId),
+  const networkIds = [
+    ...new Set(
+      interfaces.ports.map(({ network_id }) => network_id.toLowerCase()),
+    ),
+  ].sort();
+  const attachedNetworks = useQuery({
+    queryKey: [regionId, projectId, "instance-attached-networks", networkIds],
+    queryFn: () =>
+      listNovaAttachedNetworks({ regionId, projectId: projectId! }, networkIds),
+    enabled:
+      networkingOpen &&
+      Boolean(regionId && projectId) &&
+      !interfaces.loading &&
+      networkIds.length > 0,
+    retry: false,
   });
-  const networks = networksQuery.isSuccess ? networksQuery.data : [];
-  const networkNames = new Map(networks.map(({ id, name }) => [id, name]));
-  const networkPorts = interfaces.ports.map((port) => ({
-    ...port,
-    network_name: networkNames.get(port.network_id) ?? "",
-  }));
+  const networks = attachedNetworks.isSuccess ? attachedNetworks.data : [];
+  const networksById = new Map(
+    networks.map((network) => [network.id, network]),
+  );
+  const networkReadFailed =
+    attachedNetworks.isError ||
+    (attachedNetworks.isSuccess && networks.length !== networkIds.length);
+  const internalNetworkIds = new Set(
+    attachedNetworks.isFetching
+      ? []
+      : networks
+          .filter((network) => network["router:external"] === false)
+          .map(({ id }) => id),
+  );
+  const networkPorts = interfaces.ports.map((port) => {
+    const network = networksById.get(port.network_id.toLowerCase());
+    return {
+      ...port,
+      network_name: network?.name ?? "",
+      hasNetworkDetails: Boolean(network),
+    };
+  });
   const canModifyNetworking =
     interfaces.complete &&
     !interfaces.fetching &&
@@ -225,15 +254,15 @@ export function InstanceDetailClient({
           value="interfaces"
           className={`${tabContentClass} space-y-6`}
         >
-          {interfaces.failed || networksQuery.isError || networkingSupportFailed ? (
+          {interfaces.failed || networkReadFailed || networkingSupportFailed ? (
             <MutationAlert variant="warning">
               <p>
                 {interfaces.failed
                   ? interfaces.unavailableIds.length > 0
                     ? `Unavailable interfaces: ${interfaces.unavailableIds.join(", ")}`
                     : "Instance interfaces unavailable."
-                  : networksQuery.isError
-                    ? "Network details unavailable. Floating IPs cannot be loaded."
+                  : networkReadFailed
+                    ? "Some attached networks could not be verified. Their ports are not offered for new Floating IP associations."
                     : "Could not check networking options."}
               </p>
               <Button
@@ -243,13 +272,14 @@ export function InstanceDetailClient({
                 className="mt-2"
                 loading={
                   interfaces.fetching ||
-                  networksQuery.isFetching ||
+                  attachedNetworks.isFetching ||
                   networkingSupportQuery.isFetching
                 }
                 onClick={() => {
                   if (interfaces.failed) void interfaces.refetch();
-                  if (networksQuery.isError) void networksQuery.refetch();
-                  if (networkingSupportFailed) void networkingSupportQuery.refetch();
+                  if (networkReadFailed) void attachedNetworks.refetch();
+                  if (networkingSupportFailed)
+                    void networkingSupportQuery.refetch();
                 }}
               >
                 <RefreshCw />
@@ -266,7 +296,6 @@ export function InstanceDetailClient({
               key={`${regionId}:${projectId}:${server.id}`}
               canModify={canModifyNetworking}
               networkPorts={networkPorts}
-              networks={networks}
               projectId={projectId}
               regionId={regionId}
               serverId={server.id}
@@ -274,8 +303,10 @@ export function InstanceDetailClient({
               showTable={interfaces.complete || networkPorts.length > 0}
             />
           </div>
-          {interfaces.complete && networkingSupportQuery.isPending &&
-          regionId && projectId ? (
+          {interfaces.complete &&
+          networkingSupportQuery.isPending &&
+          regionId &&
+          projectId ? (
             <p role="status" className="text-sm text-muted-foreground">
               Checking networking options...
             </p>
@@ -288,22 +319,14 @@ export function InstanceDetailClient({
               serverId={server.id}
             />
           ) : null}
-          {interfaces.complete &&
-          networksQuery.isSuccess &&
-          networkingSupport &&
-          regionId &&
-          projectId ? (
+          {interfaces.complete && networkingSupport && regionId && projectId ? (
             <InstanceFloatingIps
               key={`${regionId}:${projectId}:${server.id}`}
               canModify={
-                canModifyNetworking &&
-                !networksQuery.isFetching &&
-                !networkingSupportQuery.isFetching
+                canModifyNetworking && !networkingSupportQuery.isFetching
               }
               designateAvailable={networkingSupport.designateAvailable}
-              externalNetworkIds={networks
-                .filter((network) => network["router:external"])
-                .map((network) => network.id)}
+              internalNetworkIds={internalNetworkIds}
               ports={networkPorts}
               projectId={projectId}
               regionId={regionId}
