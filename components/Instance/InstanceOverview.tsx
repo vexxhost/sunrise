@@ -26,11 +26,13 @@ import { imageQueryOptions } from "@/hooks/queries/useImages";
 import { flavorsQueryOptions } from "@/hooks/queries/useServers";
 import { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import type { InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 
 interface InstanceOverviewProps {
   projectId?: string;
   regionId?: string;
   server: Server;
+  linkScope?: InstanceLinkScope;
 }
 
 function primaryAddress(addresses: AddressItem[]) {
@@ -45,6 +47,7 @@ export function InstanceOverview({
   projectId,
   regionId,
   server,
+  linkScope,
 }: InstanceOverviewProps) {
   const flavors = useQuery({
     ...flavorsQueryOptions(regionId, projectId),
@@ -124,7 +127,7 @@ export function InstanceOverview({
 
   return (
     <div className="space-y-6">
-      <InstanceFault server={server} />
+      <InstanceFault server={server} linkScope={linkScope} />
 
       <ResourceDetailSummary>
         <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">

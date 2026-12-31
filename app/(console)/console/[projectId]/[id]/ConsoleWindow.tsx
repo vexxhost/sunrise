@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import type RFB from "@novnc/novnc";
-import { ExternalLink, Keyboard, RefreshCw } from "lucide-react";
+import { ChevronUp, ExternalLink, Keyboard, LayoutDashboard, ListChecks, RefreshCw, ScrollText } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -19,6 +20,7 @@ import {
   type ConsoleProtocol,
 } from "@/lib/openstack/console-actions";
 import { toNoVncWebSocketUrl } from "@/lib/openstack/console-url";
+import { instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
 import { ThemeToggle } from "@/components/navigation/ThemeToggle";
 import { ConsoleUnavailable } from "./ConsoleUnavailable";
 
@@ -174,6 +176,7 @@ export function ConsoleWindow({
   const webUrl = url && /^https?:/i.test(url) ? url : null;
   const canSendKeys =
     connectedUrl === url && url !== null && protocol === "vnc";
+  const instanceScope = { projectId, regionId };
 
   return (
     <div className="flex h-dvh w-full flex-col bg-background text-foreground">
@@ -233,6 +236,30 @@ export function ConsoleWindow({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ThemeToggle />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="sm" variant="outline" aria-label="Instance diagnostics">
+                Instance <ChevronUp />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="start">
+              <DropdownMenuItem asChild>
+                <a href={instanceTabHref(serverId, "overview", instanceScope)} target="_blank" rel="noreferrer noopener">
+                  <LayoutDashboard /> Instance overview
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a href={instanceTabHref(serverId, "log", instanceScope)} target="_blank" rel="noreferrer noopener">
+                  <ScrollText /> System log
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a href={instanceTabHref(serverId, "action-log", instanceScope)} target="_blank" rel="noreferrer noopener">
+                  <ListChecks /> Activity
+                </a>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             size="sm"
             variant="secondary"

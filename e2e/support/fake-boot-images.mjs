@@ -26,6 +26,7 @@ const attachedPorts = ["private-a", "private-b", "external", "unverified"].map((
 let recentLogReads = 0;
 let olderActivityPageReads = 0;
 let consoleRequests = 0;
+let consoleInstanceReads = 0;
 const detailReads = { flavors: 0, computeDiscovery: 0, networkDiscovery: 0, networkCatalog: 0, externalNetworks: 0, attachedNetworks: 0 };
 
 export function bootImageFixture(method, url, headers, body) {
@@ -71,6 +72,7 @@ export function bootImageFixture(method, url, headers, body) {
     return json({}, 400);
   }
   if (method !== "GET") return null;
+  if (url.pathname === "/fixture-console-instance-reads") return json(consoleInstanceReads);
   if (url.pathname === "/fixture-instance-detail-reads") return json(detailReads);
   if (authorized && url.pathname === "/v2.1/flavors/detail") detailReads.flavors++;
   if (url.pathname === "/v2.1/" || url.pathname === "/v2.1") {
@@ -175,6 +177,7 @@ export function bootImageFixture(method, url, headers, body) {
     (id) => url.pathname === `/v2.1/servers/${id}`,
   );
   if (serverIndex !== -1) {
+    if (serverIndex === 0) consoleInstanceReads++;
     if (!authorized) return json({}, 403);
     const rootBacked = serverIndex === 2;
     if (

@@ -2,6 +2,7 @@ import { useId } from "react";
 import Link from "next/link";
 import { CircleAlert, ListChecks, ScrollText } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
+import { instanceTabHref, type InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 import {
   formatUtcTimestamp,
   normalizeOpenStackTimestamp,
@@ -11,9 +12,11 @@ import type { Server } from "@/types/openstack";
 export function InstanceFault({
   server,
   onActivity = false,
+  linkScope,
 }: {
   server: Pick<Server, "id" | "status" | "fault">;
   onActivity?: boolean;
+  linkScope?: InstanceLinkScope;
 }) {
   const headingId = useId();
   if (server.status.toUpperCase() !== "ERROR") return null;
@@ -27,7 +30,6 @@ export function InstanceFault({
     Number.isFinite(Date.parse(normalizeOpenStackTimestamp(fault.created)))
     ? formatUtcTimestamp(fault.created)
     : undefined;
-  const base = `/compute/instances/${encodeURIComponent(server.id)}`;
   const linkStyle = buttonVariants({ variant: "outline", size: "sm" });
 
   return (
@@ -62,12 +64,12 @@ export function InstanceFault({
           ) : null}
           <div className="flex flex-wrap gap-2">
             {!onActivity ? (
-              <Link className={linkStyle} href={`${base}/action-log`} prefetch={false}>
+              <Link className={linkStyle} href={instanceTabHref(server.id, "action-log", linkScope)} prefetch={false}>
                 <ListChecks />
                 View activity
               </Link>
             ) : null}
-            <Link className={linkStyle} href={`${base}/log`} prefetch={false}>
+            <Link className={linkStyle} href={instanceTabHref(server.id, "log", linkScope)} prefetch={false}>
               <ScrollText />
               View system log
             </Link>

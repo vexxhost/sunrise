@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -8,7 +8,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { Fragment } from "react";
+import { Fragment, Suspense } from "react";
 import { cn } from "@/lib/utils";
 
 const serviceNames: Record<string, string> = {
@@ -97,6 +97,10 @@ export function Breadcrumbs({
           </BreadcrumbLink>
         </BreadcrumbItem>
         {segments.map((segment, index) => {
+          const instanceDetail =
+            index === 2 &&
+            segments[0] === "compute" &&
+            segments[1] === "instances";
           const loadBalancerSection =
             index === 3 &&
             (segment === "listeners" || segment === "pools") &&
@@ -132,6 +136,20 @@ export function Breadcrumbs({
                   >
                     {label}
                   </BreadcrumbPage>
+                ) : instanceDetail ? (
+                  <Suspense
+                    fallback={
+                      <span className={singleLine ? "truncate" : undefined}>
+                        {label}
+                      </span>
+                    }
+                  >
+                    <InstanceBreadcrumbLink
+                      href={href}
+                      label={label}
+                      singleLine={singleLine}
+                    />
+                  </Suspense>
                 ) : (
                   <BreadcrumbLink
                     asChild
@@ -147,5 +165,33 @@ export function Breadcrumbs({
         })}
       </BreadcrumbList>
     </Breadcrumb>
+  );
+}
+
+function InstanceBreadcrumbLink({
+  href,
+  label,
+  singleLine,
+}: {
+  href: string;
+  label: string;
+  singleLine: boolean;
+}) {
+  const search = useSearchParams();
+  const scope = new URLSearchParams();
+  // Keep even malformed scope parameters so navigation cannot bypass recovery.
+  for (const key of ["project", "region"]) {
+    for (const value of search.getAll(key)) scope.append(key, value);
+  }
+  return (
+    <BreadcrumbLink
+      asChild
+      className={singleLine ? "truncate" : undefined}
+      title={label}
+    >
+      <Link href={scope.size ? `${href}?${scope}` : href} prefetch={false}>
+        {label}
+      </Link>
+    </BreadcrumbLink>
   );
 }
