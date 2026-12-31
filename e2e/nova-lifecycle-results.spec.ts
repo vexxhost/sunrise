@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { projectId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("mixed Nova stops report failures and retry only a rejected write", async ({ baseURL, context, page }) => {
@@ -29,6 +30,16 @@ test("mixed Nova stops report failures and retry only a rejected write", async (
   await expect(issue(3)).toContainText("does not have permission");
   await expect(issue(4)).toContainText("too many requests");
   await expect(issue(4)).not.toContainText("retry available");
+  await expect(result.getByRole("link", { name: /^View activity/ })).toHaveCount(1);
+  const activityLink = issue(2).getByRole("link", { name: /^View activity/ });
+  const activityPath = `/compute/instances/3a80cfde-1504-402c-8e7c-83961f217003/action-log?project=${projectId}&region=RegionOne`;
+  await expect(activityLink).toHaveAttribute("href", activityPath);
+  const popup = page.waitForEvent("popup");
+  await activityLink.press("Enter");
+  const activity = await popup;
+  await expect(activity).toHaveURL(activityPath);
+  await expect(activity.getByText("No actions recorded for this instance.")).toBeVisible();
+  await expect(result).toBeVisible();
 
   await result.getByRole("button", { name: "Retry 1 request", exact: true }).press("Enter");
   await expect(result.getByText("2 of 5 requests accepted.", { exact: true })).toBeFocused();
@@ -41,4 +52,10 @@ test("mixed Nova stops report failures and retry only a rejected write", async (
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await result.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
   await expect(result).toHaveCount(0);
+
+  await signInToLocalFixture(context, baseURL, "transfer-recipient");
+  await activity.goto(activityPath);
+  await expect(activity.getByRole("heading", { name: "Instance unavailable" })).toBeVisible();
+  await expect(activity.getByText("This instance link belongs to a different project or region.")).toBeVisible();
+  await expect(activity.getByText(names[2], { exact: true })).toHaveCount(0);
 });

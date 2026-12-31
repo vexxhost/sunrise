@@ -10,6 +10,7 @@ import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import { novaActivityHref } from "@/lib/openstack/nova-activity";
+import { instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
@@ -983,18 +984,19 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       return details.href === detailHref || details.href.startsWith(`${detailHref}#`);
     }
     const { kind, id } = target;
+    if (kind === "instance") {
+      const { pathname } = new URL(details.href, "https://sunrise.invalid");
+      return (["overview", "interfaces", "action-log"] as const).some(
+        (tab) => pathname === instanceTabHref(id, tab),
+      );
+    }
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
     return details.href === detailHref ||
       (kind === "load-balancer" && details.href.startsWith(`${detailHref}/`)) ||
       (kind === "magnum-cluster" && (details.href === magnumNodeGroupsHref(id) ||
         details.href.startsWith(`${magnumNodeGroupsHref(id)}/`))) ||
       (kind === "dns-zone" && (details.href.startsWith(`${detailHref}?`) || details.href.startsWith(`${detailHref}#`))) ||
-      (kind === "share" && details.href === `${detailHref}#access-rules`) ||
-      (kind === "instance" && (
-        details.href === detailHref.replace(/\/overview$/, "/interfaces") ||
-        details.href === novaActivityHref(id) ||
-        details.href.startsWith(`${novaActivityHref(id)}?`)
-      ));
+      (kind === "share" && details.href === `${detailHref}#access-rules`);
   });
   if (!target) return details;
   if (target.kind === "dns-recordset") {
@@ -1024,7 +1026,7 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
 }
 
 function describeOperationMessage(message: OperationMessage): OperationMessageDetails {
-  const { kind, resourceId, state } = message;
+  const { kind, resourceId, scope, state } = message;
   if (kind === "s3-bucket-delete") {
     return {
       title: state === "succeeded" ? "Bucket deleted" : "Bucket deletion unconfirmed",
@@ -1081,7 +1083,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : `Could not verify ${action} for ${unverified} ${unverified === 1 ? "instance" : "instances"}`,
       serviceName: notificationServiceNames.compute,
       href: activityTarget
-        ? novaActivityHref(activityTarget.id, activityTarget.requestId)
+        ? novaActivityHref(activityTarget.id, activityTarget.requestId, scope)
         : "/compute/instances",
       actionLabel: activityTarget ? "View activity" : "View instances",
       reason: state === "pending" ? `${count - unresolved} of ${count} checked`
@@ -1098,8 +1100,8 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : `Interface ${attach ? "attachment" : multiple ? "detachments" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
       href: activity
-        ? novaActivityHref(resourceId, multiple ? undefined : message.ports[0]?.requestId)
-        : resourceDetailHref("instance", resourceId).replace(/\/overview$/, "/interfaces"),
+        ? novaActivityHref(resourceId, multiple ? undefined : message.ports[0]?.requestId, scope)
+        : instanceTabHref(resourceId, "interfaces", scope),
       actionLabel: activity ? "View activity" : "View interfaces",
     };
   }
@@ -1121,7 +1123,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         : `Volume ${attach ? "attachment" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.volume,
       href: state === "failed"
-        ? novaActivityHref(message.serverId, message.requestId)
+        ? novaActivityHref(message.serverId, message.requestId, scope)
         : resourceDetailHref("volume", resourceId),
       actionLabel: state === "failed" ? "View activity" : "View volume",
     };
@@ -1242,12 +1244,13 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     const { action, success } = instanceLifecycleOperations[kind];
     const deletion = kind === "instance-delete";
     const activity = state === "failed" || state === "unverified";
-    const href = resourceDetailHref("instance", resourceId);
     return {
       title: state === "succeeded" ? `Instance ${success}`
         : `Instance ${deletion ? "deletion" : action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
-      href: deletion ? "/compute/instances" : activity ? novaActivityHref(resourceId, message.requestId) : href,
+      href: deletion ? "/compute/instances"
+        : activity ? novaActivityHref(resourceId, message.requestId, scope)
+        : instanceTabHref(resourceId, "overview", scope),
       actionLabel: deletion ? "View instances" : activity ? "View activity" : "View instance",
     };
   }
@@ -1308,12 +1311,14 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     const title = `${instance ? "Instance" : "Share"} resize`;
     const review = instance && state === "review-required";
     const activity = instance && (state === "failed" || state === "unverified");
-    const href = resourceDetailHref(instance ? "instance" : "share", resourceId);
+    const href = instance
+      ? instanceTabHref(resourceId, "overview", scope)
+      : resourceDetailHref("share", resourceId);
     return {
       title: `${title} ${review ? "ready to review" : state === "succeeded" ? "complete"
         : state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: instance ? notificationServiceNames.compute : notificationServiceNames.share,
-      href: activity ? novaActivityHref(resourceId, message.requestId) : href,
+      href: activity ? novaActivityHref(resourceId, message.requestId, scope) : href,
       actionLabel: review ? "Review resize" : activity ? "View activity" : instance ? "View instance" : "View share",
       ...(kind === "share-resize" && state === "succeeded" ? { reason: `Capacity: ${message.size} GiB` } : {}),
     };
@@ -1376,7 +1381,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.compute,
       href: state === "succeeded"
         ? resourceDetailHref("image", resourceId)
-        : resourceDetailHref("instance", message.instanceId).replace(/\/overview$/, "/action-log"),
+        : novaActivityHref(message.instanceId, undefined, scope),
       actionLabel: state === "succeeded" ? "View image" : "View activity",
     };
   }
@@ -1392,7 +1397,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
             : "Instance batch launch not verified",
       serviceName: notificationServiceNames.compute,
       href: batch
-        ? resourceDetailHref("instance", batch.failedInstanceId).replace(/\/overview$/, "/action-log")
+        ? novaActivityHref(batch.failedInstanceId, undefined, scope)
         : "/compute/instances",
       actionLabel: batch ? "View activity" : "View instances",
     };
@@ -1489,7 +1494,9 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     detailKind,
   } = operationKinds[kind];
   const showActivity = kind === "instance-launch" && state === "failed";
-  let href = resourceDetailHref(detailKind, resourceId);
+  let href = kind === "instance-launch"
+    ? instanceTabHref(resourceId, showActivity ? "action-log" : "overview", scope)
+    : resourceDetailHref(detailKind, resourceId);
   let actionLabel: string = operationKinds[kind].actionLabel;
   if (state === "unverified" && kind === "volume-snapshot-create") {
     href = resourceDetailHref("volume", message.sourceId);
@@ -1511,7 +1518,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
         ? successTitle
         : `${resource} ${action} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
     serviceName,
-    href: showActivity ? href.replace(/\/overview$/, "/action-log") : href,
+    href,
     actionLabel: showActivity ? "View activity" : actionLabel,
     ...(reason ? { reason } : {}),
   };
