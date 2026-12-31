@@ -3,7 +3,6 @@ import {
   networkQueryOptions,
   portQueryOptions,
 } from "@/hooks/queries/useNetworks";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { makeQueryClient } from "@/lib/query-client";
 import { dehydrateQueryClient } from "@/lib/query-hydration";
 import { getSession } from "@/lib/session";
@@ -144,14 +143,9 @@ export default async function Page({
     NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
     "Port tags",
   );
-  await Promise.all([
-    queryClient.prefetchQuery(
-      networkQueryOptions(session.regionId, session.projectId, port.network_id),
-    ),
-    queryClient.prefetchQuery(
-      serversQueryOptions(session.regionId, session.projectId),
-    ),
-  ]);
+  await queryClient.prefetchQuery(
+    networkQueryOptions(session.regionId, session.projectId, port.network_id),
+  );
   const portSecuritySupport = extensionSupport(
     capabilities,
     NEUTRON_PORT_SECURITY_EXTENSION,

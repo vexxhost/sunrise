@@ -50,7 +50,8 @@ import {
   attachPortAction,
   detachPortAction,
 } from "@/lib/openstack/nova-actions";
-import type { Port, Server } from "@/types/openstack";
+import type { Port } from "@/types/openstack";
+import { normalizeMutationProjectId } from "@/lib/mutations";
 import type { PortSecurityGroupChoice } from "@/lib/openstack/neutron-policy-resource-choices";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { hasRejectedMulticastAllowedAddressPair } from "@/lib/openstack/neutron-allowed-address-pairs";
@@ -60,6 +61,7 @@ import {
   togglePortSecurityGroupId,
 } from "@/lib/openstack/neutron-port-security-draft";
 import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
+import { serversQueryOptions } from "@/hooks/queries/useServers";
 import {
   diffExtraDhcpOptions,
   portExtraDhcpOptionInputs,
@@ -107,7 +109,6 @@ interface PortDetailActionsProps {
   regionId: string;
   rejectMulticastAddressPairs: boolean;
   securityGroupSupport: OpenStackFeatureSupport;
-  servers: Server[];
   trustedVifSupport: OpenStackFeatureSupport;
   uplinkStatusPropagationSupport: OpenStackFeatureSupport;
   uplinkStatusPropagationUpdateSupport: OpenStackFeatureSupport;
@@ -134,7 +135,6 @@ export function PortDetailActions({
   regionId,
   rejectMulticastAddressPairs,
   securityGroupSupport,
-  servers,
   trustedVifSupport,
   uplinkStatusPropagationSupport,
   uplinkStatusPropagationUpdateSupport,
@@ -267,6 +267,22 @@ export function PortDetailActions({
     port.device_owner.startsWith("compute:") && Boolean(port.device_id);
   const infrastructureManaged = Boolean(port.device_owner) && !computeAttached;
   const portBound = computeAttached || Boolean(port["binding:host_id"]);
+  const canAttachPort = !port.device_owner && !port.device_id;
+  const instanceChoices = useQuery({
+    ...serversQueryOptions(regionId, projectId, undefined, {
+      errorMode: "return-null",
+    }),
+    enabled: dialog === "attach" && canAttachPort,
+    retry: false,
+  });
+  const project = normalizeMutationProjectId(projectId);
+  const servers = instanceChoices.isSuccess
+    ? instanceChoices.data.filter(
+        (server) => normalizeMutationProjectId(server.tenant_id) === project,
+      )
+    : [];
+  const attachTargetValid = canAttachPort &&
+    servers.some((server) => server.id === serverId);
   const macAddressRegenerationAvailable =
     portMacAddressRegenerationSupport.status !== "unsupported";
 
@@ -387,6 +403,7 @@ export function PortDetailActions({
 
   const submitAttach = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (pending || !attachTargetValid) return;
     startTransition(async () => {
       const result = await attachPortAction(
         { projectId, regionId },
@@ -503,11 +520,17 @@ export function PortDetailActions({
               <Label htmlFor="port-instance">Instance</Label>
               <Select
                 value={serverId}
-                disabled={pending}
+                disabled={pending || servers.length === 0 || !canAttachPort}
                 onValueChange={setServerId}
               >
                 <SelectTrigger id="port-instance">
-                  <SelectValue placeholder="Select an instance" />
+                  <SelectValue
+                    placeholder={
+                      instanceChoices.isLoading
+                        ? "Loading instances..."
+                        : "Select an instance"
+                    }
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   {servers.map((server) => (
@@ -518,7 +541,22 @@ export function PortDetailActions({
                 </SelectContent>
               </Select>
             </div>
-            {servers.length === 0 ? (
+            {!canAttachPort ? (
+              <MutationAlert>This port is no longer available to attach.</MutationAlert>
+            ) : instanceChoices.isError ? (
+              <div className="space-y-2">
+                <MutationAlert>Could not load project instances.</MutationAlert>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={instanceChoices.isFetching}
+                  onClick={() => void instanceChoices.refetch()}
+                >
+                  <RefreshCw /> Retry
+                </Button>
+              </div>
+            ) : instanceChoices.isSuccess && servers.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No project instances are available.
               </p>
@@ -533,7 +571,7 @@ export function PortDetailActions({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={pending || !serverId}>
+              <Button type="submit" disabled={pending || !attachTargetValid}>
                 {pending ? "Attaching" : "Attach port"}
               </Button>
             </DialogFooter>
