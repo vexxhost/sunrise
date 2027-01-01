@@ -40,6 +40,7 @@ let olderActivityPageReads = 0;
 let consoleRequests = 0;
 let consoleInstanceReads = 0;
 const portInstanceReads = { catalog: 0, instance: 0 };
+let unattachedPortReads = 0;
 let rejectNextInstanceCatalog = false;
 const detailReads = { flavors: 0, computeDiscovery: 0, networkDiscovery: 0, networkCatalog: 0, externalNetworks: 0, attachedNetworks: 0 };
 
@@ -92,6 +93,7 @@ export function bootImageFixture(method, url, headers, body) {
   if (method !== "GET") return null;
   if (url.pathname === "/fixture-console-instance-reads") return json(consoleInstanceReads);
   if (url.pathname === "/fixture-port-instance-reads") return json(portInstanceReads);
+  if (url.pathname === "/fixture-unattached-port-reads") return json(unattachedPortReads);
   if (url.pathname === "/v2.1/servers/detail") {
     portInstanceReads.catalog++;
     if (rejectNextInstanceCatalog) {
@@ -139,6 +141,7 @@ export function bootImageFixture(method, url, headers, body) {
     return json({ network });
   }
   const port = [...attachedPorts, ...detailPorts].find(({ id }) => url.pathname === `/v2.0/ports/${id}`);
+  if (port === detailPorts[0]) unattachedPortReads++;
   if (port) return authorized ? json({ port }) : json({}, 403);
   if (url.pathname === "/v2.0/floatingips") {
     if (!authorized) return json({}, 403);

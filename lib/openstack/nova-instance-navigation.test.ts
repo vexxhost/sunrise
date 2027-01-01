@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 import {
   instanceTabHref,
+  instanceInterfaceHref,
   instanceVolumeAttachmentHref,
-  readInstanceAttachmentVolumeId,
+  readInstanceAttachmentId,
   readInstanceLinkScope,
   withInstanceLinkScope,
 } from "./nova-instance-navigation";
@@ -14,12 +15,17 @@ it("links to a single volume in Storage and boot without losing scope", () => {
   expect(instanceVolumeAttachmentHref("instance-a", volumeId, scope)).toBe(
     `/compute/instances/instance-a/overview?volume=${volumeId}&project=project-a&region=Region+%26+Lab#instance-storage`,
   );
-  expect(readInstanceAttachmentVolumeId([volumeId.toUpperCase()])).toBe(
-    volumeId,
+  expect(readInstanceAttachmentId([volumeId.toUpperCase()])).toBe(volumeId);
+  expect(readInstanceAttachmentId([volumeId, volumeId])).toBeUndefined();
+  expect(readInstanceAttachmentId(["not-an-attachment-id"])).toBeUndefined();
+  expect(readInstanceAttachmentId([])).toBeUndefined();
+});
+
+it("keeps the original project and region when linking to an exact interface", () => {
+  const portId = "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29202";
+  expect(instanceInterfaceHref("instance-a", portId, scope)).toBe(
+    `/compute/instances/instance-a/interfaces?port=${portId}&project=project-a&region=Region+%26+Lab#instance-interfaces-heading`,
   );
-  expect(readInstanceAttachmentVolumeId([volumeId, volumeId])).toBeUndefined();
-  expect(readInstanceAttachmentVolumeId(["not-a-volume-id"])).toBeUndefined();
-  expect(readInstanceAttachmentVolumeId([])).toBeUndefined();
 });
 
 it("keeps ordinary instance links unscoped", () => {

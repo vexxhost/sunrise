@@ -24,7 +24,8 @@ import { usePathname, useSearchParams } from "next/navigation";
 import {
   instanceTabHref,
   isInstanceDetailTab,
-  readInstanceAttachmentVolumeId,
+  readInstanceAttachmentId,
+  INSTANCE_PORT_PARAM,
   INSTANCE_VOLUME_PARAM,
   type InstanceDetailTab,
   type InstanceLinkScope,
@@ -149,6 +150,9 @@ export function InstanceDetailClient({
     interfaces.complete &&
     !interfaces.fetching &&
     canModifyServerAttachments(server);
+  const focusedPortId = networkingOpen
+    ? readInstanceAttachmentId(searchParams?.getAll(INSTANCE_PORT_PARAM) ?? [])
+    : undefined;
 
   const handleTabChange = (value: string) => {
     if (!isInstanceDetailTab(value)) return;
@@ -255,7 +259,7 @@ export function InstanceDetailClient({
             regionId={regionId}
             projectId={projectId}
             linkScope={linkScope}
-            selectedVolumeId={readInstanceAttachmentVolumeId(
+            selectedVolumeId={readInstanceAttachmentId(
               searchParams?.getAll(INSTANCE_VOLUME_PARAM) ?? [],
             )}
           />
@@ -305,6 +309,9 @@ export function InstanceDetailClient({
             <Interfaces
               key={`${regionId}:${projectId}:${server.id}`}
               canModify={canModifyNetworking}
+              focusedPortId={focusedPortId}
+              attachmentsLoading={interfaces.loading || interfaces.fetching}
+              attachmentsComplete={interfaces.complete}
               networkPorts={networkPorts}
               projectId={projectId}
               regionId={regionId}

@@ -95,6 +95,7 @@ interface DataTableBaseProps<TData, TValue> {
   emptyDetails?: TableEmptyDetails;
   onPageRowsChange?: (rows: TData[]) => void;
   compactLayout?: CompactTableLayout<TData>;
+  currentRowId?: string;
   filterState?: {
     filters: TableFilter[];
     onChange: (filters: TableFilter[]) => void;
@@ -135,6 +136,7 @@ export function DataTable<TData, TValue>({
   paginationResetKey,
   getRowId,
   compactLayout,
+  currentRowId,
   filterState,
 }: DataTableProps<TData, TValue>) {
   "use no memo";
@@ -361,6 +363,7 @@ export function DataTable<TData, TValue>({
             emptyIcon={emptyIcon}
             emptyMessage={emptyMessage}
             emptyDetails={emptyDetails}
+            currentRowId={currentRowId}
           />
         )}
         <Table
@@ -423,7 +426,11 @@ export function DataTable<TData, TValue>({
                 <TableRow
                   key={row.id}
                   data-state={row.getIsSelected() && "selected"}
-                  className={`group/row`}
+                  aria-current={row.id === currentRowId || undefined}
+                  className={cn(
+                    "group/row",
+                    row.id === currentRowId && "bg-accent hover:bg-accent",
+                  )}
                 >
                   {row.getVisibleCells().map((cell) => {
                     const isIDColumn = isIdColumn(cell.column);

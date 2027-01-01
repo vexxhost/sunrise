@@ -10,7 +10,7 @@ import type { MagnumResizeTarget } from "@/lib/openstack/magnum-resize-receipt";
 import type { MagnumUpgradeTarget } from "@/lib/openstack/magnum-upgrade-receipt";
 import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/octavia";
 import { novaActivityHref } from "@/lib/openstack/nova-activity";
-import { instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
+import { instanceInterfaceHref, instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
 import { resourceDetailHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
@@ -1095,14 +1095,19 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
     const attach = message.action === "attach";
     const multiple = message.ports.length > 1;
     const activity = state === "failed" || state === "unverified";
+    const attachedPort = state === "succeeded" && attach && !multiple
+      ? message.ports[0]?.portId
+      : undefined;
     return {
       title: state === "succeeded" ? (attach ? "Interface attached" : multiple ? "Interfaces detached" : "Interface detached")
         : `Interface ${attach ? "attachment" : multiple ? "detachments" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.compute,
       href: activity
         ? novaActivityHref(resourceId, multiple ? undefined : message.ports[0]?.requestId, scope)
-        : instanceTabHref(resourceId, "interfaces", scope),
-      actionLabel: activity ? "View activity" : "View interfaces",
+        : attachedPort
+          ? instanceInterfaceHref(resourceId, attachedPort, scope)
+          : instanceTabHref(resourceId, "interfaces", scope),
+      actionLabel: activity ? "View activity" : attachedPort ? "View interface" : "View interfaces",
     };
   }
   if (kind === "share-access-change") {

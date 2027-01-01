@@ -42,6 +42,13 @@ test("instance tabs read only their own catalogs and share the Overview Nova dis
   await expect(
     page.getByRole("heading", { name: "Floating IPs", exact: true }),
   ).toBeVisible();
+  const interfaces = page.getByRole("table", {
+    name: "instance interfaces",
+    exact: true,
+  });
+  await interfaces
+    .getByRole("button", { name: "Details for private-a" })
+    .click();
   await expect(
     page
       .getByRole("link", { name: "Private fixture network", exact: true })
@@ -49,6 +56,14 @@ test("instance tabs read only their own catalogs and share the Overview Nova dis
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "203.0.113.10", exact: true }),
+  ).toBeVisible();
+  await interfaces
+    .getByRole("button", { name: "Details for unverified" })
+    .click();
+  await expect(
+    interfaces.getByText("c6ed46d9-60c3-4fdb-bd82-6bf0b8d29103", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     page.getByRole("link", {
