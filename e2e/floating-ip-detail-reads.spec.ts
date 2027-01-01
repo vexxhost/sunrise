@@ -1,10 +1,13 @@
 import type { APIRequestContext } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { projectId, regionId } from "./support/fake-block-storage.mjs";
 import {
   associatedFloatingIpId,
   directlyAttachedPortId,
   editableFloatingIpId,
   forwardedFloatingIpId,
+  foreignFloatingIpId,
+  foreignPortId,
   forwardingPortId,
   unavailableFloatingIpId,
   unreadablePortId,
@@ -28,6 +31,10 @@ async function reads(request: APIRequestContext) {
   return response.json() as Promise<Reads>;
 }
 
+function scoped(path: string) {
+  return `${path}?${new URLSearchParams({ project: projectId, region: regionId })}`;
+}
+
 test("an associated floating IP reads only its port until the association editor opens", async ({
   baseURL,
   context,
@@ -40,7 +47,10 @@ test("an associated floating IP reads only its port until the association editor
   await page.goto(`/networking/floating-ips/${associatedFloatingIpId}`);
   await expect(
     page.getByRole("link", { name: "fixture-associated-port", exact: true }),
-  ).toHaveAttribute("href", `/networking/ports/${directlyAttachedPortId}`);
+  ).toHaveAttribute(
+    "href",
+    scoped(`/networking/ports/${directlyAttachedPortId}`),
+  );
   await expect(
     page.getByText("No port forwarding rules are configured."),
   ).toBeVisible();
@@ -125,7 +135,7 @@ test("forwarding rows share exact target reads and load catalogs only for add or
   await expect(targetLinks).toHaveCount(2);
   await expect(targetLinks.first()).toHaveAttribute(
     "href",
-    `/networking/ports/${forwardingPortId}`,
+    scoped(`/networking/ports/${forwardingPortId}`),
   );
   await expect(
     rules.getByText(unreadablePortId, { exact: true }),
@@ -286,4 +296,94 @@ test("floating IP edits preserve the attachment and a stale release never writes
       },
     },
   ]);
+});
+
+test("attachment links from another project stop before reading the port or address", async ({
+  baseURL,
+  context,
+  page,
+  request,
+}) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 390, height: 900 });
+  const addressHref = scoped(
+    `/networking/floating-ips/${associatedFloatingIpId}`,
+  );
+  await page.goto(addressHref);
+  const port = page.getByRole("link", {
+    name: "fixture-associated-port",
+    exact: true,
+  });
+  await expect(port).toHaveAttribute(
+    "href",
+    scoped(`/networking/ports/${directlyAttachedPortId}`),
+  );
+  const portHref = (await port.getAttribute("href"))!;
+  const exactReads = async () => {
+    const response = await request.get(
+      "http://127.0.0.1:18888/fixture-floating-ip-exact-reads",
+    );
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const initialAddressReads = await exactReads();
+  const initialPortReads = await reads(request);
+
+  await signInToLocalFixture(context, baseURL, "transfer-recipient");
+  await page.goto(portHref);
+  await expect(
+    page.getByRole("heading", { name: "Port unavailable" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Back to ports" }),
+  ).toHaveAttribute("href", "/networking/ports");
+  await page.goto(addressHref);
+  await expect(
+    page.getByText("This link belongs to a different project or region."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Back to floating IPs" }),
+  ).toHaveAttribute("href", "/networking/floating-ips");
+  await expect(
+    page.getByText("203.0.113.21", { exact: true }),
+  ).not.toBeVisible();
+  expect(await exactReads()).toBe(initialAddressReads);
+  expect(await reads(request)).toEqual(initialPortReads);
+
+  await signInToLocalFixture(context, baseURL);
+  await page.goto(`${portHref}&region=${regionId}`);
+  await expect(page.getByText("This link is invalid.")).toBeVisible();
+  await page.goto(
+    addressHref.replace(`region=${regionId}`, "region=RegionTwo"),
+  );
+  await expect(
+    page.getByText("This link belongs to a different project or region."),
+  ).toBeVisible();
+  expect(await exactReads()).toBe(initialAddressReads);
+  expect(await reads(request)).toEqual(initialPortReads);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+});
+
+test("a scoped link does not show a foreign attachment returned by Neutron", async ({
+  baseURL,
+  context,
+  page,
+}) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.goto(scoped(`/networking/floating-ips/${foreignFloatingIpId}`));
+  await expect(
+    page.getByText("This floating IP is not available in the active project."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("203.0.113.25", { exact: true }),
+  ).not.toBeVisible();
+  await page.goto(scoped(`/networking/ports/${foreignPortId}`));
+  await expect(
+    page.getByText("This port is not available in the active project."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("fixture-foreign-port", { exact: true }),
+  ).not.toBeVisible();
 });

@@ -25,6 +25,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { normalizeMutationProjectId } from "@/lib/mutations";
 import { detectIpVersion } from "@/lib/network-address";
 import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
+import { neutronAttachmentHref } from "@/lib/openstack/neutron-attachment-navigation";
 import {
   allocateNovaFloatingIpAction,
   changeNovaFloatingIpAssociationAction,
@@ -205,13 +206,17 @@ export function InstanceFloatingIps({
               <TableRow key={row.floatingIpId}>
                 <TableCell>
                   <ResourceLink
-                    href={`/networking/floating-ips/${row.floatingIpId}`}
+                    href={neutronAttachmentHref("floating-ip", row.floatingIpId, { projectId, regionId })}
+                    prefetch={false}
                   >
                     {row.address}
                   </ResourceLink>
                 </TableCell>
                 <TableCell>
-                  <ResourceLink href={`/networking/ports/${row.portId}`}>
+                  <ResourceLink
+                    href={neutronAttachmentHref("port", row.portId, { projectId, regionId })}
+                    prefetch={false}
+                  >
                     {row.label}
                   </ResourceLink>
                 </TableCell>

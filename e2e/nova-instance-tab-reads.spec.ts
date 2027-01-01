@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { projectId, regionId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 test("instance tabs read only their own catalogs and share the Overview Nova discovery", async ({
@@ -133,4 +134,45 @@ test("instance tabs read only their own catalogs and share the Overview Nova dis
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
   );
+});
+
+test("the Nova Floating IP link opens its scoped address with a matching port link", async ({
+  baseURL,
+  context,
+  page,
+}) => {
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(
+    "/compute/instances/d7cd477a-f9a2-4f3d-bd1f-84dba2d87103/interfaces",
+  );
+  const scopeQuery = new URLSearchParams({
+    project: projectId,
+    region: regionId,
+  });
+  const floatingIp = page.getByRole("link", {
+    name: "203.0.113.10",
+    exact: true,
+  });
+  const addressHref = `/networking/floating-ips/c6ed46d9-60c3-4fdb-bd82-6bf0b8d29301?${scopeQuery}`;
+  const portHref = `/networking/ports/c6ed46d9-60c3-4fdb-bd82-6bf0b8d29204?${scopeQuery}`;
+  await expect(floatingIp).toHaveAttribute("href", addressHref);
+  const binding = page.getByRole("row").filter({ has: floatingIp });
+  await expect(
+    binding.getByRole("link", { name: /unverified/ }),
+  ).toHaveAttribute("href", portHref);
+  await floatingIp.press("Enter");
+  await expect(page).toHaveURL(addressHref);
+  await expect(
+    page.getByRole("heading", { name: "203.0.113.10", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "unverified", exact: true }),
+  ).toHaveAttribute("href", portHref);
+  await expect(
+    page.getByRole("link", {
+      name: "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29204",
+      exact: true,
+    }),
+  ).toHaveAttribute("href", portHref);
 });

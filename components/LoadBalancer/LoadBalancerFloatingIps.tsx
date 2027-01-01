@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { loadBalancerFloatingIpsQueryOptions } from "@/hooks/queries/useLoadBalancers";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { detectIpVersion } from "@/lib/network-address";
+import { neutronAttachmentHref } from "@/lib/openstack/neutron-attachment-navigation";
 import type { NeutronFloatingIpReference } from "@/lib/openstack/neutron-floating-ip-server";
 import {
   canChangeOctaviaListener,
@@ -117,7 +118,8 @@ export function LoadBalancerFloatingIps({
                 className="flex flex-wrap items-center gap-x-1"
               >
                 <ResourceLink
-                  href={`/networking/floating-ips/${encodeURIComponent(floatingIp.id)}`}
+                  href={neutronAttachmentHref("floating-ip", floatingIp.id, { projectId, regionId })}
+                  prefetch={false}
                 >
                   {floatingIp.floating_ip_address}
                 </ResourceLink>

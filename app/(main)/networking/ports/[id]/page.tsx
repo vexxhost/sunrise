@@ -1,4 +1,5 @@
 import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
+import { ResourceLinkUnavailable } from "@/components/resources/ResourceLinkUnavailable";
 import {
   networkQueryOptions,
   portQueryOptions,
@@ -9,6 +10,12 @@ import { getSession } from "@/lib/session";
 import { PortDetailClient } from "./PortDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
+import { isOwnedNeutronAttachmentTarget } from "@/lib/openstack/neutron-attachment-navigation";
+import {
+  readResourceLinkScope,
+  resourceLinkScopeIssue,
+  type ResourceLinkScopeParams,
+} from "@/lib/resource-link-scope";
 import {
   discoverNetworkCapabilities,
   NEUTRON_ALLOWED_ADDRESS_PAIRS_EXTENSION,
@@ -33,12 +40,35 @@ import {
   NEUTRON_UPLINK_STATUS_PROPAGATION_UPDATABLE_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 
+function PortLinkUnavailable({ message }: { message: string }) {
+  return (
+    <ResourceLinkUnavailable
+      title="Port unavailable"
+      message={message}
+      backHref="/networking/ports"
+      backLabel="Back to ports"
+    />
+  );
+}
+
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<ResourceLinkScopeParams>;
 }) {
-  const [{ id }, session] = await Promise.all([params, getSession()]);
+  const [{ id }, linkParams, session] = await Promise.all([
+    params,
+    searchParams,
+    getSession(),
+  ]);
+  const linkScope = readResourceLinkScope(linkParams);
+  const issue = resourceLinkScopeIssue(linkScope, {
+    projectId: session.projectId ?? "",
+    regionId: session.regionId,
+  });
+  if (issue) return <PortLinkUnavailable message={issue} />;
   if (!session.projectId || !session.regionId) return null;
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const queryClient = makeQueryClient();
@@ -47,6 +77,11 @@ export default async function Page({
     queryClient.fetchQuery(portQuery),
     { kind: "port", id },
   );
+  if (linkScope && !isOwnedNeutronAttachmentTarget(port, id, linkScope)) {
+    return (
+      <PortLinkUnavailable message="This port is not available in the active project." />
+    );
+  }
   const capabilities = await capabilitiesPromise;
   const securityGroupSupport = extensionSupport(
     capabilities,

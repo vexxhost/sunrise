@@ -1,6 +1,4 @@
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
-import { buttonVariants } from "@/components/ui/button";
+import { ResourceLinkUnavailable } from "@/components/resources/ResourceLinkUnavailable";
 import { getSession } from "@/lib/session";
 import { InstanceDetailClient } from "./InstanceDetailClient";
 import { PrefetchHydrationBoundary } from "@/components/PrefetchHydrationBoundary";
@@ -24,17 +22,12 @@ interface InstanceDetailPageProps {
 
 function InstanceLinkUnavailable({ message }: { message: string }) {
   return (
-    <section className="space-y-3">
-      <h1 className="text-2xl font-semibold">Instance unavailable</h1>
-      <p className="text-sm text-muted-foreground">{message}</p>
-      <Link
-        href="/compute/instances"
-        prefetch={false}
-        className={buttonVariants({ variant: "outline" })}
-      >
-        <ArrowLeft /> Back to instances
-      </Link>
-    </section>
+    <ResourceLinkUnavailable
+      title="Instance unavailable"
+      message={message}
+      backHref="/compute/instances"
+      backLabel="Back to instances"
+    />
   );
 }
 

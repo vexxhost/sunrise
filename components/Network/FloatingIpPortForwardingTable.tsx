@@ -8,9 +8,7 @@ import { RelatedResourcesTable } from "@/components/DataTable/RelatedResourcesTa
 import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { Button } from "@/components/ui/button";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import type { FloatingIpPortForwarding } from "@/types/openstack";
-import type { NeutronPortReference } from "@/lib/openstack/neutron-port-references";
 import { NetworkAddressText } from "./NetworkAddressText";
 
 export function forwardingEndpoint(address: string, ports: string) {
@@ -25,7 +23,7 @@ export type ForwardingRow = {
   rule: FloatingIpPortForwarding;
   publicEndpoint: string;
   internalEndpoint: string;
-  targetPort?: NeutronPortReference;
+  targetPort?: { href: string; label: string };
   editBlocked?: string;
   open?: (
     kind: "edit" | "delete",
@@ -100,8 +98,8 @@ const ruleColumns: ColumnDef<ForwardingRow>[] = [
       const { targetPort, rule } = row.original;
       return targetPort ? (
         <ResourceNameCell
-          href={resourceDetailHref("port", targetPort.id)}
-          value={targetPort.name?.trim() || targetPort.id}
+          href={targetPort.href}
+          value={targetPort.label}
         />
       ) : (
         <code className="text-xs text-muted-foreground wrap-anywhere">
