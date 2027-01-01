@@ -1,4 +1,5 @@
 import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
+import { ResourceLinkUnavailable } from "@/components/resources/ResourceLinkUnavailable";
 import {
   floatingIpQueryOptions,
   floatingIpPortForwardingsQueryOptions,
@@ -11,6 +12,12 @@ import { FloatingIpDetailClient } from "./FloatingIpDetailClient";
 import { fetchOpenStackResourceOrRecover } from "@/lib/resource-recovery-server";
 import { extensionSupport } from "@/lib/openstack/capabilities";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
+import { isOwnedNeutronAttachmentTarget } from "@/lib/openstack/neutron-attachment-navigation";
+import {
+  readResourceLinkScope,
+  resourceLinkScopeIssue,
+  type ResourceLinkScopeParams,
+} from "@/lib/resource-link-scope";
 import {
   discoverNetworkCapabilities,
   NEUTRON_DNS_INTEGRATION_EXTENSION,
@@ -23,12 +30,35 @@ import {
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 
+function FloatingIpLinkUnavailable({ message }: { message: string }) {
+  return (
+    <ResourceLinkUnavailable
+      title="Floating IP unavailable"
+      message={message}
+      backHref="/networking/floating-ips"
+      backLabel="Back to floating IPs"
+    />
+  );
+}
+
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<ResourceLinkScopeParams>;
 }) {
-  const [{ id }, session] = await Promise.all([params, getSession()]);
+  const [{ id }, linkParams, session] = await Promise.all([
+    params,
+    searchParams,
+    getSession(),
+  ]);
+  const linkScope = readResourceLinkScope(linkParams);
+  const issue = resourceLinkScopeIssue(linkScope, {
+    projectId: session.projectId ?? "",
+    regionId: session.regionId,
+  });
+  if (issue) return <FloatingIpLinkUnavailable message={issue} />;
   if (!session.projectId || !session.regionId) return null;
   const capabilitiesPromise = discoverNetworkCapabilities(session.regionId);
   const queryClient = makeQueryClient();
@@ -41,6 +71,11 @@ export default async function Page({
     queryClient.fetchQuery(floatingIpQuery),
     { kind: "floating-ip", id },
   );
+  if (linkScope && !isOwnedNeutronAttachmentTarget(floatingIp, id, linkScope)) {
+    return (
+      <FloatingIpLinkUnavailable message="This floating IP is not available in the active project." />
+    );
+  }
   const capabilities = await capabilitiesPromise;
   const dnsIntegrationSupport = extensionSupport(
     capabilities,
@@ -103,7 +138,9 @@ export default async function Page({
         qosSupport={qosSupport}
         revisionChecksAvailable={
           capabilities.discoveryStatus === "available" &&
-          capabilities.extensions?.includes(NEUTRON_REVISION_IF_MATCH_EXTENSION) === true
+          capabilities.extensions?.includes(
+            NEUTRON_REVISION_IF_MATCH_EXTENSION,
+          ) === true
         }
         tagSupport={tagSupport}
         portForwardingDescriptionSupport={portForwardingDescriptionSupport}

@@ -22,6 +22,17 @@ const attachedPorts = ["private-a", "private-b", "external", "unverified"].map((
   admin_state_up: true, status: "ACTIVE", mac_address: `02:00:00:00:00:0${index + 1}`,
   fixed_ips: [{ ip_address: `192.0.2.${index + 10}`, subnet_id: "" }], security_groups: [],
 }));
+const instanceFloatingIp = {
+  id: "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29301",
+  project_id: projectId,
+  floating_network_id: attachedNetworks[1].id,
+  floating_ip_address: "203.0.113.10",
+  port_id: attachedPorts[3].id,
+  fixed_ip_address: attachedPorts[3].fixed_ips[0].ip_address,
+  description: "",
+  status: "ACTIVE",
+  revision_number: 1,
+};
 const unreadableInstanceId = "d7cd477a-f9a2-4f3d-bd1f-84dba2d87104";
 const foreignInstanceId = "d7cd477a-f9a2-4f3d-bd1f-84dba2d87105";
 const detailPorts = [
@@ -148,12 +159,13 @@ export function bootImageFixture(method, url, headers, body) {
   if (url.pathname === "/v2.0/floatingips") {
     if (!authorized) return json({}, 403);
     const portId = url.searchParams.get("port_id");
-    const unverifiedPort = attachedPorts[3];
-    return json({ floatingips: portId === unverifiedPort.id ? [{
-      id: "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29301", project_id: projectId,
-      floating_ip_address: "203.0.113.10", port_id: portId,
-      fixed_ip_address: unverifiedPort.fixed_ips[0].ip_address,
-    }] : [] });
+    return json({ floatingips: portId === instanceFloatingIp.port_id ? [instanceFloatingIp] : [] });
+  }
+  if (method === "GET" && url.pathname === `/v2.0/floatingips/${instanceFloatingIp.id}`) {
+    return authorized ? json({ floatingip: instanceFloatingIp }) : json({}, 403);
+  }
+  if (method === "GET" && url.pathname === `/v2.0/floatingips/${instanceFloatingIp.id}/port_forwardings`) {
+    return authorized ? json({ port_forwardings: [] }) : json({}, 403);
   }
   if (serverIds.some((id) => url.pathname === `/v2.1/servers/${id}/os-interface`)) {
     if (!authorized) return json({}, 403);

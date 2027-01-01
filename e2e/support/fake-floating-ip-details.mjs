@@ -6,9 +6,11 @@ export const associatedFloatingIpId = uuid(1);
 export const forwardedFloatingIpId = uuid(2);
 export const unavailableFloatingIpId = uuid(3);
 export const editableFloatingIpId = uuid(4);
+export const foreignFloatingIpId = uuid(5);
 export const directlyAttachedPortId = uuid(11);
 export const forwardingPortId = uuid(12);
 export const unreadablePortId = uuid(13);
+export const foreignPortId = uuid(15);
 const externalPortId = uuid(14);
 const privateNetwork = uuid(21);
 const publicNetwork = uuid(22);
@@ -64,7 +66,20 @@ const floatingIps = [
     directlyAttachedPortId,
     "192.0.2.21",
   ),
+  {
+    ...floatingIp(
+      foreignFloatingIpId,
+      "203.0.113.25",
+      foreignPortId,
+      "192.0.2.25",
+    ),
+    project_id: "fixture-foreign-project",
+  },
 ];
+const foreignPort = {
+  ...ownedPort(foreignPortId, "fixture-foreign-port", "192.0.2.25"),
+  project_id: "fixture-foreign-project",
+};
 const rules = [forwardingPortId, forwardingPortId, unreadablePortId].map(
   (id, index) => ({
     id: uuid(40 + index),
@@ -85,6 +100,7 @@ const reads = {
   writes: 0,
 };
 let rejectPortCatalog = false;
+let exactFloatingIpReads = 0;
 
 const detailWrites = [];
 
@@ -104,6 +120,8 @@ export function floatingIpDetailsFixture(method, url, headers, body) {
   }
   if (method === "GET" && url.pathname === "/fixture-floating-ip-detail-reads")
     return json(reads);
+  if (method === "GET" && url.pathname === "/fixture-floating-ip-exact-reads")
+    return json(exactFloatingIpReads);
   if (
     method === "POST" &&
     url.pathname === "/fixture-fail-next-floating-ip-targets"
@@ -117,6 +135,8 @@ export function floatingIpDetailsFixture(method, url, headers, body) {
       url.pathname === `/v2.0/floatingips/${id}/port_forwardings`,
   );
   if (address) {
+    if (method === "GET" && url.pathname === `/v2.0/floatingips/${address.id}`)
+      exactFloatingIpReads++;
     if (!authorized) return json({}, 403);
     if (method !== "GET") {
       reads.writes++;
@@ -175,6 +195,9 @@ export function floatingIpDetailsFixture(method, url, headers, body) {
   if (url.pathname === `/v2.0/ports/${unreadablePortId}`) {
     reads.unreadable++;
     return json({}, 403);
+  }
+  if (url.pathname === `/v2.0/ports/${foreignPortId}`) {
+    return authorized ? json({ port: foreignPort }) : json({}, 403);
   }
   const port = ports.find(({ id }) => url.pathname === `/v2.0/ports/${id}`);
   if (!port) return null;

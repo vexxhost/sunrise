@@ -39,6 +39,7 @@ import {
   floatingIpPortSelectionValue,
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
+import { neutronAttachmentHref } from "@/lib/openstack/neutron-attachment-navigation";
 import {
   NEUTRON_PORT_FORWARDING_PROTOCOLS,
   parsePortForwardingPortRange,
@@ -293,25 +294,33 @@ export function FloatingIpPortForwardingSection({
   }
 
   const portsById = new Map(ports.map((port) => [port.id, port]));
-  const rows: ForwardingRow[] = (query.data ?? []).map((rule) => ({
-    id: rule.id,
-    rule,
-    publicEndpoint: forwardingEndpoint(
-      floatingIp.floating_ip_address,
-      portForwardingExternalPorts(rule),
-    ),
-    internalEndpoint: forwardingEndpoint(
-      rule.internal_ip_address,
-      portForwardingInternalPorts(rule),
-    ),
-    targetPort: portsById.get(rule.internal_port_id.toLowerCase()),
-    open: owned && !associated ? openRowAction : undefined,
-    editBlocked:
-      !rangesAvailable &&
-      (rule.external_port_range != null || rule.internal_port_range != null)
-        ? "This cloud does not support editing port ranges."
+  const rows: ForwardingRow[] = (query.data ?? []).map((rule) => {
+    const port = portsById.get(rule.internal_port_id.toLowerCase());
+    return {
+      id: rule.id,
+      rule,
+      publicEndpoint: forwardingEndpoint(
+        floatingIp.floating_ip_address,
+        portForwardingExternalPorts(rule),
+      ),
+      internalEndpoint: forwardingEndpoint(
+        rule.internal_ip_address,
+        portForwardingInternalPorts(rule),
+      ),
+      targetPort: port
+        ? {
+            href: neutronAttachmentHref("port", port.id, { projectId, regionId }),
+            label: port.name.trim() || port.id,
+          }
         : undefined,
-  }));
+      open: owned && !associated ? openRowAction : undefined,
+      editBlocked:
+        !rangesAvailable &&
+        (rule.external_port_range != null || rule.internal_port_range != null)
+          ? "This cloud does not support editing port ranges."
+          : undefined,
+    };
+  });
 
   return (
     <section aria-labelledby={headingId} className="space-y-3">

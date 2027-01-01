@@ -25,7 +25,7 @@ import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
 import { listNeutronPortReferences } from "@/lib/openstack/nova-network-catalog-actions";
 import { neutronPortReferenceIds } from "@/lib/openstack/neutron-port-references";
 import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { neutronAttachmentHref } from "@/lib/openstack/neutron-attachment-navigation";
 
 export function FloatingIpDetailClient({
   designateAvailable,
@@ -101,6 +101,9 @@ export function FloatingIpDetailClient({
   const associatedPort = ports.find(
     (port) => port.id === floatingIp.data.port_id?.toLowerCase(),
   );
+  const associatedPortHref = associatedPort
+    ? neutronAttachmentHref("port", associatedPort.id, dnsScope)
+    : undefined;
   const rows: Array<[string, ReactNode]> = [
     ["ID", floatingIp.data.id],
     ["Status", floatingIp.data.status],
@@ -142,9 +145,9 @@ export function FloatingIpDetailClient({
     ],
     [
       "Port",
-      associatedPort ? (
+      associatedPort && associatedPortHref ? (
         <ResourceLink
-          href={resourceDetailHref("port", associatedPort.id)}
+          href={associatedPortHref}
           prefetch={false}
         >
           {associatedPort.name}
@@ -159,9 +162,9 @@ export function FloatingIpDetailClient({
     ],
     [
       "Port ID",
-      associatedPort ? (
+      associatedPort && associatedPortHref ? (
         <ResourceLink
-          href={resourceDetailHref("port", associatedPort.id)}
+          href={associatedPortHref}
           prefetch={false}
           className="font-mono text-xs"
         >
