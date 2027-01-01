@@ -28,6 +28,11 @@ import {
 } from "@/lib/openstack/nova-volume-attachment-readback";
 import { couldBeUnconfirmedNovaWrite } from "@/lib/openstack/nova-mutation-outcome";
 import { canDetachVolume } from "@/lib/openstack/storage-lifecycle";
+import {
+  reviewVolumeAttachment,
+  sameReviewedVolumeAttachment,
+  type ReviewedVolumeAttachment,
+} from "@/lib/openstack/reviewed-volume-attachment";
 import { INSTANCE_STORAGE_SECTION_ID } from "@/lib/openstack/nova-instance-navigation";
 import { volumeAttachmentsHref } from "@/lib/resource-detail-paths";
 import { Link2Off, RefreshCw } from "lucide-react";
@@ -110,8 +115,12 @@ export default function VolumeInfo({
   } = useDialogFocusReturn(() => headingRef.current);
   const inlineFocusRef = useRef<HTMLButtonElement | null>(null);
   const inFlight = useRef(false);
-  const [detachTarget, setDetachTarget] = useState<Volume | null>(null);
+  const [detachTarget, setDetachTarget] = useState<{
+    volume: Volume;
+    reviewed: ReviewedVolumeAttachment;
+  } | null>(null);
   const [detachError, setDetachError] = useState<string | null>(null);
+  const [detachReviewStale, setDetachReviewStale] = useState(false);
   const [detachPending, startDetach] = useTransition();
   const [activeChange, setActiveChange] =
     useState<NovaVolumeAttachmentChange | null>(null);
@@ -162,16 +171,23 @@ export default function VolumeInfo({
     }
   }, [busy, headingRef]);
 
+  const reviewAttachment = (volume: Volume) => {
+    const attachment = attachmentsById.get(volume.id);
+    return attachment && reviewVolumeAttachment(volume.id, attachment);
+  };
   const canChangeAttachment = (volume: Volume) =>
     canRead &&
     rolesById.get(volume.id) === "data" &&
+    Boolean(reviewAttachment(volume)) &&
     canModifyServerAttachments(server) &&
     canDetachVolume(volume);
   const canSubmitDetach = (volume: Volume) =>
     canChangeAttachment(volume) && !unconfirmedChanges.has(volume.id);
   const detachVolume = volumeReads.find(
-    ({ volume }) => volume?.id === detachTarget?.id,
+    ({ volume }) => volume?.id === detachTarget?.volume.id,
   )?.volume;
+  const canConfirmDetach = Boolean(!detachReviewStale && detachVolume && canSubmitDetach(detachVolume) &&
+    sameReviewedVolumeAttachment(detachTarget?.reviewed, reviewAttachment(detachVolume)));
 
   const readServer = () =>
     queryClient.fetchQuery({
@@ -205,8 +221,8 @@ export default function VolumeInfo({
 
   const confirmDetach = () => {
     if (inFlight.current || !detachTarget || !projectId || !regionId) return;
-    if (!detachVolume || !canSubmitDetach(detachVolume)) {
-      setDetachError("This volume is no longer available to detach.");
+    if (!detachVolume || !canConfirmDetach) {
+      setDetachError("The reviewed attachment is no longer available to detach.");
       return;
     }
     const change = { kind: "detach", volumeId: detachVolume.id } as const;
@@ -216,7 +232,7 @@ export default function VolumeInfo({
       try {
         const result = await detachVolumeAction(
           { projectId, regionId },
-          { volumeId: change.volumeId, serverId: server.id },
+          detachTarget.reviewed,
         ).catch(() => undefined);
         if (
           result &&
@@ -224,6 +240,9 @@ export default function VolumeInfo({
           !couldBeUnconfirmedNovaWrite(result.error)
         ) {
           setDetachError(result.error.message);
+          if (result.error.code === "conflict" && result.error.requestAttempted === false) {
+            setDetachReviewStale(true);
+          }
           return;
         }
         if (result?.ok)
@@ -241,18 +260,21 @@ export default function VolumeInfo({
 
   const updateDeleteWithInstance = (
     volume: Volume,
-    deleteOnTermination: boolean,
+    previousDeleteOnTermination: boolean,
     trigger: HTMLButtonElement,
   ) => {
+    const reviewed = reviewAttachment(volume);
     if (
       inFlight.current ||
       !projectId ||
       !regionId ||
+      !reviewed ||
       !canChangeAttachment(volume) ||
       unconfirmedChanges.has(volume.id) ||
       attachmentPolicyBlocked
     )
       return;
+    const deleteOnTermination = !previousDeleteOnTermination;
     const change = {
       kind: "policy",
       volumeId: volume.id,
@@ -266,7 +288,7 @@ export default function VolumeInfo({
       try {
         const result = await updateVolumeAttachmentAction(
           { projectId, regionId },
-          { volumeId: volume.id, serverId: server.id, deleteOnTermination },
+          { ...reviewed, previousDeleteOnTermination, deleteOnTermination },
         ).catch(() => undefined);
         if (
           result &&
@@ -437,14 +459,19 @@ export default function VolumeInfo({
                           ? "The root volume cannot be detached"
                           : role === "unknown"
                             ? "Volume role could not be verified"
+                            : !reviewAttachment(volume)
+                              ? "Attachment ID or device could not be verified"
                             : "Detach volume"
                       }
                       aria-haspopup="dialog"
                       disabled={busy || !canSubmitDetach(volume)}
                       onClick={(event) => {
+                        const reviewed = reviewAttachment(volume);
+                        if (!reviewed) return;
                         detachTriggerRef.current = event.currentTarget;
                         setDetachError(null);
-                        setDetachTarget(volume);
+                        setDetachReviewStale(false);
+                        setDetachTarget({ volume, reviewed });
                       }}
                     >
                       <Link2Off className="size-4" />
@@ -472,7 +499,7 @@ export default function VolumeInfo({
                           ) {
                             updateDeleteWithInstance(
                               volume,
-                              !policy,
+                              policy,
                               event.currentTarget,
                             );
                           }
@@ -552,21 +579,24 @@ export default function VolumeInfo({
         title="Detach volume?"
         description="The guest will lose access to this block device. Unmount filesystems before detaching to avoid data loss."
         confirmLabel="Detach volume"
-        confirmDisabled={!detachVolume || !canSubmitDetach(detachVolume)}
+        confirmDisabled={!canConfirmDetach}
         pendingLabel="Detaching"
         pending={detachPending}
         error={
           detachError ??
-          (detachTarget && (!detachVolume || !canSubmitDetach(detachVolume))
-            ? "This volume is no longer available to detach."
+          (detachTarget && !canConfirmDetach
+            ? "The reviewed attachment is no longer available to detach."
             : null)
         }
         variant="destructive"
         onConfirm={confirmDetach}
       >
         {detachTarget ? (
-          <div className="rounded-md border px-3 py-2 text-sm">
-            {detachTarget.name || detachTarget.id} · {detachTarget.size} GiB
+          <div className="space-y-1 rounded-md border px-3 py-2 text-sm wrap-anywhere">
+            <p>{detachTarget.volume.name || detachTarget.volume.id} · {detachTarget.volume.size} GiB</p>
+            <p className="text-muted-foreground">
+              Reported device: <code>{detachTarget.reviewed.device}</code>
+            </p>
           </div>
         ) : null}
       </MutationConfirmationDialog>

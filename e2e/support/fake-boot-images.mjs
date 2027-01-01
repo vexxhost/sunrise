@@ -7,6 +7,12 @@ const dataId = "757ca61a-0294-44db-935c-f969709f3802";
 const serverIds = [1, 2, 3].map(
   (n) => `d7cd477a-f9a2-4f3d-bd1f-84dba2d8710${n}`,
 );
+const rootAttachmentId = "757ca61a-0294-44db-935c-f969709f3803";
+const dataAttachmentId = "757ca61a-0294-44db-935c-f969709f3804";
+const replacementAttachmentId = "757ca61a-0294-44db-935c-f969709f3805";
+const dataAttachmentPath = `/v2.1/servers/${serverIds[2]}/os-volume_attachments/${dataId}`;
+let fixtureAttachment = { id: dataAttachmentId, deleteWithInstance: false, attached: true };
+let attachmentWrites = [];
 
 const attachedNetworks = ["Private fixture network", "External fixture network"].map((name, index) => ({
   id: `c6ed46d9-60c3-4fdb-bd82-6bf0b8d2910${index + 1}`,
@@ -59,6 +65,43 @@ export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
   const version = headers["openstack-api-version"];
+  if (method === "POST" && url.pathname === "/fixture-boot-volume-attachment") {
+    if (body?.reset) {
+      fixtureAttachment = { id: dataAttachmentId, deleteWithInstance: false, attached: true };
+      attachmentWrites = [];
+    } else {
+      if (body?.replace) fixtureAttachment.id = replacementAttachmentId;
+      if (typeof body?.deleteWithInstance === "boolean")
+        fixtureAttachment.deleteWithInstance = body.deleteWithInstance;
+    }
+    return json(fixtureAttachment);
+  }
+  if (method === "GET" && url.pathname === "/fixture-boot-volume-attachment")
+    return json({ ...fixtureAttachment, writes: attachmentWrites });
+  if (url.pathname === dataAttachmentPath) {
+    if (!authorized) return json({}, 403);
+    if (method === "DELETE" || method === "PUT") {
+      attachmentWrites.push({ method, version, body });
+      if (!fixtureAttachment.attached) return json({}, 404);
+      if (method === "DELETE" && version === "compute 2.79") {
+        fixtureAttachment.attached = false;
+        return json(null, 202);
+      }
+      if (method === "PUT" && version === "compute 2.85" && body?.volumeAttachment?.volumeId === dataId) {
+        fixtureAttachment.deleteWithInstance = body.volumeAttachment.delete_on_termination;
+        return json(null, 202);
+      }
+      return json({}, 400);
+    }
+    if (method === "GET" && version === "compute 2.89" && fixtureAttachment.attached) {
+      return json({ volumeAttachment: {
+        volumeId: dataId, serverId: serverIds[2], device: "/dev/vdb",
+        attachment_id: fixtureAttachment.id,
+        delete_on_termination: fixtureAttachment.deleteWithInstance,
+      } });
+    }
+    return json({}, 404);
+  }
   if (method === "POST" && url.pathname === "/fixture-reject-next-instance-catalog") {
     rejectNextInstanceCatalog = true;
     return json({});
@@ -234,6 +277,7 @@ export function bootImageFixture(method, url, headers, body) {
     const rootBacked = serverIndex === 2;
     if (
       version !== "compute 2.79" &&
+      version !== "compute 2.89" &&
       version !== "compute 2.96" &&
       version !== "compute 2.100" &&
       (version !== "compute 2.98" || rootBacked)
@@ -286,7 +330,10 @@ export function bootImageFixture(method, url, headers, body) {
                 : {}),
             },
         "os-extended-volumes:volumes_attached": rootBacked
-          ? [{ id: dataId, delete_on_termination: false }, { id: rootId }]
+          ? [
+              ...(fixtureAttachment.attached ? [{ id: dataId, delete_on_termination: fixtureAttachment.deleteWithInstance }] : []),
+              { id: rootId },
+            ]
           : [],
       },
     });
@@ -312,14 +359,16 @@ export function bootImageFixture(method, url, headers, body) {
         id: volumeId,
         size: 8,
         name: root ? "Fixture root disk" : "Fixture data disk",
-        status: "in-use",
-        attachments: [
+        status: root || fixtureAttachment.attached ? "in-use" : "available",
+        "os-vol-tenant-attr:tenant_id": projectId,
+        attachments: root || fixtureAttachment.attached ? [
           {
+            attachment_id: root ? rootAttachmentId : fixtureAttachment.id,
             volume_id: volumeId,
             server_id: serverIds[2],
             device: root ? "/dev/vda" : "/dev/vdb",
           },
-        ],
+        ] : [],
         volume_image_metadata: {
           image_id: root ? currentImageId : missingImageId,
           image_name: root ? "Recorded root image" : "Unrelated data image",
