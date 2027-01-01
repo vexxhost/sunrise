@@ -98,6 +98,8 @@ export function bootImageFixture(method, url, headers, body) {
         if (typeof body?.volumeStatus === "string") attachScenario.volumeStatus = body.volumeStatus;
         if (typeof body?.confirmed === "boolean") attachScenario.confirmed = body.confirmed;
         if (typeof body?.rejectReply === "boolean") attachScenario.rejectReply = body.rejectReply;
+        if (typeof body?.completeBeforeReply === "boolean")
+          attachScenario.completeBeforeReply = body.completeBeforeReply;
       }
     }
     return json(attachScenario ?? null);
@@ -126,6 +128,7 @@ export function bootImageFixture(method, url, headers, body) {
       attachScenario.writes.push({ version, body });
       if (body?.volumeAttachment?.volumeId !== candidateAttachmentVolumeId || version !== "compute 2.79")
         return json({}, 400);
+      if (attachScenario.completeBeforeReply) attachScenario.confirmed = true;
       if (attachScenario.rejectReply) return json({}, 503);
       return {
         ...json({ volumeAttachment: { volumeId: candidateAttachmentVolumeId, serverId: candidateAttachmentServerId, device: "/dev/vdc" } }),
