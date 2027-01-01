@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useVolumeAttachmentRefresh } from "@/hooks/useVolumeAttachmentRefresh";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
 import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
@@ -193,6 +194,7 @@ interface VolumesClientProps {
 }
 
 export function VolumesClient({ regionId, projectId, filters }: VolumesClientProps) {
+  useVolumeAttachmentRefresh({ regionId, projectId }, { kind: "volumes" });
   const queryClient = useQueryClient();
   const columns = useMemo(
     () => volumeColumns(projectId && regionId ? { projectId, regionId } : undefined),

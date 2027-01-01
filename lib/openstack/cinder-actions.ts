@@ -29,7 +29,7 @@ import { z } from "zod";
 import { volumeMetadataSchema } from "./cinder-volume-metadata";
 import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
 import { isAvailableDetachedVolume } from "./storage-lifecycle";
-import { verifyReviewedVolumeAttachment } from "./nova-volume-attachment-check.server";
+import { verifyNewVolumeAttachment, verifyReviewedVolumeAttachment } from "./nova-volume-attachment-check.server";
 import { reviewedVolumeAttachmentSchema } from "./reviewed-volume-attachment";
 
 const CINDER_SERVICE = {
@@ -41,7 +41,6 @@ const NOVA_SERVICE = {
   serviceName: "nova",
 } as const;
 const CINDER_API_VERSION = `volume ${CINDER_BASELINE_MICROVERSION}`;
-const NOVA_API_VERSION = "compute 2.79";
 
 const resourceIdSchema = z.string().trim().min(1).max(255);
 const optionalText = z.string().trim().max(255).optional();
@@ -106,8 +105,8 @@ const snapshotCreateSchema = z.object({
   description: z.string().trim().max(255).optional(),
 });
 const volumeAttachSchema = z.object({
-  volumeId: resourceIdSchema,
-  serverId: resourceIdSchema,
+  volumeId: z.uuid().toLowerCase(),
+  serverId: z.uuid().toLowerCase(),
   deleteOnTermination: z.boolean().default(false),
   tag: z
     .string()
@@ -512,14 +511,16 @@ export async function attachVolumeAction(
   const parsed = parseInput(volumeAttachSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
+  const verified = await verifyNewVolumeAttachment(scope, value);
+  if (!verified.ok) return verified.result;
 
   return executeOpenStackMutation({
     actionLabel: "attach this volume",
-    scope,
+    scope: verified.scope,
     ...NOVA_SERVICE,
-    path: `/servers/${encodeURIComponent(value.serverId)}/os-volume_attachments`,
+    path: verified.path,
     method: "POST",
-    apiVersion: NOVA_API_VERSION,
+    apiVersion: verified.apiVersion,
     body: {
       volumeAttachment: {
         volumeId: value.volumeId,

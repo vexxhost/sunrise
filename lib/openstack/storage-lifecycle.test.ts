@@ -33,7 +33,10 @@ describe("Cinder lifecycle availability", () => {
   it("gates attachment, detachment, snapshots, and deletion by live state", () => {
     expect(canAttachVolume(volume("available"))).toBe(true);
     expect(canAttachVolume(volume("in-use"))).toBe(false);
-    expect(canAttachVolume(volume("in-use", { multiattach: true }))).toBe(true);
+    expect(canAttachVolume(volume("in-use", { multiattach: true }))).toBe(false);
+    const attached = [{ server_id: "server-a" } as Volume["attachments"][number]];
+    expect(canAttachVolume(volume("available", { attachments: attached }))).toBe(false);
+    expect(canAttachVolume(volume("in-use", { multiattach: true, attachments: attached }))).toBe(true);
     expect(
       canDetachVolume(
         volume("in-use", {

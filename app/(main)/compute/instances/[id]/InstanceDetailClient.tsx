@@ -15,6 +15,7 @@ import { ResourceDetailId } from "@/components/resources/ResourceDetailSections"
 import { InstanceDetailActions } from "@/components/Instance/InstanceDetailActions";
 import { InstanceFloatingIps } from "@/components/Instance/InstanceFloatingIps";
 import { serverQueryOptions } from "@/hooks/queries/useServers";
+import { useVolumeAttachmentRefresh } from "@/hooks/useVolumeAttachmentRefresh";
 import {
   SERVER_STATUS_POLL_INTERVAL_MS,
   useServerStatusPolling,
@@ -66,6 +67,7 @@ export function InstanceDetailClient({
   activeTab,
   linkScope,
 }: InstanceDetailClientProps) {
+  useVolumeAttachmentRefresh({ regionId, projectId }, { kind: "server", id: serverId });
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { acceptedTargets, trackAcceptedAction } = useServerStatusPolling(

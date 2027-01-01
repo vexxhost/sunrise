@@ -35,6 +35,7 @@ import {
 } from "@/components/Instance/InstanceLifecycleDialog";
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
+import { canAcceptVolumeAttachment } from "@/lib/openstack/volume-attach-eligibility";
 import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
 import { InstanceMetadataDialog } from "@/components/Instance/InstanceMetadataDialog";
 import { instanceConfigurationQueryOptions } from "@/components/Instance/InstanceConfigurationFields";
@@ -655,7 +656,7 @@ export function InstanceDetailActions({
               Resize
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!attachmentChangesAvailable}
+              disabled={!canAcceptVolumeAttachment(server) || !regionId || !projectId}
               onClick={() => setAttachVolumeOpen(true)}
             >
               <HardDrive className="size-4" />
@@ -738,7 +739,6 @@ export function InstanceDetailActions({
         open={attachVolumeOpen}
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={setAttachVolumeOpen}
-        onComplete={refresh}
         projectId={projectId}
         regionId={regionId}
         server={server}

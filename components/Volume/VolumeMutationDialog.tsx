@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -32,12 +33,12 @@ import { serversQueryOptions } from "@/hooks/queries/useServers";
 import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
+import { useSubmitVolumeAttach } from "@/hooks/useSubmitVolumeAttach";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
 } from "@/hooks/queries/useQuotas";
 import {
-  attachVolumeAction,
   createSnapshotAction,
   detachVolumeAction,
   updateVolumeAction,
@@ -48,7 +49,7 @@ import {
   cinderVolumeExtendQuotaImpacts,
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
-import { couldBeUnconfirmedOpenStackWrite } from "@/lib/mutations";
+import { couldBeUnconfirmedOpenStackWrite, normalizeMutationProjectId } from "@/lib/mutations";
 import { createCinderBackup } from "@/lib/openstack/cinder-backup-create-actions";
 import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
@@ -62,6 +63,7 @@ import {
 } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
 import { reviewVolumeAttachment, sameReviewedVolumeAttachment } from "@/lib/openstack/reviewed-volume-attachment";
+import { volumeAttachIssue } from "@/lib/openstack/volume-attach-eligibility";
 import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
@@ -87,15 +89,6 @@ interface VolumeMutationDialogProps {
   })[];
 }
 
-const ATTACHABLE_SERVER_STATUSES = new Set([
-  "ACTIVE",
-  "PAUSED",
-  "SHELVED",
-  "SHELVED_OFFLOADED",
-  "SHUTOFF",
-  "SUSPENDED",
-]);
-
 function serverLabel(server: Server) {
   return `${server.name || server.id} · ${server.status}`;
 }
@@ -115,19 +108,26 @@ export function VolumeMutationDialog({
   const { messages, registerOperation } = useOperations();
   const registerSnapshot = useRegisterStorageSnapshot();
   const registerAttachment = useRegisterVolumeAttachment();
+  const attachVolume = useSubmitVolumeAttach();
   const volume = volumes[0];
   const isCopy = action === "snapshot" || action === "backup";
   const attachments = (volume?.attachments ?? []).filter(({ server_id }) => server_id);
   const servers = useQuery({
     ...serversQueryOptions(regionId, projectId),
-    enabled: action === "attach" && Boolean(regionId),
+    enabled: action === "attach" && Boolean(regionId && projectId),
+    retry: false,
+    staleTime: 0,
   });
   const attachableServers = useMemo(
-    () =>
-      (servers.data ?? []).filter((server) =>
-        ATTACHABLE_SERVER_STATUSES.has(server.status),
-      ),
-    [servers.data],
+    () => {
+      if (action !== "attach" || !volume || !projectId) return [];
+      const owner = normalizeMutationProjectId(projectId);
+      return (servers.data ?? []).filter((server) =>
+        normalizeMutationProjectId(server.tenant_id) === owner &&
+        !volumeAttachIssue(volume, server),
+      );
+    },
+    [action, projectId, servers.data, volume],
   );
   const [name, setName] = useState(
     action === "backup" ? `${(volume?.name?.trim() || "volume").slice(0, 248)}-backup`
@@ -153,6 +153,11 @@ export function VolumeMutationDialog({
   const [detachReviewStale, setDetachReviewStale] = useState(false);
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
+  const [unconfirmedAttach, setUnconfirmedAttach] = useState(false);
+  const selectedServer = attachableServers.find(({ id }) => id === serverId);
+  const attachIssue = volume && selectedServer && volumeAttachIssue(volume, selectedServer, tag);
+  const attachReady = servers.isSuccess && !servers.isFetching && !unconfirmedAttach;
+  const canSubmitAttach = attachReady && Boolean(selectedServer) && !attachIssue;
   const [size, setSize] = useState("");
   const [extensionReview] = useState(() => ({
     size: volume?.size ?? 0,
@@ -362,15 +367,18 @@ export function VolumeMutationDialog({
         return result;
       });
     } else if (action === "attach") {
+      if (!canSubmitAttach || !selectedServer) return;
       run(async () => {
-        const result = await attachVolumeAction(scope, {
-          volumeId: volume.id,
-          serverId,
+        const result = await attachVolume(scope, volume, {
+          serverId: selectedServer.id,
           deleteOnTermination,
           tag: tag || undefined,
         });
-        registerAttachment("attach", volume, serverId, result);
-        return result;
+        if (result.status !== "accepted") {
+          setUnconfirmedAttach(result.status === "unconfirmed");
+          return { ok: false, error: { message: result.message } };
+        }
+        return { ok: true };
       });
     } else {
       if (!detachValid || !reviewedDetach || unconfirmedDetach || detachReviewStale) return;
@@ -556,9 +564,12 @@ export function VolumeMutationDialog({
               <div className="space-y-1.5">
                 <Label htmlFor="volume-server">Instance</Label>
                 <Select
-                  value={serverId}
-                  onValueChange={setServerId}
-                  disabled={isPending}
+                  value={selectedServer?.id ?? ""}
+                  onValueChange={(id) => {
+                    setServerId(id);
+                    setError(null);
+                  }}
+                  disabled={isPending || !attachReady}
                 >
                   <SelectTrigger id="volume-server">
                     <SelectValue
@@ -577,6 +588,26 @@ export function VolumeMutationDialog({
                     ))}
                   </SelectContent>
                 </Select>
+                {servers.isError ? (
+                  <MutationAlert>
+                    <p>Could not load project instances.</p>
+                    <Button type="button" size="sm" variant="outline" className="mt-2"
+                      loading={servers.isFetching} onClick={() => void servers.refetch()}>
+                      <RefreshCw />
+                      Retry instance list
+                    </Button>
+                  </MutationAlert>
+                ) : attachReady && !error ? (
+                  serverId && !selectedServer ? (
+                    <p className="text-sm text-muted-foreground">
+                      The selected instance can no longer accept this volume.
+                    </p>
+                  ) : !attachableServers.length ? (
+                    <p className="text-sm text-muted-foreground">
+                      No instances can accept this volume.
+                    </p>
+                  ) : null
+                ) : null}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="volume-tag">Device tag</Label>
@@ -586,7 +617,7 @@ export function VolumeMutationDialog({
                   value={tag}
                   onChange={(event) => setTag(event.target.value)}
                   placeholder="Optional"
-                  disabled={isPending}
+                  disabled={isPending || unconfirmedAttach}
                 />
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-sm">
@@ -595,7 +626,7 @@ export function VolumeMutationDialog({
                   onCheckedChange={(value) =>
                     setDeleteOnTermination(Boolean(value))
                   }
-                  disabled={isPending}
+                  disabled={isPending || unconfirmedAttach}
                 />
                 Delete this volume when the instance is deleted
               </label>
@@ -632,7 +663,7 @@ export function VolumeMutationDialog({
             </div>
           )}
 
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {error || attachIssue ? <MutationAlert>{error || attachIssue}</MutationAlert> : null}
           {action === "backup" && unconfirmedBackup ? (
             <ResourceLink href={volumeBackupsHref(volume.id, null, unconfirmedBackup)}>View backups</ResourceLink>
           ) : null}
@@ -656,7 +687,7 @@ export function VolumeMutationDialog({
               onClick={close}
               disabled={isPending}
             >
-              Cancel
+              {unconfirmedAttach ? "Close" : "Cancel"}
             </Button>
             <Button
               type="submit"
@@ -672,7 +703,7 @@ export function VolumeMutationDialog({
                 (action === "bootable" && !bootableValid) ||
                 (action === "retype" && !retypeValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||
-                (action === "attach" && !serverId) ||
+                (action === "attach" && !canSubmitAttach) ||
                 (action === "detach" && (!detachValid || unconfirmedDetach || detachReviewStale))
               }
             >

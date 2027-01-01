@@ -71,6 +71,7 @@ const attachedServer = {
   "OS-EXT-STS:task_state": null,
   "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
   image: "",
+  "os-extended-volumes:volumes_attached": [{ id: reviewed.volumeId }],
 };
 const novaAttachment = {
   volumeId: reviewed.volumeId,
@@ -90,6 +91,19 @@ function attachmentReads(
       (apiVersion === "compute 2.85" ? { ...novaAttachment, attachment_id: undefined } : novaAttachment) };
     throw new Error(`Unexpected fixture read: ${path}`);
   });
+}
+
+const newAttach = {
+  volumeId: reviewed.volumeId,
+  serverId: reviewed.serverId,
+  deleteOnTermination: true,
+  tag: "data",
+};
+const availableVolume = { ...attachedVolume, status: "available", attachments: [] };
+const availableInstance = { ...attachedServer, "os-extended-volumes:volumes_attached": [] };
+
+function newAttachReads(volume: unknown = availableVolume, server: unknown = availableInstance) {
+  attachmentReads({ volume, server });
 }
 
 describe("Cinder mutation actions", () => {
@@ -568,27 +582,80 @@ describe("Cinder mutation actions", () => {
     );
   });
 
-  it("maps attaching a volume to Nova 2.79", async () => {
-    await attachVolumeAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-      tag: "data",
-    });
+  it("verifies the live volume and instance before attaching through Nova 2.79", async () => {
+    newAttachReads();
+    await expect(attachVolumeAction(scope, newAttach)).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest.mock.calls.map(([args]) => [args.path, args.apiVersion])).toEqual([
+      [volumePath, "volume 3.0"],
+      [serverPath, "compute 2.79"],
+    ]);
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        method: "POST",
         apiVersion: "compute 2.79",
-        path: "/servers/server-a/os-volume_attachments",
+        path: `${serverPath}/os-volume_attachments`,
         body: {
           volumeAttachment: {
-            volumeId: "volume-a",
+            volumeId: reviewed.volumeId,
             delete_on_termination: true,
             tag: "data",
           },
         },
       }),
     );
+  });
 
+  it.each([
+    ["the volume is changing state", { ...availableVolume, status: "attaching" }, availableInstance],
+    ["the volume is in use without multiattach", attachedVolume, availableInstance],
+    ["Cinder already lists this attachment", { ...attachedVolume, multiattach: true }, availableInstance],
+    ["Nova already lists this attachment", availableVolume, attachedServer],
+    ["the instance is locked", availableVolume, { ...availableInstance, locked: true }],
+    ["the instance is busy", availableVolume, { ...availableInstance, "OS-EXT-STS:task_state": "rebuilding" }],
+    ["the device tag is unsupported there", availableVolume, { ...availableInstance, status: "SHELVED_OFFLOADED" }],
+  ])("does not submit an attach when %s", async (_reason, volume, server) => {
+    newAttachReads(volume, server);
+    await expect(attachVolumeAction(scope, newAttach)).resolves.toMatchObject({
+      ok: false, error: { code: "conflict", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("permits multiattach to a different instance but not one that is shelved offloaded", async () => {
+    const volume = {
+      ...attachedVolume, multiattach: true,
+      attachments: [{ ...cinderAttachment, server_id: replacementAttachmentId }],
+    };
+    newAttachReads(volume);
+    await expect(attachVolumeAction(scope, newAttach)).resolves.toMatchObject({ ok: true });
+    mocks.executeOpenStackMutation.mockClear();
+
+    newAttachReads(volume, { ...availableInstance, status: "SHELVED_OFFLOADED" });
+    await expect(attachVolumeAction(scope, { ...newAttach, tag: undefined })).resolves.toMatchObject({
+      ok: false, error: { code: "conflict", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not attach a volume or instance belonging to a different project", async () => {
+    for (const [volume, server] of [
+      [{ ...availableVolume, "os-vol-tenant-attr:tenant_id": "project-b" }, availableInstance],
+      [availableVolume, { ...availableInstance, tenant_id: "project-b" }],
+    ]) {
+      newAttachReads(volume, server);
+      await expect(attachVolumeAction(scope, newAttach)).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", requestAttempted: false },
+      });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not confuse a failed attach preflight with an unconfirmed Nova submission", async () => {
+    mocks.openstackRequest.mockRejectedValue(new Error("Service unavailable"));
+    await expect(attachVolumeAction(scope, newAttach)).resolves.toMatchObject({
+      ok: false, error: { code: "service-error", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("reads the reviewed attachment from both services before detaching through Nova", async () => {
@@ -752,8 +819,7 @@ describe("Cinder mutation actions", () => {
 
   it("rejects an invalid device tag before contacting Nova", async () => {
     const result = await attachVolumeAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
+      ...newAttach,
       tag: "not allowed",
     });
     expect(result).toMatchObject({
