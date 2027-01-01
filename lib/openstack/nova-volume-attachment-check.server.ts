@@ -29,8 +29,21 @@ import {
 } from "./reviewed-volume-attachment";
 import { canModifyServerAttachments } from "./server-lifecycle";
 import { normalizeServerDeviceName } from "./server-volumes";
+import { volumeAttachIssue } from "./volume-attach-eligibility";
 
 const NOVA_ATTACHMENT_ID_MICROVERSION = "2.89";
+const BASE_VOLUME_ATTACH_MICROVERSION = "2.79";
+const attachVolumeResponse = z.object({
+  volume: cinderVolumeIdentity.extend({
+    attachments: z.array(
+      z.object({
+        volume_id: cinderVolumeId.optional(),
+        server_id: cinderVolumeId,
+      }),
+    ),
+    multiattach: z.boolean().nullish(),
+  }),
+});
 const cinderResponse = z.object({
   volume: cinderVolumeIdentity.extend({
     attachments: z.array(
@@ -43,13 +56,22 @@ const cinderResponse = z.object({
     ),
   }),
 });
+const attachmentServerFields = z.object({
+  id: cinderVolumeId,
+  tenant_id: z.string(),
+  status: z.string(),
+  locked: z.boolean().optional(),
+  "OS-EXT-STS:task_state": z.string().nullable().optional(),
+});
+const attachServerResponse = z.object({
+  server: attachmentServerFields.extend({
+    "os-extended-volumes:volumes_attached": z.array(
+      z.object({ id: cinderVolumeId }),
+    ),
+  }),
+});
 const novaServerResponse = z.object({
-  server: z.object({
-    id: cinderVolumeId,
-    tenant_id: z.string(),
-    status: z.string(),
-    locked: z.boolean().optional(),
-    "OS-EXT-STS:task_state": z.string().nullable().optional(),
+  server: attachmentServerFields.extend({
     "OS-EXT-SRV-ATTR:root_device_name": z.string().nullish(),
     image: z
       .union([z.object({ id: z.string().min(1) }), z.literal("")])
@@ -69,6 +91,106 @@ const novaAttachmentResponse = z.object({
 type AttachmentIntent =
   { kind: "detach" } | { kind: "policy"; previousDeleteOnTermination: boolean };
 
+function attachmentPreflightFailure(
+  active: MutationScope,
+  error: MutationError,
+) {
+  return {
+    ok: false as const,
+    result: mutationFailure({ ...error, requestAttempted: false }, active),
+  };
+}
+
+function attachmentReadFailure(active: MutationScope, error: unknown) {
+  unstable_rethrow(error);
+  return attachmentPreflightFailure(
+    active,
+    error instanceof OpenStackRequestError
+      ? mutationErrorForStatus(error.status, "verify this volume attachment")
+      : {
+          code: "service-error",
+          message:
+            "Could not verify the volume attachment. No change was sent.",
+          retryable: true,
+        },
+  );
+}
+
+export async function verifyNewVolumeAttachment(
+  scope: MutationScope,
+  {
+    volumeId,
+    serverId,
+    tag,
+  }: { volumeId: string; serverId: string; tag?: string },
+) {
+  const context = await getCinderVolumeReadContext(scope);
+  if (!context.ok) return context;
+  const { active, read } = context;
+  const fail = (error: MutationError) =>
+    attachmentPreflightFailure(active, error);
+  const serverPath = `/servers/${serverId}`;
+  try {
+    const volume = attachVolumeResponse.parse(
+      await read(`/${volumeId}`),
+    ).volume;
+    if (!matchesCinderVolume(volume, volumeId, active.projectId))
+      return fail(mutationErrorForStatus(404, "verify this volume"));
+    if (
+      volume.attachments.some(
+        ({ volume_id }) => volume_id && volume_id !== volumeId,
+      )
+    ) {
+      return fail({
+        code: "service-error",
+        message:
+          "Could not verify the volume's current attachments. No change was sent.",
+        retryable: true,
+      });
+    }
+    const support = microversionSupport(
+      await discoverComputeCapabilities(active.regionId!),
+      BASE_VOLUME_ATTACH_MICROVERSION,
+      "Attaching a volume",
+    );
+    if (support.status === "unsupported")
+      return fail({
+        code: "service-unavailable",
+        message: support.message,
+        retryable: false,
+      });
+    const apiVersion = `compute ${support.requestedMicroversion ?? BASE_VOLUME_ATTACH_MICROVERSION}`;
+    const server = attachServerResponse.parse(
+      await openstackRequest({
+        regionId: active.regionId!,
+        serviceType: "compute",
+        serviceName: "nova",
+        apiVersion,
+        path: serverPath,
+        errorMode: "throw",
+      }),
+    ).server;
+    if (
+      server.id !== serverId ||
+      normalizeMutationProjectId(server.tenant_id) !==
+        normalizeMutationProjectId(active.projectId)
+    ) {
+      return fail(mutationErrorForStatus(404, "verify this instance"));
+    }
+    const issue = volumeAttachIssue(volume, server, tag);
+    if (issue)
+      return fail({ code: "conflict", message: issue, retryable: false });
+    return {
+      ok: true as const,
+      scope: active,
+      path: `${serverPath}/os-volume_attachments`,
+      apiVersion,
+    };
+  } catch (error) {
+    return attachmentReadFailure(active, error);
+  }
+}
+
 export async function verifyReviewedVolumeAttachment(
   scope: MutationScope,
   reviewed: ReviewedVolumeAttachment,
@@ -78,10 +200,8 @@ export async function verifyReviewedVolumeAttachment(
   if (!context.ok) return context;
   const { active, read } = context;
   const { volumeId, serverId, attachmentId } = reviewed;
-  const fail = (error: MutationError) => ({
-    ok: false as const,
-    result: mutationFailure({ ...error, requestAttempted: false }, active),
-  });
+  const fail = (error: MutationError) =>
+    attachmentPreflightFailure(active, error);
   const conflict = (message: string) =>
     fail({ code: "conflict", message, retryable: false });
   const changed = () =>
@@ -207,16 +327,6 @@ export async function verifyReviewedVolumeAttachment(
       apiVersion: `compute ${writeVersion}`,
     };
   } catch (error) {
-    unstable_rethrow(error);
-    return fail(
-      error instanceof OpenStackRequestError
-        ? mutationErrorForStatus(error.status, "verify this volume attachment")
-        : {
-            code: "service-error",
-            message:
-              "Could not verify the volume attachment. No change was sent.",
-            retryable: true,
-          },
-    );
+    return attachmentReadFailure(active, error);
   }
 }

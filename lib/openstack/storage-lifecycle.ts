@@ -37,11 +37,14 @@ export function canEditVolume(volume: Pick<Volume, "status">) {
   return !isVolumeTransitioning(volume);
 }
 
-export function canAttachVolume(volume: Pick<Volume, "status"> & { multiattach?: boolean | null }) {
-  return (
-    volume.status === "available" ||
-    (volume.multiattach === true && volume.status === "in-use")
-  );
+export function canAttachVolume(volume: Pick<Volume, "status"> & {
+  multiattach?: boolean | null;
+  attachments: readonly unknown[];
+}) {
+  if (!Array.isArray(volume.attachments)) return false;
+  return volume.status === "available"
+    ? volume.attachments.length === 0
+    : volume.status === "in-use" && volume.multiattach === true && volume.attachments.length > 0;
 }
 
 export function canDetachVolume(volume: Pick<Volume, "status"> & {

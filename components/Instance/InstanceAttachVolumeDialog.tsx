@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -25,15 +25,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { volumesQueryOptions } from "@/hooks/queries/useVolumes";
-import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
-import { attachVolumeAction } from "@/lib/openstack/cinder-actions";
-import { canModifyServerAttachments } from "@/lib/openstack/server-lifecycle";
-import { canAttachVolume } from "@/lib/openstack/storage-lifecycle";
+import { useSubmitVolumeAttach } from "@/hooks/useSubmitVolumeAttach";
+import {
+  canAcceptVolumeAttachment,
+  volumeAttachIssue,
+} from "@/lib/openstack/volume-attach-eligibility";
 import type { Server } from "@/types/openstack";
 
 interface InstanceAttachVolumeDialogProps {
   onCloseAutoFocus: (event: Event) => void;
-  onComplete: () => Promise<void> | void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   projectId?: string;
@@ -43,19 +43,18 @@ interface InstanceAttachVolumeDialogProps {
 
 export function InstanceAttachVolumeDialog({
   onCloseAutoFocus,
-  onComplete,
   onOpenChange,
   open,
   projectId,
   regionId,
   server,
 }: InstanceAttachVolumeDialogProps) {
-  const queryClient = useQueryClient();
-  const registerAttachment = useRegisterVolumeAttachment();
+  const attachVolume = useSubmitVolumeAttach();
   const [volumeId, setVolumeId] = useState("");
   const [tag, setTag] = useState("");
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [pending, startTransition] = useTransition();
   const volumes = useQuery({
     ...volumesQueryOptions(regionId, projectId, "throw"),
@@ -66,20 +65,16 @@ export function InstanceAttachVolumeDialog({
   const choices = useMemo(
     () =>
       (volumes.data ?? []).filter(
-        (volume) =>
-          canAttachVolume(volume) &&
-          !volume.attachments.some(
-            (attachment) => attachment.server_id === server.id,
-          ) &&
-          !server["os-extended-volumes:volumes_attached"]?.some(
-            (attachment) => attachment.id === volume.id,
-          ),
+        (volume) => !volumeAttachIssue(volume, server),
       ),
     [server, volumes.data],
   );
   const selectedVolume = choices.find(({ id }) => id === volumeId);
-  const canAttach = canModifyServerAttachments(server);
-  const ready = canAttach && volumes.isSuccess && !volumes.isFetching;
+  const canAttach = canAcceptVolumeAttachment(server);
+  const tagIssue =
+    selectedVolume && volumeAttachIssue(selectedVolume, server, tag);
+  const ready =
+    canAttach && !unconfirmed && volumes.isSuccess && !volumes.isFetching;
 
   const close = () => {
     if (pending) return;
@@ -87,59 +82,38 @@ export function InstanceAttachVolumeDialog({
     setTag("");
     setDeleteOnTermination(false);
     setError(null);
+    setUnconfirmed(false);
     onOpenChange(false);
   };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending || !projectId || !regionId || !ready || !selectedVolume) return;
+    if (
+      pending ||
+      !projectId ||
+      !regionId ||
+      !ready ||
+      !selectedVolume ||
+      tagIssue
+    )
+      return;
 
     startTransition(async () => {
       setError(null);
-      const result = await attachVolumeAction(
+      const result = await attachVolume(
         { projectId, regionId },
+        selectedVolume,
         {
-          volumeId,
           serverId: server.id,
           deleteOnTermination,
           tag: tag || undefined,
         },
       );
-      if (!result.ok) {
-        setError(result.error.message);
-        await onComplete();
+      if (result.status !== "accepted") {
+        setUnconfirmed(result.status === "unconfirmed");
+        setError(result.message);
         return;
       }
-      registerAttachment("attach", selectedVolume, server.id, result);
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "volume", volumeId],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: [regionId, projectId, "volumes"],
-        }),
-      ]);
-      await onComplete();
-      queryClient.setQueryData<Server>(
-        [regionId, projectId, "server", server.id],
-        (current) => {
-          if (!current) return current;
-          const attached =
-            current["os-extended-volumes:volumes_attached"] ?? [];
-          return attached.some(({ id }) => id === volumeId)
-            ? current
-            : {
-                ...current,
-                "os-extended-volumes:volumes_attached": [
-                  ...attached,
-                  {
-                    id: volumeId,
-                    delete_on_termination: deleteOnTermination,
-                  },
-                ],
-              };
-        },
-      );
       setVolumeId("");
       setTag("");
       setDeleteOnTermination(false);
@@ -166,7 +140,10 @@ export function InstanceAttachVolumeDialog({
             <Label htmlFor="instance-volume">Volume</Label>
             <Select
               value={selectedVolume?.id ?? ""}
-              onValueChange={setVolumeId}
+              onValueChange={(id) => {
+                setVolumeId(id);
+                setError(null);
+              }}
               disabled={pending || !ready}
             >
               <SelectTrigger id="instance-volume">
@@ -205,7 +182,11 @@ export function InstanceAttachVolumeDialog({
                 No attachable volumes are available in this project.
               </p>
             ) : null}
-            {canAttach && volumes.isSuccess && volumeId && !selectedVolume ? (
+            {canAttach &&
+            volumes.isSuccess &&
+            volumeId &&
+            !selectedVolume &&
+            !error ? (
               <MutationAlert variant="warning">
                 The selected volume is no longer attachable. Choose another
                 volume.
@@ -221,7 +202,7 @@ export function InstanceAttachVolumeDialog({
               value={tag}
               onChange={(event) => setTag(event.target.value)}
               placeholder="Optional"
-              disabled={pending}
+              disabled={pending || unconfirmed}
             />
           </div>
 
@@ -231,7 +212,7 @@ export function InstanceAttachVolumeDialog({
               onCheckedChange={(value) =>
                 setDeleteOnTermination(value === true)
               }
-              disabled={pending}
+              disabled={pending || unconfirmed}
             />
             <span>
               <span className="block text-sm font-medium">
@@ -248,7 +229,9 @@ export function InstanceAttachVolumeDialog({
               This instance can no longer accept volume attachments.
             </MutationAlert>
           ) : null}
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {error || tagIssue ? (
+            <MutationAlert>{error || tagIssue}</MutationAlert>
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -256,11 +239,11 @@ export function InstanceAttachVolumeDialog({
               onClick={close}
               disabled={pending}
             >
-              Cancel
+              {unconfirmed ? "Close" : "Cancel"}
             </Button>
             <Button
               type="submit"
-              disabled={!ready || !selectedVolume}
+              disabled={!ready || !selectedVolume || Boolean(tagIssue)}
               loading={pending}
             >
               {pending ? "Attaching" : "Attach volume"}

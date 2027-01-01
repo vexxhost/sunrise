@@ -13,6 +13,30 @@ const replacementAttachmentId = "757ca61a-0294-44db-935c-f969709f3805";
 const dataAttachmentPath = `/v2.1/servers/${serverIds[2]}/os-volume_attachments/${dataId}`;
 let fixtureAttachment = { id: dataAttachmentId, deleteWithInstance: false, attached: true };
 let attachmentWrites = [];
+export const candidateAttachmentVolumeId = "757ca61a-0294-44db-935c-f969709f3806";
+export const candidateAttachmentVolumeName = "Fixture attachable disk";
+export const candidateAttachmentServerId = serverIds[2];
+const candidateRequestId = "req-28484b3a-5936-4930-a0da-9c2ce62858a9";
+let attachScenario;
+
+function candidateVolume() {
+  return {
+    id: candidateAttachmentVolumeId,
+    name: candidateAttachmentVolumeName,
+    status: attachScenario.confirmed ? "in-use" : attachScenario.volumeStatus,
+    size: 2,
+    volume_type: "default",
+    multiattach: false,
+    bootable: "false",
+    attachments: attachScenario.confirmed ? [{
+      volume_id: candidateAttachmentVolumeId,
+      server_id: candidateAttachmentServerId,
+      attachment_id: "757ca61a-0294-44db-935c-f969709f3807",
+      device: "/dev/vdc",
+    }] : [],
+    "os-vol-tenant-attr:tenant_id": projectId,
+  };
+}
 
 const attachedNetworks = ["Private fixture network", "External fixture network"].map((name, index) => ({
   id: `c6ed46d9-60c3-4fdb-bd82-6bf0b8d2910${index + 1}`,
@@ -65,6 +89,66 @@ export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
   const version = headers["openstack-api-version"];
+  if (url.pathname === "/fixture-new-volume-attach") {
+    if (method === "POST") {
+      if (body?.reset) attachScenario = undefined;
+      else {
+        attachScenario ??= { locked: false, volumeStatus: "available", confirmed: false, rejectReply: false, writes: [] };
+        if (typeof body?.locked === "boolean") attachScenario.locked = body.locked;
+        if (typeof body?.volumeStatus === "string") attachScenario.volumeStatus = body.volumeStatus;
+        if (typeof body?.confirmed === "boolean") attachScenario.confirmed = body.confirmed;
+        if (typeof body?.rejectReply === "boolean") attachScenario.rejectReply = body.rejectReply;
+        if (typeof body?.completeBeforeReply === "boolean")
+          attachScenario.completeBeforeReply = body.completeBeforeReply;
+      }
+    }
+    return json(attachScenario ?? null);
+  }
+  if (attachScenario) {
+    const serverPath = `/v2.1/servers/${candidateAttachmentServerId}`;
+    const volumePath = `/v3/${projectId}/volumes`;
+    if (method === "GET" && url.pathname === `${volumePath}/${candidateAttachmentVolumeId}`)
+      return authorized ? json({ volume: candidateVolume() }) : json({}, 403);
+    if (method === "GET" && url.pathname === `${volumePath}/detail` && !url.search)
+      return authorized ? json({ volumes: [candidateVolume()] }) : json({}, 403);
+    if (method === "GET" && url.pathname === "/v2.1/servers/detail" && !url.search) {
+      return authorized ? json({ servers: [{
+        id: candidateAttachmentServerId,
+        tenant_id: projectId,
+        name: "Fixture boot provenance",
+        status: "ACTIVE",
+        locked: attachScenario.locked,
+        "os-extended-volumes:volumes_attached": attachScenario.confirmed
+          ? [{ id: candidateAttachmentVolumeId }]
+          : [],
+      }] }) : json({}, 403);
+    }
+    if (method === "POST" && url.pathname === `${serverPath}/os-volume_attachments`) {
+      if (!authorized) return json({}, 403);
+      attachScenario.writes.push({ version, body });
+      if (body?.volumeAttachment?.volumeId !== candidateAttachmentVolumeId || version !== "compute 2.79")
+        return json({}, 400);
+      if (attachScenario.completeBeforeReply) attachScenario.confirmed = true;
+      if (attachScenario.rejectReply) return json({}, 503);
+      return {
+        ...json({ volumeAttachment: { volumeId: candidateAttachmentVolumeId, serverId: candidateAttachmentServerId, device: "/dev/vdc" } }),
+        headers: { "x-openstack-request-id": candidateRequestId },
+      };
+    }
+    if (method === "GET" && url.pathname === `${serverPath}/os-instance-actions/${candidateRequestId}`) {
+      return authorized ? json({ instanceAction: {
+        action: "attach_volume",
+        instance_uuid: candidateAttachmentServerId,
+        project_id: projectId,
+        request_id: candidateRequestId,
+        events: [{
+          event: "compute_attach_volume",
+          result: attachScenario.confirmed ? "Success" : null,
+          finish_time: attachScenario.confirmed ? "2025-01-01T00:01:00Z" : null,
+        }],
+      } }) : json({}, 403);
+    }
+  }
   if (method === "POST" && url.pathname === "/fixture-boot-volume-attachment") {
     if (body?.reset) {
       fixtureAttachment = { id: dataAttachmentId, deleteWithInstance: false, attached: true };
@@ -290,6 +374,7 @@ export function bootImageFixture(method, url, headers, body) {
         tenant_id: projectId,
         name: "Fixture boot provenance",
         status: "ACTIVE",
+        locked: rootBacked && attachScenario?.locked === true,
         addresses: {},
         created: "2025-01-01T00:00:00Z",
         updated: "2025-01-01T00:00:01Z",
@@ -332,6 +417,7 @@ export function bootImageFixture(method, url, headers, body) {
         "os-extended-volumes:volumes_attached": rootBacked
           ? [
               ...(fixtureAttachment.attached ? [{ id: dataId, delete_on_termination: fixtureAttachment.deleteWithInstance }] : []),
+              ...(attachScenario?.confirmed ? [{ id: candidateAttachmentVolumeId, delete_on_termination: false }] : []),
               { id: rootId },
             ]
           : [],

@@ -5,6 +5,7 @@ import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Archive, Camera, Link2, Link2Off, Scaling, Trash2 } from "lucide-react";
 import { volumeQueryOptions } from "@/hooks/queries/useVolumes";
+import { useVolumeAttachmentRefresh } from "@/hooks/useVolumeAttachmentRefresh";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { RecentResourceTracker } from "@/components/resources/RecentResourceTracker";
@@ -60,6 +61,7 @@ export function VolumeDetailClient({
   regionId,
   projectId,
 }: VolumeDetailClientProps) {
+  useVolumeAttachmentRefresh({ regionId, projectId }, { kind: "volume", id: volumeId });
   const queryClient = useQueryClient();
   const { messages } = useOperations();
   const router = useRouter();
