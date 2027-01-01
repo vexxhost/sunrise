@@ -119,7 +119,9 @@ export function bootImageFixture(method, url, headers, body) {
   if (url.pathname === "/v2.0/extensions") {
     if (!authorized) return json({}, 403);
     detailReads.networkDiscovery++;
-    return json({ extensions: [{ alias: "revision-if-match" }] });
+    return json({ extensions: [
+      { alias: "revision-if-match" }, { alias: "floating-ip-port-forwarding" },
+    ] });
   }
   if (url.pathname === "/v2.0/networks") {
     if (!authorized) return json({}, 403);

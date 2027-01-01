@@ -9,7 +9,8 @@ import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
 import { EditActionButton } from "@/components/resources/EditActionButton";
 import { Button } from "@/components/ui/button";
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
-import type { FloatingIpPortForwarding, Port } from "@/types/openstack";
+import type { FloatingIpPortForwarding } from "@/types/openstack";
+import type { NeutronPortReference } from "@/lib/openstack/neutron-port-references";
 import { NetworkAddressText } from "./NetworkAddressText";
 
 export function forwardingEndpoint(address: string, ports: string) {
@@ -24,7 +25,7 @@ export type ForwardingRow = {
   rule: FloatingIpPortForwarding;
   publicEndpoint: string;
   internalEndpoint: string;
-  targetPort?: Port;
+  targetPort?: NeutronPortReference;
   editBlocked?: string;
   open?: (
     kind: "edit" | "delete",

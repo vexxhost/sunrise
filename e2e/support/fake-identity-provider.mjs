@@ -5,6 +5,7 @@ import { bootImageFixture } from "./fake-boot-images.mjs";
 import { cinderTransferFixture } from "./fake-cinder-transfers.mjs";
 import { glanceFixture, handleGlanceFileUpload } from "./fake-glance.mjs";
 import { manilaFixture } from "./fake-manila.mjs";
+import { floatingIpDetailsFixture } from "./fake-floating-ip-details.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
 const port = Number(process.env.SUNRISE_E2E_IDENTITY_PROVIDER_PORT ?? "18888");
@@ -52,7 +53,8 @@ const server = createServer((request, response) => {
   if (handleGlanceFileUpload(request, response, url)) return;
 
   const respond = (body) => {
-    const fixture = bootImageFixture(request.method, url, request.headers, body) ??
+    const fixture = floatingIpDetailsFixture(request.method, url, request.headers) ??
+      bootImageFixture(request.method, url, request.headers, body) ??
       novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers, body) ??
       manilaFixture(request.method, url, request.headers) ??

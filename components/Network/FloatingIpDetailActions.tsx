@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Trash2 } from "lucide-react";
@@ -35,26 +35,22 @@ import {
   updateFloatingIpAction,
 } from "@/lib/openstack/neutron-actions";
 import {
-  buildFloatingIpPortOptions,
   floatingIpPortSelectionValue,
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
-import {
-  externalNetworksQueryOptions,
-  qosPoliciesQueryOptions,
-} from "@/hooks/queries/useNetworks";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
+import { useFloatingIpTargets } from "@/hooks/queries/useFloatingIpTargets";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
-import type { FloatingIp, Port } from "@/types/openstack";
+import type { FloatingIp } from "@/types/openstack";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { FloatingIpReleasePtrWarning } from "@/components/Network/FloatingIpReleasePtrWarning";
+import { FloatingIpTargetStatus } from "./FloatingIpTargetStatus";
 
 export function FloatingIpDetailActions({
   checkReleasePtr,
   dnsReleaseWarning,
   floatingIp,
   onCheckDnsBeforeRelease,
-  ports,
   portForwardingCount,
   projectId,
   qosSupport,
@@ -64,7 +60,6 @@ export function FloatingIpDetailActions({
   dnsReleaseWarning?: string;
   floatingIp: FloatingIp;
   onCheckDnsBeforeRelease?: () => void;
-  ports: Port[];
   portForwardingCount: number | null;
   projectId: string;
   qosSupport: OpenStackFeatureSupport;
@@ -94,29 +89,19 @@ export function FloatingIpDetailActions({
   const forwardingRulesUnknown = portForwardingCount === null;
   const hasForwardingRules = (portForwardingCount ?? 0) > 0;
   const qosAvailable = qosSupport.status !== "unsupported";
-  const servers = useQuery({
-    ...serversQueryOptions(regionId, projectId),
-    enabled: dialog === "associate",
-  });
-  const externalNetworks = useQuery({
-    ...externalNetworksQueryOptions(regionId, projectId),
-    enabled: dialog === "associate",
+  const targets = useFloatingIpTargets({
+    regionId,
+    projectId,
+    enabled: dialog === "associate" && !forwardingRulesUnknown && !hasForwardingRules,
+    includeInstanceNames: true,
   });
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled: dialog === "edit" && qosAvailable,
   });
-  const portOptions = useMemo(
-    () =>
-      buildFloatingIpPortOptions({
-        externalNetworkIds: (externalNetworks.data ?? []).map(
-          (network) => network.id,
-        ),
-        ports,
-        servers: servers.data ?? [],
-      }),
-    [externalNetworks.data, ports, servers.data],
-  );
+  const missingTarget = portSelection !== "none" &&
+    !targets.options.some(({ value }) => value === portSelection);
+  const canUpdateAssociation = targets.ready && !missingTarget;
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
     router.refresh();
@@ -227,6 +212,7 @@ export function FloatingIpDetailActions({
             className="space-y-5"
             onSubmit={(event) => {
               event.preventDefault();
+              if (!canUpdateAssociation) return;
               update(
                 parseFloatingIpPortSelection(portSelection),
                 floatingIp.description,
@@ -243,17 +229,20 @@ export function FloatingIpDetailActions({
               <Label htmlFor="associate-port">Port</Label>
               <Select
                 value={portSelection}
-                disabled={
-                  pending || servers.isLoading || externalNetworks.isLoading
-                }
+                disabled={pending || !targets.ready}
                 onValueChange={setPortSelection}
               >
                 <SelectTrigger id="associate-port">
-                  <SelectValue />
+                  <SelectValue placeholder="Select a port address" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">Not associated</SelectItem>
-                  {portOptions.map((option) => (
+                  {missingTarget ? (
+                    <SelectItem value={portSelection} disabled>
+                      {portSelection === currentSelection ? "Current port unavailable" : "Selected port unavailable"}
+                    </SelectItem>
+                  ) : null}
+                  {targets.options.map((option) => (
                     <SelectItem
                       key={option.value}
                       value={option.value}
@@ -267,7 +256,7 @@ export function FloatingIpDetailActions({
                       </span>
                     </SelectItem>
                   ))}
-                  {portOptions.length === 0 ? (
+                  {targets.ready && targets.options.length === 0 ? (
                     <SelectItem value="unavailable" disabled>
                       No eligible internal ports
                     </SelectItem>
@@ -275,6 +264,7 @@ export function FloatingIpDetailActions({
                 </SelectContent>
               </Select>
             </div>
+            <FloatingIpTargetStatus targets={targets} />
             {error ? <MutationAlert>{error}</MutationAlert> : null}
             <DialogFooter>
               <Button
@@ -285,7 +275,7 @@ export function FloatingIpDetailActions({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={pending}>
+              <Button type="submit" disabled={pending || !canUpdateAssociation}>
                 {pending ? "Updating" : "Update association"}
               </Button>
             </DialogFooter>

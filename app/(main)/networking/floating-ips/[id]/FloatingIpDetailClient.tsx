@@ -15,7 +15,6 @@ import { Badge } from "@/components/ui/badge";
 import {
   floatingIpQueryOptions,
   floatingIpPortForwardingsQueryOptions,
-  portsQueryOptions,
   qosPoliciesQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { ResourceLink } from "@/components/resources/ResourceLink";
@@ -23,6 +22,10 @@ import { RecentResourceTracker } from "@/components/resources/RecentResourceTrac
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import { floatingIpAllocationRecordName } from "@/lib/openstack/floating-ip-dns";
 import { neutronResourceOwnedByProject } from "@/lib/openstack/neutron-access";
+import { listNeutronPortReferences } from "@/lib/openstack/nova-network-catalog-actions";
+import { neutronPortReferenceIds } from "@/lib/openstack/neutron-port-references";
+import { ResourceDetailId } from "@/components/resources/ResourceDetailSections";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 
 export function FloatingIpDetailClient({
   designateAvailable,
@@ -52,7 +55,6 @@ export function FloatingIpDetailClient({
   const floatingIp = useSuspenseQuery(
     floatingIpQueryOptions(regionId, projectId, id),
   );
-  const ports = useSuspenseQuery(portsQueryOptions(regionId, projectId));
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled:
@@ -61,13 +63,7 @@ export function FloatingIpDetailClient({
       Boolean(floatingIp.data.qos_policy_id) ||
       Boolean(floatingIp.data.qos_network_policy_id),
   });
-  const associatedPort = ports.data.find(
-    (port) => port.id === floatingIp.data.port_id,
-  );
-  const owned =
-    floatingIp.data.project_id === projectId ||
-    floatingIp.data.tenant_id === projectId;
-  const ownsForwardings = neutronResourceOwnedByProject(floatingIp.data, projectId);
+  const owned = neutronResourceOwnedByProject(floatingIp.data, projectId);
   const dnsScope = { regionId, projectId };
   const address = floatingIp.data.floating_ip_address;
   const { dns_name: dnsName, dns_domain: dnsDomain } = floatingIp.data;
@@ -83,8 +79,26 @@ export function FloatingIpDetailClient({
           : "Releasing this address does not remove manually created DNS records.";
   const portForwardings = useQuery({
     ...floatingIpPortForwardingsQueryOptions(regionId, projectId, id),
-    enabled: ownsForwardings && portForwardingSupport.status !== "unsupported",
+    enabled: owned && portForwardingSupport.status !== "unsupported",
   });
+  const portIds = owned
+    ? neutronPortReferenceIds(
+        floatingIp.data.port_id,
+        portForwardingSupport.status !== "unsupported" && portForwardings.isSuccess
+          ? portForwardings.data.map((rule) => rule.internal_port_id)
+          : [],
+      )
+    : [];
+  const references = useQuery({
+    queryKey: [regionId, projectId, "port-references", portIds],
+    queryFn: () => listNeutronPortReferences(dnsScope, portIds),
+    enabled: portIds.length > 0,
+    retry: false,
+  });
+  const ports = references.isSuccess ? references.data : [];
+  const associatedPort = ports.find(
+    (port) => port.id === floatingIp.data.port_id?.toLowerCase(),
+  );
   const rows: Array<[string, ReactNode]> = [
     ["ID", floatingIp.data.id],
     ["Status", floatingIp.data.status],
@@ -128,23 +142,31 @@ export function FloatingIpDetailClient({
       "Port",
       associatedPort ? (
         <ResourceLink
-          href={`/networking/ports/${encodeURIComponent(associatedPort.id)}`}
+          href={resourceDetailHref("port", associatedPort.id)}
+          prefetch={false}
         >
-          {associatedPort.name || associatedPort.id}
+          {associatedPort.name}
         </ResourceLink>
       ) : (
-        "None"
+        floatingIp.data.port_id
+          ? references.isPending && portIds.length > 0
+            ? "Loading port..."
+            : "Port unavailable"
+          : "None"
       ),
     ],
     [
       "Port ID",
-      floatingIp.data.port_id ? (
+      associatedPort ? (
         <ResourceLink
-          href={`/networking/ports/${encodeURIComponent(floatingIp.data.port_id)}`}
+          href={resourceDetailHref("port", associatedPort.id)}
+          prefetch={false}
           className="font-mono text-xs"
         >
-          {floatingIp.data.port_id}
+          {associatedPort.id}
         </ResourceLink>
+      ) : floatingIp.data.port_id ? (
+        <ResourceDetailId id={floatingIp.data.port_id} label="Copy port ID" />
       ) : (
         "None"
       ),
@@ -198,7 +220,6 @@ export function FloatingIpDetailClient({
               dns.available ? () => void dns.query.refetch() : undefined
             }
             floatingIp={floatingIp.data}
-            ports={ports.data}
             projectId={projectId}
             portForwardingCount={
               portForwardingSupport.status === "unsupported"
@@ -221,7 +242,7 @@ export function FloatingIpDetailClient({
               className="grid gap-1 px-3 py-2.5 text-sm sm:grid-cols-[12rem_minmax(0,1fr)]"
             >
               <span className="text-muted-foreground">{label}</span>
-              <span className="min-w-0 break-words">{value}</span>
+              <div className="min-w-0 wrap-anywhere">{value}</div>
             </div>
           ))}
         </div>
@@ -257,8 +278,8 @@ export function FloatingIpDetailClient({
         baseSupport={portForwardingSupport}
         descriptionSupport={portForwardingDescriptionSupport}
         floatingIp={floatingIp.data}
-        owned={ownsForwardings}
-        ports={ports.data}
+        owned={owned}
+        ports={ports}
         projectId={projectId}
         rangeSupport={portForwardingRangeSupport}
         regionId={regionId}

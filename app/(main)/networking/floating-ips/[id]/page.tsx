@@ -2,7 +2,6 @@ import { QueryHydrationBoundary } from "@/components/QueryHydrationBoundary";
 import {
   floatingIpQueryOptions,
   floatingIpPortForwardingsQueryOptions,
-  portsQueryOptions,
 } from "@/hooks/queries/useNetworks";
 import { isDesignateAvailable } from "@/lib/openstack/designate-server";
 import { makeQueryClient } from "@/lib/query-client";
@@ -41,9 +40,6 @@ export default async function Page({
     queryClient.fetchQuery(floatingIpQuery),
     { kind: "floating-ip", id },
   );
-  await queryClient.prefetchQuery(
-    portsQueryOptions(session.regionId, session.projectId),
-  );
   const capabilities = await capabilitiesPromise;
   const dnsIntegrationSupport = extensionSupport(
     capabilities,
@@ -80,13 +76,10 @@ export default async function Page({
     NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
     "Floating IP tags",
   );
-  const owned =
-    floatingIp.project_id === session.projectId ||
-    floatingIp.tenant_id === session.projectId;
+  const owned = neutronResourceOwnedByProject(floatingIp, session.projectId);
   const [designateAvailable] = await Promise.all([
     owned && isDesignateAvailable(session),
-    neutronResourceOwnedByProject(floatingIp, session.projectId) &&
-    portForwardingSupport.status !== "unsupported"
+    owned && portForwardingSupport.status !== "unsupported"
       ? queryClient.prefetchQuery(
           floatingIpPortForwardingsQueryOptions(
             session.regionId,
