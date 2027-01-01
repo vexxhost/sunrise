@@ -1,11 +1,16 @@
 import { ResourceLink } from "@/components/resources/ResourceLink";
-import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { volumeAttachmentsHref } from "@/lib/resource-detail-paths";
+import {
+  instanceVolumeAttachmentHref,
+  type InstanceLinkScope,
+} from "@/lib/openstack/nova-instance-navigation";
 import type { Volume } from "@/types/openstack";
 
-export function VolumeAttachmentsCell({ volume }: {
+export function VolumeAttachmentsCell({ volume, scope }: {
   volume: Pick<Volume, "id"> & {
     attachments: Pick<Volume["attachments"][number], "attachment_id" | "server_id" | "device">[];
   };
+  scope?: InstanceLinkScope;
 }) {
   const attachments = volume.attachments ?? [];
   if (!attachments.length) {
@@ -15,7 +20,7 @@ export function VolumeAttachmentsCell({ volume }: {
   return (
     <>
       <ResourceLink
-        href={`${resourceDetailHref("volume", volume.id)}#volume-attachments-heading`}
+        href={volumeAttachmentsHref(volume.id)}
         prefetch={false}
         className="tabular-nums in-data-[layout=compact]:hidden"
       >
@@ -34,7 +39,7 @@ export function VolumeAttachmentsCell({ volume }: {
           >
             {attachment.server_id ? (
               <ResourceLink
-                href={resourceDetailHref("instance", attachment.server_id)}
+                href={instanceVolumeAttachmentHref(attachment.server_id, volume.id, scope)}
                 prefetch={false}
                 className="min-w-0 wrap-anywhere font-mono"
               >

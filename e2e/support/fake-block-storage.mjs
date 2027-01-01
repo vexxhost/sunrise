@@ -41,6 +41,7 @@ const volumes = [
   })),
 ];
 let extensionReads = 0;
+const attachmentNavigationReads = { instance: 0, detachedVolume: 0 };
 
 function message(index, resourceType, text) {
   return {
@@ -280,10 +281,15 @@ export function blockStorageFixture(method, url, headers, body) {
     }
     case `${endpoint}/messages`:
       break;
+    case "/fixture-volume-attachment-navigation-reads":
+      return json(attachmentNavigationReads);
     case `/v2.1/servers/${attachedInstance}`:
+      attachmentNavigationReads.instance++;
       return token === projectToken ? json({ server: {
         id: attachedInstance, tenant_id: projectId, name: "Fixture instance",
         status: "ACTIVE", "OS-EXT-STS:task_state": null, "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+        addresses: {}, image: "", flavor: { disk: 4, vcpus: 1, ram: 512 },
+        "os-extended-volumes:volumes_attached": [{ id: attachedVolumeId }],
       } }) : json({}, 401);
     case `/v2.1/servers/${attachedInstance}/os-volume_attachments/${attachedVolumeId}`:
       return token === projectToken ? json({ volumeAttachment: {
@@ -292,6 +298,7 @@ export function blockStorageFixture(method, url, headers, body) {
     default: {
       const volume = volumes.find(({ id }) => url.pathname === `${endpoint}/volumes/${id}`);
       if (volume) {
+        if (volume.id === unbackedVolumeId) attachmentNavigationReads.detachedVolume++;
         if (token !== projectToken) return json({}, 401);
         if (volume.id === attachedVolumeId && extensionReads > 0) {
           extensionReads -= 1;

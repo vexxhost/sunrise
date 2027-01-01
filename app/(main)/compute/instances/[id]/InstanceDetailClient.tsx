@@ -20,8 +20,15 @@ import {
   useServerStatusPolling,
 } from "@/hooks/queries/useServerStatusPolling";
 import { useInstanceInterfaces } from "@/hooks/queries/useInstanceInterfaces";
-import { usePathname } from "next/navigation";
-import { instanceTabHref, isInstanceDetailTab, type InstanceDetailTab, type InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import {
+  instanceTabHref,
+  isInstanceDetailTab,
+  readInstanceAttachmentVolumeId,
+  INSTANCE_VOLUME_PARAM,
+  type InstanceDetailTab,
+  type InstanceLinkScope,
+} from "@/lib/openstack/nova-instance-navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
@@ -59,6 +66,7 @@ export function InstanceDetailClient({
   linkScope,
 }: InstanceDetailClientProps) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { acceptedTargets, trackAcceptedAction } = useServerStatusPolling(
     regionId,
     projectId,
@@ -247,6 +255,9 @@ export function InstanceDetailClient({
             regionId={regionId}
             projectId={projectId}
             linkScope={linkScope}
+            selectedVolumeId={readInstanceAttachmentVolumeId(
+              searchParams?.getAll(INSTANCE_VOLUME_PARAM) ?? [],
+            )}
           />
         </TabsContent>
         <TabsContent

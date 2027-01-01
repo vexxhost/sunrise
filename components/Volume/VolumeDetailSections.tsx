@@ -10,9 +10,15 @@ import { ResourceLink } from "@/components/resources/ResourceLink";
 import { formatUtcTimestamp } from "@/lib/openstack/time";
 import {
   resourceDetailHref,
+  VOLUME_ATTACHMENTS_HEADING_ID,
   volumeBackupsHref,
   volumeTransfersHref,
 } from "@/lib/resource-detail-paths";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
+import {
+  instanceVolumeAttachmentHref,
+  type InstanceLinkScope,
+} from "@/lib/openstack/nova-instance-navigation";
 import type { Volume } from "@/types/openstack";
 import { statuses as volumeStatusDescriptions } from "@/types/openstack/cinder";
 import { CinderStatusWithMessages } from "./CinderStatusWithMessages";
@@ -96,7 +102,15 @@ export function VolumeSummary({
   );
 }
 
-export function VolumeRelatedResources({ volume }: { volume: Volume }) {
+export function VolumeRelatedResources({
+  volume,
+  scope,
+}: {
+  volume: Volume;
+  scope?: InstanceLinkScope;
+}) {
+  const attachmentsHeading =
+    useFocusOnFragment<HTMLHeadingElement>(VOLUME_ATTACHMENTS_HEADING_ID);
   const image = volume.volume_image_metadata;
   const sources = [
     { label: "Snapshot", kind: "instance-snapshot", id: volume.snapshot_id },
@@ -113,10 +127,15 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
   return (
     <div className="grid min-w-0 items-start gap-6 lg:grid-cols-2">
       <section
-        aria-labelledby="volume-attachments-heading"
+        aria-labelledby={VOLUME_ATTACHMENTS_HEADING_ID}
         className="min-w-0 space-y-3"
       >
-        <h2 id="volume-attachments-heading" className="text-sm font-semibold">
+        <h2
+          ref={attachmentsHeading}
+          id={VOLUME_ATTACHMENTS_HEADING_ID}
+          tabIndex={-1}
+          className="scroll-mt-24 text-sm font-semibold"
+        >
           Attachments
         </h2>
         {volume.attachments.length > 0 ? (
@@ -138,10 +157,12 @@ export function VolumeRelatedResources({ volume }: { volume: Volume }) {
                     <dd className="mt-1 text-sm wrap-anywhere">
                       {attachment.server_id ? (
                         <ResourceLink
-                          href={resourceDetailHref(
-                            "instance",
+                          href={instanceVolumeAttachmentHref(
                             attachment.server_id,
+                            volume.id,
+                            scope,
                           )}
+                          prefetch={false}
                           className="font-mono text-xs"
                         >
                           {attachment.server_id}

@@ -1,4 +1,9 @@
 import { resourceDetailHref } from "@/lib/resource-detail-paths";
+import { z } from "zod";
+
+export const INSTANCE_STORAGE_SECTION_ID = "instance-storage";
+export const INSTANCE_VOLUME_PARAM = "volume";
+const attachmentVolumeIdSchema = z.uuid().toLowerCase();
 
 export const INSTANCE_DETAIL_TABS = [
   "overview",
@@ -54,4 +59,21 @@ export function instanceTabHref(
     resourceDetailHref("instance", id).replace(/\/overview$/, `/${tab}`),
     scope,
   );
+}
+
+export function instanceVolumeAttachmentHref(
+  instanceId: string,
+  volumeId: string,
+  scope?: InstanceLinkScope,
+) {
+  const query = new URLSearchParams({ [INSTANCE_VOLUME_PARAM]: volumeId });
+  return withInstanceLinkScope(
+    `${instanceTabHref(instanceId, "overview")}?${query}#${INSTANCE_STORAGE_SECTION_ID}`,
+    scope,
+  );
+}
+
+export function readInstanceAttachmentVolumeId(values: readonly string[]) {
+  if (values.length !== 1) return undefined;
+  return attachmentVolumeIdSchema.safeParse(values[0]).data;
 }

@@ -35,6 +35,7 @@ export type ResourceDetailKind = keyof typeof detailPaths;
 export const DNS_ZONE_LIST_ID = "dns-zone-list";
 export const DNS_ZONE_HEADING_ID = "dns-zone-heading";
 export const VOLUME_LIST_ID = "volume-list";
+export const VOLUME_ATTACHMENTS_HEADING_ID = "volume-attachments-heading";
 export const SNAPSHOT_LIST_ID = "snapshot-list";
 export const SHARE_LIST_ID = "share-list";
 export const SHARE_SNAPSHOT_LIST_ID = "share-snapshot-list";
@@ -82,6 +83,10 @@ export function shareSnapshotListHref() {
 
 export function volumeListHref() {
   return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
+}
+
+export function volumeAttachmentsHref(id: string) {
+  return `${resourceDetailHref("volume", id)}#${VOLUME_ATTACHMENTS_HEADING_ID}`;
 }
 
 export function volumeInventoryHref(status?: string | null, name?: string | null) {

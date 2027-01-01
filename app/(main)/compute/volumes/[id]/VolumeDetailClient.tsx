@@ -289,7 +289,10 @@ export function VolumeDetailClient({
           />
         ) : null}
       />
-      <VolumeRelatedResources volume={volume} />
+      <VolumeRelatedResources
+        volume={volume}
+        scope={projectId && regionId ? { projectId, regionId } : undefined}
+      />
       {regionId && projectId ? (
         <VolumeSnapshots
           key={JSON.stringify([regionId, projectId, volume.id])}

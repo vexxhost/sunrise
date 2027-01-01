@@ -1,11 +1,26 @@
 import { expect, it } from "vitest";
 import {
   instanceTabHref,
+  instanceVolumeAttachmentHref,
+  readInstanceAttachmentVolumeId,
   readInstanceLinkScope,
   withInstanceLinkScope,
 } from "./nova-instance-navigation";
 
 const scope = { projectId: "project-a", regionId: "Region & Lab" };
+const volumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
+
+it("links to a single volume in Storage and boot without losing scope", () => {
+  expect(instanceVolumeAttachmentHref("instance-a", volumeId, scope)).toBe(
+    `/compute/instances/instance-a/overview?volume=${volumeId}&project=project-a&region=Region+%26+Lab#instance-storage`,
+  );
+  expect(readInstanceAttachmentVolumeId([volumeId.toUpperCase()])).toBe(
+    volumeId,
+  );
+  expect(readInstanceAttachmentVolumeId([volumeId, volumeId])).toBeUndefined();
+  expect(readInstanceAttachmentVolumeId(["not-a-volume-id"])).toBeUndefined();
+  expect(readInstanceAttachmentVolumeId([])).toBeUndefined();
+});
 
 it("keeps ordinary instance links unscoped", () => {
   expect(instanceTabHref("instance-a", "overview")).toBe(
