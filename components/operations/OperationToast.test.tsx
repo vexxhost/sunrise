@@ -58,7 +58,7 @@ describe("OperationToast", () => {
     );
     expect(markup).toContain(`<p class="line-clamp-2">${name}</p>`);
     expect(markup).toContain("<p>No suitable compute host was available.</p>");
-    expect(markup).toContain('href="/compute/instances/test-instance/action-log"');
+    expect(markup).toContain('href="/compute/instances/test-instance/action-log?project=project-a&amp;region=RegionOne"');
   });
 
   it("gives a Cinder failure one compact action that opens the correlated messages", () => {
@@ -107,7 +107,7 @@ describe("OperationToast", () => {
     );
     expect(markup).toContain('data-operation-toast="info"');
     expect(markup).toContain("Instance resize ready to review");
-    expect(markup).toContain('href="/compute/instances/test-instance/overview"');
+    expect(markup).toContain('href="/compute/instances/test-instance/overview?project=project-a&amp;region=RegionOne"');
     expect(markup.match(/<a\b[^>]*>/)?.[0]).toContain("text-primary");
   });
 });

@@ -56,6 +56,12 @@ export function novaFixture(method, url, headers, body) {
   const server = servers[index];
   const requestId = `req-${id}`;
   if (method === "GET" && !path) return index === 4 ? json({}, 429) : json({ server });
+  if (method === "GET" && path === "/os-instance-actions" && index === 2) {
+    if (headers["openstack-api-version"] !== "compute 2.79" || url.searchParams.get("limit") !== "25") {
+      return json({}, 400);
+    }
+    return json({ instanceActions: [] });
+  }
   if (method === "POST" && path === "/action") {
     if (headers["openstack-api-version"] !== "compute 2.79" || body?.["os-stop"] !== null) return json({}, 400);
     const status = stopResponses[index].shift();

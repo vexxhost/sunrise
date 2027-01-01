@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { MutationSubmissionIssue } from "@/lib/openstack/mutation-submission";
 
 export function MutationSubmissionSummary({ count, total, pending, resourceLabel = "requests", resultLabel = "accepted" }: {
@@ -24,10 +24,13 @@ export function MutationSubmissionSummary({ count, total, pending, resourceLabel
   );
 }
 
-export function MutationSubmissionIssues({ resources, issues, unconfirmedMessage, label = "Unresolved requests", showIds = false }: {
-  resources: { id: string; name?: string | null }[];
+type SubmissionResource = { id: string; name?: string | null };
+
+export function MutationSubmissionIssues({ resources, issues, unconfirmedMessage, renderUnconfirmedAction, label = "Unresolved requests", showIds = false }: {
+  resources: SubmissionResource[];
   issues: ReadonlyMap<string, MutationSubmissionIssue>;
   unconfirmedMessage: string;
+  renderUnconfirmedAction?: (resource: SubmissionResource) => ReactNode;
   label?: string;
   showIds?: boolean;
 }) {
@@ -49,6 +52,7 @@ export function MutationSubmissionIssues({ resources, issues, unconfirmedMessage
                 ? `Unconfirmed. ${unconfirmedMessage}`
                 : `Rejected${issue.retryable ? " (retry available)" : ""}. ${issue.message}`}
             </p>
+            {issue.state === "unconfirmed" && renderUnconfirmedAction?.({ id, name })}
           </li>
         );
       })}

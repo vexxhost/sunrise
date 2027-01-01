@@ -15,6 +15,7 @@ import {
 } from "./operation-messages";
 
 const baseScope = { regionId: "RegionOne", projectId: "project-a" };
+const baseScopeQuery = "project=project-a&region=RegionOne";
 
 function launch(instanceId: string, scope = baseScope): OperationMessage {
   const request = {
@@ -162,7 +163,7 @@ describe("operation message history", () => {
     const [failure] = settleOperationMessage(history, attach.key, "failed", 300);
     const [available] = settleOperationMessage(history, snapshot.key, "succeeded", 300);
     const [unknown] = settleOperationMessage(history, snapshot.key, "unverified", 300);
-    expect(operationMessageDetails(failure)).toMatchObject({ href: "/compute/instances/instance-a/action-log" });
+    expect(operationMessageDetails(failure)).toMatchObject({ href: `/compute/instances/instance-a/action-log?${baseScopeQuery}` });
     expect(operationMessageDetails(failure)).not.toHaveProperty("deletedResource");
     expect(operationMessageDetails(available)).toMatchObject({ href: "/compute/snapshots/snapshot-a" });
     expect(operationMessageDetails(available)).not.toHaveProperty("deletedResource");
@@ -378,7 +379,7 @@ describe("operation message history", () => {
     }, 100, 2);
     const [ready] = settleOperationMessage([single], single.key, "succeeded", 200);
     expect(operationMessageDetails(ready)).toMatchObject({
-      title: `Instance ${success}`, href: "/compute/instances/vm-a/overview", serviceName: "Compute",
+      title: `Instance ${success}`, href: `/compute/instances/vm-a/overview?${baseScopeQuery}`, serviceName: "Compute",
     });
     const [finished] = updateOperationBatch([batch], batch.key,
       targets.map((target) => ({ ...target, outcome: "succeeded" })), 200);
@@ -439,7 +440,7 @@ describe("operation message history", () => {
     expect(operationMessageDetails(expired)).toMatchObject({
       title: "1 of 3 failed to stop",
       actionLabel: "View activity",
-      href: "/compute/instances/vm-b/action-log",
+      href: `/compute/instances/vm-b/action-log?${baseScopeQuery}`,
       reason: "1 succeeded, 1 failed, 1 not verified",
     });
     const [unverified] = updateOperationBatch([batch], batch.key, [], 600_100, true);
@@ -511,12 +512,12 @@ describe("operation message history", () => {
     expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
     const [ready] = settleOperationMessage(pending, first.key, "succeeded");
     expect(operationMessageDetails(ready)).toMatchObject({
-      title: `Instance ${result}`, href: "/compute/instances/vm-a/overview",
+      title: `Instance ${result}`, href: `/compute/instances/vm-a/overview?${baseScopeQuery}`,
     });
     const second = createOperationMessage({ ...request, requestId: "req-power-b" }, 2, 3);
     const [failed] = settleOperationMessage(addOperationMessage([ready], second), second.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
-      actionLabel: "View activity", href: "/compute/instances/vm-a/action-log",
+      actionLabel: "View activity", href: `/compute/instances/vm-a/action-log?${baseScopeQuery}`,
     });
   });
 
@@ -531,13 +532,13 @@ describe("operation message history", () => {
     expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
     const [ready] = settleOperationMessage(pending, first.key, "succeeded");
     expect(operationMessageDetails(ready)).toMatchObject({
-      title: "Instance rebuilt", href: "/compute/instances/vm-a/overview",
+      title: "Instance rebuilt", href: `/compute/instances/vm-a/overview?${baseScopeQuery}`,
     });
     const requestId = "req-3a80cfde-1504-402c-8e7c-83961f217003";
     const second = createOperationMessage({ ...request, requestId }, 2, 3);
     const [failed] = settleOperationMessage(addOperationMessage([ready], second), second.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
-      title: "Instance rebuild failed", href: `/compute/instances/vm-a/action-log?request=${requestId}`,
+      title: "Instance rebuild failed", href: `/compute/instances/vm-a/action-log?request=${requestId}&${baseScopeQuery}`,
     });
   });
 
@@ -560,7 +561,7 @@ describe("operation message history", () => {
     });
     const [failed] = settleOperationMessage([detach, attached], detach.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
-      title: "Volume detachment failed", href: "/compute/instances/server-a/action-log",
+      title: "Volume detachment failed", href: `/compute/instances/server-a/action-log?${baseScopeQuery}`,
     });
     const attachAgain = createOperationMessage({ ...request, serverId: "server-b", requestId: "req-attach-b" }, 3, 4);
     expect(addOperationMessage([detached, attached], attachAgain)).toHaveLength(3);
@@ -578,12 +579,12 @@ describe("operation message history", () => {
     expect(operationMessageDetails(pending[0]).title).toBe("Interface detachments requested");
     const [ready] = settleOperationMessage(pending, detach.key, "succeeded");
     expect(operationMessageDetails(ready)).toMatchObject({
-      title: "Interfaces detached", href: "/compute/instances/vm-a/interfaces", actionLabel: "View interfaces",
+      title: "Interfaces detached", href: `/compute/instances/vm-a/interfaces?${baseScopeQuery}`, actionLabel: "View interfaces",
     });
     for (const outcome of ["failed", "unverified"] as const) {
       const [issue] = settleOperationMessage(pending, detach.key, outcome);
       expect(operationMessageDetails(issue)).toMatchObject({
-        href: "/compute/instances/vm-a/action-log", actionLabel: "View activity",
+        href: `/compute/instances/vm-a/action-log?${baseScopeQuery}`, actionLabel: "View activity",
       });
     }
     const attach = createOperationMessage({
@@ -615,9 +616,14 @@ describe("operation message history", () => {
 
     const failedAttachment = completed(attachment, "failed");
     expect(operationMessageDetails(failedAttachment).href).toBe(
-      `/compute/instances/vm-a/action-log?request=${attachment.requestId}`,
+      `/compute/instances/vm-a/action-log?request=${attachment.requestId}&${baseScopeQuery}`,
     );
-    const result = applyDeletion([completed(interfaces, "succeeded"), completed(snapshot, "failed"), failedAttachment]);
+    const result = applyDeletion([
+      completed(launch(request.resourceId), "succeeded"),
+      completed(interfaces, "succeeded"),
+      completed(snapshot, "failed"),
+      failedAttachment,
+    ]);
     for (const entry of result) {
       expect(operationMessageDetails(entry)).toMatchObject({ href: "/compute/instances", actionLabel: "View instances" });
     }
@@ -690,19 +696,19 @@ describe("operation message history", () => {
     expect(addOperationMessage(pending, createOperationMessage(request, 1, 2))).toBe(pending);
     const [shelved] = settleOperationMessage(pending, first.key, "succeeded");
     expect(operationMessageDetails(shelved)).toMatchObject({
-      title: "Instance shelved", href: "/compute/instances/instance-a/overview",
+      title: "Instance shelved", href: `/compute/instances/instance-a/overview?${baseScopeQuery}`,
     });
     const restore = createOperationMessage({
       ...request, kind: "instance-unshelve", requestId: "req-unshelve-a",
     }, 2, 3);
     const [unshelved] = settleOperationMessage([restore], restore.key, "succeeded");
     expect(operationMessageDetails(unshelved)).toMatchObject({
-      title: "Instance unshelved", href: "/compute/instances/instance-a/overview",
+      title: "Instance unshelved", href: `/compute/instances/instance-a/overview?${baseScopeQuery}`,
     });
     const [failed] = settleOperationMessage([restore], restore.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
       title: "Instance unshelve failed", actionLabel: "View activity",
-      href: "/compute/instances/instance-a/action-log",
+      href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
     });
     const second = createOperationMessage({ ...request, requestId: "req-shelve-b" }, 3, 4);
     expect(addOperationMessage([unshelved, shelved], second)).toHaveLength(3);
@@ -760,7 +766,7 @@ describe("operation message history", () => {
     expect(completed).toHaveLength(1);
     expect(operationMessageDetails(completed[0])).toMatchObject({
       title: "3 of 5 instances failed to launch",
-      href: "/compute/instances/id-a/action-log",
+      href: `/compute/instances/id-a/action-log?${baseScopeQuery}`,
       actionLabel: "View activity",
     });
     expect(settleOperationMessage(completed, batch.key, "succeeded")).toBe(completed);
@@ -788,11 +794,11 @@ describe("operation message history", () => {
     }, 0, 1);
     const [review] = settleOperationMessage([resize], resize.key, "review-required");
     expect(operationMessageDetails(review)).toMatchObject({
-      title: "Instance resize ready to review", actionLabel: "Review resize", href: "/compute/instances/instance-a/overview",
+      title: "Instance resize ready to review", actionLabel: "Review resize", href: `/compute/instances/instance-a/overview?${baseScopeQuery}`,
     });
     const [failed] = settleOperationMessage([resize], resize.key, "failed");
     expect(operationMessageDetails(failed)).toMatchObject({
-      title: "Instance resize failed", href: "/compute/instances/instance-a/action-log",
+      title: "Instance resize failed", href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
     });
   });
 
@@ -822,7 +828,7 @@ describe("operation message history", () => {
     expect(addOperationMessage(pending, snapshot)).toBe(pending);
     expect(operationMessageDetails(snapshot)).toMatchObject({
       title: "Instance snapshot requested",
-      href: "/compute/instances/instance-a/action-log",
+      href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
     });
     const ready = settleOperationMessage(pending, snapshot.key, "succeeded");
     expect(operationMessageDetails(ready[0])).toMatchObject({
@@ -833,7 +839,7 @@ describe("operation message history", () => {
     const failed = settleOperationMessage(pending, snapshot.key, "failed");
     expect(operationMessageDetails(failed[0])).toMatchObject({
       title: "Instance snapshot failed",
-      href: "/compute/instances/instance-a/action-log",
+      href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
       actionLabel: "View activity",
     });
   });
@@ -948,7 +954,7 @@ describe("operation message history", () => {
       operationMessageDetails({ ...instance, state: "failed" }),
     ).toMatchObject({
       title: "Instance launch failed",
-      href: "/compute/instances/id-a/action-log",
+      href: `/compute/instances/id-a/action-log?${baseScopeQuery}`,
       actionLabel: "View activity",
     });
   });

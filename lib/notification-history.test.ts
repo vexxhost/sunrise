@@ -122,7 +122,7 @@ describe("notification history view", () => {
       serviceName: "Compute",
       title: "Instance launch failed",
       reason: "No suitable compute host was available.",
-      href: "/compute/instances/vm-a/action-log",
+      href: "/compute/instances/vm-a/action-log?project=project-a&region=RegionOne",
       actionLabel: "View activity",
     });
     expect(item.message.completedAt).toBe(3_000);
@@ -158,7 +158,7 @@ describe("notification history view", () => {
       ...defaults, includeDismissed: true, outcome: "failed",
     });
     expect(restored.message).toMatchObject({ dismissed: true, state: "failed" });
-    expect(restored.details.href).toBe("/compute/instances/vm-a/action-log");
+    expect(restored.details.href).toBe("/compute/instances/vm-a/action-log?project=project-a&region=RegionOne");
   });
 
   it("preserves the original notification and links to the exact confirmed deletion in history", () => {
@@ -529,7 +529,9 @@ describe("notification history view", () => {
     }, 4_000, requestId));
     for (const outcome of ["succeeded", "failed", "unverified"] as const) {
       const observed = settleOperationMessage([soft, instance], soft.key, outcome, 5_000);
-      expect(notificationHistoryRows(observed)[1].details).toMatchObject({ href: "/compute/instances/vm-a/overview" });
+      expect(notificationHistoryRows(observed)[1].details).toMatchObject({
+        href: "/compute/instances/vm-a/overview?project=project-a&region=RegionOne",
+      });
     }
 
     const observed = settleOperationMessage([soft, instance], soft.key, "succeeded", 5_000);
@@ -577,7 +579,7 @@ describe("notification history view", () => {
     }
     expect(untouchedScope.details.href).toBe("/compute/images/image-a");
     expect(untouchedImage.details.href).toBe("/compute/images/image-c");
-    expect(issue.details.href).toBe("/compute/instances/vm-a/action-log");
+    expect(issue.details.href).toBe("/compute/instances/vm-a/action-log?project=project-a&region=RegionOne");
     expect(keys(filterNotificationHistory([deleted], { ...defaults, query: "image-b" }))).toEqual([batch.key]);
     expect(notificationHistoryRows([old.message, { ...batch, dismissed: true }])[0].details).toMatchObject({
       href: "/compute/images", actionLabel: "View images",
@@ -1022,7 +1024,7 @@ describe("notification history view", () => {
     for (const history of [partial, finished]) {
       const [, deleted, recoverable] = notificationHistoryRows(history);
       expect(new URL(deleted.details.href, "https://sunrise.test").searchParams.get(notificationEntryParam)).toBe(batch.key);
-      expect(recoverable.details.href).toBe("/compute/instances/vm-b/overview");
+      expect(recoverable.details.href).toBe("/compute/instances/vm-b/overview?project=project-a&region=RegionOne");
     }
   });
 });
