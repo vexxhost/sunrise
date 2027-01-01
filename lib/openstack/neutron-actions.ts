@@ -597,12 +597,6 @@ const floatingIpCreateSchema = z
       path: [value.dnsName ? "dnsDomain" : "dnsName"],
     });
   });
-const floatingIpUpdateSchema = z.object({
-  description,
-  portId: resourceId.optional().nullable(),
-  fixedIpAddress: optionalIpAddress.nullable(),
-  qosPolicyId: resourceId.nullable().optional(),
-});
 const securityGroupCreateSchema = z.object({
   name,
   description,
@@ -687,7 +681,6 @@ export type RouterRouteInput = z.input<typeof routerRouteSchema>;
 export type CreatePortInput = z.input<typeof portCreateSchema>;
 export type UpdatePortInput = z.input<typeof portUpdateSchema>;
 export type CreateFloatingIpInput = z.input<typeof floatingIpCreateSchema>;
-export type UpdateFloatingIpInput = z.input<typeof floatingIpUpdateSchema>;
 export type CreateSecurityGroupInput = z.input<
   typeof securityGroupCreateSchema
 >;
@@ -2141,61 +2134,6 @@ export async function createFloatingIpAction(
     invalidates: networkingInvalidates,
     successMessage: "Floating IP allocated.",
     transform: transformResource<FloatingIp>("floatingip"),
-  });
-}
-
-export async function updateFloatingIpAction(
-  scope: MutationScope,
-  id: string,
-  input: UpdateFloatingIpInput,
-): Promise<MutationResult<FloatingIp>> {
-  const parsedId = parseId(scope, id);
-  if (!parsedId.ok) return parsedId.result;
-  const parsed = parse(floatingIpUpdateSchema, input, scope);
-  if (!parsed.ok) return parsed.result;
-  const value = parsed.value;
-  if (value.qosPolicyId !== undefined) {
-    const unsupported = await unsupportedNetworkExtensionsFailure(scope, [
-      {
-        feature: "Floating IP QoS policies",
-        required: NEUTRON_QOS_FLOATING_IP_EXTENSION,
-      },
-    ]);
-    if (unsupported) return unsupported;
-  }
-  return executeOpenStackMutation({
-    actionLabel: "update this floating IP",
-    scope,
-    ...NEUTRON_SERVICE,
-    path: `/v2.0/floatingips/${encodeURIComponent(parsedId.value)}`,
-    method: "PUT",
-    body: {
-      floatingip: {
-        description: value.description,
-        port_id: value.portId ?? null,
-        fixed_ip_address: value.fixedIpAddress ?? null,
-        ...(value.qosPolicyId === undefined
-          ? {}
-          : { qos_policy_id: value.qosPolicyId }),
-      },
-    },
-    invalidates: networkingInvalidates,
-    successMessage: "Floating IP updated.",
-    transform: transformResource<FloatingIp>("floatingip"),
-  });
-}
-
-export async function deleteFloatingIpAction(scope: MutationScope, id: string) {
-  const parsed = parseId(scope, id);
-  if (!parsed.ok) return parsed.result;
-  return executeOpenStackMutation({
-    actionLabel: "release this floating IP",
-    scope,
-    ...NEUTRON_SERVICE,
-    path: `/v2.0/floatingips/${encodeURIComponent(parsed.value)}`,
-    method: "DELETE",
-    invalidates: [],
-    successMessage: "Floating IP released.",
   });
 }
 

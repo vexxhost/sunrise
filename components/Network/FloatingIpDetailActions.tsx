@@ -31,14 +31,17 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  deleteFloatingIpAction,
-  updateFloatingIpAction,
-} from "@/lib/openstack/neutron-actions";
+  changeFloatingIpDetails,
+  type FloatingIpDetailChange,
+} from "@/lib/openstack/neutron-floating-ip-detail-actions";
 import {
   floatingIpPortSelectionValue,
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
-import { qosPoliciesQueryOptions } from "@/hooks/queries/useNetworks";
+import {
+  floatingIpQueryOptions,
+  qosPoliciesQueryOptions,
+} from "@/hooks/queries/useNetworks";
 import { useFloatingIpTargets } from "@/hooks/queries/useFloatingIpTargets";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import type { FloatingIp } from "@/types/openstack";
@@ -55,6 +58,7 @@ export function FloatingIpDetailActions({
   projectId,
   qosSupport,
   regionId,
+  revisionChecksAvailable,
 }: {
   checkReleasePtr: boolean;
   dnsReleaseWarning?: string;
@@ -64,6 +68,7 @@ export function FloatingIpDetailActions({
   projectId: string;
   qosSupport: OpenStackFeatureSupport;
   regionId: string;
+  revisionChecksAvailable: boolean;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -72,36 +77,57 @@ export function FloatingIpDetailActions({
   const [dialog, setDialog] = useState<"associate" | "delete" | "edit" | null>(
     null,
   );
+  const [reviewedRevision, setReviewedRevision] = useState<number>();
   const [description, setDescription] = useState(floatingIp.description);
-  const currentSelection =
-    floatingIp.port_id && floatingIp.fixed_ip_address
+  const currentSelection = floatingIp.port_id
+    ? floatingIp.fixed_ip_address
       ? floatingIpPortSelectionValue(
           floatingIp.port_id,
           floatingIp.fixed_ip_address,
         )
-      : "none";
+      : ""
+    : "none";
   const [portSelection, setPortSelection] = useState(currentSelection);
   const [qosPolicySelectionValue, setQosPolicySelectionValue] = useState(
     qosPolicySelection(floatingIp.qos_policy_id),
   );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const revision = floatingIp.revision_number;
+  const canManage =
+    revisionChecksAvailable &&
+    revision !== undefined &&
+    Number.isSafeInteger(revision) &&
+    revision >= 0;
+  const revisionChanged = dialog !== null && reviewedRevision !== revision;
+  const dialogError =
+    error ??
+    (revisionChanged
+      ? "This floating IP changed. Close this dialog and review the current details before trying again."
+      : null);
   const forwardingRulesUnknown = portForwardingCount === null;
   const hasForwardingRules = (portForwardingCount ?? 0) > 0;
   const qosAvailable = qosSupport.status !== "unsupported";
   const targets = useFloatingIpTargets({
     regionId,
     projectId,
-    enabled: dialog === "associate" && !forwardingRulesUnknown && !hasForwardingRules,
+    enabled:
+      dialog === "associate" && !forwardingRulesUnknown && !hasForwardingRules,
     includeInstanceNames: true,
   });
   const qosPolicies = useQuery({
     ...qosPoliciesQueryOptions(regionId, projectId),
     enabled: dialog === "edit" && qosAvailable,
   });
-  const missingTarget = portSelection !== "none" &&
+  const missingTarget =
+    Boolean(portSelection) &&
+    portSelection !== "none" &&
     !targets.options.some(({ value }) => value === portSelection);
-  const canUpdateAssociation = targets.ready && !missingTarget;
+  const canUpdateAssociation =
+    targets.ready &&
+    Boolean(portSelection) &&
+    !missingTarget &&
+    !revisionChanged;
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: [regionId, projectId] });
     router.refresh();
@@ -110,9 +136,11 @@ export function FloatingIpDetailActions({
     next: NonNullable<typeof dialog>,
     trigger: HTMLButtonElement,
   ) => {
+    if (!canManage) return;
     triggerRef.current = trigger;
     if (next === "delete") onCheckDnsBeforeRelease?.();
     setError(null);
+    setReviewedRevision(revision);
     setDescription(floatingIp.description);
     setPortSelection(currentSelection);
     setQosPolicySelectionValue(qosPolicySelection(floatingIp.qos_policy_id));
@@ -121,49 +149,41 @@ export function FloatingIpDetailActions({
   const close = (isOpen: boolean) => {
     if (!pending && !isOpen) setDialog(null);
   };
-  const update = (
-    association: { portId: string; fixedIpAddress: string } | null,
-    nextDescription: string,
-    qosPolicyId?: string | null,
-  ) => {
-    if (pending) return;
+  const submit = (change: FloatingIpDetailChange) => {
+    if (pending || !canManage || revisionChanged) return;
     setError(null);
     startTransition(async () => {
-      const result = await updateFloatingIpAction(
+      const result = await changeFloatingIpDetails(
         { projectId, regionId },
         floatingIp.id,
-        {
-          description: nextDescription,
-          portId: association?.portId ?? null,
-          fixedIpAddress: association?.fixedIpAddress ?? null,
-          qosPolicyId,
-        },
+        change,
       );
       if (!result.ok) {
         setError(result.error.message);
+        if (result.error.code === "conflict" || result.error.status === 412) {
+          await queryClient.invalidateQueries({
+            queryKey: floatingIpQueryOptions(regionId, projectId, floatingIp.id)
+              .queryKey,
+          });
+        }
         return;
       }
+      if (change.kind === "release") skipFocusReturn();
       setDialog(null);
-      await refresh();
-    });
-  };
-  const confirmDelete = () => {
-    if (pending) return;
-    setError(null);
-    startTransition(async () => {
-      const result = await deleteFloatingIpAction(
-        { projectId, regionId },
-        floatingIp.id,
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
+      if (change.kind === "release") {
+        router.replace("/networking/floating-ips");
+      } else {
+        await refresh();
       }
-      skipFocusReturn();
-      setDialog(null);
-      router.replace("/networking/floating-ips");
     });
   };
+  if (!canManage && !dialog) {
+    return (
+      <MutationAlert variant="info">
+        Revision checks are unavailable. This floating IP is read-only.
+      </MutationAlert>
+    );
+  }
   return (
     <>
       <div className="flex items-center gap-2">
@@ -212,11 +232,15 @@ export function FloatingIpDetailActions({
             className="space-y-5"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!canUpdateAssociation) return;
-              update(
-                parseFloatingIpPortSelection(portSelection),
-                floatingIp.description,
-              );
+              if (!canUpdateAssociation || reviewedRevision === undefined)
+                return;
+              const target = parseFloatingIpPortSelection(portSelection);
+              if (!target && portSelection !== "none") return;
+              submit({
+                kind: "association",
+                revision: reviewedRevision,
+                target,
+              });
             }}
           >
             <DialogHeader>
@@ -239,7 +263,9 @@ export function FloatingIpDetailActions({
                   <SelectItem value="none">Not associated</SelectItem>
                   {missingTarget ? (
                     <SelectItem value={portSelection} disabled>
-                      {portSelection === currentSelection ? "Current port unavailable" : "Selected port unavailable"}
+                      {portSelection === currentSelection
+                        ? "Current port unavailable"
+                        : "Selected port unavailable"}
                     </SelectItem>
                   ) : null}
                   {targets.options.map((option) => (
@@ -265,7 +291,7 @@ export function FloatingIpDetailActions({
               </Select>
             </div>
             <FloatingIpTargetStatus targets={targets} />
-            {error ? <MutationAlert>{error}</MutationAlert> : null}
+            {dialogError ? <MutationAlert>{dialogError}</MutationAlert> : null}
             <DialogFooter>
               <Button
                 type="button"
@@ -275,7 +301,11 @@ export function FloatingIpDetailActions({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={pending || !canUpdateAssociation}>
+              <Button
+                type="submit"
+                loading={pending}
+                disabled={!canManage || !canUpdateAssociation}
+              >
                 {pending ? "Updating" : "Update association"}
               </Button>
             </DialogFooter>
@@ -292,21 +322,18 @@ export function FloatingIpDetailActions({
             className="space-y-5"
             onSubmit={(event) => {
               event.preventDefault();
-              update(
-                floatingIp.port_id && floatingIp.fixed_ip_address
-                  ? {
-                      portId: floatingIp.port_id,
-                      fixedIpAddress: floatingIp.fixed_ip_address,
-                    }
-                  : null,
+              if (reviewedRevision === undefined) return;
+              submit({
+                kind: "metadata",
+                revision: reviewedRevision,
                 description,
-                qosAvailable
+                qosPolicyId: qosAvailable
                   ? changedQosPolicyIdFromSelection(
                       qosPolicySelectionValue,
                       floatingIp.qos_policy_id,
                     )
                   : undefined,
-              );
+              });
             }}
           >
             <DialogHeader>
@@ -341,7 +368,7 @@ export function FloatingIpDetailActions({
                 {qosSupport.message}
               </MutationAlert>
             )}
-            {error ? <MutationAlert>{error}</MutationAlert> : null}
+            {dialogError ? <MutationAlert>{dialogError}</MutationAlert> : null}
             <DialogFooter>
               <Button
                 type="button"
@@ -351,7 +378,11 @@ export function FloatingIpDetailActions({
               >
                 Cancel
               </Button>
-              <Button type="submit" loading={pending}>
+              <Button
+                type="submit"
+                loading={pending}
+                disabled={!canManage || revisionChanged}
+              >
                 {pending ? "Saving" : "Save changes"}
               </Button>
             </DialogFooter>
@@ -367,9 +398,23 @@ export function FloatingIpDetailActions({
         confirmLabel="Release address"
         pendingLabel="Releasing"
         pending={pending}
-        error={error}
+        error={dialogError}
+        confirmDisabled={
+          !canManage ||
+          revisionChanged ||
+          forwardingRulesUnknown ||
+          hasForwardingRules
+        }
         variant="destructive"
-        onConfirm={confirmDelete}
+        onConfirm={() => {
+          if (
+            reviewedRevision === undefined ||
+            forwardingRulesUnknown ||
+            hasForwardingRules
+          )
+            return;
+          submit({ kind: "release", revision: reviewedRevision });
+        }}
       >
         <div className="rounded-md border px-3 py-2 font-mono text-sm">
           {floatingIp.floating_ip_address}

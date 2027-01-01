@@ -34,6 +34,7 @@ export function FloatingIpDetailClient({
   projectId,
   qosNetworkPolicySupport,
   qosSupport,
+  revisionChecksAvailable,
   tagSupport,
   portForwardingDescriptionSupport,
   portForwardingRangeSupport,
@@ -46,6 +47,7 @@ export function FloatingIpDetailClient({
   projectId: string;
   qosNetworkPolicySupport: OpenStackFeatureSupport;
   qosSupport: OpenStackFeatureSupport;
+  revisionChecksAvailable: boolean;
   tagSupport: OpenStackFeatureSupport;
   portForwardingDescriptionSupport: OpenStackFeatureSupport;
   portForwardingRangeSupport: OpenStackFeatureSupport;
@@ -228,6 +230,7 @@ export function FloatingIpDetailClient({
             }
             qosSupport={qosSupport}
             regionId={regionId}
+            revisionChecksAvailable={revisionChecksAvailable}
           />
         ) : (
           <Badge variant="outline">Read-only context</Badge>

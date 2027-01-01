@@ -53,7 +53,7 @@ const server = createServer((request, response) => {
   if (handleGlanceFileUpload(request, response, url)) return;
 
   const respond = (body) => {
-    const fixture = floatingIpDetailsFixture(request.method, url, request.headers) ??
+    const fixture = floatingIpDetailsFixture(request.method, url, request.headers, body) ??
       bootImageFixture(request.method, url, request.headers, body) ??
       novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers, body) ??
@@ -66,7 +66,7 @@ const server = createServer((request, response) => {
       send(response, 404, "text/plain; charset=utf-8", "Not found");
     }
   };
-  if (request.method === "POST") {
+  if (request.method === "POST" || request.method === "PUT") {
     let data = "";
     request.setEncoding("utf8");
     request.on("data", (chunk) => {

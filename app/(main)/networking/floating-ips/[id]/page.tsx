@@ -19,6 +19,7 @@ import {
   NEUTRON_FLOATING_IP_PORT_FORWARDING_PORT_RANGES_EXTENSION,
   NEUTRON_QOS_FLOATING_IP_EXTENSION,
   NEUTRON_QOS_FLOATING_IP_NETWORK_POLICY_EXTENSION,
+  NEUTRON_REVISION_IF_MATCH_EXTENSION,
   NEUTRON_STANDARD_ATTRIBUTE_TAG_EXTENSION,
 } from "@/lib/openstack/capabilities-server";
 
@@ -100,6 +101,10 @@ export default async function Page({
         regionId={session.regionId}
         qosNetworkPolicySupport={qosNetworkPolicySupport}
         qosSupport={qosSupport}
+        revisionChecksAvailable={
+          capabilities.discoveryStatus === "available" &&
+          capabilities.extensions?.includes(NEUTRON_REVISION_IF_MATCH_EXTENSION) === true
+        }
         tagSupport={tagSupport}
         portForwardingDescriptionSupport={portForwardingDescriptionSupport}
         portForwardingRangeSupport={portForwardingRangeSupport}
