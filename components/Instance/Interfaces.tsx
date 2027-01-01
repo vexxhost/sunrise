@@ -8,7 +8,11 @@ import {
 } from "@/hooks/queries/useNetworks";
 import { serverInterfacesQueryOptions } from "@/hooks/queries/useServers";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { DataTable, type DataTableRowAction } from "@/components/DataTable";
+import type { CompactTableLayout } from "@/components/DataTable/CompactTable";
+import { ResourceNameCell } from "@/components/DataTable/ResourceNameCell";
+import { portTableName } from "@/components/Network/NetworkTableCells";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import {
@@ -51,12 +55,20 @@ import {
   isInstanceAttachmentNetwork,
 } from "@/lib/openstack/nova-interface-attachment";
 import { waitForInterfaceDetach } from "@/lib/openstack/nova-interface-detach";
+import { INSTANCE_INTERFACES_HEADING_ID } from "@/lib/openstack/nova-instance-navigation";
+import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import {
   couldBeUnconfirmedNovaWrite,
   unconfirmedNovaInterfaceAttachmentMessage,
 } from "@/lib/openstack/nova-mutation-outcome";
 
 type InterfacePort = Port & { hasNetworkDetails: boolean };
+const compactInterfaceLayout: CompactTableLayout<InterfacePort> = {
+  primary: { id: "name", label: "Interface" },
+  secondary: { id: "status", label: "Status", widthClassName: "w-20" },
+  getRowLabel: portTableName,
+  fullWidthDetails: ["id", "fixed_ips"],
+};
 
 export const columns: ColumnDef<InterfacePort>[] = [
   {
@@ -70,18 +82,15 @@ export const columns: ColumnDef<InterfacePort>[] = [
     },
   },
   {
-    accessorKey: "name",
+    id: "name",
+    accessorFn: portTableName,
     header: "Name",
-    cell: ({ row }) =>
-      row.original.name ? (
-        <ResourceLink
-          href={`/networking/ports/${encodeURIComponent(row.original.id)}`}
-        >
-          {row.original.name}
-        </ResourceLink>
-      ) : (
-        <span className="text-muted-foreground">Not named</span>
-      ),
+    cell: ({ row }) => (
+      <ResourceNameCell
+        href={resourceDetailHref("port", row.original.id)}
+        value={portTableName(row.original)}
+      />
+    ),
     meta: {
       fieldType: "string",
       visible: false,
@@ -152,6 +161,9 @@ export const columns: ColumnDef<InterfacePort>[] = [
 
 interface InterfacesProps {
   canModify: boolean;
+  focusedPortId?: string;
+  attachmentsLoading: boolean;
+  attachmentsComplete: boolean;
   networkPorts: InterfacePort[];
   projectId?: string;
   regionId?: string;
@@ -164,6 +176,9 @@ type InterfaceDialog = "attach" | "detach" | "security-groups" | null;
 
 export function Interfaces({
   canModify,
+  focusedPortId,
+  attachmentsLoading,
+  attachmentsComplete,
   networkPorts,
   projectId,
   regionId,
@@ -173,7 +188,15 @@ export function Interfaces({
 }: InterfacesProps) {
   const queryClient = useQueryClient();
   const recordInterfaceChange = useInstanceInterfaceOperation();
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingRef = useFocusOnFragment<HTMLHeadingElement>(
+    INSTANCE_INTERFACES_HEADING_ID,
+  );
+  const focusedPort = focusedPortId
+    ? networkPorts.find((port) => port.id.toLowerCase() === focusedPortId)
+    : undefined;
+  const displayedPorts = focusedPort
+    ? [focusedPort, ...networkPorts.filter((port) => port !== focusedPort)]
+    : networkPorts;
   const attachTitleRef = useRef<HTMLHeadingElement>(null);
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
     () => headingRef.current,
@@ -578,15 +601,15 @@ export function Interfaces({
 
   return (
     <section
-      aria-labelledby="instance-interfaces-heading"
+      aria-labelledby={INSTANCE_INTERFACES_HEADING_ID}
       className="space-y-3 p-3"
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h2
-          id="instance-interfaces-heading"
+          id={INSTANCE_INTERFACES_HEADING_ID}
           ref={headingRef}
           tabIndex={-1}
-          className="text-sm font-semibold"
+          className="scroll-mt-24 text-sm font-semibold"
         >
           Instance interfaces
         </h2>
@@ -630,10 +653,23 @@ export function Interfaces({
         </MutationAlert>
       ) : null}
 
+      {focusedPortId && !focusedPort && !attachmentsLoading ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {attachmentsComplete
+            ? "The linked interface is no longer listed on this instance."
+            : "The linked interface could not be verified."}
+        </p>
+      ) : null}
       {showTable ? (
         <DataTable
+          key={focusedPortId}
           columns={columns}
-          data={networkPorts}
+          data={displayedPorts}
+          compactLayout={{
+            ...compactInterfaceLayout,
+            defaultExpandedRowId: focusedPort?.id,
+          }}
+          currentRowId={focusedPort?.id}
           emptyIcon={Network}
           resourceName="instance interface"
           rowActions={rowActions}

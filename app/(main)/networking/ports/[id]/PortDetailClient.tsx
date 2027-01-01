@@ -30,7 +30,7 @@ import {
   neutronPortNumaAffinityPolicyLabel,
 } from "@/lib/openstack/neutron-port-placement";
 import { neutronPortIpAllocationLabel } from "@/lib/openstack/neutron-port-resource-requests";
-import { instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
+import { instanceInterfaceHref } from "@/lib/openstack/nova-instance-navigation";
 
 const serverIdSchema = z.uuid().toLowerCase();
 
@@ -150,7 +150,7 @@ export function PortDetailClient({
     port.data.device_owner.startsWith("network:router") &&
     Boolean(port.data.device_id);
   const attachmentHref = server
-    ? instanceTabHref(server.id, "interfaces", { projectId, regionId })
+    ? instanceInterfaceHref(server.id, port.data.id, { projectId, regionId })
     : routerOwned
       ? `/networking/routers/${encodeURIComponent(port.data.device_id)}`
       : undefined;

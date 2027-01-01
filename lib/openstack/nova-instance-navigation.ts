@@ -2,8 +2,10 @@ import { resourceDetailHref } from "@/lib/resource-detail-paths";
 import { z } from "zod";
 
 export const INSTANCE_STORAGE_SECTION_ID = "instance-storage";
+export const INSTANCE_INTERFACES_HEADING_ID = "instance-interfaces-heading";
 export const INSTANCE_VOLUME_PARAM = "volume";
-const attachmentVolumeIdSchema = z.uuid().toLowerCase();
+export const INSTANCE_PORT_PARAM = "port";
+const attachmentIdSchema = z.uuid().toLowerCase();
 
 export const INSTANCE_DETAIL_TABS = [
   "overview",
@@ -73,7 +75,19 @@ export function instanceVolumeAttachmentHref(
   );
 }
 
-export function readInstanceAttachmentVolumeId(values: readonly string[]) {
+export function instanceInterfaceHref(
+  instanceId: string,
+  portId: string,
+  scope: InstanceLinkScope,
+) {
+  const query = new URLSearchParams({ [INSTANCE_PORT_PARAM]: portId });
+  return withInstanceLinkScope(
+    `${instanceTabHref(instanceId, "interfaces")}?${query}#${INSTANCE_INTERFACES_HEADING_ID}`,
+    scope,
+  );
+}
+
+export function readInstanceAttachmentId(values: readonly string[]) {
   if (values.length !== 1) return undefined;
-  return attachmentVolumeIdSchema.safeParse(values[0]).data;
+  return attachmentIdSchema.safeParse(values[0]).data;
 }

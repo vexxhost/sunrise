@@ -593,6 +593,38 @@ describe("operation message history", () => {
     expect(addOperationMessage([ready], attach)).toHaveLength(2);
   });
 
+  it("focuses a confirmed single attach and does not focus pending, failed, or detached ports", () => {
+    const portId = "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29202";
+    const pending = createOperationMessage({
+      kind: "instance-interface-change", action: "attach", resourceId: "vm-a",
+      scope: baseScope, name: "test VM", requestId: "req-attach",
+      ports: [{ portId, requestId: "req-attach" }],
+    }, 0, 1);
+    const interfacesHref = `/compute/instances/vm-a/interfaces?${baseScopeQuery}`;
+    expect(operationMessageDetails(pending)).toMatchObject({
+      href: interfacesHref, actionLabel: "View interfaces",
+    });
+    const [succeeded] = settleOperationMessage([pending], pending.key, "succeeded");
+    const [failed] = settleOperationMessage([pending], pending.key, "failed");
+    expect(operationMessageDetails(succeeded)).toMatchObject({
+      href: `/compute/instances/vm-a/interfaces?port=${portId}&${baseScopeQuery}#instance-interfaces-heading`,
+      actionLabel: "View interface",
+    });
+    expect(operationMessageDetails(failed)).toMatchObject({
+      href: `/compute/instances/vm-a/action-log?${baseScopeQuery}`,
+      actionLabel: "View activity",
+    });
+    const detach = createOperationMessage({
+      kind: "instance-interface-change", action: "detach", resourceId: "vm-a",
+      scope: baseScope, name: "test VM", requestId: "req-detach",
+      ports: [{ portId, requestId: "req-detach" }],
+    }, 1, 2);
+    const [detached] = settleOperationMessage([detach], detach.key, "succeeded");
+    expect(operationMessageDetails(detached)).toMatchObject({
+      href: interfacesHref, actionLabel: "View interfaces",
+    });
+  });
+
   it("retargets only links to the deleted instance, keeping independent images and volumes", () => {
     const request = { name: "Instance with data", scope: baseScope, resourceId: "vm-a" };
     const remove = createOperationMessage({ ...request, kind: "instance-delete", requestId: "req-delete" }, 2, 1);

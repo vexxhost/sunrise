@@ -5,6 +5,11 @@ import { signInToLocalFixture } from "./support/local-session";
 
 const portPath = "/networking/ports/c6ed46d9-60c3-4fdb-bd82-6bf0b8d29";
 const serverId = "d7cd477a-f9a2-4f3d-bd1f-84dba2d87103";
+const focusedPortId = "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29202";
+
+function focusedInterfacePath(portId: string) {
+  return `/compute/instances/${serverId}/interfaces?port=${portId}&project=${projectId}&region=RegionOne#instance-interfaces-heading`;
+}
 
 async function novaReads(request: APIRequestContext) {
   const response = await request.get(
@@ -14,7 +19,7 @@ async function novaReads(request: APIRequestContext) {
   return response.json() as Promise<{ catalog: number; instance: number }>;
 }
 
-test("compute port links to its instance even when the instance is not in the catalog", async ({
+test("compute port focuses its exact interface on mobile and desktop without selecting it", async ({
   baseURL,
   context,
   page,
@@ -23,9 +28,9 @@ test("compute port links to its instance even when the instance is not in the ca
   await signInToLocalFixture(context, baseURL);
   await page.setViewportSize({ width: 390, height: 900 });
   const before = await novaReads(request);
-  await page.goto(`${portPath}201`);
+  await page.goto(`/networking/ports/${focusedPortId}`);
   const instance = page.getByRole("link", { name: "Fixture boot provenance" });
-  const href = `/compute/instances/${serverId}/interfaces?project=${projectId}&region=RegionOne`;
+  const href = focusedInterfacePath(focusedPortId);
   await expect(instance).toHaveAttribute("href", href);
   expect(await novaReads(request)).toEqual({
     ...before,
@@ -35,14 +40,78 @@ test("compute port links to its instance even when the instance is not in the ca
     390,
   );
 
-  await instance.click();
+  await instance.press("Enter");
   await expect(page).toHaveURL(href);
   await expect(
     page.getByRole("tab", { name: "Networking", selected: true }),
   ).toBeVisible();
+  const heading = page.getByRole("heading", {
+    name: "Instance interfaces",
+    exact: true,
+  });
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport();
+  const table = page.getByRole("table", {
+    name: "instance interfaces",
+    exact: true,
+  });
+  const currentRow = table.getByRole("row").nth(1);
+  await expect(currentRow).toHaveAttribute("aria-current", "true");
   await expect(
-    page.getByRole("heading", { name: "Instance interfaces", exact: true }),
+    currentRow.getByRole("checkbox", { name: "Select row" }),
+  ).not.toBeChecked();
+  await expect(
+    currentRow.getByRole("link", { name: "private-b" }),
+  ).toHaveAttribute("href", `/networking/ports/${focusedPortId}`);
+  await expect(
+    currentRow.getByRole("button", { name: "Details for private-b" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(table.getByText("192.0.2.11", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(currentRow).toHaveAttribute("aria-current", "true");
+  await expect(
+    currentRow.getByRole("link", { name: focusedPortId }),
   ).toBeVisible();
+  await expect(
+    currentRow.getByRole("checkbox", { name: "Select row" }),
+  ).not.toBeChecked();
+});
+
+test("a stale interface link never looks up an unattached port", async ({
+  baseURL,
+  context,
+  page,
+  request,
+}) => {
+  await signInToLocalFixture(context, baseURL);
+  const stalePortId = "c6ed46d9-60c3-4fdb-bd82-6bf0b8d29401";
+  const readCount = async () => {
+    const response = await request.get(
+      "http://127.0.0.1:18888/fixture-unattached-port-reads",
+    );
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const before = await readCount();
+  await page.goto(focusedInterfacePath(stalePortId));
+  await expect(
+    page.getByText(
+      "The linked interface is no longer listed on this instance.",
+    ),
+  ).toBeVisible();
+  const table = page.getByRole("table", {
+    name: "instance interfaces",
+    exact: true,
+  });
+  await expect(table.locator("[aria-current=true]")).toHaveCount(0);
+  await expect(
+    table.getByRole("link", { name: focusedPortId, exact: true }),
+  ).toBeVisible();
+  expect(await readCount()).toBe(before);
 });
 
 test("unattached and router ports skip Nova reads until an attach picker is opened", async ({
