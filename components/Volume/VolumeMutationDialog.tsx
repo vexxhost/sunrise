@@ -61,6 +61,7 @@ import {
   MAX_CINDER_VOLUME_SIZE_GIB,
 } from "@/lib/openstack/cinder-volume-extend-receipt";
 import { canExtendVolume, isAvailableDetachedVolume, volumeBootableFlag } from "@/lib/openstack/storage-lifecycle";
+import { reviewVolumeAttachment, sameReviewedVolumeAttachment } from "@/lib/openstack/reviewed-volume-attachment";
 import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
@@ -136,9 +137,20 @@ export function VolumeMutationDialog({
     isCopy ? "" : volume?.description || "",
   );
   const [serverId, setServerId] = useState("");
-  const [attachmentServerId, setAttachmentServerId] = useState(
-    attachments[0]?.server_id || "",
-  );
+  const [reviewedAttachments] = useState(() => {
+    if (action !== "detach" || !volume) return [];
+    const choices = attachments.flatMap((attachment) => reviewVolumeAttachment(volume.id, attachment) ?? []);
+    return choices.filter((choice) => choices.filter(
+      (other) => other.attachmentId === choice.attachmentId || other.serverId === choice.serverId,
+    ).length === 1);
+  });
+  const [attachmentId, setAttachmentId] = useState(reviewedAttachments[0]?.attachmentId ?? "");
+  const reviewedDetach = reviewedAttachments.find((attachment) => attachment.attachmentId === attachmentId);
+  const currentDetach = volume && attachments.find((attachment) => attachment.attachment_id === attachmentId);
+  const detachValid = Boolean(reviewedDetach && volume?.status === "in-use" && currentDetach &&
+    sameReviewedVolumeAttachment(reviewedDetach, reviewVolumeAttachment(volume.id, currentDetach)));
+  const [unconfirmedDetach, setUnconfirmedDetach] = useState(false);
+  const [detachReviewStale, setDetachReviewStale] = useState(false);
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
   const [size, setSize] = useState("");
@@ -361,12 +373,20 @@ export function VolumeMutationDialog({
         return result;
       });
     } else {
+      if (!detachValid || !reviewedDetach || unconfirmedDetach || detachReviewStale) return;
       run(async () => {
-        const result = await detachVolumeAction(scope, {
-          volumeId: volume.id,
-          serverId: attachmentServerId,
-        });
-        registerAttachment("detach", volume, attachmentServerId, result);
+        const result = await detachVolumeAction(scope, reviewedDetach).catch(() => undefined);
+        if (!result || (!result.ok && couldBeUnconfirmedOpenStackWrite(result.error))) {
+          setUnconfirmedDetach(true);
+          return {
+            ok: false,
+            error: { message: "Detachment could not be confirmed. Close this dialog and check the volume's attachments before trying again." },
+          };
+        }
+        if (!result.ok && result.error.code === "conflict" && result.error.requestAttempted === false) {
+          setDetachReviewStale(true);
+        }
+        registerAttachment("detach", volume, reviewedDetach.serverId, result);
         return result;
       });
     }
@@ -386,7 +406,7 @@ export function VolumeMutationDialog({
               {action === "attach" &&
                 "Connect this block device to a project instance."}
               {action === "detach" &&
-                "Disconnect the selected attachment cleanly through Nova."}
+                "The instance will lose access to this block device. Unmount filesystems before detaching to avoid data loss."}
               {action === "edit" && "Change the display name and description."}
               {action === "bootable" && (originalBootable
                 ? "This removes the volume from boot volume choices. Volume data is unchanged."
@@ -586,25 +606,29 @@ export function VolumeMutationDialog({
             <div className="space-y-1.5">
               <Label htmlFor="volume-attachment">Attachment</Label>
               <Select
-                value={attachmentServerId}
-                onValueChange={setAttachmentServerId}
-                disabled={isPending}
+                value={attachmentId}
+                onValueChange={setAttachmentId}
+                disabled={isPending || unconfirmedDetach || detachReviewStale || reviewedAttachments.length === 0}
               >
                 <SelectTrigger id="volume-attachment">
                   <SelectValue placeholder="Choose an attachment" />
                 </SelectTrigger>
                 <SelectContent>
-                  {attachments.map((attachment) => (
+                  {reviewedAttachments.map((attachment) => (
                     <SelectItem
-                      key={attachment.attachment_id || attachment.server_id}
-                      value={attachment.server_id}
+                      key={attachment.attachmentId}
+                      value={attachment.attachmentId}
                     >
-                      {attachment.server_id} ·{" "}
-                      {attachment.device || "device pending"}
+                      {attachment.serverId} · {attachment.device}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {!unconfirmedDetach && !detachValid ? (
+                <p className="text-sm text-muted-foreground">
+                  No matching attachment with a reported device is available. Refresh the volume and check its attachments.
+                </p>
+              ) : null}
             </div>
           )}
 
@@ -649,7 +673,7 @@ export function VolumeMutationDialog({
                 (action === "retype" && !retypeValid) ||
                 (action === "extend" && (!extensionValid || quotaIssues.length > 0)) ||
                 (action === "attach" && !serverId) ||
-                (action === "detach" && !attachmentServerId)
+                (action === "detach" && (!detachValid || unconfirmedDetach || detachReviewStale))
               }
             >
               {isPending ? `${submitLabel}…` : submitLabel}

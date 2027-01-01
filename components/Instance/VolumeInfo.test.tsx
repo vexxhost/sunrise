@@ -253,7 +253,11 @@ describe("Instance Overview storage reads", () => {
 
   it("uses the verified root's source when a differently sourced data disk comes first", () => {
     const client = new QueryClient();
-    const root = volume("root-volume", "server-a", "/dev/vda");
+    const serverId = "bedd5bc4-e60c-4ccb-8c92-c6c20a031e00";
+    const dataId = "bedd5bc4-e60c-4ccb-8c92-c6c20a031e01";
+    const root = volume("root-volume", serverId, "/dev/vda");
+    const data = { ...volume(dataId, serverId), name: "data-volume" };
+    data.attachments[0].attachment_id = "bedd5bc4-e60c-4ccb-8c92-c6c20a031e02";
     client.setQueryData(
       volumeQueryOptions(region, projectId, "root-volume").queryKey,
       {
@@ -267,15 +271,15 @@ describe("Instance Overview storage reads", () => {
       },
     );
     client.setQueryData(
-      volumeQueryOptions(region, projectId, "data-volume").queryKey,
-      volume("data-volume"),
+      volumeQueryOptions(region, projectId, dataId).queryKey,
+      data,
     );
     client.setQueryData(
       imageQueryOptions(region, projectId, "root-image-id").queryKey,
       { id: "root-image-id", name: "Current root image" } as Image,
     );
 
-    const markup = render(client, server(["data-volume", "root-volume"]));
+    const markup = render(client, { ...server([dataId, "root-volume"]), id: serverId });
 
     expect(markup).toContain('href="/compute/images/root-image-id"');
     const header = summary(markup);

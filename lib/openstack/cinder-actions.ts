@@ -7,8 +7,6 @@ import {
   CINDER_BASELINE_MICROVERSION,
   CINDER_IN_USE_SNAPSHOT_MICROVERSION,
   discoverBlockStorageCapabilities,
-  discoverComputeCapabilities,
-  NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
 } from "@/lib/openstack/capabilities-server";
 import { guardMutationContext } from "@/lib/mutation-context";
 import { parseInput, validationFailure } from "@/lib/mutation-input";
@@ -31,6 +29,8 @@ import { z } from "zod";
 import { volumeMetadataSchema } from "./cinder-volume-metadata";
 import { cinderVolumeSize } from "./cinder-volume-extend-receipt";
 import { isAvailableDetachedVolume } from "./storage-lifecycle";
+import { verifyReviewedVolumeAttachment } from "./nova-volume-attachment-check.server";
+import { reviewedVolumeAttachmentSchema } from "./reviewed-volume-attachment";
 
 const CINDER_SERVICE = {
   serviceType: "volumev3",
@@ -119,11 +119,8 @@ const volumeAttachSchema = z.object({
     )
     .optional(),
 });
-const volumeDetachSchema = z.object({
-  volumeId: resourceIdSchema,
-  serverId: resourceIdSchema,
-});
-const volumeAttachmentUpdateSchema = volumeDetachSchema.extend({
+const volumeAttachmentUpdateSchema = reviewedVolumeAttachmentSchema.extend({
+  previousDeleteOnTermination: z.boolean(),
   deleteOnTermination: z.boolean(),
 });
 
@@ -131,7 +128,7 @@ export type CreateVolumeInput = z.input<typeof volumeCreateSchema>;
 export type UpdateVolumeInput = z.input<typeof volumeUpdateSchema>;
 export type CreateSnapshotInput = z.input<typeof snapshotCreateSchema>;
 export type AttachVolumeInput = z.input<typeof volumeAttachSchema>;
-export type DetachVolumeInput = z.input<typeof volumeDetachSchema>;
+export type DetachVolumeInput = z.input<typeof reviewedVolumeAttachmentSchema>;
 export type UpdateVolumeAttachmentInput = z.input<
   typeof volumeAttachmentUpdateSchema
 >;
@@ -544,17 +541,19 @@ export async function detachVolumeAction(
   scope: MutationScope,
   input: DetachVolumeInput,
 ): Promise<MutationResult<null>> {
-  const parsed = parseInput(volumeDetachSchema, input, scope);
+  const parsed = parseInput(reviewedVolumeAttachmentSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
+  const verified = await verifyReviewedVolumeAttachment(scope, value, { kind: "detach" });
+  if (!verified.ok) return verified.result;
 
   return executeOpenStackMutation({
     actionLabel: "detach this volume",
-    scope,
+    scope: verified.scope,
     ...NOVA_SERVICE,
-    path: `/servers/${encodeURIComponent(value.serverId)}/os-volume_attachments/${encodeURIComponent(value.volumeId)}`,
+    path: verified.path,
     method: "DELETE",
-    apiVersion: NOVA_API_VERSION,
+    apiVersion: verified.apiVersion,
     invalidates: [
       "/compute/instances",
       `/compute/instances/${value.serverId}`,
@@ -572,35 +571,19 @@ export async function updateVolumeAttachmentAction(
   const parsed = parseInput(volumeAttachmentUpdateSchema, input, scope);
   if (!parsed.ok) return parsed.result;
   const value = parsed.value;
-  let requestedMicroversion = NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION;
-  if (scope.regionId) {
-    const capabilities = await discoverComputeCapabilities(scope.regionId);
-    const support = microversionSupport(
-      capabilities,
-      NOVA_VOLUME_ATTACHMENT_UPDATE_MICROVERSION,
-      "Changing delete-with-instance behavior",
-    );
-    if (support.status === "unsupported") {
-      return mutationFailure(
-        {
-          code: "service-unavailable",
-          message: support.message,
-          retryable: false,
-        },
-        scope,
-      );
-    }
-    requestedMicroversion =
-      support.requestedMicroversion ?? requestedMicroversion;
-  }
+  const verified = await verifyReviewedVolumeAttachment(scope, value, {
+    kind: "policy",
+    previousDeleteOnTermination: value.previousDeleteOnTermination,
+  });
+  if (!verified.ok) return verified.result;
 
   return executeOpenStackMutation({
     actionLabel: "update this volume attachment",
-    scope,
+    scope: verified.scope,
     ...NOVA_SERVICE,
-    path: `/servers/${encodeURIComponent(value.serverId)}/os-volume_attachments/${encodeURIComponent(value.volumeId)}`,
+    path: verified.path,
     method: "PUT",
-    apiVersion: `compute ${requestedMicroversion}`,
+    apiVersion: verified.apiVersion,
     body: {
       volumeAttachment: {
         volumeId: value.volumeId,

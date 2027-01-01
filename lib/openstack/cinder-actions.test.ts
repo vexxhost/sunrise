@@ -40,6 +40,57 @@ import {
 import { OpenStackRequestError } from "@/lib/openstack/request";
 
 const scope = { projectId: "project-a", regionId: "RegionOne" };
+const reviewed = {
+  volumeId: "bedd5bc4-e60c-4ccb-8c92-c6c20a031e00",
+  serverId: "bedd5bc4-e60c-4ccb-8c92-c6c20a031e01",
+  attachmentId: "bedd5bc4-e60c-4ccb-8c92-c6c20a031e02",
+  device: "/dev/vdb",
+};
+const replacementAttachmentId = "bedd5bc4-e60c-4ccb-8c92-c6c20a031e03";
+const policyUpdate = { ...reviewed, previousDeleteOnTermination: false, deleteOnTermination: true };
+const serverPath = `/servers/${reviewed.serverId}`;
+const attachmentPath = `${serverPath}/os-volume_attachments/${reviewed.volumeId}`;
+const volumePath = `/volumes/${reviewed.volumeId}`;
+const cinderAttachment = {
+  attachment_id: reviewed.attachmentId,
+  server_id: reviewed.serverId,
+  volume_id: reviewed.volumeId,
+  device: reviewed.device,
+};
+const attachedVolume = {
+  id: reviewed.volumeId,
+  status: "in-use",
+  "os-vol-tenant-attr:tenant_id": scope.projectId,
+  attachments: [cinderAttachment],
+};
+const attachedServer = {
+  id: reviewed.serverId,
+  tenant_id: scope.projectId,
+  status: "ACTIVE",
+  locked: false,
+  "OS-EXT-STS:task_state": null,
+  "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+  image: "",
+};
+const novaAttachment = {
+  volumeId: reviewed.volumeId,
+  serverId: reviewed.serverId,
+  attachment_id: reviewed.attachmentId,
+  device: reviewed.device,
+  delete_on_termination: false,
+};
+
+function attachmentReads(
+  overrides: { volume?: unknown; server?: unknown; attachment?: unknown } = {},
+) {
+  mocks.openstackRequest.mockImplementation(async ({ path, apiVersion }) => {
+    if (path === volumePath) return { volume: overrides.volume ?? attachedVolume };
+    if (path === serverPath) return { server: overrides.server ?? attachedServer };
+    if (path === attachmentPath) return { volumeAttachment: overrides.attachment ??
+      (apiVersion === "compute 2.85" ? { ...novaAttachment, attachment_id: undefined } : novaAttachment) };
+    throw new Error(`Unexpected fixture read: ${path}`);
+  });
+}
 
 describe("Cinder mutation actions", () => {
   beforeEach(() => {
@@ -517,7 +568,7 @@ describe("Cinder mutation actions", () => {
     );
   });
 
-  it("maps attachment operations to Nova 2.79", async () => {
+  it("maps attaching a volume to Nova 2.79", async () => {
     await attachVolumeAction(scope, {
       volumeId: "volume-a",
       serverId: "server-a",
@@ -538,33 +589,37 @@ describe("Cinder mutation actions", () => {
       }),
     );
 
-    await detachVolumeAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-    });
+  });
+
+  it("reads the reviewed attachment from both services before detaching through Nova", async () => {
+    attachmentReads();
+    await expect(detachVolumeAction(scope, reviewed)).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest.mock.calls.map(([args]) => [args.path, args.apiVersion])).toEqual([
+      [volumePath, "volume 3.0"],
+      [serverPath, "compute 2.89"],
+      [attachmentPath, "compute 2.89"],
+    ]);
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "DELETE",
-        path: "/servers/server-a/os-volume_attachments/volume-a",
+        path: attachmentPath,
+        apiVersion: "compute 2.79",
       }),
     );
   });
 
   it("updates delete-on-termination using Nova 2.85", async () => {
-    await updateVolumeAttachmentAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-    });
+    attachmentReads();
+    await expect(updateVolumeAttachmentAction(scope, policyUpdate)).resolves.toMatchObject({ ok: true });
 
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "PUT",
         apiVersion: "compute 2.85",
-        path: "/servers/server-a/os-volume_attachments/volume-a",
+        path: attachmentPath,
         body: {
           volumeAttachment: {
-            volumeId: "volume-a",
+            volumeId: reviewed.volumeId,
             delete_on_termination: true,
           },
         },
@@ -573,6 +628,7 @@ describe("Cinder mutation actions", () => {
   });
 
   it("negotiates up to Nova's advertised minimum microversion", async () => {
+    attachmentReads();
     mocks.discoverComputeCapabilities.mockResolvedValue({
       discoveryStatus: "available",
       message: "",
@@ -580,29 +636,22 @@ describe("Cinder mutation actions", () => {
       serviceType: "compute",
     });
 
-    await updateVolumeAttachmentAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-    });
+    await updateVolumeAttachmentAction(scope, policyUpdate);
 
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({ apiVersion: "compute 2.90" }),
     );
   });
 
-  it("preserves the API call when Nova capability discovery is unavailable", async () => {
+  it("falls back to the baseline when Nova capability discovery is unavailable", async () => {
+    attachmentReads();
     mocks.discoverComputeCapabilities.mockResolvedValue({
       discoveryStatus: "unavailable",
       message: "",
       serviceType: "compute",
     });
 
-    await updateVolumeAttachmentAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-    });
+    await updateVolumeAttachmentAction(scope, policyUpdate);
 
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({ apiVersion: "compute 2.85" }),
@@ -610,6 +659,7 @@ describe("Cinder mutation actions", () => {
   });
 
   it("rejects attachment policy updates when Nova is too old", async () => {
+    attachmentReads();
     mocks.discoverComputeCapabilities.mockResolvedValue({
       discoveryStatus: "available",
       message: "",
@@ -617,11 +667,7 @@ describe("Cinder mutation actions", () => {
       serviceType: "compute",
     });
 
-    const result = await updateVolumeAttachmentAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-    });
+    const result = await updateVolumeAttachmentAction(scope, policyUpdate);
 
     expect(result).toMatchObject({
       ok: false,
@@ -634,6 +680,7 @@ describe("Cinder mutation actions", () => {
   });
 
   it("rejects attachment policy updates above the configured ceiling", async () => {
+    attachmentReads();
     mocks.discoverComputeCapabilities.mockResolvedValue({
       configuredMicroversionMaximum: "2.84",
       discoveryStatus: "available",
@@ -642,11 +689,7 @@ describe("Cinder mutation actions", () => {
       serviceType: "compute",
     });
 
-    const result = await updateVolumeAttachmentAction(scope, {
-      volumeId: "volume-a",
-      serverId: "server-a",
-      deleteOnTermination: true,
-    });
+    const result = await updateVolumeAttachmentAction(scope, policyUpdate);
 
     expect(result).toMatchObject({
       ok: false,
@@ -654,6 +697,55 @@ describe("Cinder mutation actions", () => {
         code: "service-unavailable",
         message: expect.stringContaining("configured not to request newer"),
       },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Cinder replaced the attachment", { volume: { ...attachedVolume, attachments: [
+      { ...cinderAttachment, attachment_id: replacementAttachmentId },
+    ] } }],
+    ["Nova reports a different Cinder attachment", { attachment: { ...novaAttachment, attachment_id: replacementAttachmentId } }],
+    ["Nova omits the attachment ID at 2.89", { attachment: { ...novaAttachment, attachment_id: undefined } }],
+    ["the services disagree on the device", { attachment: { ...novaAttachment, device: "/dev/vdc" } }],
+    ["the instance is locked", { server: { ...attachedServer, locked: true } }],
+    ["the instance is busy", { server: { ...attachedServer, "OS-EXT-STS:task_state": "rebuilding" } }],
+    ["the attachment is the root disk", { server: { ...attachedServer, "OS-EXT-SRV-ATTR:root_device_name": "vdb" } }],
+    ["a volume-backed instance does not report its root disk", { server: { ...attachedServer, "OS-EXT-SRV-ATTR:root_device_name": undefined } }],
+  ])("does not detach if %s", async (_reason, overrides) => {
+    attachmentReads(overrides);
+    await expect(detachVolumeAction(scope, reviewed)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "conflict", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("blocks attachment changes when either resource belongs to another project", async () => {
+    for (const overrides of [
+      { volume: { ...attachedVolume, "os-vol-tenant-attr:tenant_id": "project-b" } },
+      { server: { ...attachedServer, tenant_id: "project-b" } },
+    ]) {
+      attachmentReads(overrides);
+      await expect(detachVolumeAction(scope, reviewed)).resolves.toMatchObject({
+        ok: false, error: { code: "not-found", requestAttempted: false },
+      });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite a changed delete-with-instance setting", async () => {
+    attachmentReads({ attachment: { ...novaAttachment, delete_on_termination: true } });
+    await expect(updateVolumeAttachmentAction(scope, policyUpdate)).resolves.toMatchObject({
+      ok: false, error: { code: "conflict", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("handles a failed preflight as unsent and never retries a write", async () => {
+    mocks.openstackRequest.mockRejectedValue(new Error("Service unavailable"));
+    await expect(detachVolumeAction(scope, reviewed)).resolves.toMatchObject({
+      ok: false, error: { code: "service-error", requestAttempted: false },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
