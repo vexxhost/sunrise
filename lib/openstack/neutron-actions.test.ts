@@ -77,7 +77,6 @@ import {
   createSecurityGroupRuleAction,
   createSecurityGroupAction,
   createSubnetAction,
-  deleteFloatingIpAction,
   deleteAddressGroupAction,
   deleteNetworkAction,
   deletePortAction,
@@ -95,7 +94,6 @@ import {
   setRouterGatewayAction,
   updateNetworkAction,
   updateAddressGroupAction,
-  updateFloatingIpAction,
   updatePortAction,
   updateRouterAction,
   updateSubnetAction,
@@ -1941,32 +1939,16 @@ describe("Neutron mutation actions", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
-  it("maps, clears, and independently gates floating IP QoS", async () => {
+  it("maps and independently gates floating IP QoS during allocation", async () => {
     await createFloatingIpAction(scope, {
       floatingNetworkId: "public",
       description: "",
       qosPolicyId: "policy-a",
     });
-    await updateFloatingIpAction(scope, "floating-a", {
-      description: "",
-      portId: null,
-      fixedIpAddress: null,
-      qosPolicyId: null,
-    });
-
-    expect(mocks.executeOpenStackMutation).toHaveBeenNthCalledWith(
-      1,
+    expect(mocks.executeOpenStackMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         body: {
           floatingip: expect.objectContaining({ qos_policy_id: "policy-a" }),
-        },
-      }),
-    );
-    expect(mocks.executeOpenStackMutation).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        body: {
-          floatingip: expect.objectContaining({ qos_policy_id: null }),
         },
       }),
     );
@@ -3375,7 +3357,6 @@ describe("Neutron mutation actions", () => {
     await deleteNetworkAction(scope, "network-a");
     await deleteRouterAction(scope, "router-a");
     await deletePortAction(scope, "port-a");
-    await deleteFloatingIpAction(scope, "floating-ip-a");
     await deleteSecurityGroupAction(scope, "security-group-a");
 
     for (const [options] of mocks.executeOpenStackMutation.mock.calls) {

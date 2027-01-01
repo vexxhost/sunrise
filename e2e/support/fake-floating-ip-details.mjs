@@ -5,6 +5,7 @@ const uuid = (number) =>
 export const associatedFloatingIpId = uuid(1);
 export const forwardedFloatingIpId = uuid(2);
 export const unavailableFloatingIpId = uuid(3);
+export const editableFloatingIpId = uuid(4);
 export const directlyAttachedPortId = uuid(11);
 export const forwardingPortId = uuid(12);
 export const unreadablePortId = uuid(13);
@@ -40,6 +41,7 @@ const floatingIp = (id, address, port = null, fixed = null) => ({
   fixed_ip_address: fixed,
   port_id: port,
   status: port ? "ACTIVE" : "DOWN",
+  revision_number: 1,
   description: "",
 });
 const floatingIps = [
@@ -55,6 +57,12 @@ const floatingIps = [
     "203.0.113.23",
     unreadablePortId,
     "192.0.2.23",
+  ),
+  floatingIp(
+    editableFloatingIpId,
+    "203.0.113.24",
+    directlyAttachedPortId,
+    "192.0.2.21",
   ),
 ];
 const rules = [forwardingPortId, forwardingPortId, unreadablePortId].map(
@@ -78,9 +86,22 @@ const reads = {
 };
 let rejectPortCatalog = false;
 
-export function floatingIpDetailsFixture(method, url, headers) {
+const detailWrites = [];
+
+export function floatingIpDetailsFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
+  const editable = floatingIps.find(({ id }) => id === editableFloatingIpId);
+  if (method === "GET" && url.pathname === "/fixture-editable-floating-ip")
+    return json({ editable, detailWrites });
+  if (
+    method === "POST" &&
+    url.pathname === "/fixture-change-editable-floating-ip"
+  ) {
+    editable.description = "Changed by another operator";
+    editable.revision_number++;
+    return json(editable);
+  }
   if (method === "GET" && url.pathname === "/fixture-floating-ip-detail-reads")
     return json(reads);
   if (
@@ -99,6 +120,22 @@ export function floatingIpDetailsFixture(method, url, headers) {
     if (!authorized) return json({}, 403);
     if (method !== "GET") {
       reads.writes++;
+      if (
+        address === editable &&
+        url.pathname === `/v2.0/floatingips/${editable.id}`
+      ) {
+        const ifMatch = headers["if-match"];
+        detailWrites.push({ method, ifMatch, body });
+        if (ifMatch !== `"revision_number=${editable.revision_number}"`) {
+          return json({}, 412);
+        }
+        if (method === "PUT" && body?.floatingip) {
+          Object.assign(editable, body.floatingip);
+          if (editable.port_id === null) editable.fixed_ip_address = null;
+          editable.revision_number++;
+          return json({ floatingip: editable });
+        }
+      }
       return json({}, 405);
     }
     return url.pathname.endsWith("/port_forwardings")
@@ -108,6 +145,11 @@ export function floatingIpDetailsFixture(method, url, headers) {
       : json({ floatingip: address });
   }
   if (method !== "GET") return null;
+  if (url.pathname === `/v2.0/networks/${privateNetwork}`) {
+    return authorized
+      ? json({ network: { id: privateNetwork, "router:external": false } })
+      : json({}, 403);
+  }
   if (
     url.pathname === "/v2.0/ports" &&
     url.searchParams.get("project_id") === projectId

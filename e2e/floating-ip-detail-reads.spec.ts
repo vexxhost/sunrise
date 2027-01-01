@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures";
 import {
   associatedFloatingIpId,
   directlyAttachedPortId,
+  editableFloatingIpId,
   forwardedFloatingIpId,
   forwardingPortId,
   unavailableFloatingIpId,
@@ -206,4 +207,83 @@ test("a denied associated port leaves a copyable ID and no broken link", async (
     ...before,
     unreadable: before.unreadable + 1,
   });
+});
+
+test("floating IP edits preserve the attachment and a stale release never writes", async ({
+  baseURL,
+  context,
+  page,
+  request,
+}) => {
+  const fixture = "http://127.0.0.1:18888";
+  await signInToLocalFixture(context, baseURL);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`/networking/floating-ips/${editableFloatingIpId}`);
+  const edit = page.getByRole("button", { name: "Edit floating IP" });
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Edit floating IP" });
+  await dialog
+    .getByRole("textbox", { name: "Description" })
+    .fill("Fixture egress");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Fixture egress", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "fixture-associated-port", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Change association" }).click();
+  const associate = page.getByRole("dialog", {
+    name: "Floating IP association",
+  });
+  await associate.getByRole("combobox", { name: "Port", exact: true }).click();
+  await page.getByRole("option", { name: /fixture-forwarding-port/ }).click();
+  await associate.getByRole("button", { name: "Update association" }).click();
+  await expect(associate).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "fixture-forwarding-port", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Fixture egress", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Release", exact: true }).click();
+  const release = page.getByRole("dialog", { name: "Release floating IP?" });
+  const bump = await request.post(
+    `${fixture}/fixture-change-editable-floating-ip`,
+    { data: {} },
+  );
+  expect(bump.ok()).toBe(true);
+  const confirm = release.getByRole("button", { name: "Release address" });
+  await confirm.click();
+  await expect(release.getByText(/This floating IP changed/)).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await release.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(
+    page.getByText("Changed by another operator", { exact: true }),
+  ).toBeVisible();
+
+  const writes = await request.get(`${fixture}/fixture-editable-floating-ip`);
+  expect(writes.ok()).toBe(true);
+  expect((await writes.json()).detailWrites).toEqual([
+    {
+      method: "PUT",
+      ifMatch: '"revision_number=1"',
+      body: {
+        floatingip: {
+          description: "Fixture egress",
+          port_id: directlyAttachedPortId,
+          fixed_ip_address: "192.0.2.21",
+        },
+      },
+    },
+    {
+      method: "PUT",
+      ifMatch: '"revision_number=2"',
+      body: {
+        floatingip: {
+          port_id: forwardingPortId,
+          fixed_ip_address: "192.0.2.22",
+        },
+      },
+    },
+  ]);
 });

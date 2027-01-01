@@ -37,7 +37,7 @@ export const floatingIpAssociationSchema = z.discriminatedUnion("action", [
     floatingIpAddress: z.ipv4(),
   }),
 ]);
-const floatingIpResponse = z.object({
+export const floatingIpResponse = z.object({
   floatingip: z.object({
     id: uuid,
     project_id: z.string().min(1).optional(),
