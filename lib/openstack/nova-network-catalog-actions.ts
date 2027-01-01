@@ -13,15 +13,22 @@ import { getServiceEndpoint } from "@/lib/openstack/catalog";
 import { isServiceEnabled } from "@/lib/service-policy";
 import type { Network, Port, SecurityGroup } from "@/types/openstack";
 import { neutronCatalogNextMarker } from "./neutron-catalog-pagination";
+import { neutronResourceOwnedByProject } from "./neutron-access";
+import {
+  MAX_NEUTRON_PORT_REFERENCES,
+  type NeutronPortReference,
+} from "./neutron-port-references";
 
 export type NovaNetworkCatalog = {
   networks: Network[];
+  "external-networks": Network[];
   ports: Port[];
   "security-groups": SecurityGroup[];
 };
 
 const responseKeys = {
   networks: "networks",
+  "external-networks": "networks",
   ports: "ports",
   "security-groups": "security_groups",
 } as const;
@@ -107,10 +114,11 @@ export async function listNovaNetworkCatalog<
     throw new Error("Unknown instance networking catalog.");
   }
   const { projectId, regionId } = await requireNetworkScope(scope);
-  const path = `/v2.0/${resource}`;
+  const path = `/v2.0/${resource === "external-networks" ? "networks" : resource}`;
   const key = responseKeys[resource];
   const query = new URLSearchParams({ limit: String(pageSize) });
-  if (resource !== "networks") query.set("project_id", projectId);
+  if (resource === "external-networks") query.set("router:external", "true");
+  else if (resource !== "networks") query.set("project_id", projectId);
 
   const ownerId = normalizeMutationProjectId(projectId);
   const entries = new Map<string, unknown>();
@@ -128,7 +136,7 @@ export async function listNovaNetworkCatalog<
     const values = z.array(itemSchema).parse(payload[key]);
     for (const value of values) {
       if (
-        resource === "networks" ||
+        key === "networks" ||
         normalizeMutationProjectId(value.project_id ?? value.tenant_id) ===
           ownerId
       ) {
@@ -149,4 +157,64 @@ export async function listNovaNetworkCatalog<
     query.set("marker", marker);
   }
   throw new Error("Neutron catalog pagination exceeded its page budget.");
+}
+
+const portReferenceSchema = z.object({
+  port: z.object({
+    id: resourceId,
+    name: z.string().nullish(),
+    project_id: z.string().nullish(),
+    tenant_id: z.string().nullish(),
+  }),
+});
+
+export async function listNeutronPortReferences(
+  scope: MutationScope,
+  portIds: string[],
+): Promise<NeutronPortReference[]> {
+  const parsed = z.array(resourceId).max(MAX_NEUTRON_PORT_REFERENCES).safeParse(portIds);
+  if (!parsed.success || !parsed.data.length) return [];
+  try {
+    const { projectId, regionId, projectToken } = await requireNetworkScope(scope);
+    const endpoint = await getServiceEndpoint(regionId, "network", "neutron", projectToken);
+    if (!endpoint) return [];
+    const ids = [...new Set(parsed.data)];
+    const ports: NeutronPortReference[] = [];
+    const batchSize = 8;
+    for (let index = 0; index < ids.length; index += batchSize) {
+      const batch = await Promise.all(
+        ids.slice(index, index + batchSize).map(async (id) => {
+          const result = portReferenceSchema.safeParse(await openstackRequest({
+            regionId,
+            serviceType: "network",
+            serviceName: "neutron",
+            path: `/v2.0/ports/${id}`,
+            endpointOverride: endpoint,
+          }));
+          const port = result.data?.port;
+          return port?.id === id && neutronResourceOwnedByProject(port, projectId)
+            ? { id, name: port.name?.trim() || id }
+            : null;
+        }),
+      );
+      for (const port of batch) if (port) ports.push(port);
+    }
+    return ports;
+  } catch (error) {
+    unstable_rethrow(error);
+    return [];
+  }
+}
+
+export async function loadFloatingIpTargetCatalog(scope: MutationScope) {
+  try {
+    const [ports, networks] = await Promise.all([
+      listNovaNetworkCatalog(scope, "ports"),
+      listNovaNetworkCatalog(scope, "external-networks"),
+    ]);
+    return { ports, externalNetworkIds: networks.map(({ id }) => id) };
+  } catch (error) {
+    unstable_rethrow(error);
+    return null;
+  }
 }

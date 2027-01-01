@@ -9,10 +9,13 @@ vi.mock("@/lib/openstack/catalog", () => ({ getServiceEndpoint: vi.fn() }));
 import { guardMutationContext } from "@/lib/mutation-context";
 import { getServiceEndpoint } from "./catalog";
 import {
+  listNeutronPortReferences,
   listNovaAttachedNetworks,
   listNovaNetworkCatalog,
+  loadFloatingIpTargetCatalog,
 } from "./nova-network-catalog-actions";
 import { openstackRequest } from "./request-server";
+import { MAX_NEUTRON_PORT_REFERENCES, neutronPortReferenceIds } from "./neutron-port-references";
 
 const guard = vi.mocked(guardMutationContext);
 const read = vi.mocked(openstackRequest);
@@ -163,6 +166,52 @@ describe("Nova Neutron catalog reads", () => {
       ...params,
       path: `${path}&marker=${id(3)}`,
     });
+  });
+
+  it("keeps the external filter across pages and rejects an incomplete target catalog", async () => {
+    read.mockImplementation(async ({ path }) => {
+      if (path.startsWith("/v2.0/ports?")) return { ports: [port(3)] };
+      return path.includes("marker=")
+        ? { networks: [port(2)] }
+        : { networks: [port(1)], networks_links: [next(1, "networks")] };
+    });
+    await expect(loadFloatingIpTargetCatalog(scope)).resolves.toEqual({
+      ports: [port(3)], externalNetworkIds: [id(1), id(2)],
+    });
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/v2.0/networks?limit=200&router%3Aexternal=true&marker=${id(1)}`,
+    }));
+    read.mockImplementation(async ({ path }) =>
+      path.startsWith("/v2.0/ports?") ? { ports: [port(3)] } : null,
+    );
+    await expect(loadFloatingIpTargetCatalog(scope)).resolves.toBeNull();
+  });
+
+  it("deduplicates exact port reads, preserving only same-project names with matching IDs", async () => {
+    read
+      .mockResolvedValueOnce({ port: { ...port(1), name: "  workload  ", binding_host: "internal-host" } })
+      .mockResolvedValueOnce({ port: { ...port(2), tenant_id: "another-project" } })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ port: { ...port(5), name: "Wrong ID" } });
+    await expect(listNeutronPortReferences(scope, [id(1), id(1), id(2), id(3), id(4)])).resolves.toEqual([
+      { id: id(1), name: "workload" },
+    ]);
+    expect(read.mock.calls.map(([options]) => options.path)).toEqual(
+      [1, 2, 3, 4].map((n) => `/v2.0/ports/${id(n)}`),
+    );
+  });
+
+  it("bounds and validates port references without dropping the associated port", async () => {
+    const association = id(999);
+    const related = Array.from({ length: 130 }, (_, index) => id(index + 1));
+    const ids = neutronPortReferenceIds(association, [association, "bad ID", ...related]);
+    expect(ids).toHaveLength(MAX_NEUTRON_PORT_REFERENCES);
+    expect(ids).toContain(association);
+    expect(ids).not.toContain("bad ID");
+    await expect(listNeutronPortReferences(scope, related)).resolves.toEqual([]);
+    await expect(listNeutronPortReferences(scope, ["../ports"])).resolves.toEqual([]);
+    expect(guard).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("includes existing visible shared network names", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useRef, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 
@@ -27,10 +27,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  externalNetworksQueryOptions,
-  floatingIpPortForwardingsQueryOptions,
-} from "@/hooks/queries/useNetworks";
+import { floatingIpPortForwardingsQueryOptions } from "@/hooks/queries/useNetworks";
+import { useFloatingIpTargets } from "@/hooks/queries/useFloatingIpTargets";
 import type { OpenStackFeatureSupport } from "@/lib/openstack/capabilities";
 import {
   createFloatingIpPortForwardingAction,
@@ -38,7 +36,6 @@ import {
   updateFloatingIpPortForwardingAction,
 } from "@/lib/openstack/neutron-port-forwarding-actions";
 import {
-  buildFloatingIpPortOptions,
   floatingIpPortSelectionValue,
   parseFloatingIpPortSelection,
 } from "@/lib/openstack/neutron-floating-ip";
@@ -52,14 +49,15 @@ import {
 import type {
   FloatingIp,
   FloatingIpPortForwarding,
-  Port,
 } from "@/types/openstack";
+import type { NeutronPortReference } from "@/lib/openstack/neutron-port-references";
 import {
   FloatingIpPortForwardingTable,
   forwardingEndpoint,
   type ForwardingRow,
 } from "./FloatingIpPortForwardingTable";
 import { NetworkAddressText } from "./NetworkAddressText";
+import { FloatingIpTargetStatus } from "./FloatingIpTargetStatus";
 
 type DialogState =
   | { kind: "create" }
@@ -104,7 +102,7 @@ export function FloatingIpPortForwardingSection({
   descriptionSupport: OpenStackFeatureSupport;
   floatingIp: FloatingIp;
   owned: boolean;
-  ports: Port[];
+  ports: readonly NeutronPortReference[];
   projectId: string;
   rangeSupport: OpenStackFeatureSupport;
   regionId: string;
@@ -121,10 +119,6 @@ export function FloatingIpPortForwardingSection({
     ),
     enabled: owned && baseSupport.status !== "unsupported",
   });
-  const externalNetworks = useQuery({
-    ...externalNetworksQueryOptions(regionId, projectId),
-    enabled: owned && baseSupport.status !== "unsupported",
-  });
   const [dialog, setDialog] = useState<DialogState>(null);
   const [description, setDescription] = useState("");
   const [externalPortEnd, setExternalPortEnd] = useState("");
@@ -136,18 +130,17 @@ export function FloatingIpPortForwardingSection({
     useState<NeutronPortForwardingProtocol>("tcp");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const portOptions = useMemo(
-    () =>
-      externalNetworks.data
-        ? buildFloatingIpPortOptions({
-            externalNetworkIds: externalNetworks.data.map(
-              (network) => network.id,
-            ),
-            ports,
-          })
-        : [],
-    [externalNetworks.data, ports],
-  );
+  const associated = Boolean(floatingIp.port_id);
+  const targets = useFloatingIpTargets({
+    regionId,
+    projectId,
+    enabled: owned && !associated && query.isSuccess &&
+      baseSupport.status !== "unsupported" &&
+      (dialog?.kind === "create" || dialog?.kind === "edit"),
+  });
+  const missingTarget = portSelection !== "" &&
+    !targets.options.some(({ value }) => value === portSelection);
+  const canSubmitTarget = targets.ready && Boolean(portSelection) && !missingTarget;
   const selectedRule =
     dialog?.kind === "edit" || dialog?.kind === "delete" ? dialog.rule : null;
   const rangesAvailable = rangeSupport.status !== "unsupported";
@@ -173,7 +166,7 @@ export function FloatingIpPortForwardingSection({
             rule.internal_port_id,
             rule.internal_ip_address,
           )
-        : (portOptions[0]?.value ?? ""),
+        : "",
     );
     setProtocol(
       NEUTRON_PORT_FORWARDING_PROTOCOLS.includes(
@@ -217,6 +210,7 @@ export function FloatingIpPortForwardingSection({
     });
   };
   const submit = () => {
+    if (pending || !canSubmitTarget) return;
     const target = parseFloatingIpPortSelection(portSelection);
     if (!target) {
       setError("Select an internal port and fixed IPv4 address.");
@@ -298,9 +292,7 @@ export function FloatingIpPortForwardingSection({
     );
   }
 
-  const associated = Boolean(floatingIp.port_id);
   const portsById = new Map(ports.map((port) => [port.id, port]));
-  const eligibleTargets = new Set(portOptions.map(({ value }) => value));
   const rows: ForwardingRow[] = (query.data ?? []).map((rule) => ({
     id: rule.id,
     rule,
@@ -312,23 +304,13 @@ export function FloatingIpPortForwardingSection({
       rule.internal_ip_address,
       portForwardingInternalPorts(rule),
     ),
-    targetPort: portsById.get(rule.internal_port_id),
+    targetPort: portsById.get(rule.internal_port_id.toLowerCase()),
     open: owned && !associated ? openRowAction : undefined,
     editBlocked:
-      externalNetworks.data === undefined
-        ? "Editing is unavailable until internal networks are checked."
-        : !rangesAvailable &&
-            (rule.external_port_range != null ||
-              rule.internal_port_range != null)
-          ? "This cloud does not support editing port ranges."
-          : !eligibleTargets.has(
-                floatingIpPortSelectionValue(
-                  rule.internal_port_id,
-                  rule.internal_ip_address,
-                ),
-              )
-            ? "Editing is unavailable because the internal target is no longer eligible."
-            : undefined,
+      !rangesAvailable &&
+      (rule.external_port_range != null || rule.internal_port_range != null)
+        ? "This cloud does not support editing port ranges."
+        : undefined,
   }));
 
   return (
@@ -350,8 +332,7 @@ export function FloatingIpPortForwardingSection({
             disabled={
               associated ||
               query.isError ||
-              query.data === undefined ||
-              externalNetworks.data === undefined
+              query.data === undefined
             }
           >
             <Plus className="size-4" />
@@ -373,12 +354,6 @@ export function FloatingIpPortForwardingSection({
       {owned && associated ? (
         <MutationAlert variant="info" title="Floating IP is associated">
           Disassociate this address before changing its port forwarding rules.
-        </MutationAlert>
-      ) : null}
-      {externalNetworks.isError && externalNetworks.data === undefined ? (
-        <MutationAlert title="Internal targets could not be loaded">
-          Sunrise could not verify which networks are internal. Refresh and try
-          again before adding or editing a forwarding rule.
         </MutationAlert>
       ) : null}
       {query.isError ? (
@@ -447,14 +422,19 @@ export function FloatingIpPortForwardingSection({
                 <Label htmlFor="port-forwarding-target">Internal target</Label>
                 <Select
                   value={portSelection}
-                  disabled={pending}
+                  disabled={pending || !targets.ready}
                   onValueChange={setPortSelection}
                 >
                   <SelectTrigger id="port-forwarding-target">
                     <SelectValue placeholder="Select a port address" />
                   </SelectTrigger>
                   <SelectContent>
-                    {portOptions.map((option) => (
+                    {missingTarget ? (
+                      <SelectItem value={portSelection} disabled>
+                        Selected port unavailable
+                      </SelectItem>
+                    ) : null}
+                    {targets.options.map((option) => (
                       <SelectItem
                         key={option.value}
                         value={option.value}
@@ -468,7 +448,7 @@ export function FloatingIpPortForwardingSection({
                         </span>
                       </SelectItem>
                     ))}
-                    {portOptions.length === 0 ? (
+                    {targets.ready && targets.options.length === 0 ? (
                       <SelectItem value="unavailable" disabled>
                         No eligible fixed IPv4 addresses
                       </SelectItem>
@@ -477,6 +457,7 @@ export function FloatingIpPortForwardingSection({
                 </Select>
               </div>
             </div>
+            <FloatingIpTargetStatus targets={targets} />
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-3">
                 <Label htmlFor="port-forwarding-external-start">
@@ -585,7 +566,7 @@ export function FloatingIpPortForwardingSection({
               <Button
                 type="submit"
                 loading={pending}
-                disabled={!portSelection || portOptions.length === 0}
+                disabled={!canSubmitTarget}
               >
                 {dialog?.kind === "edit" ? "Save changes" : "Add rule"}
               </Button>
