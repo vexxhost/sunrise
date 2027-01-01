@@ -29,6 +29,7 @@ import { VolumeAttachmentsCell } from "@/components/Volume/VolumeAttachmentsCell
 import { VolumeStatusBadge } from "@/components/Volume/VolumeStatusBadge";
 import { listCinderVolumePage } from "@/lib/openstack/cinder-volume-inventory-actions";
 import type { CinderVolumeFilters } from "@/lib/openstack/cinder-volume-filter";
+import type { InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 import {
   canAttachVolume,
   canDeleteVolume,
@@ -65,7 +66,7 @@ function formatBooleanLike(value: unknown) {
   return String(value);
 }
 
-const columns: ColumnDef<Volume>[] = [
+const volumeColumns = (scope?: InstanceLinkScope): ColumnDef<Volume>[] => [
   {
     accessorKey: "name",
     header: "Name",
@@ -112,7 +113,7 @@ const columns: ColumnDef<Volume>[] = [
     id: "attachments",
     accessorFn: (volume) => volume.attachments?.length ?? 0,
     header: "Attachments",
-    cell: ({ row }) => <VolumeAttachmentsCell volume={row.original} />,
+    cell: ({ row }) => <VolumeAttachmentsCell volume={row.original} scope={scope} />,
     meta: { fieldType: "number", visible: true },
   },
   {
@@ -193,6 +194,10 @@ interface VolumesClientProps {
 
 export function VolumesClient({ regionId, projectId, filters }: VolumesClientProps) {
   const queryClient = useQueryClient();
+  const columns = useMemo(
+    () => volumeColumns(projectId && regionId ? { projectId, regionId } : undefined),
+    [projectId, regionId],
+  );
   const listRef = useFocusOnFragment<HTMLElement>(VOLUME_LIST_ID);
   const { triggerRef, onCloseAutoFocus } = useDialogFocusReturn(
     () => listRef.current,

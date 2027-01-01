@@ -54,13 +54,14 @@ function volume(id: string, owner = "server-a", device = "/dev/vdb") {
   } as Volume;
 }
 
-function render(client: QueryClient, instance: Server) {
+function render(client: QueryClient, instance: Server, selectedVolumeId?: string) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <InstanceOverview
         server={instance}
         regionId={region}
         projectId={projectId}
+        selectedVolumeId={selectedVolumeId}
       />
     </QueryClientProvider>,
   );
@@ -87,6 +88,29 @@ async function cacheFailure(client: QueryClient, queryKey: readonly unknown[]) {
 }
 
 describe("Instance Overview storage reads", () => {
+  it("brings the selected Nova attachment to the top without inserting a missing volume", () => {
+    const client = new QueryClient();
+    const instance = server(["first-volume", "selected-volume"]);
+    for (const id of ["first-volume", "selected-volume", "detached-volume"]) {
+      client.setQueryData(
+        volumeQueryOptions(region, projectId, id).queryKey,
+        volume(id),
+      );
+    }
+
+    const selected = render(client, instance, "selected-volume");
+    const focused = 'href="/compute/volumes/selected-volume#volume-attachments-heading"';
+    const first = 'href="/compute/volumes/first-volume#volume-attachments-heading"';
+    expect(selected).toContain('id="instance-storage"');
+    expect(selected).toContain("Selected volume");
+    expect(selected).toContain(focused);
+    expect(selected.indexOf(focused)).toBeLessThan(selected.indexOf(first));
+    const stale = render(client, instance, "detached-volume");
+    expect(stale).toContain("no longer listed");
+    expect(stale).not.toContain("/volumes/detached-volume");
+    expect(stale).toContain(first);
+  });
+
   it("shows clear empty states when Nova reports no addresses or security groups", () => {
     const markup = render(new QueryClient(), server([]));
     expect(summary(markup)).toContain("No address");
@@ -175,7 +199,7 @@ describe("Instance Overview storage reads", () => {
     expect(summary(markup)).toContain("Image unavailable");
     expect(markup).toContain('aria-label="Copy image ID"');
     expect(markup).toContain(`aria-label="Retry loading image ${imageId}"`);
-    expect(markup).toContain('href="/compute/volumes/data-volume"');
+    expect(markup).toContain('href="/compute/volumes/data-volume#volume-attachments-heading"');
     expect(markup).not.toContain("Wrong image from data disk");
     expect(markup).not.toContain('href="/compute/images/');
   });
@@ -220,7 +244,7 @@ describe("Instance Overview storage reads", () => {
     const markup = render(client, server(["missing-volume", "data-volume"]));
 
     expect(markup).toContain("Volume unavailable");
-    expect(markup).toContain('href="/compute/volumes/data-volume"');
+    expect(markup).toContain('href="/compute/volumes/data-volume#volume-attachments-heading"');
     expect(markup).toContain("Boot volume not identifiable");
     expect(markup).not.toContain("data-disk-image-id");
     expect(markup).not.toContain("Wrong image from data disk");

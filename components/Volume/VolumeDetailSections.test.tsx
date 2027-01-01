@@ -8,6 +8,10 @@ import {
 import type { Volume } from "@/types/openstack";
 import { VolumeAttachmentsCell } from "./VolumeAttachmentsCell";
 
+const scope = { regionId: "RegionOne", projectId: "project-a" };
+const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
+const attachmentHref = `/compute/instances/server-id/overview?volume=${attachedVolumeId}&amp;project=project-a&amp;region=RegionOne#instance-storage`;
+
 const volume = (fields: Partial<Volume> = {}): Volume => ({
   id: "volume-id",
   name: "Application data",
@@ -68,11 +72,12 @@ describe("volume detail presentation", () => {
 
   it("links attached instances and all reported sources without backend details", () => {
     const data = volume({
+      id: attachedVolumeId,
       attachments: [
         {
           id: "attachment-id",
           attachment_id: "attachment-id",
-          volume_id: "volume-id",
+          volume_id: attachedVolumeId,
           server_id: "server-id",
           device: "/dev/sdb",
           host_name: "internal-host",
@@ -86,8 +91,8 @@ describe("volume detail presentation", () => {
         image_name: "Base image",
       } as Volume["volume_image_metadata"],
     });
-    const html = renderToStaticMarkup(<VolumeRelatedResources volume={data} />);
-    expect(html).toContain('href="/compute/instances/server-id/overview"');
+    const html = renderToStaticMarkup(<VolumeRelatedResources volume={data} scope={scope} />);
+    expect(html).toContain(`href="${attachmentHref}"`);
     expect(html).toContain('href="/compute/snapshots/snapshot-id"');
     expect(html).toContain('href="/compute/volumes/source-id"');
     expect(html).toContain('href="/compute/images/image-id"');
@@ -134,7 +139,7 @@ describe("volume attachments cell", () => {
     const reported = {
       id: "attachment-id",
       attachment_id: "attachment-id",
-      volume_id: "volume-id",
+      volume_id: attachedVolumeId,
       server_id: "server-id",
       device: "/dev/sdb",
       host_name: "internal-host",
@@ -149,14 +154,15 @@ describe("volume attachments cell", () => {
     };
     const html = renderToStaticMarkup(
       <VolumeAttachmentsCell
-        volume={volume({ attachments: [reported, partial] })}
+        volume={volume({ id: attachedVolumeId, attachments: [reported, partial] })}
+        scope={scope}
       />,
     );
     expect(html).toContain(
-      'href="/compute/volumes/volume-id#volume-attachments-heading"',
+      `href="/compute/volumes/${attachedVolumeId}#volume-attachments-heading"`,
     );
     expect(html).toContain("reported attachments");
-    expect(html).toContain('href="/compute/instances/server-id/overview"');
+    expect(html).toContain(`href="${attachmentHref}"`);
     expect(html).toContain("/dev/sdb");
     expect(html).toContain("Instance not reported");
     expect(html).not.toContain("internal-host");

@@ -5,6 +5,7 @@ import type { Server, Volume } from "@/types/openstack";
 import type { useInstanceVolumeReads } from "@/hooks/queries/useInstanceVolumeReads";
 import { serverQueryOptions } from "@/hooks/queries/useServers";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
+import { useFocusOnFragment } from "@/hooks/useFocusOnFragment";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
@@ -27,6 +28,8 @@ import {
 } from "@/lib/openstack/nova-volume-attachment-readback";
 import { couldBeUnconfirmedNovaWrite } from "@/lib/openstack/nova-mutation-outcome";
 import { canDetachVolume } from "@/lib/openstack/storage-lifecycle";
+import { INSTANCE_STORAGE_SECTION_ID } from "@/lib/openstack/nova-instance-navigation";
+import { volumeAttachmentsHref } from "@/lib/resource-detail-paths";
 import { Link2Off, RefreshCw } from "lucide-react";
 
 interface VolumeInfoProps {
@@ -34,6 +37,7 @@ interface VolumeInfoProps {
   regionId?: string;
   projectId?: string;
   storage: ReturnType<typeof useInstanceVolumeReads>;
+  selectedVolumeId?: string;
   bootImage?: {
     id: string;
     name?: string;
@@ -93,10 +97,13 @@ export default function VolumeInfo({
   projectId,
   bootImage,
   storage,
+  selectedVolumeId,
 }: VolumeInfoProps) {
   const queryClient = useQueryClient();
   const registerAttachment = useRegisterVolumeAttachment();
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingRef = useFocusOnFragment<HTMLHeadingElement>(
+    INSTANCE_STORAGE_SECTION_ID,
+  );
   const {
     triggerRef: detachTriggerRef,
     onCloseAutoFocus: onDetachCloseAutoFocus,
@@ -118,6 +125,14 @@ export default function VolumeInfo({
   const busy = detachPending || policyPending;
   const canRead = Boolean(regionId && projectId);
   const { volumeReads, rootVolumeId, attachmentsById, rolesById } = storage;
+  const selectedVolume = selectedVolumeId
+    ? volumeReads.find(
+        ({ attachment }) => attachment.id.toLowerCase() === selectedVolumeId,
+      )
+    : undefined;
+  const visibleVolumes = selectedVolume
+    ? [selectedVolume, ...volumeReads.filter((read) => read !== selectedVolume)]
+    : volumeReads;
   const hasAttachmentPolicy = volumeReads.some(
     ({ attachment }) => typeof attachment.delete_on_termination === "boolean",
   );
@@ -145,7 +160,7 @@ export default function VolumeInfo({
         trigger.isConnected && !trigger.disabled ? trigger : headingRef.current;
       target?.focus({ preventScroll: true });
     }
-  }, [busy]);
+  }, [busy, headingRef]);
 
   const canChangeAttachment = (volume: Volume) =>
     canRead &&
@@ -290,7 +305,11 @@ export default function VolumeInfo({
 
   return (
     <>
-      <DetailSection title="Storage and boot" headingRef={headingRef}>
+      <DetailSection
+        id={INSTANCE_STORAGE_SECTION_ID}
+        title="Storage and boot"
+        headingRef={headingRef}
+      >
         <DetailField label="Boot source">
           {bootImage && !bootImage.name ? (
             <>
@@ -339,11 +358,21 @@ export default function VolumeInfo({
             "Unknown"
           )}
         </DetailField>
-        {volumeReads.length > 0 ? (
-          volumeReads.map(({ attachment: serverAttachment, query, volume }) => {
+        {selectedVolumeId && !selectedVolume ? (
+          <DetailField label="Selected volume">
+            <p className="text-muted-foreground">
+              This volume is no longer listed among the instance&apos;s attachments.
+            </p>
+          </DetailField>
+        ) : null}
+        {visibleVolumes.length > 0 ? (
+          visibleVolumes.map(({ attachment: serverAttachment, query, volume }) => {
+            const label = serverAttachment === selectedVolume?.attachment
+              ? "Selected volume"
+              : "Attached volume";
             if (!volume) {
               return (
-                <DetailField key={serverAttachment.id} label="Attached volume">
+                <DetailField key={serverAttachment.id} label={label}>
                   <StorageReadStatus
                     kind="Volume"
                     id={serverAttachment.id}
@@ -368,12 +397,13 @@ export default function VolumeInfo({
               attachmentPolicyBlocked;
 
             return (
-              <DetailField key={volume.id} label="Attached volume">
+              <DetailField key={volume.id} label={label}>
                 <div className="min-w-0 space-y-2">
                   <div className="flex min-w-0 items-center justify-between gap-3">
                     <div className="min-w-0">
                       <ResourceLink
-                        href={`/compute/volumes/${encodeURIComponent(volume.id)}`}
+                        href={volumeAttachmentsHref(volume.id)}
+                        prefetch={false}
                       >
                         {volume.name || volume.id}
                       </ResourceLink>

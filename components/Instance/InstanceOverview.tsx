@@ -33,6 +33,7 @@ interface InstanceOverviewProps {
   regionId?: string;
   server: Server;
   linkScope?: InstanceLinkScope;
+  selectedVolumeId?: string;
 }
 
 function primaryAddress(addresses: AddressItem[]) {
@@ -48,6 +49,7 @@ export function InstanceOverview({
   regionId,
   server,
   linkScope,
+  selectedVolumeId,
 }: InstanceOverviewProps) {
   const flavors = useQuery({
     ...flavorsQueryOptions(regionId, projectId),
@@ -189,6 +191,7 @@ export function InstanceOverview({
             projectId={projectId}
             bootImage={bootImage}
             storage={storage}
+            selectedVolumeId={selectedVolumeId}
           />
           {novaImageId || rootImage ? (
             <BootImageProperties
