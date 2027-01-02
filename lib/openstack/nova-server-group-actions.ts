@@ -17,6 +17,7 @@ import { isServiceEnabled } from "@/lib/service-policy";
 import { executeOpenStackMutation } from "./mutations";
 import {
   NOVA_SERVER_GROUP_HOST_LIMIT_MAX,
+  NOVA_SERVER_GROUP_MEMBER_PAGE_SIZE,
   NOVA_SERVER_GROUP_POLICIES,
   NOVA_SERVER_GROUPS_PATH,
 } from "./nova-server-groups";
@@ -43,6 +44,11 @@ const groupSchema = z.object({
 });
 const listSchema = z.object({ server_groups: z.array(groupSchema) });
 const detailSchema = z.object({ server_group: groupSchema });
+const memberIdsSchema = z.array(idSchema).min(1).max(NOVA_SERVER_GROUP_MEMBER_PAGE_SIZE)
+  .refine((ids) => new Set(ids).size === ids.length);
+const memberResponse = z.object({
+  server: z.object({ id: idSchema, tenant_id: z.string().min(1), name: z.string().nullish() }),
+});
 const createSchema = z
   .strictObject({
     name: z.string().trim().min(1).max(255),
@@ -66,6 +72,9 @@ const deleteSchema = z.strictObject({
 
 export type NovaServerGroup = z.infer<typeof groupSchema>;
 export type CreateNovaServerGroupInput = z.input<typeof createSchema>;
+type NovaServerGroupMember =
+  | { id: string; state: "available"; name: string | null }
+  | { id: string; state: "unavailable" | "unverified" };
 
 async function guardServerGroups(scope: MutationScope) {
   const guarded = await guardMutationContext(scope);
@@ -188,6 +197,40 @@ export async function getNovaServerGroup(scope: MutationScope, id: unknown) {
     unstable_rethrow(error);
     return readFailure(active, error, "read the server group");
   }
+}
+
+export async function getNovaServerGroupMembers(scope: MutationScope, groupId: unknown, memberIds: unknown) {
+  const parsed = memberIdsSchema.safeParse(memberIds);
+  if (!parsed.success) return validationFailure(scope, "Invalid server group members.");
+  const group = await getNovaServerGroup(scope, groupId);
+  if (!group.ok) return group;
+  const active = group.scope;
+  const owner = normalizeMutationProjectId(active.projectId);
+  const currentMembers = new Set(group.data.members);
+
+  async function readMember(id: string): Promise<NovaServerGroupMember> {
+    if (!currentMembers.has(id)) return { id, state: "unavailable" };
+    try {
+      const { server } = memberResponse.parse(await openstackRequest({
+        ...nova, regionId: active.regionId!, path: `/servers/${id}`, errorMode: "throw",
+      }));
+      if (server.id !== id || normalizeMutationProjectId(server.tenant_id) !== owner)
+        return { id, state: "unavailable" };
+      return { id, state: "available", name: server.name?.trim() || null };
+    } catch (error) {
+      unstable_rethrow(error);
+      if (error instanceof OpenStackRequestError && (error.status === 403 || error.status === 404))
+        return { id, state: "unavailable" };
+      return { id, state: "unverified" };
+    }
+  }
+
+  const members: NovaServerGroupMember[] = [];
+  const concurrency = 4;
+  for (let index = 0; index < parsed.data.length; index += concurrency) {
+    members.push(...await Promise.all(parsed.data.slice(index, index + concurrency).map(readMember)));
+  }
+  return mutationSuccess({ scope: active, data: members, message: "Server group members loaded." });
 }
 
 export async function createNovaServerGroup(

@@ -6,6 +6,7 @@ import { cinderTransferFixture } from "./fake-cinder-transfers.mjs";
 import { glanceFixture, handleGlanceFileUpload } from "./fake-glance.mjs";
 import { manilaFixture } from "./fake-manila.mjs";
 import { floatingIpDetailsFixture } from "./fake-floating-ip-details.mjs";
+import { novaServerGroupsFixture } from "./fake-nova-server-groups.mjs";
 
 const host = process.env.SUNRISE_E2E_IDENTITY_PROVIDER_HOST ?? "127.0.0.1";
 const port = Number(process.env.SUNRISE_E2E_IDENTITY_PROVIDER_PORT ?? "18888");
@@ -54,6 +55,7 @@ const server = createServer((request, response) => {
 
   const respond = (body) => {
     const fixture = floatingIpDetailsFixture(request.method, url, request.headers, body) ??
+      novaServerGroupsFixture(request.method, url, request.headers, body) ??
       bootImageFixture(request.method, url, request.headers, body) ??
       novaFixture(request.method, url, request.headers, body) ??
       glanceFixture(request.method, url, request.headers, body) ??

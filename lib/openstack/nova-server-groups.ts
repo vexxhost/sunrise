@@ -1,4 +1,11 @@
+import { withResourceLinkScope, type ResourceLinkScope } from "@/lib/resource-link-scope";
+
 export const NOVA_SERVER_GROUPS_PATH = "/compute/server-groups";
+export const NOVA_SERVER_GROUP_MEMBER_PAGE_SIZE = 10;
+
+export function novaServerGroupHref(id: string, scope?: ResourceLinkScope) {
+  return withResourceLinkScope(`${NOVA_SERVER_GROUPS_PATH}/${encodeURIComponent(id)}`, scope);
+}
 
 export const NOVA_SERVER_GROUP_POLICIES = [
   "affinity",

@@ -4,14 +4,13 @@ import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
-import { IDCell } from "@/components/DataTable/IDCell";
 import { DetailField, DetailSection } from "@/components/Instance/DetailFields";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Spinner } from "@/components/ui/spinner";
-import type { MutationScope } from "@/lib/mutations";
+import type { ResourceLinkScope } from "@/lib/resource-link-scope";
 import {
   NOVA_SERVER_GROUPS_PATH,
   novaServerGroupPolicyLabel,
@@ -20,13 +19,14 @@ import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
 import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { SERVER_GROUP_LIST_ID } from "@/lib/resource-detail-paths";
 import { DeleteServerGroupDialog } from "../ServerGroupDialogs";
+import { ServerGroupMembers } from "./ServerGroupMembers";
 
 export function ServerGroupDetailClient({
   id,
   scope,
 }: {
   id: string;
-  scope: MutationScope;
+  scope: ResourceLinkScope;
 }) {
   const router = useRouter();
   const query = useQuery(serverGroupQueryOptions(scope, id));
@@ -121,25 +121,7 @@ export function ServerGroupDetailClient({
             {group.user_id || "-"}
           </DetailField>
         </DetailSection>
-        <DetailSection title={`Members (${group.members.length})`}>
-          {group.members.length ? (
-            <ul className="divide-y">
-              {group.members.map((member) => (
-                <li key={member} className="px-3 py-2">
-                  <IDCell
-                    value={member}
-                    href={`/compute/instances/${member}/overview`}
-                    copyLabel="Copy instance ID"
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              No members
-            </p>
-          )}
-        </DetailSection>
+        <ServerGroupMembers key={group.id} groupId={group.id} members={group.members} scope={scope} />
       </div>
       {deleteOpen ? (
         <DeleteServerGroupDialog
