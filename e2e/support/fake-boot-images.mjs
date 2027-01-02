@@ -98,6 +98,7 @@ export function bootImageFixture(method, url, headers, body) {
         attachScenario ??= {
           locked: false, volumeStatus: "available", confirmed: false, rejectReply: false, writes: [],
           catalogReads: { volume: [], instance: [] },
+          exactReads: { volume: 0, instance: 0 },
         };
         if (typeof body?.locked === "boolean") attachScenario.locked = body.locked;
         if (typeof body?.volumeStatus === "string") attachScenario.volumeStatus = body.volumeStatus;
@@ -107,6 +108,7 @@ export function bootImageFixture(method, url, headers, body) {
           attachScenario.completeBeforeReply = body.completeBeforeReply;
         if (typeof body?.paged === "boolean") attachScenario.paged = body.paged;
         if (typeof body?.failNextPage === "boolean") attachScenario.failNextPage = body.failNextPage;
+        if (typeof body?.targetMissing === "boolean") attachScenario.targetMissing = body.targetMissing;
       }
     }
     return json(attachScenario ?? null);
@@ -114,12 +116,17 @@ export function bootImageFixture(method, url, headers, body) {
   if (attachScenario) {
     const serverPath = `/v2.1/servers/${candidateAttachmentServerId}`;
     const volumePath = `/v3/${projectId}/volumes`;
-    if (method === "GET" && url.pathname === `${volumePath}/${candidateAttachmentVolumeId}`)
-      return authorized ? json({ volume: candidateVolume() }) : json({}, 403);
+    if (method === "GET" && url.pathname === `${volumePath}/${candidateAttachmentVolumeId}`) {
+      attachScenario.exactReads.volume++;
+      if (!authorized) return json({}, 403);
+      return attachScenario.targetMissing ? json({}, 404) : json({ volume: candidateVolume() });
+    }
     if (method === "GET" && url.pathname === `${volumePath}/detail`) {
       if (!authorized) return json({}, 403);
       const marker = url.searchParams.get("marker");
-      attachScenario.catalogReads.volume.push({ marker, limit: url.searchParams.get("limit") });
+      const name = url.searchParams.get("name");
+      attachScenario.catalogReads.volume.push({ marker, limit: url.searchParams.get("limit"), ...(name && { name }) });
+      if (name) return json({ volumes: name === candidateAttachmentVolumeName ? [candidateVolume()] : [] });
       if (!attachScenario.paged) return json({ volumes: [candidateVolume()] });
       if (!marker) return json({
         volumes: [{ ...candidateVolume(), id: firstVolumeMarker, status: "maintenance" }],
@@ -135,7 +142,8 @@ export function bootImageFixture(method, url, headers, body) {
     if (method === "GET" && url.pathname === "/v2.1/servers/detail") {
       if (!authorized) return json({}, 403);
       const marker = url.searchParams.get("marker");
-      attachScenario.catalogReads.instance.push({ marker, limit: url.searchParams.get("limit") });
+      const name = url.searchParams.get("name");
+      attachScenario.catalogReads.instance.push({ marker, limit: url.searchParams.get("limit"), ...(name && { name }) });
       const candidate = {
         id: candidateAttachmentServerId,
         tenant_id: projectId,
@@ -146,6 +154,7 @@ export function bootImageFixture(method, url, headers, body) {
           ? [{ id: candidateAttachmentVolumeId }]
           : [],
       };
+      if (name) return json({ servers: name === "^" + candidate.name + "$" ? [candidate] : [] });
       if (!attachScenario.paged) return json({ servers: [candidate] });
       if (!marker) return json({
         servers: [{ ...candidate, id: firstServerMarker, locked: true }],
@@ -394,6 +403,10 @@ export function bootImageFixture(method, url, headers, body) {
     if (serverIndex === 0) consoleInstanceReads++;
     if (!authorized) return json({}, 403);
     const rootBacked = serverIndex === 2;
+    if (rootBacked && attachScenario && method === "GET") {
+      attachScenario.exactReads.instance++;
+      if (attachScenario.targetMissing) return json({}, 404);
+    }
     if (
       version !== "compute 2.79" &&
       version !== "compute 2.89" &&

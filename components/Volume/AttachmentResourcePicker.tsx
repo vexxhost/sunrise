@@ -1,9 +1,10 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Search, X } from "lucide-react";
 import { CursorPageNavigation } from "@/components/DataTable/CursorPageNavigation";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -13,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { AttachmentChoicePages } from "@/hooks/queries/useAttachmentChoicePages";
+import { MAX_CINDER_RESOURCE_NAME } from "@/lib/openstack/cinder-resource-name";
 
 export function AttachmentResourcePicker<Row extends { id: string }>({
   id,
@@ -30,8 +32,51 @@ export function AttachmentResourcePicker<Row extends { id: string }>({
   onSelect: () => void;
 }) {
   const label = kind === "volume" ? "Volume" : "Instance";
+  const searchId = id + "-search";
   return (
     <div className="min-w-0 space-y-1.5">
+      <div className="mb-3 space-y-1.5">
+        <Label htmlFor={searchId}>{label} name or ID</Label>
+        <div className="flex items-center gap-2">
+          <Input
+            id={searchId}
+            className="min-w-0"
+            placeholder="Exact name or ID"
+            value={pages.input}
+            maxLength={MAX_CINDER_RESOURCE_NAME}
+            disabled={disabled}
+            onChange={(event) => pages.changeSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (pages.canSearch) pages.applySearch();
+              else if (!pages.input.trim() && pages.search) pages.clearSearch();
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={"Search " + kind + "s"}
+            title={"Search " + kind + "s"}
+            disabled={disabled || !pages.canSearch}
+            onClick={pages.applySearch}
+          >
+            <Search />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={"Clear " + kind + " search"}
+            title={"Clear " + kind + " search"}
+            disabled={disabled || (!pages.input && !pages.search)}
+            onClick={pages.clearSearch}
+          >
+            <X />
+          </Button>
+        </div>
+      </div>
       <Label htmlFor={id}>{label}</Label>
       <Select
         value={pages.labelRow?.id ?? ""}
@@ -104,7 +149,9 @@ export function AttachmentResourcePicker<Row extends { id: string }>({
         </MutationAlert>
       ) : pages.ready && !pages.choices.length ? (
         <p className="text-sm text-muted-foreground">
-          No eligible {kind}s on this page.
+          {pages.search && !pages.hasNext && pages.pageNumber === 1
+            ? "No eligible " + kind + "s match this search."
+            : "No eligible " + kind + "s on this page."}
         </p>
       ) : null}
       {pages.selectionUnavailable ? (
