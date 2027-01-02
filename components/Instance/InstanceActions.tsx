@@ -93,7 +93,7 @@ import {
 import { getNovaBootSnapshotAction } from "@/lib/openstack/nova-launch-snapshot-actions";
 import { getNovaBootVolumeAction } from "@/lib/openstack/nova-launch-volume-actions";
 import {
-  NOVA_SERVER_GROUPS_PATH,
+  novaServerGroupHref,
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
 import {
@@ -2097,7 +2097,11 @@ export function InstanceActions({
                         selectedServerGroup ? (
                           <div className="space-y-0.5">
                             <ResourceLink
-                              href={`${NOVA_SERVER_GROUPS_PATH}/${selectedServerGroup.id}`}
+                              href={novaServerGroupHref(
+                                selectedServerGroup.id,
+                                projectId && regionId ? { projectId, regionId } : undefined,
+                              )}
+                              prefetch={false}
                               target="_blank"
                               rel="noopener noreferrer"
                             >

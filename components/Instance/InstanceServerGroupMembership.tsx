@@ -7,15 +7,15 @@ import { IDCell } from "@/components/DataTable/IDCell";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { serverGroupQueryOptions } from "@/hooks/queries/useNovaServerGroups";
-import type { MutationScope } from "@/lib/mutations";
+import type { ResourceLinkScope } from "@/lib/resource-link-scope";
 import {
-  NOVA_SERVER_GROUPS_PATH,
+  novaServerGroupHref,
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
 
 const groupIdsSchema = z.array(z.uuid().toLowerCase());
 
-function ServerGroupRead({ id, scope }: { id: string; scope: MutationScope }) {
+function ServerGroupRead({ id, scope }: { id: string; scope: ResourceLinkScope }) {
   const query = useQuery({
     ...serverGroupQueryOptions(scope, id),
     retry: false,
@@ -28,7 +28,7 @@ function ServerGroupRead({ id, scope }: { id: string; scope: MutationScope }) {
   if (group) {
     return (
       <>
-        <ResourceLink href={`${NOVA_SERVER_GROUPS_PATH}/${id}`}>
+        <ResourceLink href={novaServerGroupHref(id, scope)} prefetch={false}>
           {group.name}
         </ResourceLink>
         <p className="text-xs text-muted-foreground">

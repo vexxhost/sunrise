@@ -17,6 +17,7 @@ import type { Server } from "@/types/openstack";
 
 vi.mock("@/lib/openstack/nova-server-group-actions", () => ({
   getNovaServerGroup: vi.fn(),
+  getNovaServerGroupMembers: vi.fn(),
   listNovaServerGroups: vi.fn(),
 }));
 vi.mock("@/lib/openstack/nova-instance-configuration-actions", () => ({
@@ -201,12 +202,12 @@ describe("instance information", () => {
         />
       </QueryClientProvider>,
     );
-    const href = `href="/compute/server-groups/${groupId}"`;
+    const href = `href="/compute/server-groups/${groupId}?project=project-a&amp;region=RegionOne"`;
     expect(markup.split(href)).toHaveLength(2);
     expect(markup).toContain("spread workers");
     expect(markup).toContain("Max 2 per host");
     expect(markup).not.toContain(
-      `href="/compute/server-groups/${unavailableId}"`,
+      `href="/compute/server-groups/${unavailableId}`,
     );
     expect(markup).toContain(unavailableId);
     expect(markup).toContain("Copy server group ID");

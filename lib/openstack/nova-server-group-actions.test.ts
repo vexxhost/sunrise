@@ -19,6 +19,7 @@ import {
   createNovaServerGroup,
   deleteNovaServerGroup,
   getNovaServerGroup,
+  getNovaServerGroupMembers,
   listNovaServerGroups,
 } from "./nova-server-group-actions";
 import { OpenStackRequestError } from "./request";
@@ -106,6 +107,52 @@ describe("reading Nova server groups", () => {
       ok: false,
       error: { code: "not-found" },
     });
+  });
+
+  it("only resolves exact, current group members and omits foreign or missing names", async () => {
+    const valid = group.members[0];
+    const wrongIdentity = "00000000-0000-4000-8000-000000000004";
+    const gone = "00000000-0000-4000-8000-000000000005";
+    const transient = "00000000-0000-4000-8000-000000000006";
+    const removed = "00000000-0000-4000-8000-000000000007";
+    const ids = [valid, otherId, wrongIdentity, gone, transient, removed];
+    mocks.request
+      .mockResolvedValueOnce({ server_group: { ...group, members: ids.slice(0, -1) } })
+      .mockResolvedValueOnce({ server: { id: valid, tenant_id: scope.projectId, name: "worker 1", host: "internal-host" } })
+      .mockResolvedValueOnce({ server: { id: otherId, tenant_id: "project-b", name: "foreign worker" } })
+      .mockResolvedValueOnce({ server: { id: valid, tenant_id: scope.projectId, name: "unrelated worker" } })
+      .mockRejectedValueOnce(new OpenStackRequestError(404, "Missing"))
+      .mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    const result = await getNovaServerGroupMembers(scope, group.id, ids);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.data).toEqual([
+      { id: valid, state: "available", name: "worker 1" },
+      { id: otherId, state: "unavailable" },
+      { id: wrongIdentity, state: "unavailable" },
+      { id: gone, state: "unavailable" },
+      { id: transient, state: "unverified" },
+      { id: removed, state: "unavailable" },
+    ]);
+    expect(mocks.request.mock.calls.map(([input]) => input.path)).toEqual([
+      "/os-server-groups/" + group.id,
+      ...ids.slice(0, -1).map((id) => "/servers/" + id),
+    ]);
+  });
+
+  it("rejects malformed or oversized member pages and never resolves members of a foreign group", async () => {
+    for (const ids of [[], [otherId, otherId], ["../detail"], Array.from({ length: 11 }, (_, i) =>
+      "00000000-0000-4000-8000-0000000001" + String(i).padStart(2, "0"),
+    )]) {
+      await expect(getNovaServerGroupMembers(scope, group.id, ids)).resolves.toMatchObject({
+        ok: false, error: { code: "validation-failed" },
+      });
+    }
+    expect(mocks.request).not.toHaveBeenCalled();
+    mocks.request.mockResolvedValueOnce({ server_group: foreign });
+    await expect(getNovaServerGroupMembers(scope, foreign.id, group.members)).resolves.toMatchObject({
+      ok: false, error: { code: "not-found" },
+    });
+    expect(mocks.request).toHaveBeenCalledOnce();
   });
 
   it("reports an unsupported microversion distinctly from an empty collection", async () => {

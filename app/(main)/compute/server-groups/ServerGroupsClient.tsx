@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Boxes, RefreshCw, Trash2 } from "lucide-react";
@@ -9,10 +9,10 @@ import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import type { MutationScope } from "@/lib/mutations";
+import type { ResourceLinkScope } from "@/lib/resource-link-scope";
 import type { NovaServerGroup } from "@/lib/openstack/nova-server-group-actions";
 import {
-  NOVA_SERVER_GROUPS_PATH,
+  novaServerGroupHref,
   novaServerGroupPolicyLabel,
 } from "@/lib/openstack/nova-server-groups";
 import { serverGroupsQueryOptions } from "@/hooks/queries/useNovaServerGroups";
@@ -24,12 +24,12 @@ import {
   DeleteServerGroupDialog,
 } from "./ServerGroupDialogs";
 
-const columns: ColumnDef<NovaServerGroup>[] = [
+const serverGroupColumns = (scope: ResourceLinkScope): ColumnDef<NovaServerGroup>[] => [
   {
     accessorKey: "name",
     header: "Name",
     cell: ({ row }) => (
-      <ResourceLink href={`${NOVA_SERVER_GROUPS_PATH}/${row.original.id}`}>
+      <ResourceLink href={novaServerGroupHref(row.original.id, scope)} prefetch={false}>
         {row.original.name}
       </ResourceLink>
     ),
@@ -60,7 +60,8 @@ const columns: ColumnDef<NovaServerGroup>[] = [
   },
 ];
 
-export function ServerGroupsClient({ scope }: { scope: MutationScope }) {
+export function ServerGroupsClient({ scope }: { scope: ResourceLinkScope }) {
+  const columns = useMemo(() => serverGroupColumns(scope), [scope]);
   const query = useQuery(serverGroupsQueryOptions(scope));
   const headingRef =
     useFocusOnFragment<HTMLHeadingElement>(SERVER_GROUP_LIST_ID);
