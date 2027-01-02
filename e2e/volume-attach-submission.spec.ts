@@ -9,6 +9,7 @@ import { signInToLocalFixture } from "./support/local-session";
 
 const fixture = "http://127.0.0.1:18888/fixture-new-volume-attach";
 const instancePath = `/compute/instances/${candidateAttachmentServerId}/overview`;
+const volumePath = `/compute/volumes/${candidateAttachmentVolumeId}`;
 
 async function setFixture(
   request: APIRequestContext,
@@ -17,24 +18,29 @@ async function setFixture(
   expect((await request.post(fixture, { data })).ok()).toBe(true);
 }
 
-async function writes(request: APIRequestContext) {
+async function fixtureState(request: APIRequestContext) {
   const response = await request.get(fixture);
   expect(response.ok()).toBe(true);
-  return (await response.json()).writes;
+  return response.json();
 }
 
-async function openInstanceAttach(page: Page) {
-  await page.goto(instancePath);
+async function writes(request: APIRequestContext) {
+  return (await fixtureState(request)).writes;
+}
+
+async function showInstanceAttach(page: Page) {
   await page
     .getByRole("button", { name: "Instance actions", exact: true })
     .press("Enter");
   await page
     .getByRole("menuitem", { name: "Attach volume", exact: true })
     .press("Enter");
-  const dialog = page.getByRole("dialog", {
-    name: "Attach volume",
-    exact: true,
-  });
+  return page.getByRole("dialog", { name: "Attach volume", exact: true });
+}
+
+async function openInstanceAttach(page: Page) {
+  await page.goto(instancePath);
+  const dialog = await showInstanceAttach(page);
   await dialog.getByRole("combobox", { name: "Volume", exact: true }).click();
   await page
     .getByRole("option", { name: new RegExp(candidateAttachmentVolumeName) })
@@ -42,18 +48,97 @@ async function openInstanceAttach(page: Page) {
   return dialog;
 }
 
-async function openVolumeAttach(page: Page) {
-  await page.goto(`/compute/volumes/${candidateAttachmentVolumeId}`);
+async function showVolumeAttach(page: Page) {
   await page
     .getByRole("button", { name: "Attach volume", exact: true })
     .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Attach volume",
-    exact: true,
-  });
+  return page.getByRole("dialog", { name: "Attach volume", exact: true });
+}
+
+async function openVolumeAttach(page: Page) {
+  await page.goto(volumePath);
+  const dialog = await showVolumeAttach(page);
   await dialog.getByRole("combobox", { name: "Instance", exact: true }).click();
   await page.getByRole("option", { name: /Fixture boot provenance/ }).click();
   return dialog;
+}
+
+for (const { kind, label, path, show, option, submitLabel, limit } of [
+  {
+    kind: "volume",
+    label: "Volume",
+    path: instancePath,
+    show: showInstanceAttach,
+    option: candidateAttachmentVolumeName,
+    submitLabel: "Attach volume",
+    limit: "21",
+  },
+  {
+    kind: "instance",
+    label: "Instance",
+    path: volumePath,
+    show: showVolumeAttach,
+    option: "Fixture boot provenance",
+    submitLabel: "Attach",
+    limit: "50",
+  },
+] as const) {
+  test(`the ${kind} picker can page past ineligible rows, retry, and retain its selection`, async ({
+    baseURL,
+    context,
+    page,
+    request,
+  }) => {
+    await setFixture(request, { paged: true, failNextPage: true });
+    await signInToLocalFixture(context, baseURL);
+    await page.setViewportSize({ width: 390, height: 900 });
+    try {
+      await page.goto(path);
+      expect((await fixtureState(request)).catalogReads[kind]).toEqual([]);
+      const dialog = await show(page);
+      const picker = dialog.getByRole("combobox", { name: label, exact: true });
+      await expect(
+        dialog.getByText(`No eligible ${kind}s on this page.`),
+      ).toBeVisible();
+      await expect(picker).toBeDisabled();
+      const firstReads = (await fixtureState(request)).catalogReads[kind];
+      expect(firstReads).toEqual([{ marker: null, limit }]);
+      await dialog
+        .getByRole("button", { name: `Next ${kind} page` })
+        .press("Enter");
+      await expect(dialog.getByText(`Could not load ${kind}s.`)).toBeVisible();
+      await expect(picker).toBeDisabled();
+      await dialog
+        .getByRole("button", { name: `Retry ${kind} list` })
+        .press("Enter");
+      await picker.click();
+      await page.getByRole("option", { name: new RegExp(option) }).click();
+      await dialog
+        .getByRole("button", { name: `Previous ${kind} page` })
+        .press("Enter");
+      await expect(
+        dialog.getByText(`No eligible ${kind}s on this page.`),
+      ).toBeVisible();
+      await expect(picker).toContainText(option);
+      await expect(
+        dialog.getByRole("button", { name: submitLabel, exact: true }),
+      ).toBeEnabled();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(390);
+      const [{ marker: first }, { marker: failed }, { marker: retried }] = (
+        await fixtureState(request)
+      ).catalogReads[kind];
+      expect(first).toBeNull();
+      expect(failed).toMatch(/^[0-9a-f-]{36}$/);
+      expect(retried).toBe(failed);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(await writes(request)).toEqual([]);
+    } finally {
+      await setFixture(request, { reset: true });
+    }
+  });
 }
 
 test("the Volumes picker refuses an instance locked after selection", async ({

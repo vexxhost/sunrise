@@ -17,6 +17,8 @@ export const candidateAttachmentVolumeId = "757ca61a-0294-44db-935c-f969709f3806
 export const candidateAttachmentVolumeName = "Fixture attachable disk";
 export const candidateAttachmentServerId = serverIds[2];
 const candidateRequestId = "req-28484b3a-5936-4930-a0da-9c2ce62858a9";
+const firstVolumeMarker = "757ca61a-0294-44db-935c-f969709f3808";
+const firstServerMarker = serverIds[0];
 let attachScenario;
 
 function candidateVolume() {
@@ -93,13 +95,18 @@ export function bootImageFixture(method, url, headers, body) {
     if (method === "POST") {
       if (body?.reset) attachScenario = undefined;
       else {
-        attachScenario ??= { locked: false, volumeStatus: "available", confirmed: false, rejectReply: false, writes: [] };
+        attachScenario ??= {
+          locked: false, volumeStatus: "available", confirmed: false, rejectReply: false, writes: [],
+          catalogReads: { volume: [], instance: [] },
+        };
         if (typeof body?.locked === "boolean") attachScenario.locked = body.locked;
         if (typeof body?.volumeStatus === "string") attachScenario.volumeStatus = body.volumeStatus;
         if (typeof body?.confirmed === "boolean") attachScenario.confirmed = body.confirmed;
         if (typeof body?.rejectReply === "boolean") attachScenario.rejectReply = body.rejectReply;
         if (typeof body?.completeBeforeReply === "boolean")
           attachScenario.completeBeforeReply = body.completeBeforeReply;
+        if (typeof body?.paged === "boolean") attachScenario.paged = body.paged;
+        if (typeof body?.failNextPage === "boolean") attachScenario.failNextPage = body.failNextPage;
       }
     }
     return json(attachScenario ?? null);
@@ -109,10 +116,27 @@ export function bootImageFixture(method, url, headers, body) {
     const volumePath = `/v3/${projectId}/volumes`;
     if (method === "GET" && url.pathname === `${volumePath}/${candidateAttachmentVolumeId}`)
       return authorized ? json({ volume: candidateVolume() }) : json({}, 403);
-    if (method === "GET" && url.pathname === `${volumePath}/detail` && !url.search)
-      return authorized ? json({ volumes: [candidateVolume()] }) : json({}, 403);
-    if (method === "GET" && url.pathname === "/v2.1/servers/detail" && !url.search) {
-      return authorized ? json({ servers: [{
+    if (method === "GET" && url.pathname === `${volumePath}/detail`) {
+      if (!authorized) return json({}, 403);
+      const marker = url.searchParams.get("marker");
+      attachScenario.catalogReads.volume.push({ marker, limit: url.searchParams.get("limit") });
+      if (!attachScenario.paged) return json({ volumes: [candidateVolume()] });
+      if (!marker) return json({
+        volumes: [{ ...candidateVolume(), id: firstVolumeMarker, status: "maintenance" }],
+        volumes_links: [{ rel: "next" }],
+      });
+      if (marker !== firstVolumeMarker) return json({}, 400);
+      if (attachScenario.failNextPage) {
+        attachScenario.failNextPage = false;
+        return json({}, 503);
+      }
+      return json({ volumes: [candidateVolume()] });
+    }
+    if (method === "GET" && url.pathname === "/v2.1/servers/detail") {
+      if (!authorized) return json({}, 403);
+      const marker = url.searchParams.get("marker");
+      attachScenario.catalogReads.instance.push({ marker, limit: url.searchParams.get("limit") });
+      const candidate = {
         id: candidateAttachmentServerId,
         tenant_id: projectId,
         name: "Fixture boot provenance",
@@ -121,7 +145,18 @@ export function bootImageFixture(method, url, headers, body) {
         "os-extended-volumes:volumes_attached": attachScenario.confirmed
           ? [{ id: candidateAttachmentVolumeId }]
           : [],
-      }] }) : json({}, 403);
+      };
+      if (!attachScenario.paged) return json({ servers: [candidate] });
+      if (!marker) return json({
+        servers: [{ ...candidate, id: firstServerMarker, locked: true }],
+        servers_links: [{ rel: "next", href: `/v2.1/servers/detail?marker=${firstServerMarker}` }],
+      });
+      if (marker !== firstServerMarker) return json({}, 400);
+      if (attachScenario.failNextPage) {
+        attachScenario.failNextPage = false;
+        return json({}, 503);
+      }
+      return json({ servers: [candidate] });
     }
     if (method === "POST" && url.pathname === `${serverPath}/os-volume_attachments`) {
       if (!authorized) return json({}, 403);

@@ -57,6 +57,10 @@ export function useSubmitVolumeAttach() {
       await refreshAttachmentReads(result.ok);
     return result.ok
       ? { status: "accepted" as const }
-      : { status: "rejected" as const, message: result.error.message };
+      : {
+          status: "rejected" as const,
+          message: result.error.message,
+          code: result.error.code,
+        };
   };
 }

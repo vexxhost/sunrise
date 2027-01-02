@@ -2,7 +2,6 @@
 
 import { useId, useMemo, useState, useTransition } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
@@ -29,7 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { serversQueryOptions } from "@/hooks/queries/useServers";
+import { useAttachmentInstanceChoices } from "@/hooks/queries/useAttachmentChoicePages";
 import { volumeTypesQueryOptions } from "@/hooks/queries/useVolumes";
 import { useRegisterStorageSnapshot } from "@/hooks/useRegisterStorageSnapshot";
 import { useRegisterVolumeAttachment } from "@/hooks/useRegisterVolumeAttachment";
@@ -49,7 +48,7 @@ import {
   cinderVolumeExtendQuotaImpacts,
   quotaImpactIssues,
 } from "@/lib/openstack/quota-impact";
-import { couldBeUnconfirmedOpenStackWrite, normalizeMutationProjectId } from "@/lib/mutations";
+import { couldBeUnconfirmedOpenStackWrite } from "@/lib/mutations";
 import { createCinderBackup } from "@/lib/openstack/cinder-backup-create-actions";
 import { listCinderBackupPage } from "@/lib/openstack/cinder-backup-read-actions";
 import { extendCinderVolume } from "@/lib/openstack/cinder-volume-extend-actions";
@@ -67,6 +66,7 @@ import { volumeAttachIssue } from "@/lib/openstack/volume-attach-eligibility";
 import { volumeBackupsHref } from "@/lib/resource-detail-paths";
 import type { Server, Volume } from "@/types/openstack";
 import { CinderDeleteDialog } from "./CinderDeleteDialog";
+import { AttachmentResourcePicker } from "./AttachmentResourcePicker";
 
 export type VolumeMutationKind =
   "attach" | "backup" | "bootable" | "delete" | "detach" | "edit" | "extend" | "retype" | "snapshot";
@@ -112,23 +112,11 @@ export function VolumeMutationDialog({
   const volume = volumes[0];
   const isCopy = action === "snapshot" || action === "backup";
   const attachments = (volume?.attachments ?? []).filter(({ server_id }) => server_id);
-  const servers = useQuery({
-    ...serversQueryOptions(regionId, projectId),
-    enabled: action === "attach" && Boolean(regionId && projectId),
-    retry: false,
-    staleTime: 0,
+  const servers = useAttachmentInstanceChoices({
+    scope: { regionId, projectId },
+    enabled: action === "attach" && Boolean(volume),
+    isEligible: (server) => Boolean(volume && !volumeAttachIssue(volume, server)),
   });
-  const attachableServers = useMemo(
-    () => {
-      if (action !== "attach" || !volume || !projectId) return [];
-      const owner = normalizeMutationProjectId(projectId);
-      return (servers.data ?? []).filter((server) =>
-        normalizeMutationProjectId(server.tenant_id) === owner &&
-        !volumeAttachIssue(volume, server),
-      );
-    },
-    [action, projectId, servers.data, volume],
-  );
   const [name, setName] = useState(
     action === "backup" ? `${(volume?.name?.trim() || "volume").slice(0, 248)}-backup`
       : action === "snapshot" ? `${volume?.name || "volume"}-snapshot` : volume?.name || "",
@@ -136,7 +124,6 @@ export function VolumeMutationDialog({
   const [description, setDescription] = useState(
     isCopy ? "" : volume?.description || "",
   );
-  const [serverId, setServerId] = useState("");
   const [reviewedAttachments] = useState(() => {
     if (action !== "detach" || !volume) return [];
     const choices = attachments.flatMap((attachment) => reviewVolumeAttachment(volume.id, attachment) ?? []);
@@ -154,9 +141,9 @@ export function VolumeMutationDialog({
   const [deleteOnTermination, setDeleteOnTermination] = useState(false);
   const [tag, setTag] = useState("");
   const [unconfirmedAttach, setUnconfirmedAttach] = useState(false);
-  const selectedServer = attachableServers.find(({ id }) => id === serverId);
+  const selectedServer = servers.selected;
   const attachIssue = volume && selectedServer && volumeAttachIssue(volume, selectedServer, tag);
-  const attachReady = servers.isSuccess && !servers.isFetching && !unconfirmedAttach;
+  const attachReady = servers.ready && !unconfirmedAttach;
   const canSubmitAttach = attachReady && Boolean(selectedServer) && !attachIssue;
   const [size, setSize] = useState("");
   const [extensionReview] = useState(() => ({
@@ -376,6 +363,8 @@ export function VolumeMutationDialog({
         });
         if (result.status !== "accepted") {
           setUnconfirmedAttach(result.status === "unconfirmed");
+          if (result.status === "rejected" && result.code === "conflict")
+            servers.clearSelection();
           return { ok: false, error: { message: result.message } };
         }
         return { ok: true };
@@ -561,54 +550,14 @@ export function VolumeMutationDialog({
 
           {action === "attach" && (
             <>
-              <div className="space-y-1.5">
-                <Label htmlFor="volume-server">Instance</Label>
-                <Select
-                  value={selectedServer?.id ?? ""}
-                  onValueChange={(id) => {
-                    setServerId(id);
-                    setError(null);
-                  }}
-                  disabled={isPending || !attachReady}
-                >
-                  <SelectTrigger id="volume-server">
-                    <SelectValue
-                      placeholder={
-                        servers.isLoading
-                          ? "Loading instances"
-                          : "Choose an instance"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {attachableServers.map((server) => (
-                      <SelectItem key={server.id} value={server.id}>
-                        {serverLabel(server)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {servers.isError ? (
-                  <MutationAlert>
-                    <p>Could not load project instances.</p>
-                    <Button type="button" size="sm" variant="outline" className="mt-2"
-                      loading={servers.isFetching} onClick={() => void servers.refetch()}>
-                      <RefreshCw />
-                      Retry instance list
-                    </Button>
-                  </MutationAlert>
-                ) : attachReady && !error ? (
-                  serverId && !selectedServer ? (
-                    <p className="text-sm text-muted-foreground">
-                      The selected instance can no longer accept this volume.
-                    </p>
-                  ) : !attachableServers.length ? (
-                    <p className="text-sm text-muted-foreground">
-                      No instances can accept this volume.
-                    </p>
-                  ) : null
-                ) : null}
-              </div>
+              <AttachmentResourcePicker
+                id="volume-server"
+                kind="instance"
+                pages={servers}
+                disabled={isPending || unconfirmedAttach}
+                onSelect={() => setError(null)}
+                optionLabel={serverLabel}
+              />
               <div className="space-y-1.5">
                 <Label htmlFor="volume-tag">Device tag</Label>
                 <Input

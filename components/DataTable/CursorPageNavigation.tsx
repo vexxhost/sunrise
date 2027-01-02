@@ -8,6 +8,7 @@ export function CursorPageNavigation({
   resource,
   pageNumber,
   canNext,
+  disabled = false,
   onPrevious,
   onNext,
 }: {
@@ -15,6 +16,7 @@ export function CursorPageNavigation({
   resource: string;
   pageNumber: number;
   canNext: boolean;
+  disabled?: boolean;
   onPrevious: () => void;
   onNext: () => void;
 }) {
@@ -24,10 +26,10 @@ export function CursorPageNavigation({
         type="button"
         variant="ghost"
         aria-label={`Previous ${resource} page`}
-        aria-disabled={pageNumber === 1}
+        aria-disabled={disabled || pageNumber === 1}
         className="aria-disabled:opacity-50"
         onClick={() => {
-          if (pageNumber > 1) onPrevious();
+          if (!disabled && pageNumber > 1) onPrevious();
         }}
       >
         <ChevronLeft aria-hidden />
@@ -44,10 +46,10 @@ export function CursorPageNavigation({
         type="button"
         variant="ghost"
         aria-label={`Next ${resource} page`}
-        aria-disabled={!canNext}
+        aria-disabled={disabled || !canNext}
         className="aria-disabled:opacity-50"
         onClick={() => {
-          if (canNext) onNext();
+          if (!disabled && canNext) onNext();
         }}
       >
         <ChevronRight aria-hidden />
