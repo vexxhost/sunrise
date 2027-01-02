@@ -36,6 +36,29 @@ const volume = (fields: Partial<Volume> = {}): Volume => ({
 });
 
 describe("volume detail presentation", () => {
+  it("brings the linked attachment ahead of other reported attachments", () => {
+    const makeAttachment = (server_id: string) => ({
+      id: server_id,
+      attachment_id: server_id,
+      server_id,
+      volume_id: attachedVolumeId,
+      device: "/dev/vdb",
+      host_name: "",
+      attached_at: "",
+    });
+    const data = volume({
+      id: attachedVolumeId,
+      attachments: [makeAttachment("another-instance"), makeAttachment("selected-instance")],
+    });
+    const markup = renderToStaticMarkup(
+      <VolumeRelatedResources volume={data} scope={scope} selectedInstanceId="selected-instance" />,
+    );
+    expect(markup).toContain("Selected instance");
+    expect(markup.indexOf("/instances/selected-instance/")).toBeLessThan(
+      markup.indexOf("/instances/another-instance/"),
+    );
+  });
+
   it("summarizes readiness and capacity without surfacing backend identifiers", () => {
     const data = volume({
       status: "extending",
@@ -159,7 +182,7 @@ describe("volume attachments cell", () => {
       />,
     );
     expect(html).toContain(
-      `href="/compute/volumes/${attachedVolumeId}#volume-attachments-heading"`,
+      `href="/compute/volumes/${attachedVolumeId}?project=project-a&amp;region=RegionOne#volume-attachments-heading"`,
     );
     expect(html).toContain("reported attachments");
     expect(html).toContain(`href="${attachmentHref}"`);

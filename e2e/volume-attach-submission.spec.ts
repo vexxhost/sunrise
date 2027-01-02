@@ -5,6 +5,7 @@ import {
   candidateAttachmentVolumeId,
   candidateAttachmentVolumeName,
 } from "./support/fake-boot-images.mjs";
+import { projectId } from "./support/fake-block-storage.mjs";
 import { signInToLocalFixture } from "./support/local-session";
 
 const fixture = "http://127.0.0.1:18888/fixture-new-volume-attach";
@@ -297,6 +298,13 @@ test("an accepted attach appears in storage only after the backend reports it", 
     await expect(volume).toHaveCount(0);
     await setFixture(request, { confirmed: true });
     await expect(volume).toBeVisible({ timeout: 15_000 });
+    const attachments = page.getByRole("link", { name: "View attachments", exact: true });
+    const attachmentHref = `${volumePath}?instance=${candidateAttachmentServerId}&project=${projectId}&region=RegionOne#volume-attachments-heading`;
+    await expect(attachments).toHaveAttribute("href", attachmentHref);
+    await attachments.press("Enter");
+    await expect(page).toHaveURL(attachmentHref);
+    await expect(page.getByRole("heading", { name: "Attachments", exact: true })).toBeFocused();
+    await expect(page.getByText("Selected instance", { exact: true })).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(390);

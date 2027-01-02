@@ -99,8 +99,9 @@ describe("Instance Overview storage reads", () => {
     }
 
     const selected = render(client, instance, "selected-volume");
-    const focused = 'href="/compute/volumes/selected-volume#volume-attachments-heading"';
-    const first = 'href="/compute/volumes/first-volume#volume-attachments-heading"';
+    const suffix = `?instance=${instance.id}&amp;project=${projectId}&amp;region=${region}#volume-attachments-heading"`;
+    const focused = 'href="/compute/volumes/selected-volume' + suffix;
+    const first = 'href="/compute/volumes/first-volume' + suffix;
     expect(selected).toContain('id="instance-storage"');
     expect(selected).toContain("Selected volume");
     expect(selected).toContain(focused);
@@ -199,7 +200,7 @@ describe("Instance Overview storage reads", () => {
     expect(summary(markup)).toContain("Image unavailable");
     expect(markup).toContain('aria-label="Copy image ID"');
     expect(markup).toContain(`aria-label="Retry loading image ${imageId}"`);
-    expect(markup).toContain('href="/compute/volumes/data-volume#volume-attachments-heading"');
+    expect(markup).toContain(`href="/compute/volumes/data-volume?instance=${server([]).id}&amp;project=${projectId}&amp;region=${region}#volume-attachments-heading"`);
     expect(markup).not.toContain("Wrong image from data disk");
     expect(markup).not.toContain('href="/compute/images/');
   });
@@ -244,7 +245,7 @@ describe("Instance Overview storage reads", () => {
     const markup = render(client, server(["missing-volume", "data-volume"]));
 
     expect(markup).toContain("Volume unavailable");
-    expect(markup).toContain('href="/compute/volumes/data-volume#volume-attachments-heading"');
+    expect(markup).toContain(`href="/compute/volumes/data-volume?instance=${server([]).id}&amp;project=${projectId}&amp;region=${region}#volume-attachments-heading"`);
     expect(markup).toContain("Boot volume not identifiable");
     expect(markup).not.toContain("data-disk-image-id");
     expect(markup).not.toContain("Wrong image from data disk");

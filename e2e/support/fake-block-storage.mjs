@@ -15,6 +15,7 @@ export const volumeId = "232c19ab-219a-4271-9532-6b59ad5097bc";
 export const attachedInstance = "2de94315-4fb9-4c3b-ba79-a397035fe167";
 export const attachedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a801";
 export const unbackedVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a802";
+export const foreignAttachmentVolumeId = "cb30f2d5-a938-4fa9-aa11-8538b6c0a866";
 export const olderVolumeName = "Archive disk & logs";
 const resourceId = "2de94315-4fb9-4c3b-ba79-a397035fe142";
 const endpoint = `/v3/${projectId}`;
@@ -41,7 +42,7 @@ const volumes = [
   })),
 ];
 let extensionReads = 0;
-const attachmentNavigationReads = { instance: 0, detachedVolume: 0 };
+const attachmentNavigationReads = { instance: 0, detachedVolume: 0, attachedVolume: 0 };
 
 function message(index, resourceType, text) {
   return {
@@ -283,6 +284,13 @@ export function blockStorageFixture(method, url, headers, body) {
       break;
     case "/fixture-volume-attachment-navigation-reads":
       return json(attachmentNavigationReads);
+    case `${endpoint}/volumes/${foreignAttachmentVolumeId}`:
+      return token === projectToken ? json({ volume: {
+        ...sourceVolume,
+        id: foreignAttachmentVolumeId,
+        name: "Foreign fixture disk",
+        "os-vol-tenant-attr:tenant_id": "different-project",
+      } }) : json({}, 403);
     case `/v2.1/servers/${attachedInstance}`:
       attachmentNavigationReads.instance++;
       return token === projectToken ? json({ server: {
@@ -299,6 +307,7 @@ export function blockStorageFixture(method, url, headers, body) {
       const volume = volumes.find(({ id }) => url.pathname === `${endpoint}/volumes/${id}`);
       if (volume) {
         if (volume.id === unbackedVolumeId) attachmentNavigationReads.detachedVolume++;
+        if (volume.id === attachedVolumeId) attachmentNavigationReads.attachedVolume++;
         if (token !== projectToken) return json({}, 401);
         if (volume.id === attachedVolumeId && extensionReads > 0) {
           extensionReads -= 1;
