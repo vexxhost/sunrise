@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { QuotaImpactPreview } from "@/components/quotas/QuotaImpactPreview";
@@ -23,7 +23,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { flavorsQueryOptions } from "@/hooks/queries/useServers";
-import { useOperations } from "@/components/operations/OperationsProvider";
 import {
   projectQuotaQueryOptions,
   quotaQueryUnavailableMessage,
@@ -32,24 +31,22 @@ import {
   formatFlavorRam,
   resizeFlavorDiskUnavailableReason,
 } from "@/lib/openstack/flavor";
-import { resizeServerAction } from "@/lib/openstack/nova-actions";
 import {
   novaResizeQuotaImpacts,
   quotaImpactIssues,
   quotaUnavailableReason,
 } from "@/lib/openstack/quota-impact";
 import { resolveServerFlavor } from "@/lib/openstack/server-flavor";
-import {
-  markServersTaskStateIfStatus,
-  markServerTaskStateIfStatus,
-} from "@/lib/openstack/server-lifecycle";
 import type { Server } from "@/types/openstack";
 
 interface InstanceResizeDialogProps {
   onCloseAutoFocus: (event: Event) => void;
-  onComplete: () => Promise<void> | void;
-  onOpenChange: (open: boolean) => void;
-  open: boolean;
+  onClose: () => void;
+  onSubmit: (flavorRef: string) => void;
+  pending: boolean;
+  blocked: boolean;
+  error?: string | null;
+  recovery?: ReactNode;
   projectId?: string;
   regionId?: string;
   server: Server;
@@ -57,25 +54,24 @@ interface InstanceResizeDialogProps {
 
 export function InstanceResizeDialog({
   onCloseAutoFocus,
-  onComplete,
-  onOpenChange,
-  open,
+  onClose,
+  onSubmit,
+  pending,
+  blocked,
+  error,
+  recovery,
   projectId,
   regionId,
   server,
 }: InstanceResizeDialogProps) {
-  const queryClient = useQueryClient();
-  const { registerOperation } = useOperations();
   const [flavorRef, setFlavorRef] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
   const flavors = useQuery({
     ...flavorsQueryOptions(regionId, projectId),
-    enabled: open && Boolean(regionId && projectId),
+    enabled: Boolean(regionId && projectId),
   });
   const quota = useQuery({
     ...projectQuotaQueryOptions(regionId, projectId, "compute"),
-    enabled: open && Boolean(regionId && projectId),
+    enabled: Boolean(regionId && projectId),
   });
   const currentFlavor = useMemo(
     () => resolveServerFlavor(server, flavors.data ?? []),
@@ -130,78 +126,20 @@ export function InstanceResizeDialog({
     "Compute quotas are unavailable. Nova will validate the resize when it is submitted.",
   );
   const canSubmit = Boolean(
+    !blocked &&
     selectedFlavor &&
     !flavorUnavailableReasons.get(flavorRef) &&
     quotaIssues.length === 0,
   );
 
-  const close = () => {
-    if (pending) return;
-    setFlavorRef("");
-    setError(null);
-    onOpenChange(false);
-  };
-
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending || !projectId || !regionId || !canSubmit) return;
-
-    startTransition(async () => {
-      setError(null);
-      const result = await resizeServerAction(
-        { projectId, regionId },
-        server.id,
-        { flavorRef },
-      );
-      if (!result.ok) {
-        setError(result.error.message);
-        return;
-      }
-      if (result.requestId && result.scope.regionId) {
-        registerOperation({
-          kind: "instance-resize",
-          resourceId: server.id,
-          flavorId: flavorRef,
-          name: server.name || server.id,
-          requestId: result.requestId,
-          scope: {
-            projectId: result.scope.projectId,
-            regionId: result.scope.regionId,
-          },
-        });
-      }
-      await onComplete();
-      const expectedStatuses = new Set([server.status.trim().toUpperCase()]);
-      queryClient.setQueryData<Server>(
-        [regionId, projectId, "server", server.id],
-        (current) =>
-          current
-            ? markServerTaskStateIfStatus(
-                current,
-                expectedStatuses,
-                "resize_prep",
-              )
-            : current,
-      );
-      queryClient.setQueryData<Server[]>(
-        [regionId, projectId, "servers"],
-        (current) =>
-          current
-            ? markServersTaskStateIfStatus(
-                current,
-                new Set([server.id]),
-                expectedStatuses,
-                "resize_prep",
-              )
-            : current,
-      );
-      setFlavorRef("");
-      onOpenChange(false);
-    });
+    onSubmit(flavorRef);
   };
 
   return (
-    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && close()}>
+    <Dialog open onOpenChange={(nextOpen) => !nextOpen && !pending && onClose()}>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
         onCloseAutoFocus={onCloseAutoFocus}
@@ -244,7 +182,7 @@ export function InstanceResizeDialog({
             <Select
               value={flavorRef}
               onValueChange={setFlavorRef}
-              disabled={pending || flavors.isLoading}
+              disabled={pending || blocked || flavors.isLoading}
             >
               <SelectTrigger id="resize-flavor">
                 <SelectValue
@@ -288,6 +226,7 @@ export function InstanceResizeDialog({
             guest and networking before accepting the new flavor.
           </MutationAlert>
           {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {recovery}
           {quotaIssues.length ? (
             <MutationAlert>{quotaIssues.join(" ")}</MutationAlert>
           ) : null}
@@ -296,10 +235,10 @@ export function InstanceResizeDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={close}
+              onClick={onClose}
               disabled={pending}
             >
-              Cancel
+              {blocked ? "Close" : "Cancel"}
             </Button>
             <Button type="submit" disabled={!canSubmit} loading={pending}>
               {pending ? "Starting resize" : "Resize instance"}

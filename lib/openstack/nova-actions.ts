@@ -50,6 +50,7 @@ import {
   couldBeUnconfirmedNovaWrite,
   unconfirmedNovaInterfaceAttachmentMessage,
   unconfirmedNovaRebuildMessage,
+  unconfirmedNovaResizeMessage,
 } from "./nova-mutation-outcome";
 import {
   interfaceFixedIpSchema,
@@ -64,6 +65,8 @@ import {
 import {
   canRunServerLifecycleAction,
   canModifyServerAttachments,
+  canResizeServer,
+  canResolveServerResize,
   MAX_SERVER_LOCK_REASON_LENGTH,
   type ServerLifecycleAction,
 } from "./server-lifecycle";
@@ -271,9 +274,21 @@ const attachNetworkInterfaceSchema = z.strictObject({
   networkId: z.uuid().toLowerCase(),
   fixedIp: interfaceFixedIpSchema.optional(),
 });
-const resizeServerSchema = z.object({
-  flavorRef: resourceIdSchema,
+const resizeTimestamp = z.iso.datetime({ offset: true });
+const resizeTargetSchema = lifecycleTargetSchema.extend({
+  server: lifecycleTargetSchema.shape.server.extend({ updated: resizeTimestamp }),
 });
+const resizeServerSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("start"),
+    flavorRef: resourceIdSchema,
+    reviewedUpdatedAt: resizeTimestamp,
+  }),
+  z.strictObject({
+    kind: z.enum(["confirm", "revert"]),
+    reviewedUpdatedAt: resizeTimestamp,
+  }),
+]);
 const serverSecurityGroupSchema = z.object({
   groupName: z.string().trim().min(1).max(255),
 });
@@ -1375,82 +1390,93 @@ export async function deleteKeypairAction(
   });
 }
 
-export async function resizeServerAction(
+export async function runServerResizeAction(
   scope: MutationScope,
   id: string,
   input: ResizeServerInput,
 ): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
+  const parsedId = parseInput(serverIdSchema, id, scope);
   if (!parsedId.ok) return parsedId.result;
   const parsed = parseInput(resizeServerSchema, input, scope);
   if (!parsed.ok) return parsed.result;
 
-  return executeOpenStackMutation({
-    actionLabel: "resize this instance",
-    scope,
+  const guarded = await guardMutationContext(scope);
+  if (!guarded.ok) return guarded.result;
+  const active = guarded.context.scope;
+  const regionId = active.regionId!;
+  const noWrite = (error: Parameters<typeof mutationFailure>[0]) =>
+    mutationFailure({ ...error, requestAttempted: false }, active);
+  if (!isServiceEnabled(getServicePolicy(), SERVICE_TYPE, regionId)) {
+    return noWrite({
+      code: "service-unavailable", message: "Compute is unavailable in this region.", retryable: false,
+    });
+  }
+
+  const path = `/servers/${parsedId.value}`;
+  let payload: unknown;
+  try {
+    payload = await openstackRequest({
+      regionId, serviceType: SERVICE_TYPE, serviceName: SERVICE_NAME, apiVersion: API_VERSION,
+      path, errorMode: "throw",
+    });
+  } catch (error) {
+    unstable_rethrow(error);
+    return noWrite(error instanceof OpenStackRequestError
+      ? mutationErrorForStatus(error.status, "read the instance before resizing")
+      : {
+        code: error instanceof OpenStackConnectionError ? "network-error" : "service-error",
+        message: "Could not check the current instance state. No resize action was sent.",
+        retryable: true,
+      });
+  }
+  const server = resizeTargetSchema.safeParse(payload).data?.server;
+  if (!server) return noWrite({
+    code: "invalid-response",
+    message: "Nova did not return verifiable instance state. No resize action was sent.",
+    retryable: true,
+  });
+  if (server.id !== parsedId.value ||
+      normalizeMutationProjectId(server.tenant_id) !== normalizeMutationProjectId(active.projectId)) {
+    return noWrite(mutationErrorForStatus(403, "resize this instance"));
+  }
+  const action = parsed.value;
+  const eligible = action.kind === "start" ? canResizeServer(server) : canResolveServerResize(server);
+  if (!eligible || server.updated !== action.reviewedUpdatedAt) {
+    return noWrite({
+      code: "conflict",
+      message: "The instance changed since you opened this dialog. Review its current state before continuing.",
+      retryable: false,
+    });
+  }
+  const config = action.kind === "start"
+    ? { label: "resize this instance", body: { resize: { flavorRef: action.flavorRef } }, status: 202, message: "Instance resize requested." }
+    : action.kind === "confirm"
+      ? { label: "confirm this instance resize", body: { confirmResize: null }, status: 204, message: "Resize confirmation requested." }
+      : { label: "revert this instance resize", body: { revertResize: null }, status: 202, message: "Resize rollback requested." };
+  const result = await executeOpenStackMutation({
+    actionLabel: config.label,
+    scope: active,
     serviceType: SERVICE_TYPE,
     serviceName: SERVICE_NAME,
-    path: `/servers/${encodeURIComponent(parsedId.value)}/action`,
+    path: path + "/action",
     method: "POST",
     apiVersion: API_VERSION,
-    body: { resize: parsed.value },
+    body: config.body,
     invalidates: [
       "/compute",
       "/compute/instances",
       `/compute/instances/${parsedId.value}`,
     ],
-    successMessage: "Instance resize started.",
+    successMessage: config.message,
+    transform: (_payload, status) => {
+      if (status !== config.status) throw new Error("Nova did not acknowledge the resize action.");
+      return null;
+    },
   });
-}
-
-export async function confirmResizeServerAction(
-  scope: MutationScope,
-  id: string,
-): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
-  if (!parsedId.ok) return parsedId.result;
-
-  return executeOpenStackMutation({
-    actionLabel: "confirm this instance resize",
-    scope,
-    serviceType: SERVICE_TYPE,
-    serviceName: SERVICE_NAME,
-    path: `/servers/${encodeURIComponent(parsedId.value)}/action`,
-    method: "POST",
-    apiVersion: API_VERSION,
-    body: { confirmResize: null },
-    invalidates: [
-      "/compute",
-      "/compute/instances",
-      `/compute/instances/${parsedId.value}`,
-    ],
-    successMessage: "Resize confirmation requested.",
-  });
-}
-
-export async function revertResizeServerAction(
-  scope: MutationScope,
-  id: string,
-): Promise<MutationResult<null>> {
-  const parsedId = parseInput(resourceIdSchema, id, scope);
-  if (!parsedId.ok) return parsedId.result;
-
-  return executeOpenStackMutation({
-    actionLabel: "revert this instance resize",
-    scope,
-    serviceType: SERVICE_TYPE,
-    serviceName: SERVICE_NAME,
-    path: `/servers/${encodeURIComponent(parsedId.value)}/action`,
-    method: "POST",
-    apiVersion: API_VERSION,
-    body: { revertResize: null },
-    invalidates: [
-      "/compute",
-      "/compute/instances",
-      `/compute/instances/${parsedId.value}`,
-    ],
-    successMessage: "Resize rollback requested.",
-  });
+  if (!result.ok && couldBeUnconfirmedNovaWrite(result.error)) {
+    return mutationFailure({ ...result.error, message: unconfirmedNovaResizeMessage, retryable: false }, active);
+  }
+  return result;
 }
 
 async function changeServerSecurityGroupAction(

@@ -50,7 +50,6 @@ import {
   addServerSecurityGroupAction,
   attachNetworkInterfaceAction,
   attachPortAction,
-  confirmResizeServerAction,
   createKeypairAction,
   createServerAction,
   deleteServerAction,
@@ -60,8 +59,7 @@ import {
   rebuildServerAction,
   replaceServerMetadataAction,
   removeServerSecurityGroupAction,
-  resizeServerAction,
-  revertResizeServerAction,
+  runServerResizeAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
 import { MAX_NOVA_USER_DATA_BYTES } from "@/lib/openstack/nova-launch";
@@ -95,6 +93,8 @@ const lifecycleTarget = {
   locked: false,
   "OS-EXT-STS:task_state": null,
 };
+const resizeReviewedAt = "2026-12-29T11:00:00Z";
+const resizeStart = { kind: "start", flavorRef: "flavor-b", reviewedUpdatedAt: resizeReviewedAt } as const;
 const snapshotLaunch = {
   name: "recovered-server",
   networks: { mode: "none" as const },
@@ -1309,29 +1309,53 @@ describe("Nova mutation actions", () => {
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
-  it("maps resize, confirmation, and rollback to guarded Nova mutations", async () => {
-    await resizeServerAction(scope, "server-a", { flavorRef: "flavor-b" });
+  it.each([
+    [resizeStart, "ACTIVE", { resize: { flavorRef: "flavor-b" } }, 202],
+    [{ kind: "confirm", reviewedUpdatedAt: resizeReviewedAt }, "VERIFY_RESIZE", { confirmResize: null }, 204],
+    [{ kind: "revert", reviewedUpdatedAt: resizeReviewedAt }, "VERIFY_RESIZE", { revertResize: null }, 202],
+  ] as const)("rechecks the reviewed resize action before submitting it", async (action, status, body, accepted) => {
+    mocks.openstackRequest.mockResolvedValueOnce({
+      server: { ...lifecycleTarget, status, updated: resizeReviewedAt },
+    });
+    await expect(runServerResizeAction(scope, serverId, action)).resolves.toMatchObject({ ok: true });
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      path: "/servers/" + serverId, regionId: scope.regionId, apiVersion: "compute 2.79", errorMode: "throw",
+    }));
     expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         apiVersion: "compute 2.79",
-        path: "/servers/server-a/action",
-        body: { resize: { flavorRef: "flavor-b" } },
+        path: "/servers/" + serverId + "/action",
+        body,
       }),
     );
+    const { transform } = mocks.executeOpenStackMutation.mock.calls[0][0];
+    expect(transform(null, accepted)).toBeNull();
+    expect(() => transform(null, 200)).toThrow("did not acknowledge");
+  });
 
-    await confirmResizeServerAction(scope, "server-a");
-    expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
-      expect.objectContaining({ body: { confirmResize: null } }),
-    );
-
-    await revertResizeServerAction(scope, "server-a");
-    expect(mocks.executeOpenStackMutation).toHaveBeenLastCalledWith(
-      expect.objectContaining({ body: { revertResize: null } }),
-    );
+  it("rejects a stale, busy, locked, foreign or mismatched instance before writing", async () => {
+    const review = { ...lifecycleTarget, status: "VERIFY_RESIZE", updated: resizeReviewedAt };
+    for (const [changes, code] of [
+      [{ updated: "2026-12-29T11:00:10Z" }, "conflict"],
+      [{ status: "ACTIVE" }, "conflict"],
+      [{ locked: true }, "conflict"],
+      [{ "OS-EXT-STS:task_state": "resize_reverting" }, "conflict"],
+      [{ tenant_id: "project-b" }, "permission-denied"],
+      [{ id: otherPortId }, "permission-denied"],
+      [{ updated: undefined }, "invalid-response"],
+    ] as const) {
+      mocks.openstackRequest.mockResolvedValueOnce({
+        server: { ...review, ...changes },
+      });
+      await expect(runServerResizeAction(scope, serverId, { kind: "confirm", reviewedUpdatedAt: resizeReviewedAt }))
+        .resolves.toMatchObject({ ok: false, error: { code, requestAttempted: false } });
+    }
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });
 
   it("rejects a resize without a target flavor", async () => {
-    const result = await resizeServerAction(scope, "server-a", {
+    const result = await runServerResizeAction(scope, serverId, {
+      ...resizeStart,
       flavorRef: "",
     });
 
@@ -1339,7 +1363,26 @@ describe("Nova mutation actions", () => {
       ok: false,
       error: { code: "validation-failed" },
     });
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a failed resize preflight from an uncertain write", async () => {
+    mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    await expect(runServerResizeAction(scope, serverId, resizeStart)).resolves.toMatchObject({
+      ok: false, error: { code: "service-error", requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+
+    mocks.openstackRequest.mockResolvedValueOnce({
+      server: { ...lifecycleTarget, updated: resizeReviewedAt },
+    });
+    mocks.executeOpenStackMutation.mockResolvedValueOnce({
+      ok: false, error: { code: "network-error", message: "Failed", retryable: true, requestId: "req-example" },
+    });
+    await expect(runServerResizeAction(scope, serverId, resizeStart)).resolves.toMatchObject({
+      ok: false, error: { code: "network-error", retryable: false, requestId: "req-example", message: expect.stringContaining("Check instance Activity") },
+    });
   });
 
   it("adds and removes server-wide security groups by name", async () => {
