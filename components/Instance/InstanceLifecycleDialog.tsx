@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, useTransition } from "react";
-import { ExternalLink } from "lucide-react";
+import { InstanceActivityLink } from "@/components/Instance/InstanceActivityLink";
 
 import { MutationConfirmationDialog } from "@/components/mutations/MutationConfirmationDialog";
 import {
@@ -9,7 +9,6 @@ import {
   MutationSubmissionSummary,
 } from "@/components/mutations/MutationSubmissionResults";
 import { useOperations } from "@/components/operations/OperationsProvider";
-import { ResourceLink } from "@/components/resources/ResourceLink";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -20,7 +19,6 @@ import {
   deleteServerAction,
   runServerLifecycleAction,
 } from "@/lib/openstack/nova-actions";
-import { novaActivityHref } from "@/lib/openstack/nova-activity";
 import type { InstanceLinkScope } from "@/lib/openstack/nova-instance-navigation";
 import {
   novaLifecycleBatchTargets,
@@ -317,16 +315,7 @@ export function InstanceLifecycleDialog({
             : "Check instance Activity before trying again."}
           renderUnconfirmedAction={action !== "delete"
             ? ({ id, name }) => (
-                <ResourceLink
-                  href={novaActivityHref(id, undefined, outcome.scope)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  prefetch={false}
-                  aria-label={`View activity for ${name || id} (opens in a new tab)`}
-                  className="inline-flex min-h-6 items-center gap-1 text-xs underline"
-                >
-                  View activity <ExternalLink aria-hidden="true" className="size-3" />
-                </ResourceLink>
+                <InstanceActivityLink instanceId={id} instanceName={name || id} scope={outcome.scope} />
               )
             : undefined}
         />

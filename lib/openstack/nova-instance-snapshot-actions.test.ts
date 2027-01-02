@@ -304,12 +304,14 @@ describe("createInstanceSnapshotAction", () => {
 
   it("warns that a failed Nova response may still leave a boot snapshot", async () => {
     verifiedVolumeSource();
+    const requestId = "req-3a80cfde-1504-402c-8e7c-83961f217003";
     mocks.mutate.mockResolvedValue({
       ok: false,
       error: {
         code: "validation-failed",
         status: 400,
         message: "Glance rejected the image.",
+        requestId,
       },
     });
     await expect(
@@ -319,11 +321,21 @@ describe("createInstanceSnapshotAction", () => {
       error: {
         code: "service-error",
         retryable: false,
+        requestId,
         message: expect.stringMatching(
           /^Glance rejected.*Images and Volume Snapshots/,
         ),
       },
     });
+  });
+
+  it("keeps a transient snapshot source read separate from an unconfirmed POST", async () => {
+    mocks.request.mockRejectedValueOnce(new OpenStackRequestError(503, "Unavailable"));
+    await expect(createInstanceSnapshotAction(scope, serverId, "Snapshot")).resolves.toMatchObject({
+      ok: false,
+      error: { code: "service-error", retryable: true, requestAttempted: false },
+    });
+    expect(mocks.mutate).not.toHaveBeenCalled();
   });
 
   it("does not query the cloud after a context switch or for a malformed request", async () => {

@@ -1217,9 +1217,9 @@ export async function rebuildServerAction(
   if (!parsed.ok) return parsed.result;
   const payload = parsed.value;
   const image = await checkNovaDiskImage(scope, payload.imageRef);
-  if (!image.ok) return image;
+  if (!image.ok) return { ...image, error: { ...image.error, requestAttempted: false } };
   const target = await readNovaRebuildTarget(scope, parsedId.value);
-  if (!target.ok) return target;
+  if (!target.ok) return { ...target, error: { ...target.error, requestAttempted: false } };
   const { bootVolume, instanceName, apiVersion } = target.data;
   if (bootVolume) {
     if (

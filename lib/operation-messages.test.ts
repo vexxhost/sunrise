@@ -864,7 +864,10 @@ describe("operation message history", () => {
     expect(operationMessageDetails(done)).toMatchObject({ title: "Share resize complete", reason: "Capacity: 3 GiB" });
   });
 
-  it("keeps one snapshot outcome and links to the image only after readiness", () => {
+  it.each([undefined, "not-a-nova-receipt", "req-3a80cfde-1504-402c-8e7c-83961f217003"])(
+    "keeps one snapshot outcome and links to the image only after readiness (request: %s)", (requestId) => {
+    const activityQuery = requestId?.startsWith("req-") ? `request=${requestId}&${baseScopeQuery}` : baseScopeQuery;
+    const activityHref = `/compute/instances/instance-a/action-log?${activityQuery}`;
     const snapshot = createOperationMessage({
       kind: "instance-snapshot-create",
       resourceId: "image-a",
@@ -872,12 +875,13 @@ describe("operation message history", () => {
       bootVolumeId: null,
       scope: baseScope,
       name: "test snapshot",
+      requestId,
     }, 0, 1);
     const pending = addOperationMessage([], snapshot);
     expect(addOperationMessage(pending, snapshot)).toBe(pending);
     expect(operationMessageDetails(snapshot)).toMatchObject({
       title: "Instance snapshot requested",
-      href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
+      href: activityHref,
     });
     const ready = settleOperationMessage(pending, snapshot.key, "succeeded");
     expect(operationMessageDetails(ready[0])).toMatchObject({
@@ -885,12 +889,14 @@ describe("operation message history", () => {
       href: "/compute/images/image-a",
       actionLabel: "View image",
     });
-    const failed = settleOperationMessage(pending, snapshot.key, "failed");
-    expect(operationMessageDetails(failed[0])).toMatchObject({
-      title: "Instance snapshot failed",
-      href: `/compute/instances/instance-a/action-log?${baseScopeQuery}`,
-      actionLabel: "View activity",
-    });
+    for (const [outcome, title] of [["failed", "failed"], ["unverified", "not verified"]] as const) {
+      const [settled] = settleOperationMessage(pending, snapshot.key, outcome);
+      expect(operationMessageDetails(settled)).toMatchObject({
+        title: `Instance snapshot ${title}`,
+        href: activityHref,
+        actionLabel: "View activity",
+      });
+    }
   });
 
   it.each([

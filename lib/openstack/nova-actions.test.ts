@@ -902,7 +902,20 @@ describe("Nova mutation actions", () => {
       rebuildServerAction(scope, serverId, { imageRef: imageId }),
     ).resolves.toMatchObject({
       ok: false,
-      error: { code: "service-error", retryable: true },
+      error: { code: "service-error", retryable: true, requestAttempted: false },
+    });
+    expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
+  });
+
+  it("does not mistake a failed rebuild target read for an uncertain write", async () => {
+    mocks.rebuildTarget.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "invalid-response", message: "Could not verify instance", retryable: false },
+      scope,
+    });
+    await expect(rebuildServerAction(scope, serverId, { imageRef: imageId })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalid-response", requestAttempted: false },
     });
     expect(mocks.executeOpenStackMutation).not.toHaveBeenCalled();
   });

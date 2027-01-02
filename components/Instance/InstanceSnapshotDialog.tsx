@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Camera, RefreshCw } from "lucide-react";
+import { InstanceActivityLink } from "@/components/Instance/InstanceActivityLink";
 import { MutationAlert } from "@/components/mutations/MutationAlert";
 import { useOperations } from "@/components/operations/OperationsProvider";
 import { ProgressStatusBadge } from "@/components/resources/ProgressStatusBadge";
@@ -56,9 +57,10 @@ export function InstanceSnapshotDialog({
     imageId: string;
     bootVolumeId: string | null;
     name: string;
+    requestId?: string;
   }>();
   const [error, setError] = useState<string>();
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<{ requestId?: string }>();
   const [pending, startTransition] = useTransition();
   const inFlight = useRef(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -132,16 +134,15 @@ export function InstanceSnapshotDialog({
           parsedName.data,
         );
         if (!result.ok) {
-          setUnconfirmed(
-            !result.error.retryable &&
-              couldBeUnconfirmedNovaWrite(result.error),
-          );
+          if (couldBeUnconfirmedNovaWrite(result.error))
+            setUnconfirmed({ requestId: result.error.requestId });
           setError(result.error.message);
           return;
         }
         setSnapshot({
           ...result.data,
           name: parsedName.data,
+          requestId: result.requestId,
         });
         if (result.scope.regionId) {
           registerOperation({
@@ -160,7 +161,7 @@ export function InstanceSnapshotDialog({
         setName("");
         onRequested();
       } catch {
-        setUnconfirmed(true);
+        setUnconfirmed({});
         setError(
           volumeBacked
             ? unconfirmedVolumeBackedSnapshotMessage
@@ -216,6 +217,9 @@ export function InstanceSnapshotDialog({
                 />
               </div>
             )}
+            {statusError || pollingPaused || progress === "unavailable" ? (
+              <InstanceActivityLink instanceId={server.id} scope={scope} requestId={snapshot.requestId} />
+            ) : null}
             {snapshot.bootVolumeId ? (
               <div className="space-y-2 text-sm">
                 <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
@@ -289,7 +293,7 @@ export function InstanceSnapshotDialog({
                   ? "Snapshot request unconfirmed"
                   : "Create instance snapshot"}
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="wrap-anywhere">
                 {unconfirmed
                   ? name
                   : (blocker ??
@@ -324,7 +328,19 @@ export function InstanceSnapshotDialog({
                 ) : null}
               </div>
             ) : null}
-            {error ? <MutationAlert>{error}</MutationAlert> : null}
+            {error ? (
+              <MutationAlert variant={unconfirmed ? "warning" : "error"}>
+                <p>{error}</p>
+                {unconfirmed ? (
+                  <InstanceActivityLink
+                    className="mt-2"
+                    instanceId={server.id}
+                    scope={scope}
+                    requestId={unconfirmed.requestId}
+                  />
+                ) : null}
+              </MutationAlert>
+            ) : null}
             <DialogFooter>
               <Button
                 type="button"
