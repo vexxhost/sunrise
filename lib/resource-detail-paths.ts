@@ -1,4 +1,5 @@
 import type { CinderMessageResourceType } from "./openstack/cinder-message-filter";
+import { withResourceLinkScope, type ResourceLinkScope } from "./resource-link-scope";
 
 const detailPaths = {
   instance: "/compute/instances",
@@ -36,6 +37,7 @@ export const DNS_ZONE_LIST_ID = "dns-zone-list";
 export const DNS_ZONE_HEADING_ID = "dns-zone-heading";
 export const VOLUME_LIST_ID = "volume-list";
 export const VOLUME_ATTACHMENTS_HEADING_ID = "volume-attachments-heading";
+export const VOLUME_ATTACHMENT_INSTANCE_PARAM = "instance";
 export const SNAPSHOT_LIST_ID = "snapshot-list";
 export const SHARE_LIST_ID = "share-list";
 export const SHARE_SNAPSHOT_LIST_ID = "share-snapshot-list";
@@ -85,8 +87,14 @@ export function volumeListHref() {
   return `${detailPaths.volume}#${VOLUME_LIST_ID}`;
 }
 
-export function volumeAttachmentsHref(id: string) {
-  return `${resourceDetailHref("volume", id)}#${VOLUME_ATTACHMENTS_HEADING_ID}`;
+export function volumeAttachmentsHref(id: string, scope?: ResourceLinkScope, instanceId?: string) {
+  const query = instanceId
+    ? "?" + new URLSearchParams({ [VOLUME_ATTACHMENT_INSTANCE_PARAM]: instanceId })
+    : "";
+  return withResourceLinkScope(
+    resourceDetailHref("volume", id) + query + "#" + VOLUME_ATTACHMENTS_HEADING_ID,
+    scope,
+  );
 }
 
 export function volumeInventoryHref(status?: string | null, name?: string | null) {

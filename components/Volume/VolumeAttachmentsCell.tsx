@@ -20,7 +20,7 @@ export function VolumeAttachmentsCell({ volume, scope }: {
   return (
     <>
       <ResourceLink
-        href={volumeAttachmentsHref(volume.id)}
+        href={volumeAttachmentsHref(volume.id, scope)}
         prefetch={false}
         className="tabular-nums in-data-[layout=compact]:hidden"
       >

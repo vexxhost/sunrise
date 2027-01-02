@@ -47,12 +47,15 @@ import { CINDER_VOLUME_METADATA_ETAG_MICROVERSION } from "@/lib/openstack/cinder
 import { cinderRetypeTypeId } from "@/lib/openstack/cinder-volume-retype-receipt";
 import { canRequestCinderTransfer, CINDER_TRANSFER_MICROVERSION } from "@/lib/openstack/cinder-transfer";
 import { volumeListHref } from "@/lib/resource-detail-paths";
+import { VolumeLinkUnavailable } from "@/components/Volume/VolumeLinkUnavailable";
 
 interface VolumeDetailClientProps {
   apiVersion: string;
   volumeId: string;
   regionId?: string;
   projectId?: string;
+  requireOwnedVolume: boolean;
+  selectedInstanceId?: string;
 }
 
 export function VolumeDetailClient({
@@ -60,6 +63,8 @@ export function VolumeDetailClient({
   volumeId,
   regionId,
   projectId,
+  requireOwnedVolume,
+  selectedInstanceId,
 }: VolumeDetailClientProps) {
   useVolumeAttachmentRefresh({ regionId, projectId }, { kind: "volume", id: volumeId });
   const queryClient = useQueryClient();
@@ -137,6 +142,9 @@ export function VolumeDetailClient({
     skipFocusReturn();
     router.replace(volumeListHref());
   }
+
+  if (requireOwnedVolume && (!ownsVolume || volume.id !== volumeId))
+    return <VolumeLinkUnavailable />;
 
   return (
     <div className="max-w-screen-xl space-y-6">
@@ -293,6 +301,7 @@ export function VolumeDetailClient({
       />
       <VolumeRelatedResources
         volume={volume}
+        selectedInstanceId={selectedInstanceId}
         scope={projectId && regionId ? { projectId, regionId } : undefined}
       />
       {regionId && projectId ? (

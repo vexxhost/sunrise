@@ -105,9 +105,11 @@ export function VolumeSummary({
 export function VolumeRelatedResources({
   volume,
   scope,
+  selectedInstanceId,
 }: {
   volume: Volume;
   scope?: InstanceLinkScope;
+  selectedInstanceId?: string;
 }) {
   const attachmentsHeading =
     useFocusOnFragment<HTMLHeadingElement>(VOLUME_ATTACHMENTS_HEADING_ID);
@@ -123,6 +125,12 @@ export function VolumeRelatedResources({
     },
   ] as const;
   const hasSource = sources.some(({ id }) => Boolean(id));
+  const selectedAttachment = selectedInstanceId
+    ? volume.attachments.find(({ server_id }) => server_id?.toLowerCase() === selectedInstanceId)
+    : undefined;
+  const attachments = selectedAttachment
+    ? [selectedAttachment, ...volume.attachments.filter((entry) => entry !== selectedAttachment)]
+    : volume.attachments;
 
   return (
     <div className="grid min-w-0 items-start gap-6 lg:grid-cols-2">
@@ -138,9 +146,14 @@ export function VolumeRelatedResources({
         >
           Attachments
         </h2>
-        {volume.attachments.length > 0 ? (
+        {selectedInstanceId && !selectedAttachment ? (
+          <p className="text-sm text-muted-foreground">
+            This instance is no longer listed among the volume&apos;s attachments.
+          </p>
+        ) : null}
+        {attachments.length > 0 ? (
           <ul className="divide-y border-y">
-            {volume.attachments.map((attachment, index) => (
+            {attachments.map((attachment, index) => (
               <li
                 key={attachment.attachment_id || index}
                 className="flex items-start gap-3 px-1 py-3"
@@ -152,7 +165,7 @@ export function VolumeRelatedResources({
                 <dl className="grid min-w-0 flex-1 grid-cols-2 gap-3">
                   <div className="col-span-2 min-w-0">
                     <dt className="text-xs font-medium text-muted-foreground">
-                      Instance
+                      {attachment === selectedAttachment ? "Selected instance" : "Instance"}
                     </dt>
                     <dd className="mt-1 text-sm wrap-anywhere">
                       {attachment.server_id ? (

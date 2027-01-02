@@ -12,7 +12,7 @@ import { loadBalancerListenerPath, loadBalancerPoolPath } from "@/lib/openstack/
 import { novaActivityHref } from "@/lib/openstack/nova-activity";
 import { instanceInterfaceHref, instanceTabHref } from "@/lib/openstack/nova-instance-navigation";
 import type { NovaLifecycleBatchReceipt, NovaPermanentDeletion } from "@/lib/openstack/nova-lifecycle-receipts";
-import { resourceDetailHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
+import { resourceDetailHref, volumeAttachmentsHref, volumeBackupsHref, volumeInventoryHref, zoneRecordsetsHref } from "@/lib/resource-detail-paths";
 import { directBucketPath } from "@/lib/s3/direct-route";
 
 export type OperationScope = { projectId: string; regionId: string };
@@ -991,6 +991,8 @@ export function operationMessageDetails(message: OperationMessage): OperationMes
       );
     }
     const detailHref = resourceDetailHref(deletionDestinations[kind].detailKind, id);
+    if (kind === "volume")
+      return new URL(details.href, "https://sunrise.invalid").pathname === detailHref;
     return details.href === detailHref ||
       (kind === "load-balancer" && details.href.startsWith(`${detailHref}/`)) ||
       (kind === "magnum-cluster" && (details.href === magnumNodeGroupsHref(id) ||
@@ -1123,14 +1125,15 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
   }
   if (kind === "volume-attachment-change") {
     const attach = message.action === "attach";
+    const activity = state === "failed" || state === "unverified";
     return {
       title: state === "succeeded" ? (attach ? "Volume attached" : "Volume detached")
         : `Volume ${attach ? "attachment" : "detachment"} ${state === "pending" ? "requested" : state === "failed" ? "failed" : "not verified"}`,
       serviceName: notificationServiceNames.volume,
-      href: state === "failed"
+      href: activity
         ? novaActivityHref(message.serverId, message.requestId, scope)
-        : resourceDetailHref("volume", resourceId),
-      actionLabel: state === "failed" ? "View activity" : "View volume",
+        : volumeAttachmentsHref(resourceId, scope, attach && state === "succeeded" ? message.serverId : undefined),
+      actionLabel: activity ? "View activity" : "View attachments",
     };
   }
   if (kind === "volume-extend") {

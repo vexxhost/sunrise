@@ -133,6 +133,7 @@ export default function VolumeInfo({
   const [policyPending, startPolicy] = useTransition();
   const busy = detachPending || policyPending;
   const canRead = Boolean(regionId && projectId);
+  const scope = regionId && projectId ? { regionId, projectId } : undefined;
   const { volumeReads, rootVolumeId, attachmentsById, rolesById } = storage;
   const selectedVolume = selectedVolumeId
     ? volumeReads.find(
@@ -424,7 +425,7 @@ export default function VolumeInfo({
                   <div className="flex min-w-0 items-center justify-between gap-3">
                     <div className="min-w-0">
                       <ResourceLink
-                        href={volumeAttachmentsHref(volume.id)}
+                        href={volumeAttachmentsHref(volume.id, scope, server.id)}
                         prefetch={false}
                       >
                         {volume.name || volume.id}
