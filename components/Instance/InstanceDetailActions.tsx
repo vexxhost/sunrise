@@ -72,7 +72,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { Label } from "@/components/ui/label";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
-import { novaActivityKeys } from "@/lib/openstack/nova-activity";
+import { novaActivityHref, novaActivityKeys } from "@/lib/openstack/nova-activity";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import {
   novaBootVolumeImageBlocker,
@@ -81,6 +81,7 @@ import {
 import {
   couldBeUnconfirmedNovaWrite,
   unconfirmedNovaRebuildMessage,
+  unconfirmedNovaResizeMessage,
 } from "@/lib/openstack/nova-mutation-outcome";
 import {
   INSTANCE_LIST_ID,
@@ -93,10 +94,9 @@ import {
 } from "@/lib/global-search";
 import type { InstanceIdentity } from "@/lib/openstack/nova-instance-identity";
 import {
-  confirmResizeServerAction,
   getNovaRebuildTargetAction,
   rebuildServerAction,
-  revertResizeServerAction,
+  runServerResizeAction,
 } from "@/lib/openstack/nova-actions";
 import {
   canDeleteServer,
@@ -153,13 +153,13 @@ export function InstanceDetailActions({
   const [identityOpen, setIdentityOpen] = useState(false);
   const [identityReloadReason, setIdentityReloadReason] = useState<string>();
   const [snapshotOpen, setSnapshotOpen] = useState(false);
-  const [resizeOpen, setResizeOpen] = useState(false);
   const [attachVolumeOpen, setAttachVolumeOpen] = useState(false);
   const [securityGroupsOpen, setSecurityGroupsOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [resizeDecision, setResizeDecision] = useState<
-    "confirm" | "revert" | null
-  >(null);
+  const [resizeReview, setResizeReview] = useState<{
+    kind: "start" | "confirm" | "revert";
+    reviewedUpdatedAt: string;
+  } | null>(null);
   const [replacementImage, setReplacementImage] =
     useState<GlanceImageChoice | null>(null);
   const [keyName, setKeyName] = useState<string | null | undefined>();
@@ -170,10 +170,11 @@ export function InstanceDetailActions({
   const [rebuildUnconfirmed, setRebuildUnconfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const [resizeDecisionError, setResizeDecisionError] = useState<string | null>(
-    null,
-  );
-  const [resizeDecisionPending, startResizeDecision] = useTransition();
+  const [resizeError, setResizeError] = useState<string | null>(null);
+  const [resizeStale, setResizeStale] = useState(false);
+  const [resizeUnconfirmed, setResizeUnconfirmed] = useState<{ requestId?: string }>();
+  const [resizePending, startResizeTransition] = useTransition();
+  const resizeInFlight = useRef(false);
 
   useEffect(() => {
     if (rebuildOpen && rebuildUnconfirmed && !isPending) {
@@ -278,47 +279,73 @@ export function InstanceDetailActions({
     ]);
   };
 
-  const resolveResize = () => {
-    if (resizeDecisionPending || !resizeDecision || !projectId || !regionId)
+  const openResize = (kind: "start" | "confirm" | "revert") => {
+    if (resizeUnconfirmed || resizeInFlight.current) return;
+    setResizeError(null);
+    setResizeStale(false);
+    setResizeReview({ kind, reviewedUpdatedAt: server.updated });
+  };
+  const closeResize = () => {
+    if (resizeInFlight.current) return;
+    setResizeReview(null);
+  };
+  const submitResize = (flavorRef?: string) => {
+    if (resizeInFlight.current || !resizeReview || resizeStale || resizeUnconfirmed || !projectId || !regionId)
       return;
-    startResizeDecision(async () => {
-      setResizeDecisionError(null);
-      const result =
-        resizeDecision === "confirm"
-          ? await confirmResizeServerAction({ projectId, regionId }, server.id)
-          : await revertResizeServerAction({ projectId, regionId }, server.id);
-      if (!result.ok) {
-        setResizeDecisionError(result.error.message);
-        return;
+    const { kind, reviewedUpdatedAt } = resizeReview;
+    const action = kind === "start"
+      ? flavorRef ? { kind, reviewedUpdatedAt, flavorRef } : null
+      : { kind, reviewedUpdatedAt };
+    if (!action) return;
+    const scope = { projectId, regionId };
+    resizeInFlight.current = true;
+    startResizeTransition(async () => {
+      try {
+        setResizeError(null);
+        const result = await runServerResizeAction(
+          scope,
+          server.id,
+          action,
+        ).catch(() => null);
+        if (!result) {
+          setResizeUnconfirmed({});
+          return;
+        }
+        if (!result.ok) {
+          if (couldBeUnconfirmedNovaWrite(result.error)) {
+            setResizeUnconfirmed({ requestId: result.error.requestId });
+          } else {
+            setResizeError(result.error.message);
+            if (result.error.code === "conflict") {
+              setResizeStale(true);
+              await refresh();
+            }
+          }
+          return;
+        }
+        if (action.kind === "start" && result.requestId && result.scope.regionId) {
+          registerOperation({
+            kind: "instance-resize", resourceId: server.id, flavorId: action.flavorRef,
+            name: server.name || server.id, requestId: result.requestId,
+            scope: { projectId: result.scope.projectId, regionId: result.scope.regionId },
+          });
+        }
+        await refresh();
+        const expected = new Set([kind === "start" ? server.status.trim().toUpperCase() : "VERIFY_RESIZE"]);
+        const task = kind === "start" ? "resize_prep" : kind === "confirm" ? "resize_confirming" : "resize_reverting";
+        queryClient.setQueryData<Server>(
+          [regionId, projectId, "server", server.id],
+          (current) => current && markServerTaskStateIfStatus(current, expected, task),
+        );
+        queryClient.setQueryData<Server[]>(
+          [regionId, projectId, "servers"],
+          (current) => current && markServersTaskStateIfStatus(current, new Set([server.id]), expected, task),
+        );
+        if (kind !== "start") resizeDecisionRef.current = null;
+        setResizeReview(null);
+      } finally {
+        resizeInFlight.current = false;
       }
-      const completedDecision = resizeDecision;
-      await refresh();
-      const expectedStatuses = new Set(["VERIFY_RESIZE"]);
-      const taskState =
-        completedDecision === "confirm"
-          ? "resize_confirming"
-          : "resize_reverting";
-      queryClient.setQueryData<Server>(
-        [regionId, projectId, "server", server.id],
-        (current) =>
-          current
-            ? markServerTaskStateIfStatus(current, expectedStatuses, taskState)
-            : current,
-      );
-      queryClient.setQueryData<Server[]>(
-        [regionId, projectId, "servers"],
-        (current) =>
-          current
-            ? markServersTaskStateIfStatus(
-                current,
-                new Set([server.id]),
-                expectedStatuses,
-                taskState,
-              )
-            : current,
-      );
-      resizeDecisionRef.current = null;
-      setResizeDecision(null);
     });
   };
 
@@ -488,6 +515,21 @@ export function InstanceDetailActions({
     setIdentityOpen(false);
   };
   const resizeAwaitingDecision = canResolveServerResize(server);
+  const resizeDecision = resizeReview?.kind === "start" ? null : resizeReview?.kind ?? null;
+  const resizeRecovery = resizeUnconfirmed && regionId && projectId ? (
+    <MutationAlert variant="warning">
+      <p>{unconfirmedNovaResizeMessage}</p>
+      <ResourceLink
+        className="mt-2"
+        href={novaActivityHref(server.id, resizeUnconfirmed.requestId, { projectId, regionId })}
+        prefetch={false}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        View activity
+      </ResourceLink>
+    </MutationAlert>
+  ) : null;
   const attachmentChangesAvailable = canModifyServerAttachments(server);
   const PrimaryIcon = primaryAction?.icon;
   const lockAction = server.locked ? "unlock" : "lock";
@@ -536,10 +578,11 @@ export function InstanceDetailActions({
           <ButtonGroup>
             <Button
               type="button"
+              disabled={Boolean(resizeUnconfirmed)}
               aria-haspopup="dialog"
               onClick={(event) => {
                 resizeDecisionRef.current = event.currentTarget;
-                setResizeDecision("confirm");
+                openResize("confirm");
               }}
               size="lg"
             >
@@ -549,10 +592,11 @@ export function InstanceDetailActions({
             <Button
               type="button"
               variant="outline"
+              disabled={Boolean(resizeUnconfirmed)}
               aria-haspopup="dialog"
               onClick={(event) => {
                 resizeDecisionRef.current = event.currentTarget;
-                setResizeDecision("revert");
+                openResize("revert");
               }}
               size="lg"
             >
@@ -649,8 +693,8 @@ export function InstanceDetailActions({
               Edit details
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={!canResizeServer(server)}
-              onClick={() => setResizeOpen(true)}
+              disabled={!canResizeServer(server) || Boolean(resizeUnconfirmed) || !regionId || !projectId}
+              onClick={() => openResize("start")}
             >
               <Scaling className="size-4" />
               Resize
@@ -725,15 +769,21 @@ export function InstanceDetailActions({
         />
       ) : null}
 
-      <InstanceResizeDialog
-        open={resizeOpen}
-        onCloseAutoFocus={onCloseAutoFocus}
-        onOpenChange={setResizeOpen}
-        onComplete={refresh}
-        projectId={projectId}
-        regionId={regionId}
-        server={server}
-      />
+      {!resizeReview ? resizeRecovery : null}
+      {resizeReview?.kind === "start" ? (
+        <InstanceResizeDialog
+          onCloseAutoFocus={onCloseAutoFocus}
+          onClose={closeResize}
+          onSubmit={submitResize}
+          pending={resizePending}
+          blocked={resizeStale || Boolean(resizeUnconfirmed)}
+          error={resizeError}
+          recovery={resizeRecovery}
+          projectId={projectId}
+          regionId={regionId}
+          server={server}
+        />
+      ) : null}
 
       <InstanceAttachVolumeDialog
         open={attachVolumeOpen}
@@ -819,12 +869,7 @@ export function InstanceDetailActions({
       <MutationConfirmationDialog
         open={resizeDecision !== null}
         onCloseAutoFocus={onResizeDecisionCloseAutoFocus}
-        onOpenChange={(open) => {
-          if (!open) {
-            setResizeDecision(null);
-            setResizeDecisionError(null);
-          }
-        }}
+        onOpenChange={(open) => !open && closeResize()}
         title={
           resizeDecision === "confirm" ? "Confirm resize?" : "Revert resize?"
         }
@@ -837,11 +882,15 @@ export function InstanceDetailActions({
           resizeDecision === "confirm" ? "Confirm resize" : "Revert resize"
         }
         pendingLabel={resizeDecision === "confirm" ? "Confirming" : "Reverting"}
-        pending={resizeDecisionPending}
-        error={resizeDecisionError}
+        pending={resizePending}
+        hideConfirm={resizeStale || Boolean(resizeUnconfirmed)}
+        cancelLabel={resizeStale || resizeUnconfirmed ? "Close" : "Cancel"}
+        error={resizeError}
         variant={resizeDecision === "revert" ? "destructive" : "default"}
-        onConfirm={resolveResize}
-      />
+        onConfirm={() => submitResize()}
+      >
+          {resizeDecision ? resizeRecovery : null}
+      </MutationConfirmationDialog>
 
       {metadataOpen && projectId && regionId ? (
         <InstanceMetadataDialog

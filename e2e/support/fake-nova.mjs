@@ -23,9 +23,69 @@ const keypairs = ["confirmed", "retryable", "unconfirmed", "denied", "unacknowle
 }));
 const keypairDeletes = [[204], [409, 204], [503], [403], [202]];
 const deletedKeys = new Set();
+export const resizeServerId = "3a80cfde-1504-402c-8e7c-83961f217020";
+export const resizeRequestId = "req-3a80cfde-1504-402c-8e7c-83961f217021";
+let resizeScenario;
 
 export function novaFixture(method, url, headers, body) {
   const json = (body, status = 200, headers) => ({ status, body, headers });
+  if (url.pathname === "/fixture-nova-resize") {
+    if (method === "POST") {
+      if (body?.reset) resizeScenario = undefined;
+      else {
+        resizeScenario ??= { status: "ACTIVE", updated: "2025-01-01T00:00:01Z", reply: null, writes: [] };
+        for (const prop of ["status", "updated", "reply"])
+          if (Object.hasOwn(body ?? {}, prop)) resizeScenario[prop] = body[prop];
+      }
+    }
+    return json(resizeScenario ?? null);
+  }
+  if (resizeScenario) {
+    const path = `/v2.1/servers/${resizeServerId}`;
+    if (method === "GET" && url.pathname === "/v2.1/flavors/detail") {
+      if (headers["x-auth-token"] !== projectToken) return json({}, 403);
+      return json({ flavors: [
+        { id: "original", name: "Fixture flavor", vcpus: 1, ram: 512, disk: 8 },
+        { id: "larger", name: "Larger fixture flavor", vcpus: 2, ram: 1024, disk: 8 },
+      ] });
+    }
+    if (url.pathname === path && method === "GET") {
+      if (headers["x-auth-token"] !== projectToken) return json({}, 403);
+      return json({ server: {
+        ...servers[0],
+        id: resizeServerId,
+        name: "Fixture resize instance",
+        status: resizeScenario.status,
+        updated: resizeScenario.updated,
+      } });
+    }
+    if (url.pathname === path + "/action" && method === "POST") {
+      if (headers["x-auth-token"] !== projectToken || headers["openstack-api-version"] !== "compute 2.79")
+        return json({}, 403);
+      const action = Object.keys(body ?? {})[0];
+      if (!["resize", "confirmResize", "revertResize"].includes(action)) return json({}, 400);
+      resizeScenario.writes.push(body);
+      const status = resizeScenario.reply ?? (action === "confirmResize" ? 204 : 202);
+      if (status === 202 || status === 204) {
+        resizeScenario.status = action === "resize" ? "VERIFY_RESIZE" : "ACTIVE";
+        resizeScenario.updated = "2025-01-01T00:00:20Z";
+      }
+      return json(null, status, { "x-openstack-request-id": resizeRequestId });
+    }
+    if (url.pathname.startsWith(path + "/os-instance-actions") && method === "GET") {
+      if (headers["x-auth-token"] !== projectToken) return json({}, 403);
+      if (!resizeScenario.writes.length) return json({ instanceActions: [] });
+      const entry = {
+        action: "resize", instance_uuid: resizeServerId, project_id: projectId,
+        request_id: resizeRequestId, start_time: "2025-01-01T00:00:12Z", user_id: null, message: null,
+      };
+      return url.pathname === path + "/os-instance-actions"
+        ? json({ instanceActions: [entry] })
+        : url.pathname === path + "/os-instance-actions/" + resizeRequestId
+          ? json({ instanceAction: { ...entry, events: [] } })
+          : json({}, 404);
+    }
+  }
   if (method === "GET" && url.pathname === "/v2.1/servers/detail") {
     if (headers["x-auth-token"] !== projectToken) return json({}, 403);
     const status = url.searchParams.get("status");
