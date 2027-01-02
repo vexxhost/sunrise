@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { unstable_rethrow } from "next/navigation";
 import { couldBeUnconfirmedNovaWrite } from "./nova-mutation-outcome";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { isServiceEnabled } from "@/lib/service-policy";
@@ -316,7 +317,9 @@ export async function createInstanceSnapshotAction(
       }
     }
   } catch (error) {
-    return readFailure(active, error, "the instance snapshot source");
+    unstable_rethrow(error);
+    const failure = readFailure(active, error, "the instance snapshot source");
+    return { ...failure, error: { ...failure.error, requestAttempted: false } };
   }
 
   const result = await executeOpenStackMutation({
@@ -340,6 +343,7 @@ export async function createInstanceSnapshotAction(
   });
   if (
     !result.ok &&
+    result.error.requestAttempted !== false &&
     ((bootVolumeId && result.error.status !== undefined) ||
       couldBeUnconfirmedNovaWrite(result.error))
   ) {

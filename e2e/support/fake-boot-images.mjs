@@ -20,6 +20,10 @@ const candidateRequestId = "req-28484b3a-5936-4930-a0da-9c2ce62858a9";
 const firstVolumeMarker = "757ca61a-0294-44db-935c-f969709f3808";
 const firstServerMarker = serverIds[0];
 let attachScenario;
+let recoveryScenario;
+export const recoveryServerId = serverIds[0];
+export const recoveryRequestId = "req-28484b3a-5936-4930-a0da-9c2ce6285810";
+const recoverySnapshotId = "23374d7b-b27c-4c79-8ac4-bff820dcfe10";
 
 function candidateVolume() {
   return {
@@ -91,6 +95,50 @@ export function bootImageFixture(method, url, headers, body) {
   const json = (body, status = 200) => ({ status, body });
   const authorized = headers["x-auth-token"] === projectToken;
   const version = headers["openstack-api-version"];
+  if (url.pathname === "/fixture-nova-image-recovery") {
+    if (method === "POST") {
+      if (body?.reset) recoveryScenario = undefined;
+      else {
+        recoveryScenario ??= { writes: [], reply: 503, sourceFailure: false, omitReceipt: false };
+        for (const prop of ["reply", "sourceFailure", "omitReceipt"]) {
+          if (Object.hasOwn(body ?? {}, prop)) recoveryScenario[prop] = body[prop];
+        }
+      }
+    }
+    return json(recoveryScenario ?? null);
+  }
+  if (recoveryScenario) {
+    const path = `/v2.1/servers/${recoveryServerId}`;
+    if (method === "POST" && url.pathname === path + "/action") {
+      if (!authorized) return json({}, 403);
+      if (!(body?.rebuild && version === "compute 2.79") &&
+          !(body?.createImage && version === "compute 2.45")) return json({}, 400);
+      recoveryScenario.writes.push(body.rebuild ? "rebuild" : "createImage");
+      return {
+        ...json(body.createImage && recoveryScenario.reply === 202 ? { image_id: recoverySnapshotId } : {}, recoveryScenario.reply),
+        headers: recoveryScenario.omitReceipt ? undefined : { "x-openstack-request-id": recoveryRequestId },
+      };
+    }
+    const activityPath = path + "/os-instance-actions";
+    if (method === "GET" && url.pathname.startsWith(activityPath)) {
+      if (!authorized) return json({}, 403);
+      const request = {
+        action: recoveryScenario.writes.at(-1), instance_uuid: recoveryServerId, project_id: projectId,
+        request_id: recoveryRequestId, start_time: "2025-01-01T00:01:00Z", user_id: null, message: null,
+      };
+      if (url.pathname === activityPath) return json({ instanceActions: [] });
+      return url.pathname === activityPath + "/" + recoveryRequestId && request.action
+        ? json({ instanceAction: { ...request, events: [] } })
+        : json({}, 404);
+    }
+    if (method === "GET" && url.pathname === path && version === "compute 2.45" && recoveryScenario.sourceFailure)
+      return json({}, 503);
+    if (method === "GET" && url.pathname === `/v2/images/${recoverySnapshotId}`) {
+      return authorized
+        ? json({ id: recoverySnapshotId, owner: projectId, name: "Fixture snapshot", status: "killed" })
+        : json({}, 403);
+    }
+  }
   if (url.pathname === "/fixture-new-volume-attach") {
     if (method === "POST") {
       if (body?.reset) attachScenario = undefined;
@@ -410,6 +458,7 @@ export function bootImageFixture(method, url, headers, body) {
     if (
       version !== "compute 2.79" &&
       version !== "compute 2.89" &&
+      !(version === "compute 2.45" && recoveryScenario && serverIndex === 0) &&
       version !== "compute 2.96" &&
       version !== "compute 2.100" &&
       (version !== "compute 2.98" || rootBacked)
@@ -423,6 +472,7 @@ export function bootImageFixture(method, url, headers, body) {
         name: "Fixture boot provenance",
         status: "ACTIVE",
         locked: rootBacked && attachScenario?.locked === true,
+        ...(recoveryScenario ? { "OS-EXT-STS:task_state": null } : {}),
         addresses: {},
         created: "2025-01-01T00:00:00Z",
         updated: "2025-01-01T00:00:01Z",
@@ -478,6 +528,7 @@ export function bootImageFixture(method, url, headers, body) {
           id: currentImageId,
           name: "Fixture current image",
           os_distro: "debian",
+          ...(recoveryScenario ? { status: "active", owner: projectId, disk_format: "qcow2", size: 4194304 } : {}),
         })
       : json({}, 403);
   }

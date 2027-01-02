@@ -1389,7 +1389,7 @@ function describeOperationMessage(message: OperationMessage): OperationMessageDe
       serviceName: notificationServiceNames.compute,
       href: state === "succeeded"
         ? resourceDetailHref("image", resourceId)
-        : novaActivityHref(message.instanceId, undefined, scope),
+        : novaActivityHref(message.instanceId, message.requestId, scope),
       actionLabel: state === "succeeded" ? "View image" : "View activity",
     };
   }

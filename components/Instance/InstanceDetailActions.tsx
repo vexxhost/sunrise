@@ -35,6 +35,7 @@ import {
 } from "@/components/Instance/InstanceLifecycleDialog";
 import { GlanceImagePicker } from "@/components/Image/GlanceImagePicker";
 import { InstanceAttachVolumeDialog } from "@/components/Instance/InstanceAttachVolumeDialog";
+import { InstanceActivityLink } from "@/components/Instance/InstanceActivityLink";
 import { canAcceptVolumeAttachment } from "@/lib/openstack/volume-attach-eligibility";
 import { InstanceIdentityDialog } from "@/components/Instance/InstanceIdentityDialog";
 import { InstanceMetadataDialog } from "@/components/Instance/InstanceMetadataDialog";
@@ -72,7 +73,7 @@ import { useDialogFocusReturn } from "@/hooks/useDialogFocusReturn";
 import { Label } from "@/components/ui/label";
 import { InstanceKeyPairPicker } from "@/components/Instance/InstanceKeyPairPicker";
 import { getGlanceImageChoice } from "@/lib/openstack/glance-image-picker-actions";
-import { novaActivityHref, novaActivityKeys } from "@/lib/openstack/nova-activity";
+import { novaActivityKeys } from "@/lib/openstack/nova-activity";
 import type { GlanceImageChoice } from "@/lib/openstack/glance-image-picker";
 import {
   novaBootVolumeImageBlocker,
@@ -167,7 +168,7 @@ export function InstanceDetailActions({
   const [rebuildConfirmation, setRebuildConfirmation] = useState("");
   const rebuildInFlight = useRef(false);
   const rebuildTitleRef = useRef<HTMLHeadingElement>(null);
-  const [rebuildUnconfirmed, setRebuildUnconfirmed] = useState(false);
+  const [rebuildUnconfirmed, setRebuildUnconfirmed] = useState<{ requestId?: string }>();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const [resizeError, setResizeError] = useState<string | null>(null);
@@ -437,10 +438,8 @@ export function InstanceDetailActions({
           },
         );
         if (!result.ok) {
-          setRebuildUnconfirmed(
-            !result.error.retryable &&
-              couldBeUnconfirmedNovaWrite(result.error),
-          );
+          if (couldBeUnconfirmedNovaWrite(result.error))
+            setRebuildUnconfirmed({ requestId: result.error.requestId });
           setError(result.error.message);
           return;
         }
@@ -473,7 +472,7 @@ export function InstanceDetailActions({
         resetRebuildDraft();
         setRebuildOpen(false);
       } catch {
-        setRebuildUnconfirmed(true);
+        setRebuildUnconfirmed({});
         setError(unconfirmedNovaRebuildMessage);
       } finally {
         rebuildInFlight.current = false;
@@ -519,15 +518,12 @@ export function InstanceDetailActions({
   const resizeRecovery = resizeUnconfirmed && regionId && projectId ? (
     <MutationAlert variant="warning">
       <p>{unconfirmedNovaResizeMessage}</p>
-      <ResourceLink
+      <InstanceActivityLink
         className="mt-2"
-        href={novaActivityHref(server.id, resizeUnconfirmed.requestId, { projectId, regionId })}
-        prefetch={false}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        View activity
-      </ResourceLink>
+        instanceId={server.id}
+        requestId={resizeUnconfirmed.requestId}
+        scope={{ projectId, regionId }}
+      />
     </MutationAlert>
   ) : null;
   const attachmentChangesAvailable = canModifyServerAttachments(server);
@@ -1040,7 +1036,19 @@ export function InstanceDetailActions({
               </div>
             </>
           ) : null}
-          {error ? <MutationAlert>{error}</MutationAlert> : null}
+          {error ? (
+            <MutationAlert variant={rebuildUnconfirmed ? "warning" : "error"}>
+              <p>{error}</p>
+              {rebuildUnconfirmed && projectId && regionId ? (
+                <InstanceActivityLink
+                  className="mt-2"
+                  instanceId={server.id}
+                  requestId={rebuildUnconfirmed.requestId}
+                  scope={{ projectId, regionId }}
+                />
+              ) : null}
+            </MutationAlert>
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -1048,17 +1056,9 @@ export function InstanceDetailActions({
               onClick={closeRebuildDialog}
               disabled={isPending}
             >
-              {rebuildUnconfirmed ? "Done" : "Cancel"}
+              {rebuildUnconfirmed ? "Close" : "Cancel"}
             </Button>
-            {rebuildUnconfirmed ? (
-              <Link
-                className={buttonVariants()}
-                href={`/compute/instances/${encodeURIComponent(server.id)}/action-log`}
-                onNavigate={closeRebuildDialog}
-              >
-                View activity
-              </Link>
-            ) : (
+            {!rebuildUnconfirmed ? (
               <Button
                 type="button"
                 variant="destructive"
@@ -1069,7 +1069,7 @@ export function InstanceDetailActions({
                 <RefreshCw className="size-4" />
                 {isPending ? "Rebuilding" : "Rebuild instance"}
               </Button>
-            )}
+            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>
