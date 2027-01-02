@@ -1,6 +1,7 @@
 "use server";
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { getServicePolicy } from "@/lib/deployment-config";
 import { isServiceEnabled } from "@/lib/service-policy";
@@ -137,4 +138,18 @@ export async function listProjectNovaServerPage(
     servers,
     nextCursor: `${nextMarker.data}.${signature.toString("base64url")}`,
   };
+}
+
+export async function listNovaAttachmentInstancePage(
+  regionId: string,
+  projectId: string,
+  cursor?: string,
+): Promise<NovaServerPage | null> {
+  try {
+    return await listProjectNovaServerPage(regionId, projectId, cursor);
+  } catch (error) {
+    unstable_rethrow(error);
+    // Keep a recoverable list failure inside the picker, not at the route boundary.
+    return null;
+  }
 }

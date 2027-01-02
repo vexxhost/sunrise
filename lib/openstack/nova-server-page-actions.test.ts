@@ -18,7 +18,10 @@ vi.mock("./request-server", () => ({
   openstackRequest: mocks.openstackRequest,
 }));
 
-import { listProjectNovaServerPage } from "./nova-server-page-actions";
+import {
+  listNovaAttachmentInstancePage,
+  listProjectNovaServerPage,
+} from "./nova-server-page-actions";
 
 const region = "RegionOne";
 const projectId = "11111111222243338444555555555555";
@@ -139,5 +142,21 @@ describe("listProjectNovaServerPage", () => {
     await expect(
       listProjectNovaServerPage(region, projectId, nextCursor!),
     ).rejects.toThrow("Invalid Compute server page link.");
+  });
+
+  it("reports picker page failures as retryable reads instead of route errors", async () => {
+    mocks.openstackRequest
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockResolvedValueOnce({ servers: [server(1)] });
+
+    await expect(
+      listNovaAttachmentInstancePage(region, projectId),
+    ).resolves.toBeNull();
+    await expect(
+      listNovaAttachmentInstancePage(region, projectId),
+    ).resolves.toEqual({
+      servers: [server(1)],
+      nextCursor: null,
+    });
   });
 });
