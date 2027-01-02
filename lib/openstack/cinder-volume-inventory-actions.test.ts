@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listCinderVolumePage } from "./cinder-volume-inventory-actions";
+import { getCinderVolumeAttachmentChoice, listCinderVolumePage } from "./cinder-volume-inventory-actions";
 import { OpenStackRequestError } from "./request";
 
 const mock = vi.hoisted(() => ({ guard: vi.fn(), request: vi.fn() }));
@@ -29,6 +29,45 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Cinder project volume inventory", () => {
+  it("looks up one eligible candidate identity without walking pages", async () => {
+    const volume = row(1);
+    await expect(getCinderVolumeAttachmentChoice(scope, "../detail")).resolves.toMatchObject({
+      ok: false, error: { code: "validation-failed" },
+    });
+    expect(mock.guard).not.toHaveBeenCalled();
+    mock.request.mockResolvedValueOnce({ volume });
+    const result = await getCinderVolumeAttachmentChoice(scope, volume.id.toUpperCase());
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.data.nextCursor).toBeNull();
+    expect(result.data.volumes[0]).toMatchObject({ id: volume.id, name: volume.name });
+    expect(result.data.volumes[0]).not.toHaveProperty("os-vol-tenant-attr:tenant_id");
+    expect(mock.guard).toHaveBeenCalledExactlyOnceWith(scope);
+    expect(mock.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      regionId: scope.regionId, path: "/volumes/" + volume.id,
+    }));
+
+    for (const unrelated of [
+      { ...volume, "os-vol-tenant-attr:tenant_id": "project-b" },
+      { ...volume, "os-vol-tenant-attr:tenant_id": undefined },
+      row(2),
+    ]) {
+      mock.request.mockResolvedValueOnce({ volume: unrelated });
+      await expect(getCinderVolumeAttachmentChoice(scope, volume.id)).resolves.toMatchObject({
+        ok: true, data: { volumes: [], nextCursor: null },
+      });
+    }
+    for (const status of [403, 404]) {
+      mock.request.mockRejectedValueOnce(new OpenStackRequestError(status, ""));
+      await expect(getCinderVolumeAttachmentChoice(scope, volume.id)).resolves.toMatchObject({
+        ok: true, data: { volumes: [], nextCursor: null },
+      });
+    }
+    mock.request.mockRejectedValueOnce(new OpenStackRequestError(503, ""));
+    await expect(getCinderVolumeAttachmentChoice(scope, volume.id)).resolves.toMatchObject({
+      ok: false, error: { retryable: true },
+    });
+  });
+
   it("uses a bounded project read and returns only display and action fields", async () => {
     mock.request.mockResolvedValue({
       volumes: [{

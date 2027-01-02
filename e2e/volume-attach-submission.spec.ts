@@ -63,13 +63,14 @@ async function openVolumeAttach(page: Page) {
   return dialog;
 }
 
-for (const { kind, label, path, show, option, submitLabel, limit } of [
+for (const { kind, label, path, show, option, targetId, submitLabel, limit } of [
   {
     kind: "volume",
     label: "Volume",
     path: instancePath,
     show: showInstanceAttach,
     option: candidateAttachmentVolumeName,
+    targetId: candidateAttachmentVolumeId,
     submitLabel: "Attach volume",
     limit: "21",
   },
@@ -79,6 +80,7 @@ for (const { kind, label, path, show, option, submitLabel, limit } of [
     path: volumePath,
     show: showVolumeAttach,
     option: "Fixture boot provenance",
+    targetId: candidateAttachmentServerId,
     submitLabel: "Attach",
     limit: "50",
   },
@@ -134,6 +136,62 @@ for (const { kind, label, path, show, option, submitLabel, limit } of [
       expect(retried).toBe(failed);
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toHaveCount(0);
+      expect(await writes(request)).toEqual([]);
+    } finally {
+      await setFixture(request, { reset: true });
+    }
+  });
+
+  test(`the ${kind} picker finds an exact name and ID without paging`, async ({
+    baseURL, context, page, request,
+  }) => {
+    await setFixture(request, { paged: true });
+    await signInToLocalFixture(context, baseURL);
+    await page.setViewportSize({ width: 390, height: 900 });
+    try {
+      await page.goto(path);
+      const dialog = await show(page);
+      const picker = dialog.getByRole("combobox", { name: label, exact: true });
+      const input = dialog.getByRole("textbox", { name: label + " name or ID" });
+      await expect(dialog.getByText(`No eligible ${kind}s on this page.`)).toBeVisible();
+      await input.fill(option);
+      const initial = await fixtureState(request);
+      expect(initial.catalogReads[kind]).toEqual([{ marker: null, limit }]);
+      await input.press("Enter");
+      await picker.click();
+      await page.getByRole("option", { name: new RegExp(option) }).click();
+      const filtered = await fixtureState(request);
+      expect(filtered.catalogReads[kind].slice(1)).toEqual([
+        { marker: null, limit, name: kind === "volume" ? option : "^" + option + "$" },
+      ]);
+
+      await input.fill(targetId.toUpperCase());
+      await dialog.getByRole("button", { name: `Search ${kind}s` }).click();
+      await expect.poll(async () => (await fixtureState(request)).exactReads[kind])
+        .toBe(filtered.exactReads[kind] + 1);
+      await expect(picker).toBeEnabled();
+      expect((await fixtureState(request)).catalogReads[kind]).toEqual(filtered.catalogReads[kind]);
+      await expect(picker).toContainText(option);
+      await input.fill("no such attachment target");
+      await input.press("Enter");
+      await expect(dialog.getByText(`No eligible ${kind}s match this search.`)).toBeVisible();
+      await expect(picker).toContainText(option);
+      await dialog.getByRole("button", { name: `Clear ${kind} search` }).click();
+      await expect(input).toHaveValue("");
+      await expect(dialog.getByText(`No eligible ${kind}s on this page.`)).toBeVisible();
+      await expect(picker).toContainText(option);
+      const submit = dialog.getByRole("button", { name: submitLabel, exact: true });
+      await expect(submit).toBeEnabled();
+
+      await setFixture(request, { targetMissing: true });
+      await input.fill(targetId);
+      await input.press("Enter");
+      await expect(dialog.getByText(`The selected ${kind} is no longer available for this attachment.`)).toBeVisible();
+      await expect(submit).toBeDisabled();
+      await dialog.getByRole("button", { name: `Clear ${kind} search` }).click();
+      await expect(dialog.getByText(`No eligible ${kind}s on this page.`)).toBeVisible();
+      await expect(picker).not.toContainText(option);
+      await expect(submit).toBeDisabled();
       expect(await writes(request)).toEqual([]);
     } finally {
       await setFixture(request, { reset: true });

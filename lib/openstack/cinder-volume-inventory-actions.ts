@@ -5,7 +5,7 @@ import { z } from "zod";
 import { mutationErrorForStatus, mutationFailure, mutationSuccess, normalizeMutationProjectId } from "@/lib/mutations";
 import { matchesCinderResourceName } from "./cinder-resource-name";
 import { cinderVolumeFilters } from "./cinder-volume-filter";
-import { cinderVolumeIdentity, getCinderVolumeReadContext } from "./cinder-volume-read.server";
+import { cinderVolumeIdentity, getCinderVolumeReadContext, matchesCinderVolume } from "./cinder-volume-read.server";
 import {
   createCinderPageCursor,
   parseCinderPageCursor,
@@ -43,6 +43,45 @@ const invalidPage = {
   message: "Invalid volume page.",
   retryable: false,
 } as const;
+
+function volumePageRow({ ["os-vol-tenant-attr:tenant_id"]: _, ...row }: z.output<typeof volume>) {
+  return row;
+}
+
+function volumeReadError(error: unknown) {
+  return error instanceof OpenStackRequestError
+    ? mutationErrorForStatus(error.status, "load volumes")
+    : {
+      code: error instanceof OpenStackConnectionError ? "network-error" : "invalid-response",
+      message: "Could not load volumes.",
+      retryable: true,
+    } as const;
+}
+
+export async function getCinderVolumeAttachmentChoice(scope: unknown, id: unknown) {
+  const expected = scopeSchema.safeParse(scope);
+  const volumeId = cinderVolumeIdentity.shape.id.safeParse(id);
+  if (!expected.success || !volumeId.success)
+    return mutationFailure({ ...invalidPage, message: "Invalid volume lookup." });
+
+  const context = await getCinderVolumeReadContext(expected.data);
+  if (!context.ok) return context.result;
+  const { active, read } = context;
+  let volumes: ReturnType<typeof volumePageRow>[] = [];
+  try {
+    const result = await read("/" + volumeId.data);
+    // Validate ownership before parsing display fields in a response we may discard.
+    const identity = z.object({ volume: cinderVolumeIdentity }).parse(result).volume;
+    if (matchesCinderVolume(identity, volumeId.data, active.projectId!)) {
+      volumes = [volumePageRow(z.object({ volume }).parse(result).volume)];
+    }
+  } catch (error) {
+    unstable_rethrow(error);
+    if (!(error instanceof OpenStackRequestError && (error.status === 403 || error.status === 404)))
+      return mutationFailure(volumeReadError(error), active);
+  }
+  return mutationSuccess({ scope: active, data: { volumes, nextCursor: null }, message: "Volumes loaded." });
+}
 
 export async function listCinderVolumePage(scope: unknown, cursor: unknown, filters: unknown = {}) {
   const expected = scopeSchema.safeParse(scope);
@@ -86,8 +125,7 @@ export async function listCinderVolumePage(scope: unknown, cursor: unknown, filt
       seen.add(row.id);
     }
 
-    const volumes = page.volumes.slice(0, pageSize)
-      .map(({ ["os-vol-tenant-attr:tenant_id"]: _, ...row }) => row);
+    const volumes = page.volumes.slice(0, pageSize).map(volumePageRow);
     const more = page.volumes.length > pageSize || page.volumes_links?.some(({ rel }) => rel === "next");
     const next = volumes.at(-1)?.id;
     if (more && !next) throw new Error("Volume page has no continuation row.");
@@ -102,15 +140,6 @@ export async function listCinderVolumePage(scope: unknown, cursor: unknown, filt
       return mutationFailure({
         code: "not-found", message: "This volume page is no longer available.", retryable: false,
       }, active);
-    return mutationFailure(
-      error instanceof OpenStackRequestError
-        ? mutationErrorForStatus(error.status, "load volumes")
-        : {
-          code: error instanceof OpenStackConnectionError ? "network-error" : "invalid-response",
-          message: "Could not load volumes.",
-          retryable: true,
-        },
-      active,
-    );
+    return mutationFailure(volumeReadError(error), active);
   }
 }

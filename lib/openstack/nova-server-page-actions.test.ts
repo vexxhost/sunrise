@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultServicePolicy } from "@/lib/service-policy";
+import { OpenStackRequestError } from "./request";
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -158,5 +159,51 @@ describe("listProjectNovaServerPage", () => {
       servers: [server(1)],
       nextCursor: null,
     });
+  });
+
+  it("only sends bounded literal name filters and binds continuations to the name", async () => {
+    const match = { ...server(1), name: "db[1].prod" };
+    mocks.openstackRequest.mockResolvedValueOnce({
+      servers: [match, { ...server(2), name: "db1.prod" }],
+      servers_links: [link(2)],
+    });
+    const first = await listNovaAttachmentInstancePage(region, projectId, undefined, " db[1].prod ");
+    expect(first?.servers).toEqual([match]);
+    const cursor = first?.nextCursor;
+    if (!cursor) throw new Error("Expected a filtered continuation.");
+    const { path } = mocks.openstackRequest.mock.calls[0][0];
+    const filters = new URL(path, "https://nova.invalid").searchParams;
+    expect(filters.get("name")).toBe("^db\\[1\\]\\.prod$");
+    expect(filters.get("limit")).toBe("50");
+    for (const search of ["", "other", id(1)]) {
+      await expect(listNovaAttachmentInstancePage(region, projectId, cursor, search)).resolves.toBeNull();
+    }
+    expect(mocks.openstackRequest).toHaveBeenCalledOnce();
+    mocks.openstackRequest.mockResolvedValueOnce({ servers: [] });
+    await expect(listNovaAttachmentInstancePage(region, projectId, cursor, match.name))
+      .resolves.toEqual({ servers: [], nextCursor: null });
+    expect(mocks.openstackRequest.mock.calls[1][0].path).toContain("&marker=" + id(2));
+  });
+
+  it("reads just the instance with the requested ID in the active scope", async () => {
+    await expect(listNovaAttachmentInstancePage(region, otherProjectId, undefined, id(1))).resolves.toBeNull();
+    expect(mocks.openstackRequest).not.toHaveBeenCalled();
+    mocks.openstackRequest.mockResolvedValueOnce({ server: server(1) });
+    await expect(listNovaAttachmentInstancePage(region, projectId, undefined, id(1)))
+      .resolves.toEqual({ servers: [server(1)], nextCursor: null });
+    expect(mocks.openstackRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      regionId: region, path: "/servers/" + id(1), apiVersion: "compute 2.79",
+    }));
+
+    for (const unrelated of [server(1, otherProjectId), server(2)]) {
+      mocks.openstackRequest.mockResolvedValueOnce({ server: unrelated });
+      await expect(listNovaAttachmentInstancePage(region, projectId, undefined, id(1)))
+        .resolves.toEqual({ servers: [], nextCursor: null });
+    }
+    for (const status of [403, 404, 503]) {
+      mocks.openstackRequest.mockRejectedValueOnce(new OpenStackRequestError(status, ""));
+      await expect(listNovaAttachmentInstancePage(region, projectId, undefined, id(1)))
+        .resolves.toEqual(status === 503 ? null : { servers: [], nextCursor: null });
+    }
   });
 });
